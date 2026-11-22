@@ -115,7 +115,7 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 		}
 		return <-received
 	}
-	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "~gL") {
+	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "[dlp:login:") {
 		t.Fatal("email reached upstream", sent)
 	}
 	rule := "version: 2\nrules:\n  - {id: lab-ticket, origin: custom, category: PII, action: enforce, pattern: 'TICKET[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n"
@@ -128,7 +128,7 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		sent := post(`{"previous_response_id":"A","input":"TICKET42"}`)
-		if strings.HasPrefix(sent, "~gJ") {
+		if strings.HasPrefix(sent, "[dlp:asset_id:") {
 			break
 		}
 		if time.Now().After(deadline) {

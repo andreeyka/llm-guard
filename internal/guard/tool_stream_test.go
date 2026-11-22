@@ -190,7 +190,7 @@ func TestUnknownMarkerAndConfirmedFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknown := "~gDXXXXXXXX~"
+	unknown := "[dlp:domain:XXXXXXXX]"
 	f := domain.WireFormatOpenAIChat
 	before := wireDelta(f, 0, string(tok)+" "+unknown)
 	pending := wireDelta(f, 0, string(tok[:4]))

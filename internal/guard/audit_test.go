@@ -135,7 +135,7 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 				t.Fatal(rec)
 			}
 			for _, h := range rec.Hits {
-				if h.Start != h.OutputStart || h.End != h.OutputEnd || !strings.HasPrefix(h.Replacement, "~g") {
+				if h.Start != h.OutputStart || h.End != h.OutputEnd || !strings.HasPrefix(h.Replacement, "[dlp:") {
 					t.Fatal(h)
 				}
 			}

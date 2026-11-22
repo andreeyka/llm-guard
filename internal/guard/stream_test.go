@@ -34,8 +34,8 @@ func TestStreamWire(t *testing.T) {
 	for _, f := range []domain.WireFormat{domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini} {
 		for cut := 1; cut < len(token); cut++ {
 			middle := ": ping\r\n\r\n" + wireDelta(f, 1, "unchanged")
-			text := wireDelta(f, 0, string(token[:cut])) + middle + wireDelta(f, 0, string(token[cut:])+"@") + wireDelta(f, 0, "literal ~")
-			want := wireDelta(f, 0, "lab.test") + middle + wireDelta(f, 0, "@") + wireDelta(f, 0, "literal ~")
+			text := wireDelta(f, 0, string(token[:cut])) + middle + wireDelta(f, 0, string(token[cut:])+"@") + wireDelta(f, 0, "literal [")
+			want := wireDelta(f, 0, "lab.test") + middle + wireDelta(f, 0, "@") + wireDelta(f, 0, "literal [")
 			for split := 0; split <= len(text); split++ {
 				input := io.MultiReader(strings.NewReader(text[:split]), strings.NewReader(text[split:]))
 				r := protocol.NewWireStream(t.Context(), input, f, &tr, 1<<20)
@@ -88,7 +88,7 @@ data: {"type":"response.completed","response":{"id":"C","status":"completed","ou
 func TestContinuationStreamAdmission(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	f := startTurn(a, "/v1/responses", `{"previous_response_id":"A","input":"ada@lab.test","stream":true}`)
-	if !strings.Contains(string(f.Request.Body), "~gL") {
+	if !strings.Contains(string(f.Request.Body), "[dlp:login:") {
 		t.Fatal("server-managed continuation passed unmasked")
 	}
 }
@@ -128,8 +128,7 @@ func TestClaudeStreamExpiryAndEncoding(t *testing.T) {
 	a.history = hist
 	f := startTurn(a, "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
 	scope := a.scope(f, domain.WireFormatClaude)
-	i := bytes.Index(f.Request.Body, []byte("~gD"))
-	token := string(f.Request.Body[i : i+12])
+	token := markerIn(t, string(f.Request.Body), domain.EntityTypeDomainName)
 	finishJSON(t, a, f, `{"id":"A","stop_reason":"end_turn","content":[]}`)
 	now = now.Add(time.Hour - time.Second)
 	f = startTurn(a, "/v1/messages", `{"stream":true,"thread":{"type":"continue","previous_message_id":"A"},"messages":[{"content":"repeat"}]}`)

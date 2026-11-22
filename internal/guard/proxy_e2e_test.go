@@ -46,7 +46,6 @@ func TestProxyEndToEnd(t *testing.T) {
 		key[i] = byte(i)
 	}
 	a.key = domain.NewSessionKey(key)
-	const emailMarker = "~gL7P-l_po_~@~gDO88xZYid~"
 	p, e := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 	if e != nil {
 		t.Fatal(e)
@@ -65,10 +64,9 @@ func TestProxyEndToEnd(t *testing.T) {
 		received <- incoming{string(b), r.Host, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Anthropic-Beta")}
 		var meta map[string]any
 		json.Unmarshal(b, &meta)
-		i := bytes.Index(b, []byte("~gL"))
 		text := "unchanged"
-		if i >= 0 && i+25 <= len(b) {
-			text = string(b[i : i+25])
+		if bytes.Contains(b, []byte(syntheticEmailMarker)) {
+			text = syntheticEmailMarker
 		}
 		if meta["stream"] == true || strings.Contains(r.URL.Path, ":streamGenerateContent") {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -152,7 +150,7 @@ func TestProxyEndToEnd(t *testing.T) {
 		t.Helper()
 		sent := <-received
 		u, _ := url.Parse(server)
-		if sent.body != strings.ReplaceAll(body, "ada@lab.test", emailMarker) || sent.host != u.Host || sent.path != path || sent.auth != "Bearer synthetic-credential" {
+		if sent.body != strings.ReplaceAll(body, "ada@lab.test", syntheticEmailMarker) || sent.host != u.Host || sent.path != path || sent.auth != "Bearer synthetic-credential" {
 			t.Fatalf("unexpected %s upstream request: %+v", path, sent)
 		}
 		if path == "/v1/messages" && sent.beta != "message-threads-2026-08-12" {
@@ -191,7 +189,7 @@ func TestProxyEndToEnd(t *testing.T) {
 				t.Fatal(e)
 			}
 			checkUpstream(server, path, body)
-			if bytes.Contains(b, []byte("~g")) || !bytes.Contains(b, []byte("lab.test")) || !bytes.Contains(b, []byte("ada")) {
+			if bytes.Contains(b, []byte("[dlp:")) || !bytes.Contains(b, []byte("lab.test")) || !bytes.Contains(b, []byte("ada")) {
 				t.Fatal(fmt.Sprintf("SSE %s: %s", path, b))
 			}
 		}

@@ -29,7 +29,7 @@ import (
 )
 
 const matrixPlain = "ada@lab.test"
-const matrixMarker = "~gL7P-l_po_~@~gDO88xZYid~"
+const syntheticEmailMarker = "[dlp:login:7P-l_po_]@[dlp:domain:O88xZYid]"
 
 type providerCase struct {
 	Name              string
@@ -108,8 +108,8 @@ func matrixProvider(t *testing.T, c providerCase, unsupported bool, count *atomi
 		if !strings.Contains(want, matrixPlain) || !strings.Contains(body, matrixPlain) {
 			t.Fatal("fixture must exercise both directions", c.Name)
 		}
-		want = strings.ReplaceAll(want, matrixPlain, matrixMarker)
-		body = strings.ReplaceAll(body, matrixPlain, matrixMarker)
+		want = strings.ReplaceAll(want, matrixPlain, syntheticEmailMarker)
+		body = strings.ReplaceAll(body, matrixPlain, syntheticEmailMarker)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		count.Add(1)

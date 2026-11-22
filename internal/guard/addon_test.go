@@ -8,6 +8,7 @@ import (
 	"io"
 	"llm-guard/internal/config"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/placeholder"
 	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
@@ -42,6 +43,16 @@ func startTurn(a *Addon, path, body string) *proxy.Flow {
 	a.Request(f)
 	return f
 }
+func markerIn(t *testing.T, text string, kind domain.EntityType) string {
+	t.Helper()
+	for _, token := range placeholder.Scan(text) {
+		if token.Type == kind {
+			return text[token.Span.Start:token.Span.End]
+		}
+	}
+	t.Fatalf("missing %s marker in %q", kind, text)
+	return ""
+}
 func finishJSON(t *testing.T, a *Addon, f *proxy.Flow, body string) string {
 	t.Helper()
 	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(body)}
@@ -65,7 +76,9 @@ func TestProxyBuffered(t *testing.T) {
 	var b struct{ Messages []struct{ Content string } }
 	json.Unmarshal(f.Request.Body, &b)
 	token := b.Messages[0].Content
-	if len(token) != 25 || token[12] != '@' {
+	login := markerIn(t, token, domain.EntityTypeEmailLocalPart)
+	host := markerIn(t, token, domain.EntityTypeDomainName)
+	if token != login+"@"+host || !strings.HasPrefix(login, "[dlp:login:") || !strings.HasPrefix(host, "[dlp:domain:") {
 		t.Fatal(token)
 	}
 	got := finishJSON(t, a, f, `{"choices":[{"message":{"content":"`+token+`"}}]}`)
@@ -111,12 +124,7 @@ func TestServerHistory(t *testing.T) {
 		if claude {
 			key = a.scope(f, domain.WireFormatClaude)
 		}
-		data := string(f.Request.Body)
-		i := strings.Index(data, "~gD")
-		if i < 0 {
-			t.Fatal(data)
-		}
-		d := data[i : i+12]
+		d := markerIn(t, string(f.Request.Body), domain.EntityTypeDomainName)
 		response := `{"id":"A","status":"completed","output":[]}`
 		if claude {
 			response = `{"id":"A","type":"message","stop_reason":"end_turn","content":[]}`
@@ -162,7 +170,7 @@ func TestInclusiveLimitAndCompressedWire(t *testing.T) {
 				continue
 			}
 			masked, e := decode(f.Request.Body, enc, 1<<20)
-			if e != nil || !bytes.Contains(masked, []byte("~gL")) {
+			if e != nil || !bytes.Contains(masked, []byte("[dlp:login:")) {
 				t.Fatal(enc, string(masked), e)
 			}
 		}
@@ -175,7 +183,7 @@ func TestStandardStreamingShapes(t *testing.T) {
 		{"/v1/models/demo:streamGenerateContent", `{"contents":[{"parts":[{"text":"ada@lab.test"}]}]}`},
 	} {
 		f := startTurn(a, tc.path, tc.body)
-		if !bytes.Contains(f.Request.Body, []byte("~gL")) || bytes.Contains(f.Request.Body, []byte("ada@lab.test")) {
+		if !bytes.Contains(f.Request.Body, []byte("[dlp:login:")) || bytes.Contains(f.Request.Body, []byte("ada@lab.test")) {
 			t.Fatal(tc.path, string(f.Request.Body))
 		}
 	}
@@ -194,11 +202,13 @@ func TestDSNAllCredentials(t *testing.T) {
 			var result map[string]string
 			json.Unmarshal(masked, &result)
 			got := result["input"]
-			if len(got) < 26 || !strings.HasPrefix(got, "~gU") || got[12:16] != ":~gS" || got[25] != '@' {
+			user := markerIn(t, got, domain.EntityTypeUsername)
+			password := markerIn(t, got, domain.EntityTypeSecret)
+			if !strings.HasPrefix(got, user+":"+password+"@") {
 				t.Errorf("%s: %s", raw, got)
 				continue
 			}
-			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(got[13:25]))
+			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(password))
 			if !ok || orig.Reveal() != value {
 				t.Errorf("wrong password span for %q", raw)
 			}
@@ -237,11 +247,8 @@ func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
 	if !ok {
 		t.Fatal("active parent lost on successful unstored continuation")
 	}
-	p := bytes.Index(next.Request.Body, []byte("~gL"))
-	if p < 0 {
-		t.Fatal("no child replacement")
-	}
-	if _, ok := parent.Pairs.Lookup(domain.Placeholder(next.Request.Body[p : p+12])); ok {
+	login := markerIn(t, string(next.Request.Body), domain.EntityTypeEmailLocalPart)
+	if _, ok := parent.Pairs.Lookup(domain.Placeholder(login)); ok {
 		t.Fatal("parent acquired unsaved child's pairs")
 	}
 }

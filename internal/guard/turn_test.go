@@ -2,11 +2,13 @@ package guard
 
 import (
 	"bytes"
+	"io"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
 	"llm-guard/internal/protocol"
+	"strings"
 
 	"testing"
 )
@@ -55,6 +57,38 @@ func TestDocumentRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// A restored snapshot can contain older tokens alongside newly minted ones.
+func TestMixedMarkerHistory(t *testing.T) {
+	const legacy = "~gDabc12345~"
+	const unknown = "~gDabc98765~"
+	var tr Turn
+	oldDomain, _ := domain.NewSecretText("old.test")
+	if err := tr.Snapshot.Pairs.Remember(legacy, oldDomain); err != nil {
+		t.Fatal(err)
+	}
+	newDomain, _ := domain.NewSecretText("new.test")
+	current, err := tr.Mint(t.Context(), domain.Value{Type: domain.EntityTypeDomainName, Category: domain.CategoryPII, Original: newDomain})
+	if err != nil || !strings.HasPrefix(string(current), "[dlp:domain:") {
+		t.Fatal(current, err)
+	}
+
+	input := legacy + " " + string(current) + " " + unknown
+	expected := "old.test new.test " + unknown
+	response := func(value string) string { return `{"choices":[{"message":{"content":"` + value + `"}}]}` }
+	got, err := protocol.Demask(t.Context(), []byte(response(input)), domain.WireFormatOpenAIChat, &tr)
+	if err != nil || string(got) != response(expected) {
+		t.Fatalf("mixed JSON: %s, %v", got, err)
+	}
+
+	delta := func(s string) string { return wireDelta(domain.WireFormatOpenAIChat, 0, s) }
+	const first = "~gD"
+	events := delta(first) + delta(strings.TrimPrefix(legacy, first)+" "+string(current)+" "+unknown)
+	got, err = io.ReadAll(protocol.NewWireStream(t.Context(), strings.NewReader(events), domain.WireFormatOpenAIChat, &tr, 2048))
+	if err != nil || string(got) != delta("old.test")+delta(" new.test "+unknown) {
+		t.Fatalf("mixed SSE: %s, %v", got, err)
+	}
+}
 func TestTurnOwnership(t *testing.T) {
 	g := testEngine(t)
 	var tr Turn
@@ -96,7 +130,7 @@ func TestNestedArgumentsAndSignedParts(t *testing.T) {
 		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionCall":{"name":"ada@lab.test","args":{"who":"ada@lab.test"}}}]}]}`},
 	} {
 		masked, e := tr.Mask(t.Context(), eng, domain.Mask, tc.f, []byte(tc.body))
-		if e != nil || bytes.Count(masked, []byte("ada@lab.test")) != 1 || !bytes.Contains(masked, []byte("~gL")) {
+		if e != nil || bytes.Count(masked, []byte("ada@lab.test")) != 1 || !bytes.Contains(masked, []byte("[dlp:login:")) {
 			t.Fatal(tc.f, string(masked), e)
 		}
 	}
@@ -124,7 +158,7 @@ func TestToolFieldsBothDirectionsInput(t *testing.T) {
 	} {
 		tr := Turn{Key: domain.NewSessionKey(key)}
 		got, err := tr.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(tc.body))
-		if err != nil || bytes.Contains(got, []byte("leo@other.test")) || bytes.Contains(got, []byte("ada@lab.test")) || !bytes.Contains(got, []byte("~gL7P-l_po_~@~gDO88xZYid~")) {
+		if err != nil || bytes.Contains(got, []byte("leo@other.test")) || bytes.Contains(got, []byte("ada@lab.test")) || !bytes.Contains(got, []byte(syntheticEmailMarker)) {
 			t.Fatalf("%s: %s %v", tc.format, got, err)
 		}
 		checkRequestOccurrences(t, &tr, tc.body, got, tc.path)
