@@ -548,6 +548,10 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 
 	for _, addon := range proxy.Addons {
 		reqBody = addon.StreamRequestModifier(f, reqBody)
+		if f.Response != nil {
+			reply(f.Response, nil)
+			return
+		}
 	}
 
 	proxyReqCtx := context.WithValue(req.Context(), proxyReqCtxKey, req)
@@ -558,6 +562,13 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		}
 		res.WriteHeader(502)
 		return
+	}
+
+	// Retain the original framing when a buffered prefix is rejoined to
+	// the remaining input or when buffering inferred a chunked body's length.
+	if f.Stream || len(req.TransferEncoding) > 0 {
+		proxyReq.ContentLength = req.ContentLength
+		proxyReq.TransferEncoding = append([]string(nil), req.TransferEncoding...)
 	}
 
 	for key, value := range f.Request.Header {

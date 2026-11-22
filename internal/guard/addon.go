@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"llm-guard/internal/config"
@@ -28,21 +29,22 @@ type Addon struct {
 	flows   sync.Map
 }
 type activeFlow struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	streamType  string
-	turn        Turn
-	policy      *rulesmgr.Snapshot
-	endpoint    endpoints.Entry
-	known       bool
-	scope       state.Scope
-	format      domain.WireFormat
-	keep        bool
-	renewParent string
-	ancestor    state.Snapshot
-	admitted    bool
-	id          string
-	stream      bool
+	status, reason string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	streamType     string
+	turn           Turn
+	policy         *rulesmgr.Snapshot
+	endpoint       endpoints.Entry
+	known          bool
+	scope          state.Scope
+	format         domain.WireFormat
+	keep           bool
+	renewParent    string
+	ancestor       state.Snapshot
+	admitted       bool
+	id             string
+	stream         bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
@@ -92,7 +94,7 @@ func (a *Addon) pass(f *proxy.Flow, reason string) {
 func (a *Addon) RequestError(f *proxy.Flow, _ error) { a.release(f) }
 func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	if f.Stream && a.flow(f) != nil {
-		a.pass(f, "uninspected_body_limit")
+		a.unsupported(f, "body_limit")
 	}
 	return r
 }
@@ -102,23 +104,34 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	req := f.Request
+	if active.endpoint.Support == "unsupported" {
+		a.unsupported(f, "unsupported_operation")
+		return
+	}
 	if !jsonMedia(req.Header) {
-		a.pass(f, "unsupported_media_type")
+		a.unsupported(f, "unsupported_media_type")
 		return
 	}
 	body, e := decode(req.Body, req.Header.Get("Content-Encoding"), a.cfg.MaxBodyBytes)
 	if e != nil {
-		a.pass(f, "uninspected_body")
+		reason := "invalid_encoding"
+		switch {
+		case errors.Is(e, errBodyLimit):
+			reason = "body_limit"
+		case errors.Is(e, errUnknownEncoding):
+			reason = "unsupported_encoding"
+		}
+		a.unsupported(f, reason)
 		return
 	}
 	var meta inputMeta
 	if json.Unmarshal(body, &meta) != nil {
-		a.pass(f, "invalid_json")
+		a.unsupported(f, "invalid_json")
 		return
 	}
 	format, reason := route(active.endpoint, req.URL.EscapedPath(), req.Header, meta, a.cfg.Intercept.Sniff)
 	if format == "" {
-		a.pass(f, reason)
+		a.unsupported(f, reason)
 		return
 	}
 	active.format = format
@@ -126,11 +139,11 @@ func (a *Addon) Request(f *proxy.Flow) {
 	if active.stream && a.cfg.Mode == "mask" {
 		doc, e := protocol.PrepareRequestDocument(body)
 		if e != nil {
-			a.pass(f, "invalid_document")
+			a.unsupported(f, "invalid_document")
 			return
 		}
 		if supported, _ := doc.MaskedStreamSupport(format); !supported {
-			a.pass(f, "unsupported_stream")
+			a.unsupported(f, "unsupported_stream")
 			return
 		}
 	}
@@ -152,7 +165,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	if parent != "" {
 		s, ok, e := a.history.Load(ctx, active.scope, parent)
 		if e != nil {
-			a.pass(f, "history_unavailable")
+			a.unsupported(f, "history_unavailable")
 			return
 		}
 		if ok {
@@ -167,25 +180,45 @@ func (a *Addon) Request(f *proxy.Flow) {
 	if a.cfg.Mode == "observe" {
 		mode = domain.Redact
 	}
-	masked, e := active.turn.Mask(ctx, active.policy.Engine, mode, format, body)
+	stage := active.turn
+	masked, e := stage.Mask(ctx, active.policy.Engine, mode, format, body)
 	if e != nil {
-		a.pass(f, "unsupported_or_mask_failed")
+		reason := "unsupported_or_mask_failed"
+		var de *domain.Error
+		if errors.As(e, &de) {
+			reason = string(de.Code)
+		}
+		a.unsupported(f, reason)
 		return
 	}
 	if a.cfg.Mode == "observe" {
 		slog.Info("request observed", "format", format, "findings", !bytes.Equal(masked, body))
-		a.release(f)
+		active.status = "clean"
+		if !bytes.Equal(masked, body) {
+			active.status = "observed"
+		}
+		active.turn = stage
 		return
 	}
+	active.status = "clean"
 	if !bytes.Equal(masked, body) {
+		if signedBody(req) {
+			a.unsupported(f, "signed_body")
+			return
+		}
 		wire, e := encode(masked, req.Header.Get("Content-Encoding"))
 		if e != nil {
-			a.pass(f, "encoding_failed")
+			a.unsupported(f, "encoding_failed")
 			return
+		}
+		active.status = "masked"
+		if a.cfg.Mode == "redact" {
+			active.status = "redacted"
 		}
 		req.Body = wire
 		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
+	active.turn = stage
 	active.admitted = true
 }
 func (a *Addon) Response(f *proxy.Flow) {

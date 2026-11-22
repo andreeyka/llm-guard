@@ -20,3 +20,12 @@ func TestConfig(t *testing.T) {
 		t.Fatal("missing key")
 	}
 }
+
+func TestUnsupportedPolicy(t *testing.T) {
+	for _, p := range []string{"pass", "block", "other"} {
+		c, err := Read(strings.NewReader("on_unsupported: " + p))
+		if (err == nil) != (p != "other") || err == nil && c.Unsupported != p {
+			t.Errorf("policy %s, err %v", p, err)
+		}
+	}
+}

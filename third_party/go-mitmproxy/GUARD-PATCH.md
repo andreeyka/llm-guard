@@ -1,6 +1,6 @@
 This directory contains the proxy, certificate and helper packages from
 go-mitmproxy v1.9.5 under the upstream MIT license. Guard uses a local module
-replacement to consume one change in the response writer.
+replacement to observe delivery, enforce request policy, and serve the journal viewer.
 
 The original writer discards errors from HTTP Flush. Guard publishes a history
 entry when the writer requests EOF after delivering the last data. This copy
@@ -10,3 +10,10 @@ a buffered write followed by a failing flush.
 
 Run the transport regression with
 `go test github.com/lqqyt2423/go-mitmproxy/proxy -run TestCopyStopsOnFlushError`.
+
+The request path also honors a local addon response after each streaming
+request modifier, before constructing or sending an upstream HTTP request.
+It preserves the client's chunked framing and the length of a fixed-length
+body when streaming a buffered prefix and the remaining input. The guard
+integration test TestUnsupportedNeverReachesUpstream checks delivery counts,
+encoded bytes, framing and the local error for both request policies.

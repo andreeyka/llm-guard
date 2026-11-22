@@ -13,6 +13,7 @@ import (
 	"llm-guard/internal/state"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +307,96 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUnsupportedDecision(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	for _, tc := range []struct {
+		name, host, path, body, policy, mode string
+		httpCode                             int
+		stream                               bool
+	}{
+		{"block registered invalid", "api.openai.com", "/v1/responses", "{", "block", "mask", 422, false},
+		{"pass registered invalid", "api.openai.com", "/v1/responses", "{", "pass", "mask", 0, false},
+		{"ignore unrelated", "tracker.test", "/foo", "{", "block", "mask", 0, false},
+		{"unconfirmed gateway", "gateway.test", "/v1/responses", `{"messages":[]}`, "block", "mask", 0, false},
+		{"stream block", "api.openai.com", "/v1/responses", "", "block", "mask", 413, true},
+		{"stream pass", "api.openai.com", "/v1/responses", "", "pass", "mask", 0, true},
+		{"uninspected observe", "api.openai.com", "/v1/responses", "{", "block", "observe", 422, false},
+		{"clean", "api.openai.com", "/v1/responses", `{"input":"fixture"}`, "block", "mask", 0, false},
+		{"unsupported operation", "api.cohere.com", "/v2/chat", `{"messages":[{"content":"ada@lab.test"}]}`, "block", "mask", 422, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := flowFor(tc.path, tc.body)
+			f.Request.URL.Host = tc.host
+			a.cfg.Unsupported = tc.policy
+			a.cfg.Mode = tc.mode
+			a.Requestheaders(f)
+			if tc.stream {
+				f.Stream = true
+				src := strings.NewReader("oversized")
+				if r := a.StreamRequestModifier(f, src); tc.httpCode == 0 && r != src {
+					t.Fatal("changed passthrough reader")
+				}
+			} else {
+				a.Request(f)
+			}
+			if tc.httpCode != 0 && (f.Response == nil || f.Response.StatusCode != tc.httpCode) || tc.httpCode == 0 && f.Response != nil {
+				t.Fatalf("want %d, response %+v", tc.httpCode, f.Response)
+			}
+			if string(f.Request.Body) != tc.body {
+				t.Fatal("changed original")
+			}
+		})
+	}
+}
+
+func TestUnsupportedKeepsOriginalWire(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	const plain = `{"input":"ada@lab.test"}`
+	zipped, e := encode([]byte(plain+strings.Repeat(" ", 300)), "gzip")
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.cfg.MaxBodyBytes = 256
+	for _, tc := range []struct {
+		name, media, enc, auth, reason string
+		body                           []byte
+	}{
+		{"signed", "application/json", "", "AWS4-HMAC-SHA256 synthetic", "signed_body", []byte(plain)},
+		{"encoding", "application/json", "unsupported", "", "unsupported_encoding", []byte(plain)},
+		{"binary", "application/octet-stream", "", "", "unsupported_media_type", []byte{0, 1, 255}},
+		{"decoded-limit", "application/json", "gzip", "", "body_limit", zipped},
+		{"invalid", "application/json", "", "", "invalid_json", []byte("{")},
+	} {
+		for _, policy := range []string{"block", "pass"} {
+			t.Run(tc.name+"/"+policy, func(t *testing.T) {
+				a.cfg.Unsupported = policy
+				f := flowFor("/v1/responses", string(tc.body))
+				f.Request.URL.Host = "api.openai.com"
+				f.Request.Header.Set("Content-Type", tc.media)
+				if tc.enc != "" {
+					f.Request.Header.Set("Content-Encoding", tc.enc)
+				}
+				if tc.auth != "" {
+					f.Request.Header.Set("Authorization", tc.auth)
+				}
+				hdr := f.Request.Header.Clone()
+				a.Requestheaders(f)
+				defer a.release(f)
+				a.Request(f)
+				x := a.flow(f)
+				if x == nil || x.reason != tc.reason || x.admitted || len(x.turn.Occurrences) != 0 || !reflect.DeepEqual(x.turn.Snapshot.Pairs, state.Pairs{}) {
+					t.Fatalf("incorrect decision: %+v", x)
+				}
+				if !bytes.Equal(tc.body, f.Request.Body) || !reflect.DeepEqual(hdr, f.Request.Header) {
+					t.Fatal("original payload or headers changed")
+				}
+				if (f.Response != nil) != (policy == "block") {
+					t.Fatal("local rejection", f.Response)
+				}
+			})
+		}
 	}
 }

@@ -11,6 +11,9 @@ import (
 	"io"
 )
 
+var errBodyLimit = errors.New("body exceeds configured limit")
+var errUnknownEncoding = errors.New("unknown content encoding")
+
 func decoder(encoding string, r io.Reader) (io.ReadCloser, error) {
 	switch encoding {
 	case "", "identity":
@@ -28,12 +31,12 @@ func decoder(encoding string, r io.Reader) (io.ReadCloser, error) {
 		}
 		return d.IOReadCloser(), nil
 	default:
-		return nil, errors.New("unknown content encoding")
+		return nil, errUnknownEncoding
 	}
 }
 func decode(body []byte, enc string, limit int64) ([]byte, error) {
 	if int64(len(body)) > limit {
-		return nil, errors.New("body limit")
+		return nil, errBodyLimit
 	}
 	if enc == "" || enc == "identity" {
 		return body, nil
@@ -49,7 +52,7 @@ func decode(body []byte, enc string, limit int64) ([]byte, error) {
 	defer d.Close()
 	b, e := io.ReadAll(io.LimitReader(d, limit+1))
 	if int64(len(b)) > limit {
-		return nil, errors.New("decoded body limit")
+		return nil, errBodyLimit
 	}
 	return b, e
 }
@@ -69,7 +72,7 @@ func encode(body []byte, enc string) ([]byte, error) {
 	case "zstd":
 		w, e = zstd.NewWriter(&b, zstd.WithEncoderConcurrency(1))
 	default:
-		return nil, errors.New("unknown content encoding")
+		return nil, errUnknownEncoding
 	}
 	if e != nil {
 		return nil, e

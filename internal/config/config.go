@@ -52,7 +52,7 @@ func Read(r io.Reader) (Config, error) {
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return c, errors.New("listen must use an explicit loopback address")
 	}
-	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || c.Unsupported != "pass" || c.CADir == "" {
+	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != "pass" && c.Unsupported != "block") || c.CADir == "" {
 		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
 	}
 	for _, p := range c.Intercept.Bypass {
