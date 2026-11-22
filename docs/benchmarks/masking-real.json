@@ -1,0 +1,657 @@
+{
+  "natural_windows": 65,
+  "natural_occurrences": 6610,
+  "growth": [
+    {
+      "Bytes": 967,
+      "Hits": 0,
+      "Restored": 0,
+      "Status": "clean",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 6710,
+        "Tokens": 0,
+        "Candidates": 0,
+        "ItemHashBytes": 905,
+        "FieldHashBytes": 803,
+        "NewTextBytes": 803,
+        "Occurrences": 0,
+        "OutputBytes": 967
+      }
+    },
+    {
+      "Bytes": 1040678,
+      "Hits": 1115,
+      "Restored": 290,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 19412653,
+        "Tokens": 47,
+        "Candidates": 4682,
+        "ItemHashBytes": 1040616,
+        "FieldHashBytes": 982371,
+        "NewTextBytes": 978546,
+        "Occurrences": 1115,
+        "OutputBytes": 1058208
+      }
+    },
+    {
+      "Bytes": 2093575,
+      "Hits": 2604,
+      "Restored": 503,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 15967268,
+        "Tokens": 104,
+        "Candidates": 10800,
+        "ItemHashBytes": 2093513,
+        "FieldHashBytes": 943057,
+        "NewTextBytes": 933898,
+        "Occurrences": 2604,
+        "OutputBytes": 2131478
+      }
+    },
+    {
+      "Bytes": 4171104,
+      "Hits": 5736,
+      "Restored": 876,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 35012017,
+        "Tokens": 258,
+        "Candidates": 22488,
+        "ItemHashBytes": 4171042,
+        "FieldHashBytes": 1860040,
+        "NewTextBytes": 1845679,
+        "Occurrences": 5736,
+        "OutputBytes": 4250207
+      }
+    },
+    {
+      "Bytes": 8387489,
+      "Hits": 13351,
+      "Restored": 1177,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 24058715,
+        "Tokens": 418,
+        "Candidates": 50875,
+        "ItemHashBytes": 8387427,
+        "FieldHashBytes": 1622886,
+        "NewTextBytes": 1516352,
+        "Occurrences": 13351,
+        "OutputBytes": 8562528
+      }
+    },
+    {
+      "Bytes": 12582738,
+      "Hits": 19434,
+      "Restored": 1210,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 4723196,
+        "Tokens": 790,
+        "Candidates": 75824,
+        "ItemHashBytes": 12582676,
+        "FieldHashBytes": 307917,
+        "NewTextBytes": 256665,
+        "Occurrences": 19434,
+        "OutputBytes": 12839672
+      }
+    },
+    {
+      "Bytes": 16777137,
+      "Hits": 26818,
+      "Restored": 1210,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 0,
+        "Tokens": 1009,
+        "Candidates": 102955,
+        "ItemHashBytes": 16777075,
+        "FieldHashBytes": 0,
+        "NewTextBytes": 0,
+        "Occurrences": 26818,
+        "OutputBytes": 17129069
+      }
+    },
+    {
+      "Bytes": 25150226,
+      "Hits": 40105,
+      "Restored": 1210,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 0,
+        "Tokens": 1652,
+        "Candidates": 154130,
+        "ItemHashBytes": 25150164,
+        "FieldHashBytes": 0,
+        "NewTextBytes": 0,
+        "Occurrences": 40105,
+        "OutputBytes": 25677100
+      }
+    },
+    {
+      "Bytes": 29329570,
+      "Hits": 47836,
+      "Restored": 1210,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 0,
+        "Tokens": 2064,
+        "Candidates": 184542,
+        "ItemHashBytes": 29329508,
+        "FieldHashBytes": 0,
+        "NewTextBytes": 0,
+        "Occurrences": 47836,
+        "OutputBytes": 29955710
+      }
+    },
+    {
+      "Bytes": 33521746,
+      "Hits": 53874,
+      "Restored": 1210,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 0,
+        "Tokens": 2303,
+        "Candidates": 207853,
+        "ItemHashBytes": 33521684,
+        "FieldHashBytes": 0,
+        "NewTextBytes": 0,
+        "Occurrences": 53874,
+        "OutputBytes": 34228339
+      }
+    },
+    {
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    }
+  ],
+  "paired": [
+    {
+      "Variant": "fields",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 290722000,
+      "Ns": 453285670,
+      "Alloc": 120167920,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 9413649,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 136666000,
+      "Ns": 510599793,
+      "Alloc": 46726960,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 10481511,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 234123000,
+      "Ns": 497998601,
+      "Alloc": 47045600,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 10481511,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "fields",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 423009000,
+      "Ns": 666498251,
+      "Alloc": 120156488,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 9413649,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "fields",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 409260000,
+      "Ns": 917881249,
+      "Alloc": 120156352,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 9413649,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-10-new",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 136206000,
+      "Ns": 409873954,
+      "Alloc": 47045616,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 10481511,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Variant": "fields",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 1080769000,
+      "Ns": 1324641611,
+      "Alloc": 387323432,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 30057093,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 568992000,
+      "Ns": 618196111,
+      "Alloc": 151003744,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 593710000,
+      "Ns": 627283783,
+      "Alloc": 151003744,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Variant": "fields",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 1162749000,
+      "Ns": 3808499497,
+      "Alloc": 387323432,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 30057093,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Variant": "fields",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 1182591000,
+      "Ns": 1255984357,
+      "Alloc": 387323448,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 0,
+        "FieldHashBytes": 30057093,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Variant": "prod",
+      "Case": "codex-32-new",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 393161000,
+      "Ns": 1169681259,
+      "Alloc": 151003744,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    }
+  ],
+  "cold_and_warm": [
+    {
+      "Case": "codex-10-new",
+      "Mode": "cold",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 5682682000,
+      "Ns": 6203017737,
+      "Alloc": 126967912,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 99492636,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 10481511,
+        "FieldHashBytes": 5736449,
+        "NewTextBytes": 5551222,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Case": "codex-10-new",
+      "Mode": "warm",
+      "Envelope": "meta",
+      "Bytes": 10481573,
+      "Hits": 16696,
+      "Restored": 1218,
+      "CPU": 184771000,
+      "Ns": 400902198,
+      "Alloc": 46726976,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 715,
+        "Candidates": 64879,
+        "ItemHashBytes": 10481511,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 16696,
+        "OutputBytes": 10702077
+      }
+    },
+    {
+      "Case": "codex-32-new",
+      "Mode": "cold",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 5543046000,
+      "Ns": 12571638266,
+      "Alloc": 230923152,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 99492636,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 5736449,
+        "NewTextBytes": 5551222,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Case": "codex-32-new",
+      "Mode": "warm",
+      "Envelope": "meta",
+      "Bytes": 33542674,
+      "Hits": 53889,
+      "Restored": 1218,
+      "CPU": 428680000,
+      "Ns": 905336318,
+      "Alloc": 151003744,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207983,
+        "ItemHashBytes": 33542612,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53889,
+        "OutputBytes": 34249485
+      }
+    },
+    {
+      "Case": "codex-32-new",
+      "Mode": "cold",
+      "Envelope": "toolstream",
+      "Bytes": 33542845,
+      "Hits": 53893,
+      "Restored": 1219,
+      "CPU": 5953586000,
+      "Ns": 14563844037,
+      "Alloc": 330971072,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 99493082,
+        "Tokens": 2303,
+        "Candidates": 207995,
+        "ItemHashBytes": 33542761,
+        "FieldHashBytes": 5736493,
+        "NewTextBytes": 5551266,
+        "Occurrences": 53893,
+        "OutputBytes": 34249716
+      }
+    },
+    {
+      "Case": "codex-32-new",
+      "Mode": "warm",
+      "Envelope": "toolstream",
+      "Bytes": 33542845,
+      "Hits": 53893,
+      "Restored": 1219,
+      "CPU": 845256000,
+      "Ns": 1636919608,
+      "Alloc": 251038920,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 312077,
+        "Tokens": 2303,
+        "Candidates": 207995,
+        "ItemHashBytes": 33542761,
+        "FieldHashBytes": 19375,
+        "NewTextBytes": 19279,
+        "Occurrences": 53893,
+        "OutputBytes": 34249716
+      }
+    },
+    {
+      "Case": "codex-main-full",
+      "Mode": "cold",
+      "Envelope": "meta",
+      "Bytes": 3369401,
+      "Hits": 4528,
+      "Restored": 787,
+      "CPU": 3338202000,
+      "Ns": 7420224491,
+      "Alloc": 53002168,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 56227079,
+        "Tokens": 224,
+        "Candidates": 18344,
+        "ItemHashBytes": 3369339,
+        "FieldHashBytes": 3054067,
+        "NewTextBytes": 3030290,
+        "Occurrences": 4528,
+        "OutputBytes": 3431601
+      }
+    },
+    {
+      "Case": "codex-main-full",
+      "Mode": "warm",
+      "Envelope": "meta",
+      "Bytes": 3369401,
+      "Hits": 4528,
+      "Restored": 787,
+      "CPU": 54407000,
+      "Ns": 71539160,
+      "Alloc": 12475648,
+      "Status": "masked",
+      "Work": {
+        "Accounting": "",
+        "ScanBytes": 408359,
+        "Tokens": 224,
+        "Candidates": 18344,
+        "ItemHashBytes": 3369339,
+        "FieldHashBytes": 33254,
+        "NewTextBytes": 33206,
+        "Occurrences": 4528,
+        "OutputBytes": 3431601
+      }
+    }
+  ]
+}
