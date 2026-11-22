@@ -10,6 +10,8 @@ import (
 
 // Engine is a compiled catalog safe for concurrent Detect calls.
 type Engine struct {
+	anchorCount  int
+	tokenPlans   [2][]anchorDispatch
 	rules        []compiledRule
 	disabled     int
 	hasRuneLimit bool
@@ -59,7 +61,13 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 	if err := ctx.Err(); err != nil {
 		return domain.ScanResult{}, err
 	}
+	if err := budget.ChargeNewText(len(text)); err != nil {
+		return domain.ScanResult{}, err
+	}
 	if err := budget.ChargeScans(len(text), 1); err != nil {
+		return domain.ScanResult{}, err
+	}
+	if err := budget.ChargeVerification(len(text), 1); err != nil {
 		return domain.ScanResult{}, err
 	}
 	remaining, err := budget.RemainingTokens()
@@ -73,7 +81,10 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 	if err := budget.ChargeTokens(len(protected)); err != nil {
 		return domain.ScanResult{}, err
 	}
-	s := e.prepare(text)
+	s, err := e.prepare(text, budget)
+	if err != nil {
+		return domain.ScanResult{}, err
+	}
 	defer e.pool.Put(s)
 	if err := ctx.Err(); err != nil {
 		return domain.ScanResult{}, err
@@ -90,6 +101,9 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 	ruleScans := len(s.selected)
 	if needsURIContext {
 		ruleScans++
+		if err := budget.ChargeVerification(len(text), 1); err != nil {
+			return domain.ScanResult{}, err
+		}
 	}
 	if err := budget.ChargeScans(len(text), ruleScans); err != nil {
 		return domain.ScanResult{}, err

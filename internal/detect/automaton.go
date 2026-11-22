@@ -70,14 +70,17 @@ func buildAutomaton(patterns []string) automaton {
 	return automaton{nodes: nodes}
 }
 
-func (a automaton) scan(text string, emit func(pattern, end int)) {
+func (a automaton) scan(text string, emit func(pattern, end int) error) error {
 	var node uint32
 	for i := 0; i < len(text); i++ {
 		node = a.nodes[node].next[text[i]]
 		for _, pattern := range a.nodes[node].outputs {
-			emit(pattern, i+1)
+			if err := emit(pattern, i+1); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // foldRune chooses a common representative for all members of Go's simple
@@ -112,7 +115,7 @@ func genericFoldRune(r rune) rune {
 
 // scanFolded emits offsets in the original text, so equivalent runes with
 // different UTF-8 widths do not shift candidate windows.
-func (a automaton) scanFolded(text string, emit func(pattern, end int)) {
+func (a automaton) scanFolded(text string, emit func(pattern, end int) error) error {
 	var node uint32
 	for start := 0; start < len(text); {
 		r, width := utf8.DecodeRuneInString(text[start:])
@@ -128,7 +131,10 @@ func (a automaton) scanFolded(text string, emit func(pattern, end int)) {
 			}
 		}
 		for _, pattern := range a.nodes[node].outputs {
-			emit(pattern, start)
+			if err := emit(pattern, start); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }

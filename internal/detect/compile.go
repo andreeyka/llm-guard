@@ -9,21 +9,22 @@ import (
 )
 
 type compiledRule struct {
-	rule          catalog.Rule
-	pattern       *regexp.Regexp
-	matcher       regexMatcher
-	opaquePattern *regexp.Regexp
-	layout        compiledLayout
-	context       captureIndex
-	allowlist     []*regexp.Regexp
-	negative      []catalog.Keyword
-	keywords      []int
-	negativeIDs   []int
-	validators    []validatorSpec
-	behaviors     []catalog.CheckID
-	assignment    *catalog.AssignmentValue
-	quotedBase64  bool
-	order         int
+	anchorPlan, opaqueAnchor *anchorPlan
+	rule                     catalog.Rule
+	pattern                  *regexp.Regexp
+	matcher                  regexMatcher
+	opaquePattern            *regexp.Regexp
+	layout                   compiledLayout
+	context                  captureIndex
+	allowlist                []*regexp.Regexp
+	negative                 []catalog.Keyword
+	keywords                 []int
+	negativeIDs              []int
+	validators               []validatorSpec
+	behaviors                []catalog.CheckID
+	assignment               *catalog.AssignmentValue
+	quotedBase64             bool
+	order                    int
 }
 
 func configError(kind catalog.ConfigErrorKind, id domain.RuleID) *catalog.ConfigError {

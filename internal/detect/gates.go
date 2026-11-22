@@ -250,13 +250,16 @@ func compileAllowlist(id domain.RuleID, expressions []string) ([]*regexp.Regexp,
 	return allowlist, nil
 }
 
-func allowedValue(value string, allowlist []*regexp.Regexp) bool {
+func allowedValue(value string, allowlist []*regexp.Regexp, budget *domain.WorkBudget) (bool, error) {
 	for _, allow := range allowlist {
+		if err := budget.ChargeVerification(len(value), 1); err != nil {
+			return false, err
+		}
 		if allow.MatchString(value) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func dampened(text string, matchStart, matchEnd int, dampeners []string) bool {

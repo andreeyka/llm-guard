@@ -22,17 +22,37 @@ type scanState struct {
 	nextRaw    domain.Span
 }
 
+func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit int, budget *domain.WorkBudget) ([][]int, error) {
+	plan, pattern := r.anchorPlan, r.pattern
+	if opaque {
+		plan, pattern = r.opaqueAnchor, r.opaquePattern
+	}
+	if plan != nil && s.validUTF8 {
+		matches, complete, err := plan.find(text, s, limit, budget)
+		if complete || err != nil {
+			return matches, err
+		}
+	}
+	if err := budget.ChargeVerification(len(text), 1); err != nil {
+		return nil, err
+	}
+	if opaque || budget.Measured() {
+		// The measured path pays for a full retry once. All speculative
+		// windows it already examined remain in the same request budget.
+		return pattern.FindAllStringSubmatchIndex(text, limit), nil
+	}
+	return r.matcher.find(text, s, limit), nil
+}
+
 func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch) ([]candidate, error) {
 	remaining, err := budget.RemainingCandidates()
 	if err != nil {
 		return nil, err
 	}
 	text, protected := boundaries.text, boundaries.protected
-	var matches [][]int
-	if r.opaquePattern != nil && len(protected) > 0 {
-		matches = r.opaquePattern.FindAllStringSubmatchIndex(text, remaining+1)
-	} else {
-		matches = r.matcher.find(text, s, remaining+1)
+	matches, err := r.findMatches(text, r.opaquePattern != nil && len(protected) > 0, s, remaining+1, budget)
+	if err != nil {
+		return nil, err
 	}
 	if err := budget.ChargeCandidates(len(matches)); err != nil {
 		return nil, err
@@ -55,7 +75,7 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 		if spans.value == (domain.Span{}) {
 			continue
 		}
-		value, opaque, err := r.sourceValue(boundaries, spans, &state)
+		value, opaque, err := r.sourceValue(boundaries, spans, &state, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +156,7 @@ func (r *compiledRule) spans(text string, match []int, state *scanState) (matchS
 	return spans, nil
 }
 
-func (r *compiledRule) sourceValue(boundaries *textBoundaries, spans matchSpans, state *scanState) (domain.Span, []placeholder.Token, error) {
+func (r *compiledRule) sourceValue(boundaries *textBoundaries, spans matchSpans, state *scanState, budget *domain.WorkBudget) (domain.Span, []placeholder.Token, error) {
 	text := boundaries.text
 	start, end := int(spans.value.Start), int(spans.value.End)
 	matchEnd := int(spans.match.End)
@@ -168,8 +188,14 @@ func (r *compiledRule) sourceValue(boundaries *textBoundaries, spans matchSpans,
 	if r.rule.Boundary == catalog.BoundaryDNS && len(value) > 253 ||
 		r.rule.MinLength > 0 && utf8.RuneCountInString(value) < r.rule.MinLength ||
 		r.rule.MinEntropy > 0 && shannonEntropy(value) < r.rule.MinEntropy ||
-		banned(value, r.rule.Banlist) || allowedValue(value, r.allowlist) ||
-		hasStopword(value, r.rule.Stopwords) || dampened(text, contextStart, contextEnd, r.rule.ContextDampeners) {
+		banned(value, r.rule.Banlist) {
+		return domain.Span{}, nil, nil
+	}
+	allowed, err := allowedValue(value, r.allowlist, budget)
+	if err != nil {
+		return domain.Span{}, nil, err
+	}
+	if allowed || hasStopword(value, r.rule.Stopwords) || dampened(text, contextStart, contextEnd, r.rule.ContextDampeners) {
 		return domain.Span{}, nil, nil
 	}
 	input := validationInput{prefix: text[spans.match.Start:start], value: value}
