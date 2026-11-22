@@ -8,6 +8,7 @@ import (
 	"llm-guard/internal/journal"
 	"llm-guard/internal/protocol"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -29,10 +30,29 @@ type capturedFlow struct {
 	x                         *activeFlow
 	record                    journal.Record
 	request, received, client *capture
+	requestSize               *requestSizeReader
 	responseHits              []domain.Occurrence
 	wire                      *protocol.WireStream
 	upstream, clientEncoded   bool
 }
+
+// The upstream transport may still be reading when a response finishes early.
+// Publish a streaming measurement only once the full body has been read.
+type requestSizeReader struct {
+	src      io.Reader
+	read     int64
+	complete atomic.Pointer[int64]
+}
+
+func (r *requestSizeReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	r.read += int64(n)
+	if err == io.EOF {
+		r.complete.Store(new(r.read))
+	}
+	return n, err
+}
+
 type capture struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -120,9 +140,16 @@ func (a *Audited) Request(f *proxy.Flow) {
 	}
 	enc := f.Request.Header.Get("Content-Encoding")
 	before := f.Request.Body
+	start := time.Now()
 	a.Addon.Request(f)
+	elapsed := time.Since(start).Nanoseconds()
 	if !c.x.known && c.x.format == "" {
 		return
+	}
+	c.record.RequestProcessingNS = &elapsed
+	// Unsupported operations can be decided before the decoder is called.
+	if c.record.RequestBodyBytes == nil && (enc == "" || enc == "identity") {
+		c.record.RequestBodyBytes = new(int64(len(before)))
 	}
 	if a.originals {
 		c.record.OriginalRequest = bufferedBody(before, enc)
@@ -137,11 +164,19 @@ func (a *Audited) Request(f *proxy.Flow) {
 func (a *Audited) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	r = a.Addon.StreamRequestModifier(f, r)
 	c := a.capture(f)
-	if c != nil && f.Stream && r != nil && c.x.known && c.x.status != "blocked" && a.originals && f.Request.Header.Get("Content-Encoding") == "" {
-		c.request = &capture{}
-		return io.TeeReader(r, c.request)
+	if c == nil || !f.Stream || r == nil || !c.x.known || c.x.status == "blocked" {
+		return r
 	}
-	return r
+	enc := f.Request.Header.Get("Content-Encoding")
+	if enc != "" && enc != "identity" {
+		return r
+	}
+	if a.originals && enc == "" {
+		c.request = &capture{}
+		r = io.TeeReader(r, c.request)
+	}
+	c.requestSize = &requestSizeReader{src: r}
+	return c.requestSize
 }
 func (a *Audited) Responseheaders(f *proxy.Flow) {
 	if c := a.capture(f); c != nil {
@@ -251,6 +286,9 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	if c.request != nil {
 		r.OriginalRequest = c.request.body(1 << 62)
 		r.SentRequest = r.OriginalRequest
+	}
+	if c.requestSize != nil {
+		r.RequestBodyBytes = c.requestSize.complete.Load()
 	}
 	if !c.upstream {
 		r.SentRequest = journal.Body{}

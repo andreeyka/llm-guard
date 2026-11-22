@@ -12,6 +12,7 @@ import (
 )
 
 type Reader interface {
+	RequestSizeStats(context.Context) (journal.RequestSizeStats, error)
 	List(context.Context, int, int) ([]journal.Record, error)
 	Flow(context.Context, string) (journal.Record, error)
 	Rules(context.Context) ([]journal.Rule, error)
@@ -22,6 +23,7 @@ type Reader interface {
 func NewHandler(reader Reader, dropped func() uint64) http.Handler {
 	api := handlers{reader, dropped}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/stats/request-sizes", api.requestSizeStats)
 	mux.HandleFunc("GET /api/flows", api.flows)
 	mux.HandleFunc("GET /api/flows/{flow}", api.flow)
 	mux.HandleFunc("GET /api/rules", api.rules)

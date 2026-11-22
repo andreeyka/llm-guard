@@ -44,24 +44,39 @@ type Rule struct {
 	Count    int    `json:"count"`
 }
 
+type RequestSizeStats struct {
+	Requests          int64  `json:"requests"`
+	Measured          int64  `json:"measured"`
+	TotalBytes        int64  `json:"total_bytes"`
+	MaxBytes          *int64 `json:"max_bytes"`
+	TimedRequests     int64  `json:"timed_requests"`
+	TotalProcessingNS int64  `json:"total_processing_ns"`
+	MaxProcessingNS   *int64 `json:"max_processing_ns"`
+	ScannedRequests   int64  `json:"scanned_requests"`
+	TotalFindings     int64  `json:"total_findings"`
+}
+
 type Record struct {
-	OriginalsOmitted bool              `json:"originals_omitted"`
-	ID               string            `json:"id"`
-	Endpoint         string            `json:"endpoint"`
-	Format           string            `json:"format"`
-	Method           string            `json:"method"`
-	Path             string            `json:"path"`
-	Status           string            `json:"status"`
-	Reason           string            `json:"reason"`
-	Revision         string            `json:"revision"`
-	Mode             string            `json:"mode"`
-	Started          time.Time         `json:"started"`
-	Finished         time.Time         `json:"finished"`
-	OriginalRequest  Body              `json:"original_request"`
-	SentRequest      Body              `json:"sent_request"`
-	ReceivedResponse Body              `json:"received_response"`
-	ClientResponse   Body              `json:"client_response"`
-	Partial          bool              `json:"partial"`
-	Hits             []Hit             `json:"hits"`
-	RuleYAML         map[string]string `json:"-"`
+	OriginalsOmitted    bool              `json:"originals_omitted"`
+	ID                  string            `json:"id"`
+	Endpoint            string            `json:"endpoint"`
+	Format              string            `json:"format"`
+	Method              string            `json:"method"`
+	Path                string            `json:"path"`
+	Status              string            `json:"status"`
+	Reason              string            `json:"reason"`
+	Revision            string            `json:"revision"`
+	Mode                string            `json:"mode"`
+	Started             time.Time         `json:"started"`
+	Finished            time.Time         `json:"finished"`
+	RequestBodyBytes    *int64            `json:"request_body_bytes"`    // Full decoded input before masking, when known.
+	RequestProcessingNS *int64            `json:"request_processing_ns"` // Local guard time for the incoming request body.
+	RequestFindings     *int64            `json:"request_findings"`      // Request occurrences before journal truncation.
+	OriginalRequest     Body              `json:"original_request"`
+	SentRequest         Body              `json:"sent_request"`
+	ReceivedResponse    Body              `json:"received_response"`
+	ClientResponse      Body              `json:"client_response"`
+	Partial             bool              `json:"partial"`
+	Hits                []Hit             `json:"hits"`
+	RuleYAML            map[string]string `json:"-"`
 }

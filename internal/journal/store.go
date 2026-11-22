@@ -19,6 +19,14 @@ type Store struct {
 	now func() time.Time
 }
 
+// Index the numeric metrics once on write. Missing fields in historical
+// summaries yield NULL and each metric has its own count of known values.
+const (
+	requestSizeExpr     = `CAST(json_extract(CAST(summary AS TEXT), '$.request_body_bytes') AS INTEGER)`
+	processingNSExpr    = `CAST(json_extract(CAST(summary AS TEXT), '$.request_processing_ns') AS INTEGER)`
+	requestFindingsExpr = `CAST(json_extract(CAST(summary AS TEXT), '$.request_findings') AS INTEGER)`
+)
+
 func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 	if dir == "" || ttl <= 0 || now == nil {
 		return nil, errors.New("invalid journal directory, clock or retention")
@@ -57,6 +65,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 	_, err = db.Exec(`
  CREATE TABLE IF NOT EXISTS flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL, summary BLOB NOT NULL, bodies BLOB NOT NULL);
  CREATE INDEX IF NOT EXISTS flows_finished ON flows(finished DESC,id);
+ CREATE INDEX IF NOT EXISTS flows_request_metrics ON flows(finished, ` + requestSizeExpr + `, ` + processingNSExpr + `, ` + requestFindingsExpr + `);
  CREATE TABLE IF NOT EXISTS hits(flow_id TEXT REFERENCES flows(id) ON DELETE CASCADE, id TEXT NOT NULL, seq INTEGER NOT NULL, rule_id TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(flow_id,id));
  CREATE INDEX IF NOT EXISTS hits_by_rule ON hits(rule_id, flow_id,seq);
  CREATE TABLE IF NOT EXISTS versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`)
@@ -190,6 +199,19 @@ func (s *Store) List(ctx context.Context, limit, offset int) ([]Record, error) {
 	}
 	return decodeRows[Record](rows)
 }
+
+func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) {
+	var stats RequestSizeStats
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(size), COALESCE(SUM(size), 0), MAX(size),
+		COUNT(processing_ns), COALESCE(SUM(processing_ns), 0), MAX(processing_ns),
+		COUNT(findings), COALESCE(SUM(findings), 0)
+		FROM (SELECT `+requestSizeExpr+` AS size, `+processingNSExpr+` AS processing_ns, `+requestFindingsExpr+` AS findings
+			FROM flows INDEXED BY flows_request_metrics WHERE finished>?)`, s.cutoff()).
+		Scan(&stats.Requests, &stats.Measured, &stats.TotalBytes, &stats.MaxBytes,
+			&stats.TimedRequests, &stats.TotalProcessingNS, &stats.MaxProcessingNS, &stats.ScannedRequests, &stats.TotalFindings)
+	return stats, err
+}
+
 func (s *Store) Hits(ctx context.Context, rule string, limit, offset int) ([]Hit, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT h.data FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=? AND f.finished>? ORDER BY f.finished DESC,f.id DESC,h.seq DESC LIMIT ? OFFSET ?`, rule, s.cutoff(), page(limit), max(0, offset))
 	if err != nil {

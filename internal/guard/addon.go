@@ -142,6 +142,9 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, reason)
 		return
 	}
+	if active.audit != nil {
+		active.audit.record.RequestBodyBytes = new(int64(len(body)))
+	}
 	var meta inputMeta
 	if json.Unmarshal(body, &meta) != nil {
 		a.unsupported(f, "invalid_json")
@@ -212,6 +215,9 @@ func (a *Addon) Request(f *proxy.Flow) {
 			a.unsupported(f, "unsupported_or_observe_failed")
 			return
 		}
+		if active.audit != nil {
+			active.audit.record.RequestFindings = new(int64(len(hits)))
+		}
 		active.status = "clean"
 		if len(hits) > 0 {
 			active.status = "observed"
@@ -232,6 +238,9 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 
+	if active.audit != nil {
+		active.audit.record.RequestFindings = new(int64(len(stage.Occurrences)))
+	}
 	active.status = "clean"
 	if !bytes.Equal(masked, body) {
 		if signedBody(req) {

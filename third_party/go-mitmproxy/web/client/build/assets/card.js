@@ -1,4 +1,4 @@
-import { statusLabel } from './preview.js'
+import { formatBytes, formatCount, formatDuration, statusLabel } from './preview.js'
 import { hash } from './navigation.js'
 
 export function makeViewFlow(React, ResizerItem, Findings) {
@@ -20,6 +20,11 @@ export function makeViewFlow(React, ResizerItem, Findings) {
         h('nav',{'aria-label':'Разделы обмена'},tabs.map(([id,label]) =>
           h('a',{key:id,href:hash(['flows',flow.id,id],rule,offset),className:tab===id?'selected':''},label)))),
       h('div',{className:'journal-card-body'},
+        h('dl',{className:'request-metrics'},
+          h('div',{className:'request-size'},h('dt',null,'Размер запроса до маскирования'),
+            h('dd',null,flow.request_body_bytes == null ? 'Неизвестен' : formatBytes(flow.request_body_bytes, true))),
+          h('div',{className:'request-processing'},h('dt',null,'Обработка PII'),h('dd',null,formatDuration(flow.request_processing_ns))),
+          h('div',{className:'request-findings'},h('dt',null,'Найдено элементов PII'),h('dd',null,formatCount(flow.request_findings)))),
         flow.partial && h('p',{className:'alert alert-warning'},'Поток получен не полностью'),
         tab === 'detail' && h('dl',null,meta.filter(([,v])=>v).map(([k,v])=>h('div',{key:k}, h('dt',null,k),h('dd',null,v)))),
         tab === 'request' && [['Исходный запрос',flow.original_request],['Запрос провайдеру',flow.sent_request]].map(bodyBlock),

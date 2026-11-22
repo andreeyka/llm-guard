@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -170,4 +171,59 @@ func TestJournalHistoricalRule(t *testing.T) {
 	if rows, e := s.Rules(ctx); e != nil || len(rows) != 1 || rows[0].Count != 1 || rows[0].Revision != "v2" {
 		t.Fatal(rows, e)
 	}
+}
+
+func TestRequestSizeStatsAcrossJournalVersions(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(20000, 0)
+	dir := filepath.Join(t.TempDir(), "journal")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Start with the old schema and a summary written before lengths were recorded.
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "journal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL, summary BLOB NOT NULL, bodies BLOB NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO flows VALUES(?, ?, ?, ?, ?)", "old", now.UnixNano(), "v1", []byte(`{"id":"old"}`), []byte(`[{"text":"preview","available":true}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dir, time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(want RequestSizeStats) {
+		t.Helper()
+		stats, err := store.RequestSizeStats(ctx)
+		if err != nil || !reflect.DeepEqual(stats, want) {
+			t.Fatalf("stats %+v, want %+v, err %v", stats, want, err)
+		}
+	}
+	check(RequestSizeStats{Requests: 1})
+	zero, size, elapsed, findings := int64(0), int64(2<<20), int64(time.Millisecond), int64(HitLimit+8)
+	if err := store.Put(ctx, Record{ID: "empty", RequestBodyBytes: &zero, RequestProcessingNS: &zero, RequestFindings: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	check(RequestSizeStats{Requests: 2, Measured: 1, MaxBytes: &zero, TimedRequests: 1, MaxProcessingNS: &zero, ScannedRequests: 1})
+	for _, r := range []Record{
+		{ID: "large", RequestBodyBytes: &size},
+		{ID: "large", RequestBodyBytes: &size, RequestProcessingNS: &elapsed, RequestFindings: &findings, Hits: []Hit{{ID: "first"}, {ID: "second"}}},
+		{ID: "failed", RequestProcessingNS: &elapsed},
+		{ID: "expired", Finished: now.Add(-time.Hour), RequestBodyBytes: &size, RequestProcessingNS: &elapsed, RequestFindings: &findings},
+	} {
+		if err := store.Put(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(RequestSizeStats{Requests: 4, Measured: 2, TotalBytes: size, MaxBytes: &size,
+		TimedRequests: 3, TotalProcessingNS: 2 * elapsed, MaxProcessingNS: &elapsed, ScannedRequests: 2, TotalFindings: findings})
+	now = now.Add(time.Hour)
+	check(RequestSizeStats{})
 }

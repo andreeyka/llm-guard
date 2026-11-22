@@ -3,6 +3,7 @@ package inspector
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +16,10 @@ import (
 
 type fixtureStore struct {
 	record journal.Record
+}
+
+func (fixtureStore) RequestSizeStats(context.Context) (journal.RequestSizeStats, error) {
+	return journal.RequestSizeStats{}, nil
 }
 
 func (s fixtureStore) Flow(_ context.Context, id string) (journal.Record, error) {
@@ -116,4 +121,56 @@ func TestMaskedJournalAPI(t *testing.T) {
 			t.Fatal("sanitized sent body missing")
 		}
 	}
+}
+
+func TestRequestSizesInPrivateJournalAPI(t *testing.T) {
+	store, err := journal.Open(filepath.Join(t.TempDir(), "db"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	size, elapsed, count := int64(2<<20), int64(time.Millisecond), int64(10)
+	for _, row := range []journal.Record{
+		{ID: "measured", RequestBodyBytes: &size, RequestProcessingNS: &elapsed, RequestFindings: &count, OriginalRequest: journal.LimitedBody("private")},
+		{ID: "missing"},
+	} {
+		if err := store.Put(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewHandler(PrivateView{Reader: store}, nil)
+	read := func(url string, target any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+		if w.Code != 200 || strings.Contains(w.Body.String(), "private") {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body.String())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stats journal.RequestSizeStats
+	read("/api/stats/request-sizes", &stats)
+	if stats.Requests != 2 || stats.Measured != 1 || stats.TotalBytes != size || stats.MaxBytes == nil || *stats.MaxBytes != size ||
+		stats.TimedRequests != 1 || stats.TotalProcessingNS != elapsed || stats.MaxProcessingNS == nil || *stats.MaxProcessingNS != elapsed ||
+		stats.ScannedRequests != 1 || stats.TotalFindings != count {
+		t.Fatal(stats)
+	}
+	checkRecord := func(r journal.Record) {
+		t.Helper()
+		if r.RequestBodyBytes == nil || *r.RequestBodyBytes != size || r.RequestProcessingNS == nil || *r.RequestProcessingNS != elapsed ||
+			r.RequestFindings == nil || *r.RequestFindings != count {
+			t.Fatal(r)
+		}
+	}
+	var listed []journal.Record
+	read("/api/flows?limit=1&offset=1", &listed)
+	if len(listed) != 1 {
+		t.Fatal(listed)
+	}
+	checkRecord(listed[0])
+	var detail journal.Record
+	read("/api/flows/measured", &detail)
+	checkRecord(detail)
 }

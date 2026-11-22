@@ -47,15 +47,23 @@ func page(w http.ResponseWriter, r *http.Request) (int, int, bool) {
 }
 
 type flowSummary struct {
-	ID       string    `json:"id"`
-	Endpoint string    `json:"endpoint"`
-	Format   string    `json:"format"`
-	Method   string    `json:"method"`
-	Path     string    `json:"path"`
-	Status   string    `json:"status"`
-	Partial  bool      `json:"partial"`
-	Started  time.Time `json:"started"`
-	Finished time.Time `json:"finished"`
+	ID                  string    `json:"id"`
+	Endpoint            string    `json:"endpoint"`
+	Format              string    `json:"format"`
+	Method              string    `json:"method"`
+	Path                string    `json:"path"`
+	Status              string    `json:"status"`
+	Partial             bool      `json:"partial"`
+	Started             time.Time `json:"started"`
+	Finished            time.Time `json:"finished"`
+	RequestBodyBytes    *int64    `json:"request_body_bytes"`
+	RequestProcessingNS *int64    `json:"request_processing_ns"`
+	RequestFindings     *int64    `json:"request_findings"`
+}
+
+func (h handlers) requestSizeStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := h.reader.RequestSizeStats(r.Context())
+	send(w, stats, err)
 }
 
 func (h handlers) flows(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +74,11 @@ func (h handlers) flows(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.reader.List(r.Context(), limit, offset)
 	out := make([]flowSummary, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, flowSummary{row.ID, row.Endpoint, row.Format, row.Method, row.Path, row.Status, row.Partial, row.Started, row.Finished})
+		out = append(out, flowSummary{
+			ID: row.ID, Endpoint: row.Endpoint, Format: row.Format, Method: row.Method, Path: row.Path,
+			Status: row.Status, Partial: row.Partial, Started: row.Started, Finished: row.Finished,
+			RequestBodyBytes: row.RequestBodyBytes, RequestProcessingNS: row.RequestProcessingNS, RequestFindings: row.RequestFindings,
+		})
 	}
 	if h.dropped != nil {
 		w.Header().Set("X-Journal-Dropped", strconv.FormatUint(h.dropped(), 10))

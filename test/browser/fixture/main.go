@@ -36,6 +36,9 @@ func run() error {
 	const leo = "[dlp:login:abc12345]@[dlp:domain:abc12345]"
 	masked := strings.NewReplacer("ada@lab.test", ada, "leo@other.test", leo).Replace(original)
 	old := journal.Record{ID: "synthetic", Endpoint: "synthetic.test", Format: "openai-responses", Method: "POST", Path: "/v1/responses", Status: "masked", Revision: "v1", Started: now, Finished: now, Partial: true, OriginalRequest: journal.Body{Text: original, Available: true}, SentRequest: journal.Body{Text: masked, Available: true}, RuleYAML: map[string]string{"email": "id: email\n# synthetic-before-reload"}}
+	old.RequestBodyBytes = new(int64(len(original)))
+	old.RequestProcessingNS = new(int64(2500 * time.Microsecond))
+	old.Started = now.Add(-325 * time.Millisecond)
 	for _, entry := range []struct {
 		id, path, address, token string
 		start, out               int
@@ -57,12 +60,30 @@ func run() error {
 			old.Hits = append(old.Hits, journal.Hit{ID: entry.id + "-" + part.id, FlowID: old.ID, Path: entry.path, RuleID: "email", Revision: "v1", Direction: "request", Type: part.kind, Original: part.clear, Replacement: part.token, Start: part.start, End: part.start + len(part.clear), OutputStart: part.out, OutputEnd: part.out + len(part.token)})
 		}
 	}
+	old.RequestFindings = new(int64(len(old.Hits)))
 	if err := db.Put(context.Background(), old); err != nil {
 		return err
 	}
 	current := journal.Record{ID: "current", Status: "blocked", Reason: "unsupported_operation", Revision: "v2", Finished: now.Add(time.Second), Started: now, RuleYAML: map[string]string{"email": "id: email\n# synthetic-after-reload"}}
+	current.Endpoint, current.Method, current.Path = "synthetic.test", "POST", "/unsupported"
 	if err := db.Put(context.Background(), current); err != nil {
 		return err
+	}
+	for _, sample := range []struct {
+		id   string
+		size int64
+	}{{"large", 32 << 20}, {"empty", 0}} {
+		record := journal.Record{ID: sample.id, Endpoint: "synthetic.test", Method: "POST", Path: "/" + sample.id, Status: "passed", Started: now, Finished: now, RequestBodyBytes: &sample.size}
+		record.RequestProcessingNS = new(int64(0))
+		if sample.id == "large" {
+			record.Status = "clean"
+			record.Started = now.Add(-180 * time.Millisecond)
+			record.RequestProcessingNS = new(int64(20 * time.Millisecond))
+			record.RequestFindings = new(int64(0))
+		}
+		if err := db.Put(context.Background(), record); err != nil {
+			return err
+		}
 	}
 	expired := journal.Record{ID: "expired", Finished: now.Add(-2 * time.Hour), Started: now.Add(-2 * time.Hour)}
 	if err := db.Put(context.Background(), expired); err != nil {

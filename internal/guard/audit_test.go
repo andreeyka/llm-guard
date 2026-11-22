@@ -25,6 +25,7 @@ func TestJournalSafeCapture(t *testing.T) {
 		audit := WithJournal(a, w, originals)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
+		f.StartTime = time.Now().Add(-time.Hour)
 		audit.Requestheaders(f)
 		audit.Request(f)
 		var sent struct{ Input string }
@@ -61,6 +62,13 @@ func TestJournalSafeCapture(t *testing.T) {
 		if err != nil || rec.Status != "masked" || len(rec.Hits) != 4 || !rec.SentRequest.Available {
 			t.Fatalf("record %+v err=%v", rec, err)
 		}
+		if rec.RequestBodyBytes == nil || *rec.RequestBodyBytes != int64(len(`{"input":"ada@lab.test"}`)) {
+			t.Fatalf("unexpected original request size %v (originals enabled: %v)", rec.RequestBodyBytes, originals)
+		}
+		if rec.RequestFindings == nil || *rec.RequestFindings != 2 || rec.RequestProcessingNS == nil ||
+			*rec.RequestProcessingNS <= 0 || time.Duration(*rec.RequestProcessingNS) >= time.Hour {
+			t.Fatal("expected two request findings and local request processing time")
+		}
 		if originals {
 			if rec.OriginalRequest.Text != `{"input":"ada@lab.test"}` || rec.ClientResponse.Text != string(client) || rec.ReceivedResponse.Text != raw {
 				t.Fatal("mismatched bodies", rec)
@@ -77,6 +85,86 @@ func TestJournalSafeCapture(t *testing.T) {
 			}
 		}
 		store.Close()
+	}
+}
+
+func TestJournalDecodedRequestSize(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	a.cfg.Unsupported = "pass"
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	writer := journal.NewWriter(store, false)
+	audit := WithJournal(a, writer, false)
+	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
+	zipped, err := encode([]byte(body), "gzip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		id, encoding, wire string
+		stream, readToEOF  bool
+		want               int64 // -1 for a body whose decoded size is unknown.
+	}{
+		{"gzip", "gzip", string(zipped), false, false, int64(len(body))},
+		{"opaque", "gzip", "invalid", false, false, -1},
+		{"empty", "", "", false, false, 0},
+		{"chunked", "", body, true, true, int64(len(body))},
+		{"interrupted", "", body, true, false, -1},
+		{"compressed-stream", "gzip", string(zipped), true, true, -1},
+	}
+	ids := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		f := flowFor("/v1/responses", tc.wire)
+		f.Id = uuid.New()
+		ids[tc.id] = f.Id.String()
+		f.Request.URL.Host = "api.openai.com"
+		f.Request.Header.Set("Content-Encoding", tc.encoding)
+		audit.Requestheaders(f)
+		if tc.stream {
+			f.Stream = true
+			f.Request.Body = nil
+			r := audit.StreamRequestModifier(f, strings.NewReader(tc.wire))
+			if tc.readToEOF {
+				if _, err := io.Copy(io.Discard, r); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := io.CopyN(io.Discard, r, 4); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			audit.Request(f)
+		}
+		audit.FlowFinished(f, 0, true)
+		a.release(f)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		r, err := store.Flow(context.Background(), ids[tc.id])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want < 0 {
+			if r.RequestBodyBytes != nil {
+				t.Errorf("%s: expected unknown size, got %d", tc.id, *r.RequestBodyBytes)
+			}
+		} else if r.RequestBodyBytes == nil || *r.RequestBodyBytes != tc.want {
+			t.Errorf("%s: expected size %d, got %v", tc.id, tc.want, r.RequestBodyBytes)
+		}
+		if tc.stream == (r.RequestProcessingNS != nil) {
+			t.Errorf("%s: expected timing only for locally processed bodies", tc.id)
+		}
+		if tc.id == "gzip" {
+			if r.RequestFindings == nil || *r.RequestFindings != 0 {
+				t.Error("expected a completed scan with no findings")
+			}
+		} else if r.RequestFindings != nil {
+			t.Errorf("%s: an unscanned request has a finding count", tc.id)
+		}
 	}
 }
 
@@ -130,9 +218,15 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 			if rec.Status != "blocked" || rec.SentRequest.Available || !rec.ClientResponse.Available || len(rec.Hits) != 0 {
 				t.Fatal("blocked data", rec)
 			}
+			if rec.RequestFindings != nil {
+				t.Fatal("malformed body has a finding count")
+			}
 		} else {
 			if rec.Status != "observed" || rec.SentRequest.Text != rec.OriginalRequest.Text || len(rec.Hits) != 2 {
 				t.Fatal(rec)
+			}
+			if rec.RequestFindings == nil || *rec.RequestFindings != 2 {
+				t.Fatal("observe mode lost the request findings")
 			}
 			for _, h := range rec.Hits {
 				if h.Start != h.OutputStart || h.End != h.OutputEnd || !strings.HasPrefix(h.Replacement, "[dlp:") {
@@ -141,5 +235,35 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 			}
 		}
 		store.Close()
+	}
+}
+
+func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	w := journal.NewWriter(store, false)
+	audit := WithJournal(a, w, false)
+	const emails = journal.HitLimit/2 + 20
+	f := flowFor("/v1/responses", `{"input":"`+strings.Repeat("ada@lab.test ", emails)+`"}`)
+	f.Id = uuid.New()
+	audit.Requestheaders(f)
+	audit.Request(f)
+	f.Response = &proxy.Response{StatusCode: 204}
+	audit.Responseheaders(f)
+	audit.FlowFinished(f, 0, true)
+	a.release(f)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Flow(t.Context(), f.Id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.RequestFindings == nil || *r.RequestFindings != emails*2 || len(r.Hits) != journal.HitLimit {
+		t.Fatalf("expected %d occurrences before truncation to %d, got count %v and %d stored details", emails*2, journal.HitLimit, r.RequestFindings, len(r.Hits))
 	}
 }
