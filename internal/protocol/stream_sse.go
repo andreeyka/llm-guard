@@ -23,7 +23,7 @@ type sseJSONEvent struct {
 	named  bool
 }
 
-func parseSSEJSONFrame(wire []byte, first, allowUnnamed bool) (*sseJSONEvent, error) {
+func parseWireEvent(wire []byte, first, allowUnnamed, untyped bool) (*sseJSONEvent, error) {
 	var payload []byte
 	var spans []sseDataSpan
 	var name string
@@ -74,6 +74,9 @@ func parseSSEJSONFrame(wire []byte, first, allowUnnamed bool) (*sseJSONEvent, er
 	if len(spans) == 0 {
 		return nil, nil
 	}
+	if untyped && bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
+		return &sseJSONEvent{kind: "[DONE]"}, nil
+	}
 	root, err := parseJSONSpans(payload)
 	if err != nil {
 		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
@@ -83,7 +86,7 @@ func parseSSEJSONFrame(wire []byte, first, allowUnnamed bool) (*sseJSONEvent, er
 		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
 	kind, ok := stringValue(object.field("type"))
-	if !ok || kind == "" || name != kind && (named || !allowUnnamed) {
+	if !untyped && (!ok || kind == "" || name != kind && (named || !allowUnnamed)) {
 		return nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
 	}
 	return &sseJSONEvent{kind: kind, object: object, spans: spans, named: named}, nil

@@ -28,14 +28,17 @@ type Addon struct {
 	flows   sync.Map
 }
 type activeFlow struct {
-	turn     Turn
-	engine   *detect.Engine
-	scope    state.Scope
-	format   domain.WireFormat
-	keep     bool
-	admitted bool
-	id       string
-	stream   bool
+	ctx        context.Context
+	cancel     context.CancelFunc
+	streamType string
+	turn       Turn
+	engine     *detect.Engine
+	scope      state.Scope
+	format     domain.WireFormat
+	keep       bool
+	admitted   bool
+	id         string
+	stream     bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
@@ -59,18 +62,25 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	if r.Method != http.MethodPost || a.cfg.Bypassed(r.URL.Hostname()) || !jsonMedia(r.Header) {
 		return
 	}
-	a.flows.Store(f, &activeFlow{engine: a.rules.Engine(), turn: Turn{Key: a.key}})
+	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
+	a.flows.Store(f, &activeFlow{engine: a.rules.Engine(), turn: Turn{Key: a.key}, ctx: ctx, cancel: cancel})
 	if done := f.Done(); done != nil {
-		go func() { <-done; a.flows.Delete(f) }()
+		go func() {
+			select {
+			case <-done:
+				a.release(f)
+			case <-ctx.Done():
+			}
+		}()
 	}
 }
 func (a *Addon) pass(f *proxy.Flow, reason string) {
-	a.flows.Delete(f)
+	a.release(f)
 	if reason != "" {
 		slog.Info("request passed without processing", "reason", reason)
 	}
 }
-func (a *Addon) RequestError(f *proxy.Flow, _ error) { a.flows.Delete(f) }
+func (a *Addon) RequestError(f *proxy.Flow, _ error) { a.release(f) }
 func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	if f.Stream && a.flow(f) != nil {
 		a.pass(f, "uninspected_body_limit")
@@ -147,7 +157,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	}
 	if a.cfg.Mode == "observe" {
 		slog.Info("request observed", "format", format, "findings", !bytes.Equal(masked, body))
-		a.flows.Delete(f)
+		a.release(f)
 		return
 	}
 	if !bytes.Equal(masked, body) {
@@ -176,8 +186,9 @@ func (a *Addon) Response(f *proxy.Flow) {
 		a.pass(f, "uninspected_response")
 		return
 	}
-	original, e := protocol.Demask(flowContext(f), b, x.format, &x.turn)
+	original, e := protocol.Demask(x.ctx, b, x.format, &x.turn)
 	if e != nil {
+		slog.Debug("response restoration failed", "error", e, "context", flowContext(f).Err())
 		a.pass(f, "unsupported_response")
 		return
 	}
@@ -204,9 +215,9 @@ func (a *Addon) complete(f *proxy.Flow, x *activeFlow) {
 	if a.flow(f) != x {
 		return
 	}
-	defer a.flows.Delete(f)
+	defer a.release(f)
 	if x.keep && x.id != "" {
-		if e := a.history.Save(flowContext(f), x.scope, x.id, x.turn.Snapshot); e != nil {
+		if e := a.history.Save(x.ctx, x.scope, x.id, x.turn.Snapshot); e != nil {
 			slog.Warn("could not save completed response")
 		}
 	}
@@ -244,10 +255,19 @@ func (a *Addon) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	if x == nil || !x.admitted {
 		return r
 	}
+	if x.streamType != "" {
+		return a.streamResponse(f, x, r)
+	}
 	if !f.Stream && x.id != "" {
 		reader := bytes.NewReader(f.Response.Body)
 		f.Response.Body = nil
 		return &completionReader{r: reader, complete: func() { a.complete(f, x) }}
 	}
 	return r
+}
+
+func (a *Addon) release(f *proxy.Flow) {
+	if v, ok := a.flows.LoadAndDelete(f); ok {
+		v.(*activeFlow).cancel()
+	}
 }

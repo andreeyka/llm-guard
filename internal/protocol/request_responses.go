@@ -2,6 +2,15 @@ package protocol
 
 import "slices"
 
+type responsesItemKind string
+
+const (
+	responsesMessageItem   responsesItemKind = "message"
+	responsesFunctionItem  responsesItemKind = "function_call"
+	responsesCustomItem    responsesItemKind = "custom_tool_call"
+	responsesReasoningItem responsesItemKind = "reasoning"
+)
+
 type responsesTextKind string
 
 const (
@@ -18,7 +27,12 @@ const (
 )
 
 func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
-	for _, key := range []string{"messages", "background", "previous_response_id", "conversation", "modalities", "functions", "function_call"} {
+	if v := root.field("previous_response_id"); v != nil {
+		if _, ok := nonemptyString(v); !ok {
+			return false, false
+		}
+	}
+	for _, key := range []string{"messages", "background", "conversation", "modalities", "functions", "function_call"} {
 		if root.field(key) != nil {
 			return false, false
 		}

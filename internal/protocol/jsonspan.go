@@ -223,24 +223,3 @@ func encodeJSONString(s string) (string, error) {
 	}
 	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n"))), nil
 }
-
-// normalizeJSON re-serializes a body through encoding/json so duplicate keys
-// collapse to one (last wins) before redaction. Numbers keep their exact text.
-func normalizeJSON(data []byte) ([]byte, error) {
-	if !validJSONWire(data) {
-		return nil, errInvalidJSON
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}

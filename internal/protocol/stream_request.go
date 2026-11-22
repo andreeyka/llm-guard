@@ -52,7 +52,7 @@ func validStreamFunctionTools(format domain.WireFormat, value any) bool {
 		case domain.WireFormatOpenAIChat:
 			kind, _ := stringValue(tool.field("type"))
 			definition, ok = tool.field("function").(*jsonObject)
-			if !ok || chatToolType(kind) != chatToolFunction {
+			if !ok || kind != "function" {
 				return false
 			}
 			if params := definition.field("parameters"); params != nil {

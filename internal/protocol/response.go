@@ -217,18 +217,6 @@ func (r *responseRestorer) text(value any) error {
 	return err
 }
 
-func (r *responseRestorer) replaceString(node *jsonString, value string) error {
-	if value == node.value {
-		return nil
-	}
-	literal, err := encodeJSONString(value)
-	if err != nil {
-		return &domain.Error{Code: domain.ErrorCodeInvalidInput}
-	}
-	r.edits = append(r.edits, domain.BodyEdit{Start: node.start, End: node.end, Replacement: literal})
-	return nil
-}
-
 // arguments decodes only the selected JSON string, splices its string leaves,
 // then escapes the resulting text once for its outer JSON string literal.
 func (r *responseRestorer) arguments(value any) error {
@@ -247,27 +235,6 @@ func (r *responseRestorer) arguments(value any) error {
 	local, err := node.project(inner.edits)
 	r.edits = append(r.edits, local...)
 	return err
-}
-
-// Ordinary responses and explicitly enabled Chat tool streams share the same
-// strict object parser and nested string-leaf restore, never raw replacement.
-func (r *responseRestorer) restoreArgumentObject(text string) (string, error) {
-	object, err := parseToolArguments(text)
-	if err != nil {
-		return "", err
-	}
-	inner := responseRestorer{ctx: r.ctx, resolver: r.resolver}
-	if err := inner.argumentValues(object); err != nil {
-		return "", err
-	}
-	if len(inner.edits) == 0 {
-		return text, nil
-	}
-	restored, err := ApplyBodyEdits([]byte(text), inner.edits)
-	if err != nil {
-		return "", &domain.Error{Code: domain.ErrorCodeInvalidInput}
-	}
-	return string(restored), nil
 }
 
 func parseToolArguments(text string) (*jsonObject, error) {
@@ -323,4 +290,33 @@ func ResponseFailure(err error) error {
 		return errors.Join(safe, context.DeadlineExceeded)
 	}
 	return safe
+}
+
+func responsesPartText(value any, expected responsesTextKind) (*jsonString, error) {
+	part, ok := value.(*jsonObject)
+	if !ok {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+	kind, _ := stringValue(part.field("type"))
+	if responsesTextKind(kind) != expected {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
+	}
+	node, ok := part.field("text").(*jsonString)
+	if !ok {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+	return node, nil
+}
+
+func restoreResponsesParts(r *responseRestorer, parts []any, kind responsesTextKind) error {
+	for _, value := range parts {
+		node, err := responsesPartText(value, kind)
+		if err != nil {
+			return err
+		}
+		if err := r.text(node); err != nil {
+			return err
+		}
+	}
+	return nil
 }

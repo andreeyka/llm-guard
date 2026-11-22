@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"llm-guard/internal/domain"
 )
 
 // Each case traverses the real proxy listener and an independent HTTP server.
 // An EPERM from socket creation identifies a restricted runner, not a passing E2E.
 func TestProxyEndToEnd(t *testing.T) {
+	oldLevel := slog.SetLogLoggerLevel(slog.LevelDebug)
+	defer slog.SetLogLoggerLevel(oldLevel)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("loopback unavailable: %v", err)
@@ -55,6 +60,22 @@ func TestProxyEndToEnd(t *testing.T) {
 		text := "unchanged"
 		if i >= 0 && i+25 <= len(b) {
 			text = string(b[i : i+25])
+		}
+		if meta["stream"] == true || strings.Contains(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			wf := domain.WireFormatOpenAIChat
+			switch r.URL.Path {
+			case "/v1/messages":
+				wf = domain.WireFormatClaude
+			case "/v1/responses":
+				wf = domain.WireFormatOpenAIResponses
+			case "/v1/models/demo:streamGenerateContent":
+				wf = domain.WireFormatGemini
+			}
+			io.WriteString(w, wireDelta(wf, 0, text[:1]))
+			w.(http.Flusher).Flush()
+			io.WriteString(w, wireDelta(wf, 0, text[1:]))
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -103,7 +124,7 @@ func TestProxyEndToEnd(t *testing.T) {
 	}
 	u, _ := url.Parse("http://" + addr)
 	dialer := &net.Dialer{}
-	tr := &http.Transport{Proxy: http.ProxyURL(u), DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}, DisableKeepAlives: true}
 	t.Cleanup(tr.CloseIdleConnections)
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 	for _, server := range []string{plain.URL, secure.URL} {
@@ -122,6 +143,22 @@ func TestProxyEndToEnd(t *testing.T) {
 			}
 			if res.TLS != nil && res.TLS.PeerCertificates[0].Equal(secure.Certificate()) {
 				t.Fatal("expected intercepted TLS")
+			}
+		}
+	}
+	for _, server := range []string{plain.URL, secure.URL} {
+		for path, body := range map[string]string{"/v1/responses": `{"stream":true,"input":"ada@lab.test"}`, "/v1/messages": `{"stream":true,"messages":[{"role":"user","content":"ada@lab.test"}]}`, "/v1/chat/completions": `{"stream":true,"messages":[{"role":"user","content":"ada@lab.test"}]}`, "/v1/models/demo:streamGenerateContent": `{"contents":[{"role":"user","parts":[{"text":"ada@lab.test"}]}]}`} {
+			res, e := client.Post(server+path, "application/json", strings.NewReader(body))
+			if e != nil {
+				t.Fatal(e)
+			}
+			b, e := io.ReadAll(res.Body)
+			res.Body.Close()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if sent := <-received; strings.Contains(sent, "ada@lab.test") || bytes.Contains(b, []byte("~g")) || !bytes.Contains(b, []byte("lab.test")) || !bytes.Contains(b, []byte("ada")) {
+				t.Fatal(fmt.Sprintf("SSE %s: %s -> %s", path, sent, b))
 			}
 		}
 	}
