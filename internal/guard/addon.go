@@ -28,17 +28,19 @@ type Addon struct {
 	flows   sync.Map
 }
 type activeFlow struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	streamType string
-	turn       Turn
-	engine     *detect.Engine
-	scope      state.Scope
-	format     domain.WireFormat
-	keep       bool
-	admitted   bool
-	id         string
-	stream     bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	streamType  string
+	turn        Turn
+	engine      *detect.Engine
+	scope       state.Scope
+	format      domain.WireFormat
+	keep        bool
+	renewParent string
+	ancestor    state.Snapshot
+	admitted    bool
+	id          string
+	stream      bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
@@ -144,6 +146,10 @@ func (a *Addon) Request(f *proxy.Flow) {
 		}
 		if ok {
 			active.turn.Snapshot = s
+			if !active.keep {
+				active.renewParent = parent
+				active.ancestor = s
+			}
 		}
 	}
 	mode := domain.Mode(a.cfg.Mode)
@@ -201,7 +207,7 @@ func (a *Addon) Response(f *proxy.Flow) {
 		res.Body = wire
 		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
-	if x.keep {
+	if x.keep || x.renewParent != "" {
 		var m struct {
 			ID, Status string
 			Stop       string `json:"stop_reason"`
@@ -216,10 +222,18 @@ func (a *Addon) complete(f *proxy.Flow, x *activeFlow) {
 		return
 	}
 	defer a.release(f)
-	if x.keep && x.id != "" {
-		if e := a.history.Save(x.ctx, x.scope, x.id, x.turn.Snapshot); e != nil {
-			slog.Warn("could not save completed response")
-		}
+	if x.id == "" {
+		return
+	}
+	var err error
+	switch {
+	case x.keep:
+		err = a.history.Save(x.ctx, x.scope, x.id, x.turn.Snapshot)
+	case x.renewParent != "":
+		err = a.history.Renew(x.ctx, x.scope, x.renewParent, x.id, x.ancestor)
+	}
+	if err != nil {
+		slog.Warn("could not update completed response history")
 	}
 }
 

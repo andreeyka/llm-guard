@@ -1,0 +1,138 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Exercise the CLI's signal handler and an existing server-side conversation.
+func TestCLIReloadRetainsHistory(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+		t.Skipf("loopback unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "rules.d")
+	if err := os.Mkdir(rules, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "config.yaml")
+	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\nrules: {extra_dir: %s}\n", addr, filepath.Join(dir, "ca"), rules)
+	if err := os.WriteFile(file, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LLM_GUARD_PROJECT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+
+	received := make(chan string, 1)
+	var originalMarker atomic.Value
+	var seq atomic.Uint64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input    string `json:"input"`
+			Previous string `json:"previous_response_id"`
+		}
+		if e := json.NewDecoder(r.Body).Decode(&request); e != nil {
+			t.Error(e)
+			return
+		}
+		received <- request.Input
+		id := fmt.Sprintf("B%d", seq.Add(1))
+		if request.Previous == "" {
+			originalMarker.Store(request.Input)
+			id = "A"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%q,"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":%q}]}]}`, id, originalMarker.Load())
+	}))
+	defer upstream.Close()
+	done := make(chan error, 1)
+	go func() { done <- run(file) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		select {
+		case e := <-done:
+			t.Fatalf("startup: %v", e)
+		default:
+		}
+		c, e := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if e == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("startup timeout", e)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer func() {
+		if e := syscall.Kill(os.Getpid(), syscall.SIGTERM); e != nil {
+			t.Error(e)
+			return
+		}
+		select {
+		case e := <-done:
+			if e != nil {
+				t.Error(e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("shutdown timeout")
+		}
+	}()
+	u, _ := url.Parse("http://" + addr)
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
+	post := func(body string) string {
+		t.Helper()
+		res, e := client.Post(upstream.URL+"/v1/responses", "application/json", strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		b, e := io.ReadAll(res.Body)
+		if e != nil || !strings.Contains(string(b), "ada@lab.test") {
+			t.Fatalf("response: %s %v", b, e)
+		}
+		return <-received
+	}
+	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "~gL") {
+		t.Fatal("email reached upstream", sent)
+	}
+	rule := "version: 2\nrules:\n  - {id: lab-ticket, origin: custom, category: PII, action: enforce, pattern: 'TICKET[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n"
+	if e := os.WriteFile(filepath.Join(rules, "local.yaml"), []byte(rule), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := syscall.Kill(os.Getpid(), syscall.SIGHUP); e != nil {
+		t.Fatal(e)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		sent := post(`{"previous_response_id":"A","input":"TICKET42"}`)
+		if strings.HasPrefix(sent, "~gJ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("new rule never became active", sent)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

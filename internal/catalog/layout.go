@@ -85,7 +85,7 @@ func (l Layout) valid(category domain.Category) bool {
 			return false
 		}
 		for role, f := range l.Fields {
-			if role == "" || f.Type.Validate() != nil {
+			if !supportsField(l.Format, role) || f.Type.Validate() != nil {
 				return false
 			}
 		}
@@ -113,4 +113,27 @@ func (l Layout) valid(category domain.Category) bool {
 		}
 	}
 	return targets > 0 && (!l.OpaqueTokens || targets > 1)
+}
+
+// Field names are part of each grammar's contract. A typo must fail reload.
+func supportsField(format, role string) bool {
+	switch format {
+	case "host_port":
+		return role == "host" || role == "port"
+	case "bash_prompt":
+		return slices.Contains([]string{"user", "host", "port", "path_segment"}, role)
+	case "pg_dsn":
+		return slices.Contains([]string{"user", "password", "host", "port", "dbname"}, role)
+	case "mysql_dsn", "uri":
+		if key, ok := strings.CutPrefix(role, "query."); ok {
+			return key != "" && !strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+		}
+		return slices.Contains([]string{"user", "password", "host", "port", "dbname", "path_segment", "fragment"}, role)
+	case "cidr":
+		return role == "host" || role == "prefix"
+	case "name", "date", "jws", "token_pair":
+		return role == "part"
+	default:
+		return false
+	}
 }

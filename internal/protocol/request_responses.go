@@ -75,7 +75,7 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 		}
 		kind, _ := stringValue(item.field("type"))
 		switch responsesItemKind(kind) {
-		case responsesMessageItem:
+		case "", responsesMessageItem:
 			role, _ := stringValue(item.field("role"))
 			switch role {
 			case "user", "assistant", "developer", "system":

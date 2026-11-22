@@ -25,6 +25,10 @@ func TestStructuredMasking(t *testing.T) {
 		{"postgresql://:p%40ss@[2001:db8::1]:05432/sales", []string{"secret=p%40ss", "ip_address=2001:db8::1", "port=05432", "asset_id=sales"}},
 		{"host=db.test port=05432 user=ada password='two words' dbname=sales", []string{"domain_name=db.test", "port=05432", "username=ada", "secret=two words", "asset_id=sales"}},
 		{"ada:pass@tcp(db.test:3306)/sales", []string{"username=ada", "secret=pass", "domain_name=db.test", "port=3306", "asset_id=sales"}},
+		{"ada:p@ss@tcp(db.test:3306)/sales?note=)/", []string{"username=ada", "secret=p@ss", "domain_name=db.test", "port=3306", "asset_id=sales"}},
+
+		{"ada:p@ss@tcp(db.test:mysql)/sales", []string{"username=ada", "secret=p@ss", "domain_name=db.test:mysql", "asset_id=sales"}},
+
 		{"ada:pass@unix(/tmp/db.sock)/sales", []string{"username=ada", "secret=pass", "path_segment=tmp", "path_segment=db.sock", "asset_id=sales"}},
 		{"12:34", nil}, {"Иванов  Иван\u00a0Иванович", []string{"person_name=Иванов", "person_name=Иван", "person_name=Иванович"}}, {"DOB: 2000-01-23", []string{"date_of_birth=2000", "date_of_birth=01", "date_of_birth=23"}},
 		{"Authorization: Bearer eyJabcdefghijk.abcdefghijk.abcdefghijk", []string{"secret=eyJabcdefghijk", "secret=abcdefghijk", "secret=abcdefghijk"}},

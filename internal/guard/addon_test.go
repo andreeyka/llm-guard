@@ -8,6 +8,7 @@ import (
 	"io"
 	"llm-guard/internal/config"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
 	"net/http"
@@ -164,5 +165,146 @@ func TestInclusiveLimitAndCompressedWire(t *testing.T) {
 				t.Fatal(enc, string(masked), e)
 			}
 		}
+	}
+}
+func TestStandardStreamingShapes(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/responses", `{"model":"demo","stream":true,"input":[{"role":"user","content":"ada@lab.test"}]}`},
+		{"/v1/models/demo:streamGenerateContent", `{"contents":[{"parts":[{"text":"ada@lab.test"}]}]}`},
+	} {
+		f := startTurn(a, tc.path, tc.body)
+		if !bytes.Contains(f.Request.Body, []byte("~gL")) || bytes.Contains(f.Request.Body, []byte("ada@lab.test")) {
+			t.Fatal(tc.path, string(f.Request.Body))
+		}
+	}
+}
+func TestDSNAllCredentials(t *testing.T) {
+	engine := testEngine(t)
+	var tr Turn
+	for _, value := range []string{"p:a@ss", "p@tcp(fake)@ss", "p@unix(fake)@ss", "p@tcp(fake)/nested"} {
+		for _, transport := range []string{"tcp(db.test:3306)", "unix(/tmp/db.sock)"} {
+			raw := "ada:" + value + "@" + transport + "/sales"
+			body, _ := json.Marshal(map[string]string{"input": raw})
+			masked, e := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var result map[string]string
+			json.Unmarshal(masked, &result)
+			got := result["input"]
+			if len(got) < 26 || !strings.HasPrefix(got, "~gU") || got[12:16] != ":~gS" || got[25] != '@' {
+				t.Errorf("%s: %s", raw, got)
+				continue
+			}
+			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(got[13:25]))
+			if !ok || orig.Reveal() != value {
+				t.Errorf("wrong password span for %q", raw)
+			}
+		}
+	}
+}
+func TestClaudeConflictingStart(t *testing.T) {
+	var tr Turn
+	start := func(id string) string {
+		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"" + id + "\"}}\n\n"
+	}
+	stop := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	r := protocol.NewWireStream(t.Context(), strings.NewReader(start("A")+stop+start("B")), domain.WireFormatClaude, &tr, 2048)
+	io.ReadAll(r)
+	if r.CompletedID() != "" {
+		t.Fatal("unconfirmed message published", r.CompletedID())
+	}
+}
+func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	now := time.Unix(1000, 0)
+	h := state.NewMemoryHistory(time.Hour, func() time.Time { return now })
+	a.history = h
+	first := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)
+	scope := a.scope(first, domain.WireFormatOpenAIResponses)
+	finishJSON(t, a, first, `{"id":"A","status":"completed","output":[]}`)
+	now = now.Add(time.Hour - time.Second)
+	next := startTurn(a, "/v1/responses", `{"previous_response_id":"A","store":false,"input":"bob@other.test"}`)
+	now = now.Add(2 * time.Second)
+	h.Prune()
+	finishJSON(t, a, next, `{"id":"B","status":"completed","output":[]}`)
+	if _, ok, _ := h.Load(t.Context(), scope, "B"); ok {
+		t.Fatal("published store:false ID")
+	}
+	parent, ok, _ := h.Load(t.Context(), scope, "A")
+	if !ok {
+		t.Fatal("active parent lost on successful unstored continuation")
+	}
+	p := bytes.Index(next.Request.Body, []byte("~gL"))
+	if p < 0 {
+		t.Fatal("no child replacement")
+	}
+	if _, ok := parent.Pairs.Lookup(domain.Placeholder(next.Request.Body[p : p+12])); ok {
+		t.Fatal("parent acquired unsaved child's pairs")
+	}
+}
+
+func TestScopeKeepsCredentialFieldsSeparate(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	f := flowFor("/v1/responses", "{}")
+	f.Request.Header["Authorization"] = []string{"first", "Authorization"}
+	f.Request.Header["X-Api-Key"] = []string{"last"}
+	first := a.scope(f, domain.WireFormatOpenAIResponses)
+	f.Request.Header["Authorization"] = []string{"first"}
+	f.Request.Header["X-Api-Key"] = []string{"Authorization", "last"}
+	if a.scope(f, domain.WireFormatOpenAIResponses) == first {
+		t.Fatal("distinct credential sets shared a scope")
+	}
+}
+
+func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, first, next, ok, failure string
+		format                               domain.WireFormat
+		code                                 int
+	}{
+		{"incomplete", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"incomplete","output":[]}`, domain.WireFormatOpenAIResponses, 200},
+		{"failed", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"failed","output":[]}`, domain.WireFormatOpenAIResponses, 200},
+		{"thread_not_found", "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`, `{"thread":{"type":"continue","previous_message_id":"A"},"messages":[{"content":"again"}]}`, `{"id":"A","stop_reason":"end_turn","content":[]}`, `{"type":"error","error":{"type":"thread_not_found"}}`, domain.WireFormatClaude, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := fixtureAddon(t)
+			now := time.Unix(1000, 0)
+			h := state.NewMemoryHistory(time.Hour, func() time.Time { return now })
+			a.history = h
+			first := startTurn(a, tc.path, tc.first)
+			scope := a.scope(first, tc.format)
+			finishJSON(t, a, first, tc.ok)
+			root, exists, _ := h.Load(t.Context(), scope, "A")
+			if !exists {
+				t.Fatal("missing root")
+			}
+			now = now.Add(59 * time.Minute)
+			next := startTurn(a, tc.path, tc.next)
+			next.Response = &proxy.Response{StatusCode: tc.code, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(tc.failure)}
+			a.Response(next)
+			if string(next.Response.Body) != tc.failure || a.StreamResponseModifier(next, nil) != nil {
+				t.Fatal("failure changed or scheduled for persistence")
+			}
+			if _, ok, _ := h.Load(t.Context(), scope, "B"); ok {
+				t.Fatal("published failed turn")
+			}
+			now = now.Add(time.Minute)
+			if _, ok, _ := h.Load(t.Context(), scope, "A"); ok {
+				t.Fatal("failed turn renewed its parent")
+			}
+			if tc.format == domain.WireFormatClaude {
+				retry := startTurn(a, tc.path, tc.first)
+				if !bytes.Equal(first.Request.Body, retry.Request.Body) {
+					t.Fatal("full-history replay changed upstream prefix")
+				}
+				finishJSON(t, a, retry, strings.Replace(tc.ok, `"A"`, `"retry"`, 1))
+				fresh, ok, _ := h.Load(t.Context(), scope, "retry")
+				if !ok || fresh.ChainID == root.ChainID {
+					t.Fatal("retry did not create fresh history")
+				}
+			}
+		})
 	}
 }

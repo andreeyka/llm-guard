@@ -3,12 +3,16 @@ package detect
 import "strings"
 
 func mysqlFields(raw string) ([]fieldSpan, bool) {
-	at := strings.LastIndex(raw, "@tcp(")
-	unix := false
-	if at < 0 {
-		at = strings.LastIndex(raw, "@unix(")
-		unix = true
+	// Credentials may contain a complete transport-looking prefix. The
+	// driver separates credentials from the final network/address pair.
+	end := strings.LastIndex(raw, ")/")
+	if end < 0 {
+		return nil, false
 	}
+	tcp := strings.LastIndex(raw[:end], "@tcp(")
+	socket := strings.LastIndex(raw[:end], "@unix(")
+	at := max(tcp, socket)
+	unix := socket > tcp
 	if at < 0 {
 		return nil, false
 	}
@@ -18,15 +22,17 @@ func mysqlFields(raw string) ([]fieldSpan, bool) {
 	if unix {
 		start++
 	}
-	i := strings.Index(raw[start:], ")/")
-	if i < 0 {
-		return nil, false
-	}
-	end := start + i
+	// A query value may also contain ")/"; the address ends at its first one.
+	end = start + strings.Index(raw[start:], ")/")
 	if unix {
 		f.segments("path_segment", raw[start:end], start, func(r rune) bool { return r == '/' })
-	} else if !f.authority(raw[start:end], start, false) {
-		return nil, false
+	} else {
+		var address fields
+		if address.authority(raw[start:end], start, false) {
+			f = append(f, address...)
+		} else {
+			f.add("host", start, end)
+		}
 	}
 	f.pathQuery(raw, end+1, "dbname")
 	return f, true

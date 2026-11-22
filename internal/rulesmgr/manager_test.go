@@ -77,3 +77,18 @@ func TestAtomicReload(t *testing.T) {
 		}
 	}
 }
+func TestRoleTypoRejectsReload(t *testing.T) {
+	dir := t.TempDir()
+	m, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := m.Engine()
+	d := doc(`{id: policy, origin: custom, action: enforce, category: PII, pattern: 'db:[0-9]+', layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, prto: {type: port}}}}`)
+	if err = os.WriteFile(filepath.Join(dir, "ports.yaml"), d, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if e := m.Reload(); e == nil || m.Engine() != before {
+		t.Fatal("misspelled role published")
+	}
+}

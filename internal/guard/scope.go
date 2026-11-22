@@ -3,6 +3,7 @@ package guard
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/domain"
@@ -17,14 +18,21 @@ func (a *Addon) scope(f *proxy.Flow, format domain.WireFormat) state.Scope {
 	project := hex.EncodeToString(h.Sum(nil))
 	h.Reset()
 	// Length-prefixed fields keep principals distinct even for unusual credentials.
-	add := func(s string) { h.Write([]byte(s)); h.Write([]byte{0}) }
+	writeSize := func(n int) {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(n))
+		h.Write(b[:])
+	}
+	add := func(s string) { writeSize(len(s)); h.Write([]byte(s)) }
 	add(string(format))
 	add(strings.ToLower(f.Request.URL.Scheme + "://" + f.Request.URL.Host))
 	for _, key := range []string{"Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "OpenAI-Organization", "OpenAI-Project"} {
-		for _, v := range f.Request.Header.Values(key) {
+		values := f.Request.Header.Values(key)
+		add(key)
+		writeSize(len(values))
+		for _, v := range values {
 			add(v)
 		}
-		add(key)
 	}
 	add(f.Request.URL.Query().Get("key"))
 	return state.Scope{Project: project, Upstream: hex.EncodeToString(h.Sum(nil)), Client: a.cfg.TrustedClient}

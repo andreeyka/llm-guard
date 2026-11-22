@@ -16,6 +16,7 @@ type responseKey struct {
 type chain struct {
 	expires   time.Time
 	responses map[string]struct{}
+	renewals  map[string]struct{}
 }
 type MemoryHistory struct {
 	mu        sync.Mutex
@@ -75,6 +76,57 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 		s.ChainID = rand.Text()
 	}
 	group := responseKey{scope, s.ChainID}
+	c := h.liveChain(group, now)
+	s.Pairs = s.Pairs.Clone()
+	h.responses[key] = s
+	c.responses[id] = struct{}{}
+	c.expires = now.Add(h.ttl)
+	return nil
+}
+
+// Renew uses the snapshot acquired when the request began. A long-running turn
+// can finish after expiry, but may republish only the original parent snapshot.
+func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, completedID string, parent Snapshot) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if parentID == "" || completedID == "" || parent.ChainID == "" || len(parent.Pairs.values) == 0 ||
+		scope.Client == "" || scope.Project == "" || scope.Upstream == "" {
+		return errors.New("missing parent snapshot, scope or response id")
+	}
+	now := h.now()
+	key := responseKey{scope, parentID}
+	if old, ok := h.responses[key]; ok {
+		group := responseKey{scope, old.ChainID}
+		if !now.Before(h.chains[group].expires) {
+			h.remove(group)
+		} else if old.ChainID != parent.ChainID || !maps.Equal(old.Pairs.values, parent.Pairs.values) {
+			return errors.New("parent conflicts with published snapshot")
+		}
+	}
+	c := h.liveChain(responseKey{scope, parent.ChainID}, now)
+	if _, seen := c.renewals[completedID]; seen {
+		return nil
+	}
+	if _, published := c.responses[completedID]; published {
+		return nil
+	}
+	if _, exists := h.responses[key]; !exists {
+		parent.Pairs = parent.Pairs.Clone()
+		h.responses[key] = parent
+		c.responses[parentID] = struct{}{}
+	}
+	if c.renewals == nil {
+		c.renewals = make(map[string]struct{})
+	}
+	c.renewals[completedID] = struct{}{}
+	c.expires = now.Add(h.ttl)
+	return nil
+}
+
+func (h *MemoryHistory) liveChain(group responseKey, now time.Time) *chain {
 	c := h.chains[group]
 	if c != nil && !now.Before(c.expires) {
 		h.remove(group)
@@ -84,11 +136,7 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 		c = &chain{responses: make(map[string]struct{})}
 		h.chains[group] = c
 	}
-	s.Pairs = s.Pairs.Clone()
-	h.responses[key] = s
-	c.responses[id] = struct{}{}
-	c.expires = now.Add(h.ttl)
-	return nil
+	return c
 }
 func (h *MemoryHistory) remove(key responseKey) {
 	for id := range h.chains[key].responses {

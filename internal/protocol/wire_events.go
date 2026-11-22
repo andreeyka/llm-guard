@@ -74,12 +74,19 @@ func (s *WireStream) inspect(f *heldFrame) error {
 	case domain.WireFormatClaude:
 		switch ev.kind {
 		case "message_start":
-			s.id = str(object(o.field("message")).field("id"))
+			id := str(object(o.field("message")).field("id"))
+			if id == "" || s.id != "" || s.terminal {
+				return errors.New("conflicting message start")
+			}
+			s.id = id
 		case "message_delta":
 			if str(object(o.field("delta")).field("stop_reason")) == "refusal" {
 				return errors.New("refusal")
 			}
 		case "message_stop":
+			if s.id == "" {
+				return errors.New("missing message start")
+			}
 			s.closeLanes("")
 			s.terminal = true
 		case "content_block_start", "content_block_delta", "content_block_stop":

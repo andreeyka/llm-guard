@@ -17,10 +17,8 @@ import (
 	"time"
 )
 
-func run() error {
-	file := flag.String("config", "config.yaml", "configuration file")
-	flag.Parse()
-	f, err := os.Open(*file)
+func run(file string) error {
+	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}
@@ -85,7 +83,9 @@ func run() error {
 	return err
 }
 func main() {
-	if err := run(); err != nil {
+	file := flag.String("config", "config.yaml", "configuration file")
+	flag.Parse()
+	if err := run(*file); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -136,7 +136,7 @@ func supportsGeminiTextRequest(root *jsonObject) bool {
 			return false
 		}
 		role, _ := stringValue(content.field("role"))
-		if role != "user" && role != "model" {
+		if content.field("role") != nil && role != "user" && role != "model" {
 			return false
 		}
 	}

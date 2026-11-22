@@ -10,4 +10,6 @@ type Snapshot struct {
 type History interface {
 	Load(context.Context, Scope, string) (Snapshot, bool, error)
 	Save(context.Context, Scope, string, Snapshot) error
+	// Renew extends a loaded parent after delivery of an unstored continuation.
+	Renew(ctx context.Context, scope Scope, parentID, completedID string, parent Snapshot) error
 }

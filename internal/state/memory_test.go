@@ -29,6 +29,22 @@ func TestHistoryIsolationAndReplay(t *testing.T) {
 	if e := h.Save(ctx, scope, "A", root); e != nil {
 		t.Fatal(e)
 	}
+	for _, other := range []Scope{{Project: "other", Upstream: "api", Client: "local"}, {Project: "project", Upstream: "api", Client: "other"}, {Project: "project", Upstream: "other", Client: "local"}} {
+		if _, ok, _ := h.Load(ctx, other, "A"); ok {
+			t.Fatal("scope leak")
+		}
+	}
+	other := Scope{Project: "project", Upstream: "api", Client: "neighbor"}
+	var neighbor Snapshot
+	neighbor.Pairs.Remember("a", secret("other value"))
+	if err := h.Save(ctx, other, "A", neighbor); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := h.Load(ctx, other, "A"); err != nil || !ok {
+		t.Fatal("missing second principal's response", err)
+	} else if v, _ := got.Pairs.Lookup("a"); v != secret("other value") {
+		t.Fatal("overlapping response IDs mixed scopes")
+	}
 	child, ok, e := h.Load(ctx, scope, "A")
 	if !ok || e != nil {
 		t.Fatal("missing parent")
@@ -56,11 +72,6 @@ func TestHistoryIsolationAndReplay(t *testing.T) {
 	now = now.Add(time.Minute)
 	if _, ok, _ = h.Load(ctx, scope, "B"); ok {
 		t.Fatal("replay extended TTL")
-	}
-	for _, other := range []Scope{{Project: "other", Upstream: "api", Client: "local"}, {Project: "project", Upstream: "api", Client: "other"}} {
-		if _, ok, _ := h.Load(ctx, other, "A"); ok {
-			t.Fatal("scope leak")
-		}
 	}
 	if e = h.Save(ctx, scope, "empty", Snapshot{}); e != nil {
 		t.Fatal(e)
@@ -117,5 +128,28 @@ func TestSlidingTTL(t *testing.T) {
 	fresh := NewMemoryHistory(24*time.Hour, time.Now)
 	if _, ok, _ := fresh.Load(ctx, scope, "C"); ok {
 		t.Fatal("restart retained state")
+	}
+}
+
+func TestUnstoredReplayLeavesDeadline(t *testing.T) {
+	now := time.Unix(1000, 0)
+	h := NewMemoryHistory(time.Hour, func() time.Time { return now })
+	var root Snapshot
+	root.Pairs.Remember("a", secret("one"))
+	if err := h.Save(t.Context(), scope, "A", root); err != nil {
+		t.Fatal(err)
+	}
+	root, _, _ = h.Load(t.Context(), scope, "A")
+	now = now.Add(time.Minute)
+	if err := h.Renew(t.Context(), scope, "A", "B", root); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour - time.Second)
+	if err := h.Renew(t.Context(), scope, "A", "B", root); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if _, ok, _ := h.Load(t.Context(), scope, "A"); ok {
+		t.Fatal("retry extended deadline")
 	}
 }
