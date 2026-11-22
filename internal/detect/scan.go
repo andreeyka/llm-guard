@@ -62,6 +62,13 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 		if value == (domain.Span{}) {
 			continue
 		}
+		if r.layout.structured.Format != "" {
+			candidates, err = r.addStructured(text, value, candidates, protected, budget)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		open, err := r.layout.cover(text, match, value, opaque)
 		if err != nil {
 			return nil, err

@@ -90,6 +90,19 @@ func matchYAMLShape(node *yaml.Node, shape reflect.Type) bool {
 			delete(fields, key.Value)
 		}
 		return true
+	case reflect.Map:
+		if node.ShortTag() != "!!map" || shape.Key().Kind() != reflect.String {
+			return false
+		}
+		seen := map[string]bool{}
+		for i := 0; i < len(node.Content); i += 2 {
+			k := node.Content[i]
+			if k.ShortTag() != "!!str" || seen[k.Value] || !matchYAMLShape(node.Content[i+1], shape.Elem()) {
+				return false
+			}
+			seen[k.Value] = true
+		}
+		return true
 	case reflect.Slice:
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
 			return false

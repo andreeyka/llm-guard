@@ -16,10 +16,17 @@ const (
 )
 
 // Layout chooses the value to validate and declares how to cover its bytes.
+type FieldPolicy struct {
+	Type  domain.EntityType `yaml:"type"`
+	Allow []string          `yaml:"allow,omitempty"`
+}
 type Layout struct {
-	Value          Capture      `yaml:"value"`
-	FallbackValues []Capture    `yaml:"fallback_values,omitempty"`
-	Parts          []LayoutPart `yaml:"parts"`
+	Format         string                 `yaml:"format,omitempty"`
+	Fields         map[string]FieldPolicy `yaml:"fields,omitempty"`
+	FallbackType   domain.EntityType      `yaml:"fallback_type,omitempty"`
+	Value          Capture                `yaml:"value"`
+	FallbackValues []Capture              `yaml:"fallback_values,omitempty"`
+	Parts          []LayoutPart           `yaml:"parts"`
 	// OpaqueTokens requires literal separators between targets, whose raw
 	// captures cannot consume any layout literal rune or '<' or '>'.
 	OpaqueTokens bool `yaml:"opaque_tokens,omitempty"`
@@ -65,6 +72,26 @@ func (c Capture) valid(allowValue bool) bool {
 
 func (l Layout) valid(category domain.Category) bool {
 	if !l.Value.valid(false) || slices.ContainsFunc(l.FallbackValues, func(value Capture) bool { return !value.valid(false) }) {
+		return false
+	}
+	if l.Format != "" {
+		if len(l.Parts) != 0 || l.OpaqueTokens || len(l.FallbackValues) != 0 || len(l.Fields) == 0 {
+			return false
+		}
+		if l.FallbackType != "" && l.FallbackType.Category() != category {
+			return false
+		}
+		if !slices.Contains([]string{"bash_prompt", "host_port", "uri", "pg_dsn", "mysql_dsn", "name", "date", "cidr", "jws", "token_pair"}, l.Format) {
+			return false
+		}
+		for role, f := range l.Fields {
+			if role == "" || f.Type.Validate() != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if len(l.Fields) != 0 || l.FallbackType != "" {
 		return false
 	}
 	if len(l.FallbackValues) > 0 && (len(l.Parts) != 1 || l.Parts[0].Hide == nil || l.Parts[0].Hide.Capture != CaptureValue) {

@@ -29,6 +29,7 @@ func (index captureIndex) span(match []int) domain.Span {
 }
 
 type compiledLayout struct {
+	structured  catalog.Layout
 	value       captureIndex
 	fallback    []captureIndex
 	parts       []compiledLayoutPart
@@ -64,6 +65,9 @@ func compileLayout(id domain.RuleID, category domain.Category, definition catalo
 	captures := regexpCaptures(pattern)
 
 	value, ok := captures[definition.Value]
+	if ok && value != ambiguousName && definition.Format != "" {
+		return compiledLayout{value: value, structured: definition}, nil
+	}
 	if !ok || value == ambiguousName || len(definition.Parts) == 0 {
 		return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
 	}

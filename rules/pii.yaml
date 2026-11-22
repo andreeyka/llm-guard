@@ -228,10 +228,9 @@ rules:
       boundary: word
       layout:
         value: $match
-        parts:
-            - hide:
-                capture: $value
-                type: person_name
+        format: name
+        fallback_type: person_name
+        fields: {part: {type: person_name}}
       min_length: 8
       checks:
         - name_with_patronymic
@@ -243,10 +242,9 @@ rules:
       boundary: word
       layout:
         value: $match
-        parts:
-            - hide:
-                capture: $value
-                type: person_name
+        format: name
+        fallback_type: person_name
+        fields: {part: {type: person_name}}
       min_length: 6
       checks:
         - fio_initials
@@ -360,10 +358,9 @@ rules:
         - IGNORECASE
       layout:
         value: $match
-        parts:
-            - hide:
-                capture: $value
-                type: date_of_birth
+        format: date
+        fallback_type: date_of_birth
+        fields: {part: {type: date_of_birth}}
       keywords:
         - value: дата рождения
           boundary: both
@@ -1085,10 +1082,9 @@ rules:
       boundary: ip
       layout:
         value: $match
-        parts:
-            - hide:
-                capture: $value
-                type: ip_network
+        format: cidr
+        fallback_type: ip_network
+        fields: {host: {type: ip_address}, prefix: {type: ip_network}}
       banlist:
         - 0.0.0.0/0
         - 127.0.0.0/8
@@ -1270,10 +1266,9 @@ rules:
         - IGNORECASE
       layout:
         value: value
-        parts:
-            - hide:
-                capture: $value
-                type: date_of_birth
+        format: date
+        fallback_type: date_of_birth
+        fields: {part: {type: date_of_birth}}
     - id: passport_international
       origin: go-baseline
       category: PII
@@ -1304,3 +1299,21 @@ rules:
                 type: national_id
       checks:
         - social_security
+    - id: shell_prompt_components
+      origin: go-baseline
+      category: PII
+      action: enforce
+      pattern: '(?:[\w.-]+|~g[A-Za-z][\w-]{8}~)@(?:\[[\w:%.~-]+\]|[\w.~-]+)(?::(?:[0-9]{1,5}|~g[A-Za-z][\w-]{8}~))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
+      layout:
+        value: $match
+        format: bash_prompt
+        fields: {user: {type: username}, host: {type: domain_name}, port: {type: port}, path_segment: {type: path_segment}}
+    - id: explicit_host_port
+      origin: go-baseline
+      category: PII
+      action: enforce
+      pattern: '(?:\[[0-9a-fA-F:.%]+\]|[A-Za-z0-9_][A-Za-z0-9._-]*|~g[A-Za-z][\w-]{8}~):(?:[0-9]{1,5}\b|~g[A-Za-z][\w-]{8}~)'
+      layout:
+        value: $match
+        format: host_port
+        fields: {host: {type: domain_name}, port: {type: port}}
