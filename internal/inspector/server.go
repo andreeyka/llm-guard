@@ -34,6 +34,8 @@ type Status struct {
 	DiskBytes        int64  `json:"disk_bytes"`
 	// ConsoleAuth tells the viewer to offer signing out.
 	ConsoleAuth bool `json:"console_auth"`
+	// TLS describes the self-renewing certificate when tls.acme_ip manages it.
+	TLS any `json:"tls,omitempty"`
 }
 
 func NewHandler(reader Reader, status func() Status) http.Handler {

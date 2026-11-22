@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -106,9 +107,14 @@ func run(file string) (result error) {
 				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
 				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: pub != nil}
 		}
+		if pub != nil && pub.acme != nil {
+			base := status
+			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
+		}
 		handler := inspector.NewHandler(reader, status)
 		if pub != nil {
 			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
+			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
 		}
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 		if pub != nil {
@@ -123,6 +129,9 @@ func run(file string) (result error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go history.Run(ctx)
+	if pub != nil && pub.acme != nil {
+		go pub.acme.Run(ctx)
+	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
@@ -161,6 +170,22 @@ func run(file string) (result error) {
 	}
 	return err
 }
+
+// withCADownload serves the public MITM CA certificate at /ca.pem without a
+// key: proxy clients hold only the proxy key, and the certificate is public
+// by nature. Its private key is never served.
+func withCADownload(next http.Handler, file string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ca.pem", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Header().Set("Content-Disposition", `attachment; filename="llm-guard-ca.pem"`)
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, file)
+	})
+	mux.Handle("/", next)
+	return mux
+}
+
 func main() {
 	file := flag.String("config", "config.yaml", "configuration file")
 	flag.Parse()

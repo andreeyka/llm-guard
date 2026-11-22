@@ -22,9 +22,11 @@ type CacheConfig struct {
 
 // TLSConfig switches both listeners to TLS. Its presence turns on public mode:
 // keys are required, listeners may leave loopback and egress is restricted.
+// It takes either a certificate on disk (cert_file, key_file) or acme_ip.
 type TLSConfig struct {
-	CertFile string `yaml:"cert_file"`
-	KeyFile  string `yaml:"key_file"`
+	CertFile string        `yaml:"cert_file"`
+	KeyFile  string        `yaml:"key_file"`
+	ACMEIP   *ACMEIPConfig `yaml:"acme_ip"`
 }
 
 // EgressConfig limits the destinations a public proxy may connect to.
@@ -116,8 +118,12 @@ func (c *Config) validateExposure() error {
 		}
 		return nil
 	}
-	if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
-		return errors.New("tls requires cert_file and key_file")
+	if c.TLS.ACMEIP != nil {
+		if err := c.validateACMEIP(); err != nil {
+			return err
+		}
+	} else if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
+		return errors.New("tls requires cert_file and key_file, or acme_ip")
 	}
 	_, proxyPort, err := net.SplitHostPort(c.Listen)
 	if err != nil {

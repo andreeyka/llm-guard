@@ -200,3 +200,21 @@ func TestCLIWithoutJournal(t *testing.T) {
 		t.Error("shutdown timeout")
 	}
 }
+
+func TestCADownload(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mitmproxy-ca-cert.pem")
+	if err := os.WriteFile(file, []byte("-----BEGIN CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := withCADownload(http.NotFoundHandler(), file)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/ca.pem", nil))
+	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), "-----BEGIN CERTIFICATE") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status", nil))
+	if w.Code != 404 {
+		t.Fatal("other paths must reach the viewer", w.Code)
+	}
+}
