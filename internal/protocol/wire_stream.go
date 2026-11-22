@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"llm-guard/internal/domain"
@@ -14,10 +15,25 @@ import (
 )
 
 type heldFrame struct {
-	raw   []byte
-	event *sseJSONEvent
-	edits []domain.BodyEdit
+	num     int
+	sources map[int]*streamHit
+	raw     []byte
+	event   *sseJSONEvent
+	edits   []domain.BodyEdit
 }
+type streamHit struct {
+	hit     domain.Occurrence
+	through int
+}
+
+func (f *heldFrame) record(e domain.BodyEdit, h *streamHit) {
+	if f.sources == nil {
+		f.sources = make(map[int]*streamHit)
+	}
+	f.sources[e.Start] = h
+	f.edits = append(f.edits, e)
+}
+
 type wirePiece struct {
 	frame *heldFrame
 	node  *jsonString
@@ -29,28 +45,77 @@ type wireLane struct {
 	suffix       string
 	tool, closed bool
 }
+
+// One small frame can repeat a token whose original is much larger. Charge
+// restored bytes before JSON escaping and release the budget after each batch.
+type boundedResolver struct {
+	source    payload.Resolver
+	remaining int
+}
+
+func (r *boundedResolver) Resolve(ctx context.Context, token domain.Placeholder) (domain.SecretText, bool, error) {
+	value, ok, err := r.source.Resolve(ctx, token)
+	if err == nil && ok {
+		size := len(value.Reveal())
+		if size > r.remaining {
+			return domain.SecretText{}, false, ErrSSEFrameTooLarge
+		}
+		r.remaining -= size
+	}
+	return value, ok, err
+}
+func (r *boundedResolver) PairOrigin(token domain.Placeholder) (domain.RuleID, domain.EntityType, *domain.Origin) {
+	if source, ok := r.source.(pairSource); ok {
+		return source.PairOrigin(token)
+	}
+	return "", "", nil
+}
+
 type WireStream struct {
-	ctx                     context.Context
-	src                     io.Reader
-	format                  domain.WireFormat
-	resolver                payload.Resolver
-	limit                   int
-	framer                  *sseFramer
-	buf                     []byte
-	out                     bytes.Buffer
-	queue                   []*heldFrame
-	lanes                   map[string]*wireLane
-	groups                  []*wireLane
-	size                    int
-	terminal, failed, first bool
-	id                      string
-	end                     error
+	ctx                                       context.Context
+	src                                       io.Reader
+	format                                    domain.WireFormat
+	resolver                                  *boundedResolver
+	limit                                     int
+	framer                                    *sseFramer
+	buf                                       []byte
+	out                                       bytes.Buffer
+	queue                                     []*heldFrame
+	lanes                                     map[string]*wireLane
+	groups                                    []*wireLane
+	size                                      int
+	terminal, failed, first                   bool
+	id                                        string
+	end                                       error
+	frameCount, srcBytes, outBytes, readBytes int
+	hits                                      []*streamHit
+	metadataBytes                             int
+	truncated                                 bool
 }
 
 func NewWireStream(ctx context.Context, src io.Reader, format domain.WireFormat, resolver payload.Resolver, limit int) *WireStream {
 	framer, _ := newSSEFramer(limit)
-	return &WireStream{ctx: ctx, src: src, format: format, resolver: resolver, limit: limit, framer: framer, lanes: make(map[string]*wireLane), first: true, buf: make([]byte, min(16384, limit+1))}
+	return &WireStream{ctx: ctx, src: src, format: format, resolver: &boundedResolver{source: resolver, remaining: limit}, limit: limit, framer: framer, lanes: make(map[string]*wireLane), first: true, buf: make([]byte, min(16384, limit+1))}
 }
+
+// ConfirmedThrough returns only replacements whose complete frames reached
+// the supplied downstream byte boundary, including every split fragment.
+func (s *WireStream) ConfirmedThrough(written int) []domain.Occurrence {
+	var hits []domain.Occurrence
+	for _, h := range s.hits {
+		if h.through <= written {
+			hits = append(hits, h.hit)
+		}
+	}
+	return hits
+}
+func (s *WireStream) ConfirmedOccurrences() []domain.Occurrence {
+	return s.ConfirmedThrough(s.readBytes)
+}
+func (s *WireStream) Incomplete() bool {
+	return s.failed || s.truncated || !s.terminal || s.end != io.EOF
+}
+
 func (s *WireStream) CompletedID() string {
 	if s.failed || !s.terminal || s.end != io.EOF {
 		return ""
@@ -91,6 +156,7 @@ func (s *WireStream) Read(p []byte) (int, error) {
 		}
 	}
 	n, _ := s.out.Read(p)
+	s.readBytes += n
 	return n, nil
 }
 func (s *WireStream) consume(raw []byte) {
@@ -112,7 +178,8 @@ func (s *WireStream) frames(frames []sseFrame) {
 			s.out.Write(frame.Bytes)
 			continue
 		}
-		held := &heldFrame{raw: frame.Bytes}
+		s.frameCount++
+		held := &heldFrame{raw: frame.Bytes, num: s.frameCount}
 		s.queue = append(s.queue, held)
 		s.size += len(frame.Bytes)
 		if s.size > s.limit || len(s.queue) > domain.DefaultMaxCandidates {
@@ -162,22 +229,70 @@ func (s *WireStream) flush() error {
 		}
 	}
 	var batch bytes.Buffer
+	srcOffset := s.srcBytes
+	var observed []*streamHit
 	for _, f := range s.queue {
+		outOffset := s.outBytes + batch.Len()
 		b := f.raw
 		if len(f.edits) > 0 {
-			var e error
-			b, e = f.event.applyEdits(b, f.edits)
-			if e != nil {
-				return e
+			sort.Slice(f.edits, func(i, j int) bool { return f.edits[i].Start < f.edits[j].Start })
+			mapped := make([]domain.BodyEdit, 0, len(f.edits))
+			shift := 0
+			for _, edit := range f.edits {
+				e, err := f.event.wireEdit(edit)
+				if err != nil {
+					return err
+				}
+				mapped = append(mapped, e)
+				h := f.sources[edit.Start]
+				src := span(srcOffset+e.Start, srcOffset+e.End)
+				if len(h.hit.SourceParts) == 0 {
+					h.hit.Source = src
+					start := outOffset + e.Start + shift
+					h.hit.Result = span(start, start+len(e.Replacement))
+					observed = append(observed, h)
+				}
+				h.hit.SourceParts = append(h.hit.SourceParts, src)
+				if len(h.hit.Frames) == 0 || h.hit.Frames[len(h.hit.Frames)-1] != f.num {
+					h.hit.Frames = append(h.hit.Frames, f.num)
+				}
+				shift += len(e.Replacement) - (e.End - e.Start)
+			}
+			if len(b)+shift > s.limit-s.out.Len()-batch.Len() {
+				return ErrSSEFrameTooLarge
+			}
+			var err error
+			b, err = ApplyBodyEdits(b, mapped)
+			if err != nil {
+				return err
+			}
+			for _, h := range f.sources {
+				h.through = outOffset + len(b)
 			}
 		}
+		srcOffset += len(f.raw)
 		batch.Write(b)
 	}
+	for _, h := range observed {
+		size := len(h.hit.Path) + len(h.hit.Original.Reveal()) + len(h.hit.SourceParts)*32 + 128
+		if size > min(s.limit, 128<<10)-s.metadataBytes || len(s.hits) >= 512 {
+			s.truncated = true
+			continue
+		}
+		// The token may be a substring of a multi-megabyte joined lane.
+		h.hit.Replacement = domain.Placeholder(strings.Clone(string(h.hit.Replacement)))
+		h.hit.ID = "r" + strconv.Itoa(len(s.hits)+1)
+		s.metadataBytes += size
+		s.hits = append(s.hits, h)
+	}
+	s.srcBytes = srcOffset
+	s.outBytes += batch.Len()
 	s.out.ReadFrom(&batch)
 	s.queue = nil
 	s.groups = nil
 	clear(s.lanes)
 	s.size = 0
+	s.resolver.remaining = s.limit
 	return nil
 }
 func (s *WireStream) add(key string, f *heldFrame, value any, tool bool) error {
@@ -215,10 +330,11 @@ func (s *WireStream) restore(l *wireLane) error {
 	}
 	text := joined.String()
 	var edits []domain.BodyEdit
+	var hits []streamHit
 	var err error
 	if l.tool {
 		if !l.closed {
-			return nil
+			return errors.New("unfinished tool arguments")
 		}
 		object, e := parseToolArguments(text)
 		if e != nil {
@@ -229,17 +345,25 @@ func (s *WireStream) restore(l *wireLane) error {
 			return e
 		}
 		edits = r.edits
-		sort.Slice(edits, func(i, j int) bool { return edits[i].Start < edits[j].Start })
+		for _, h := range r.hits {
+			hits = append(hits, streamHit{hit: h})
+		}
 	} else {
 		edits, err = payload.RestoreEdits(s.ctx, s.resolver, text)
 		if err != nil {
 			return err
 		}
 	}
+	if !l.tool {
+		for _, e := range edits {
+			hits = append(hits, streamHit{hit: restoration(s.resolver, text, "", e)})
+		}
+	}
 	offset, i := 0, 0
 	for _, p := range l.pieces {
 		next := offset + len(p.node.value)
 		var local []domain.BodyEdit
+		var owners []*streamHit
 		for i < len(edits) && edits[i].Start < next {
 			e := edits[i]
 			if e.End <= offset {
@@ -249,7 +373,9 @@ func (s *WireStream) restore(l *wireLane) error {
 			replacement := ""
 			if e.Start >= offset {
 				replacement = e.Replacement
+				hits[i].hit.Path = p.node.location.pointer() + hits[i].hit.Path
 			}
+			owners = append(owners, &hits[i])
 			local = append(local, domain.BodyEdit{Start: max(offset, e.Start) - offset, End: min(next, e.End) - offset, Replacement: replacement})
 			if e.End > next {
 				break
@@ -260,7 +386,9 @@ func (s *WireStream) restore(l *wireLane) error {
 		if e != nil {
 			return e
 		}
-		p.frame.edits = append(p.frame.edits, mapped...)
+		for i, e := range mapped {
+			p.frame.record(e, owners[i])
+		}
 		offset = next
 	}
 	return nil

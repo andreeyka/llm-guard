@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -12,6 +14,7 @@ import (
 // literal (quotes included) in the source body, so a redaction can be sent to
 // the host as a localized body edit instead of a re-serialized body.
 type jsonString struct {
+	location   *jsonLocation
 	raw        []byte
 	value      string
 	start, end int
@@ -89,9 +92,29 @@ func parseJSONSpans(data []byte) (any, error) {
 
 // spanParser only runs on input that already passed json.Valid, so it checks
 // structure loosely and leaves strict validation to the standard library.
+// Locations share prefixes, so nesting does not require copying whole paths.
+type jsonLocation struct {
+	parent *jsonLocation
+	key    string
+}
+
+func (l *jsonLocation) pointer() string {
+	var keys []string
+	for ; l != nil; l = l.parent {
+		keys = append(keys, l.key)
+	}
+	var path strings.Builder
+	for i := len(keys) - 1; i >= 0; i-- {
+		path.WriteByte('/')
+		path.WriteString(pointerEscaper.Replace(keys[i]))
+	}
+	return path.String()
+}
+
 type spanParser struct {
-	data []byte
-	pos  int
+	location *jsonLocation
+	data     []byte
+	pos      int
 }
 
 func (p *spanParser) skipSpace() {
@@ -153,7 +176,7 @@ func (p *spanParser) object(depth int) (*jsonObject, error) {
 		}
 		p.skipSpace()
 		p.pos++ // ':'
-		v, err := p.value(depth + 1)
+		v, err := p.child(depth, key.value)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +199,7 @@ func (p *spanParser) array(depth int) (*jsonArray, error) {
 	array := &jsonArray{}
 	p.skipSpace()
 	for p.data[p.pos] != ']' {
-		v, err := p.value(depth + 1)
+		v, err := p.child(depth, strconv.Itoa(len(array.items)))
 		if err != nil {
 			return nil, err
 		}
@@ -193,6 +216,14 @@ func (p *spanParser) array(depth int) (*jsonArray, error) {
 	return array, nil
 }
 
+func (p *spanParser) child(depth int, key string) (any, error) {
+	prev := p.location
+	p.location = &jsonLocation{parent: prev, key: key}
+	v, err := p.value(depth + 1)
+	p.location = prev
+	return v, err
+}
+
 func (p *spanParser) str() (*jsonString, error) {
 	start := p.pos
 	p.pos++ // opening quote
@@ -206,7 +237,7 @@ func (p *spanParser) str() (*jsonString, error) {
 			if err := json.Unmarshal(p.data[start:p.pos], &s); err != nil {
 				return nil, err
 			}
-			return &jsonString{value: s, start: start, end: p.pos, raw: p.data[start:p.pos]}, nil
+			return &jsonString{location: p.location, value: s, start: start, end: p.pos, raw: p.data[start:p.pos]}, nil
 		default:
 			p.pos++
 		}

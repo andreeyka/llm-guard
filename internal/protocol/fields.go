@@ -47,3 +47,23 @@ func (r *redaction) descriptions(v any, path string) {
 		}
 	}
 }
+
+// Hosted tool calls can be replayed as input. Their action contains payload
+// strings alongside structural type discriminators and link identifiers.
+func visitToolAction(v any, visit func(*jsonString) error) error {
+	if v == nil {
+		return nil
+	}
+	action, ok := v.(*jsonObject)
+	if !ok {
+		return &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+	return visitArgumentStrings(action, func(n *jsonString) error {
+		switch n.location.key {
+		case "id", "type", "call_id":
+			return nil
+		default:
+			return visit(n)
+		}
+	})
+}

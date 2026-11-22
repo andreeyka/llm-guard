@@ -6,46 +6,36 @@ import (
 	"llm-guard/internal/payload"
 
 	"errors"
+	"sort"
+	"strconv"
 )
 
-// Demask restores owned placeholders in ordinary JSON responses using the
-// caller's existing resolver and lease. It neither detects new PII nor changes
-// session lifecycle. No interceptor or plugin routing is registered here.
-//
-// Supported fields are Chat choices[].message.content (string or text parts)
-// and tool_calls[].function.arguments; Responses output[].message content
-// output_text and function_call.arguments; Claude content[] text and tool_use
-// input objects; and Gemini candidates[].content.parts[] containing only text.
-// Only string value literals inside a selected tool argument object recurse.
-// IDs, names, keys, schemas and opaque/thinking/media channels are not walked.
-//
-// Gemini CLI has no independently verified ordinary-response envelope/host
-// translation stage yet, so it is explicitly unsupported, as are image/video
-// responses. SSE and request-mask-after-tool require separate integration.
-//
-// The resolver must satisfy payload.Resolver's ownership and safe error
-// contract (normally *state.Store). Input is never mutated; on any failure no
-// output is published. Successful no-op responses retain every original byte.
+// Demask restores text and tool values using the caller's turn-owned pairs.
 func Demask(ctx context.Context, body []byte, format domain.WireFormat, resolver payload.Resolver) ([]byte, error) {
+	out, _, err := DemaskObserved(ctx, body, format, resolver)
+	return out, err
+}
+
+func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, resolver payload.Resolver) ([]byte, []domain.Occurrence, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, ResponseFailure(err)
+		return nil, nil, ResponseFailure(err)
 	}
 	switch format {
 	case domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
 	default:
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
+		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
 	}
 	if len(body) == 0 {
-		return body, nil
+		return body, nil, nil
 	}
 	root, err := parseJSONSpans(body)
 	if err != nil {
 		// Never normalize duplicate keys, or expose parser input/diagnostics.
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
 	object, ok := root.(*jsonObject)
 	if !ok {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
 	r := responseRestorer{ctx: ctx, resolver: resolver}
 	switch format {
@@ -59,22 +49,22 @@ func Demask(ctx context.Context, body []byte, format domain.WireFormat, resolver
 		err = r.gemini(object)
 	}
 	if err != nil {
-		return nil, ResponseFailure(err)
+		return nil, nil, ResponseFailure(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, ResponseFailure(err)
+		return nil, nil, ResponseFailure(err)
 	}
 	if len(r.edits) == 0 {
-		return body, nil
+		return body, nil, nil
 	}
 	out, err := ApplyBodyEdits(body, r.edits)
 	if err != nil {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, ResponseFailure(err)
+		return nil, nil, ResponseFailure(err)
 	}
-	return out, nil
+	return out, r.occurrences(), nil
 }
 
 // All edits stay private until every selected field and lookup has succeeded.
@@ -83,6 +73,7 @@ type responseRestorer struct {
 	resolver payload.Resolver
 
 	edits []domain.BodyEdit
+	hits  []domain.Occurrence
 }
 
 func (r *responseRestorer) chat(root *jsonObject) error {
@@ -106,7 +97,14 @@ func (r *responseRestorer) chat(root *jsonObject) error {
 		calls, _ := jsonArrayItems(message.field("tool_calls"))
 		for _, item := range calls {
 			call, _ := item.(*jsonObject)
-			if typ, _ := stringValue(call.field("type")); typ != "function" {
+			typ, _ := stringValue(call.field("type"))
+			if typ == "custom" {
+				if err := r.text(object(call.field("custom")).field("input")); err != nil {
+					return err
+				}
+				continue
+			}
+			if typ != "function" {
 				continue
 			}
 			function, _ := call.field("function").(*jsonObject)
@@ -123,7 +121,7 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 	for _, item := range output {
 		item, _ := item.(*jsonObject)
 		typ, _ := stringValue(item.field("type"))
-		switch responsesItemKind(typ) {
+		switch itemKind(typ, item.field("action")) {
 		case responsesMessageItem:
 			content, _ := jsonArrayItems(item.field("content"))
 			for _, item := range content {
@@ -133,6 +131,10 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 						return err
 					}
 				}
+			}
+		case responsesActionItem:
+			if err := visitToolAction(item.field("action"), func(n *jsonString) error { return r.text(n) }); err != nil {
+				return err
 			}
 		case responsesFunctionItem:
 			if err := r.arguments(item.field("arguments")); err != nil {
@@ -190,17 +192,60 @@ func (r *responseRestorer) gemini(root *jsonObject) error {
 		parts, _ := jsonArrayItems(content.field("parts"))
 		for _, item := range parts {
 			part, _ := item.(*jsonObject)
-			// Only the confirmed plain-text Part shape is supported. Presence
-			// of any thought/signature or other union member is opaque, even
-			// with an empty signature or a false/null thought flag.
-			if part != nil && len(part.fields) == 1 {
-				if err := r.text(part.field("text")); err != nil {
-					return err
-				}
+			if err := r.geminiPart(part); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (r *responseRestorer) geminiPart(part *jsonObject) error {
+	if part == nil || part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true {
+		return nil
+	}
+	if err := r.text(part.field("text")); err != nil {
+		return err
+	}
+	for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
+		call := object(part.field(key))
+		for _, field := range []string{"args", "response"} {
+			if err := r.argumentValues(call.field(field)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type pairSource interface {
+	PairOrigin(domain.Placeholder) (domain.RuleID, domain.EntityType, *domain.Origin)
+}
+
+func restoration(resolver payload.Resolver, text, path string, e domain.BodyEdit) domain.Occurrence {
+	original, _ := domain.NewSecretText(e.Replacement)
+	token := domain.Placeholder(text[e.Start:e.End])
+	h := domain.Occurrence{Direction: "response", Path: path, Original: original, Replacement: token, Decoded: span(e.Start, e.End)}
+	if source, ok := resolver.(pairSource); ok {
+		h.RuleID, h.Type, h.Origin = source.PairOrigin(token)
+	}
+	return h
+}
+func span(start, end int) domain.Span {
+	return domain.Span{Start: domain.ByteOffset(start), End: domain.ByteOffset(end)}
+}
+
+func (r *responseRestorer) occurrences() []domain.Occurrence {
+	sort.Slice(r.hits, func(i, j int) bool { return r.hits[i].Source.Start < r.hits[j].Source.Start })
+	var shift domain.ByteOffset
+	for i := range r.hits {
+		o := &r.hits[i]
+		o.ID = "r" + strconv.Itoa(i+1)
+		o.Result.Start = o.Source.Start + shift
+		o.Result.End += o.Result.Start
+		shift = o.Result.End - o.Source.End
+	}
+	return r.hits
 }
 
 func (r *responseRestorer) text(value any) error {
@@ -213,8 +258,20 @@ func (r *responseRestorer) text(value any) error {
 		return err
 	}
 	local, err := node.project(edits)
+	if err != nil {
+		return err
+	}
+	if len(edits) > 0 {
+		path := node.location.pointer()
+		for i, e := range edits {
+			h := restoration(r.resolver, node.value, path, e)
+			h.Source = span(local[i].Start, local[i].End)
+			h.Result.End = domain.ByteOffset(len(local[i].Replacement))
+			r.hits = append(r.hits, h)
+		}
+	}
 	r.edits = append(r.edits, local...)
-	return err
+	return nil
 }
 
 // arguments decodes only the selected JSON string, splices its string leaves,
@@ -233,6 +290,15 @@ func (r *responseRestorer) arguments(value any) error {
 		return err
 	}
 	local, err := node.project(inner.edits)
+	if err != nil {
+		return err
+	}
+	for i, h := range inner.hits {
+		h.Path = node.location.pointer() + h.Path
+		h.Source = span(local[i].Start, local[i].End)
+		h.Result.End = domain.ByteOffset(len(local[i].Replacement))
+		r.hits = append(r.hits, h)
+	}
 	r.edits = append(r.edits, local...)
 	return err
 }
@@ -258,7 +324,8 @@ func (r *responseRestorer) argumentValues(value any) error {
 func visitArgumentStrings(value any, visit func(*jsonString) error) error {
 	switch value := value.(type) {
 	case *jsonObject:
-		for _, child := range value.fields {
+		for _, key := range value.keys {
+			child := value.field(key)
 			if err := visitArgumentStrings(child, visit); err != nil {
 				return err
 			}

@@ -17,7 +17,10 @@ func supportsMaskedTextStream(format domain.WireFormat, root *jsonObject) bool {
 	if format == domain.WireFormatClaude {
 		return true
 	}
-	for _, key := range []string{"tool_choice", "functions", "function_call"} {
+	if !validToolChoice(root.field("tool_choice")) {
+		return false
+	}
+	for _, key := range []string{"functions", "function_call"} {
 		if root.field(key) != nil {
 			return false
 		}
@@ -51,8 +54,8 @@ func validStreamFunctionTools(format domain.WireFormat, value any) bool {
 		switch format {
 		case domain.WireFormatOpenAIChat:
 			kind, _ := stringValue(tool.field("type"))
-			definition, ok = tool.field("function").(*jsonObject)
-			if !ok || kind != "function" {
+			definition, ok = tool.field(kind).(*jsonObject)
+			if !ok || (kind != "function" && kind != "custom") {
 				return false
 			}
 			if params := definition.field("parameters"); params != nil {
@@ -60,6 +63,28 @@ func validStreamFunctionTools(format domain.WireFormat, value any) bool {
 					return false
 				}
 			}
+		case domain.WireFormatGemini:
+			declarations := tool.field("functionDeclarations")
+			if declarations == nil {
+				declarations = tool.field("function_declarations")
+			}
+			if declarations != nil {
+				definitions, ok := jsonArrayItems(declarations)
+				if !ok || len(definitions) == 0 {
+					return false
+				}
+				for _, d := range definitions {
+					name, ok := streamToolName(object(d).field("name"))
+					if !ok {
+						return false
+					}
+					if _, dup := names[name]; dup {
+						return false
+					}
+					names[name] = struct{}{}
+				}
+			}
+			continue
 		case domain.WireFormatClaude:
 			if tool.field("type") != nil {
 				return false
@@ -101,7 +126,7 @@ func streamToolName(value any) (string, bool) {
 }
 
 func supportsGeminiTextRequest(root *jsonObject) bool {
-	for _, key := range []string{"toolConfig", "tool_config", "cachedContent", "cached_content", "messages", "request"} {
+	for _, key := range []string{"cachedContent", "cached_content", "messages", "request"} {
 		if root.field(key) != nil {
 			return false
 		}
@@ -158,12 +183,34 @@ func isPlainGeminiContent(content *jsonObject) bool {
 	}
 	for _, value := range parts {
 		part, ok := value.(*jsonObject)
-		if !ok || len(part.fields) != 1 {
+		if !ok {
 			return false
 		}
-		if _, ok := stringValue(part.field("text")); !ok {
+		if _, ok := stringValue(part.field("text")); ok {
+			continue
+		}
+		tool := false
+		for _, key := range []string{"functionCall", "functionResponse", "function_call", "function_response"} {
+			if object(part.field(key)) != nil {
+				tool = true
+				break
+			}
+		}
+		if !tool {
 			return false
 		}
 	}
 	return true
+}
+
+// Tool choice selects a tool by structural name or type and carries no call arguments.
+func validToolChoice(v any) bool {
+	if v == nil {
+		return true
+	}
+	if choice, ok := stringValue(v); ok {
+		return choice == "none" || choice == "auto" || choice == "required"
+	}
+	_, ok := nonemptyString(object(v).field("type"))
+	return ok
 }

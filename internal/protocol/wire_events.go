@@ -21,6 +21,7 @@ func (s *WireStream) inspect(f *heldFrame) error {
 	switch s.format {
 	case domain.WireFormatOpenAIChat:
 		if ev.kind == "[DONE]" {
+			s.terminal = true
 			s.closeLanes("")
 			return nil
 		}
@@ -41,6 +42,9 @@ func (s *WireStream) inspect(f *heldFrame) error {
 				if e != nil {
 					return e
 				}
+				if e = s.add(k+"custom/"+n, f, object(call.field("custom")).field("input"), false); e != nil {
+					return e
+				}
 				if e = s.add(k+"tool/"+n, f, object(call.field("function")).field("arguments"), true); e != nil {
 					return e
 				}
@@ -59,15 +63,31 @@ func (s *WireStream) inspect(f *heldFrame) error {
 					return err
 				}
 			}
-			for _, v := range items(object(c.field("content")).field("parts")) {
+			for pos, v := range items(object(c.field("content")).field("parts")) {
 				part := object(v)
-				if part != nil && len(part.fields) == 1 {
-					if e := s.add(k+"/text", f, part.field("text"), false); e != nil {
+				if part == nil || part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true {
+					continue
+				}
+				if e := s.add(k+"/text", f, part.field("text"), false); e != nil {
+					return e
+				}
+				for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
+					call := object(part.field(key))
+					if call == nil {
+						continue
+					}
+					for _, field := range []string{"args", "response"} {
+						if e := r.argumentValues(call.field(field)); e != nil {
+							return e
+						}
+					}
+					if e := s.geminiFragments(f, k, pos, call); e != nil {
 						return e
 					}
 				}
 			}
-			if str(c.field("finishReason")) != "" {
+			if str(c.field("finishReason")) != "" || str(c.field("finish_reason")) != "" {
+				s.terminal = true
 				s.closeLanes(k + "/")
 			}
 		}
@@ -186,6 +206,43 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			}
 		}
 	}
-	f.edits = append(f.edits, r.edits...)
+	for i, e := range r.edits {
+		f.record(e, &streamHit{hit: r.hits[i]})
+	}
 	return err
+}
+
+// Vertex GenerateContent identifies each partial string by its JSONPath.
+// A call id, when supplied, is stable across frames. Without one the part
+// position separates the calls of a candidate.
+func (s *WireStream) geminiFragments(f *heldFrame, candidate string, pos int, call *jsonObject) error {
+	id := str(call.field("id"))
+	key := candidate + "/part/" + strconv.Itoa(pos)
+	if id != "" {
+		key = candidate + "/id/" + joinPath("", id)
+	}
+	for _, field := range []string{"partialArgs", "partial_args"} {
+		for _, v := range items(call.field(field)) {
+			partial := object(v)
+			path := str(partial.field("jsonPath"))
+			if path == "" {
+				path = str(partial.field("json_path"))
+			}
+			if path == "" {
+				return errors.New("missing partial argument path")
+			}
+			channel := key + joinPath("", path)
+			for _, vkey := range []string{"stringValue", "string_value"} {
+				if e := s.add(channel, f, partial.field(vkey), false); e != nil {
+					return e
+				}
+			}
+			if partial.field("willContinue") != true && partial.field("will_continue") != true {
+				if lane := s.lanes[channel]; lane != nil {
+					lane.closed = true
+				}
+			}
+		}
+	}
+	return nil
 }

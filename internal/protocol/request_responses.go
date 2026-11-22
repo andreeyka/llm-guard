@@ -1,15 +1,28 @@
 package protocol
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 type responsesItemKind string
 
 const (
 	responsesMessageItem   responsesItemKind = "message"
 	responsesFunctionItem  responsesItemKind = "function_call"
+	responsesActionItem    responsesItemKind = "web_search_call"
 	responsesCustomItem    responsesItemKind = "custom_tool_call"
 	responsesReasoningItem responsesItemKind = "reasoning"
 )
+
+// Hosted tools use an action object independent of their tool name.
+func itemKind(typ string, action any) responsesItemKind {
+	kind := responsesItemKind(typ)
+	if kind != responsesFunctionItem && kind != responsesCustomItem && action != nil && strings.HasSuffix(typ, "_call") {
+		return responsesActionItem
+	}
+	return kind
+}
 
 type responsesTextKind string
 
@@ -37,13 +50,8 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 			return false, false
 		}
 	}
-	if value := root.field("tool_choice"); value != nil {
-		choice, _ := stringValue(value)
-		switch choice {
-		case "auto", "none", "required":
-		default:
-			return false, false
-		}
+	if !validToolChoice(root.field("tool_choice")) {
+		return false, false
 	}
 	if value := root.field("text"); value != nil && !validResponsesOptions(value, "verbosity", "format") {
 		return false, false
@@ -74,7 +82,7 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 			return false, false
 		}
 		kind, _ := stringValue(item.field("type"))
-		switch responsesItemKind(kind) {
+		switch itemKind(kind, item.field("action")) {
 		case "", responsesMessageItem:
 			role, _ := stringValue(item.field("role"))
 			switch role {
@@ -85,6 +93,9 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 			if !validResponsesText(item.field("content"), responsesInputText, responsesOutputText) {
 				return false, false
 			}
+		case responsesActionItem:
+			// The request walker checks the action's text values.
+			extended = true
 		case responsesAdditionalTool:
 			role, _ := stringValue(item.field("role"))
 			if role != "developer" || !validResponsesTools(item.field("tools"), true) {

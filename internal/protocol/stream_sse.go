@@ -100,28 +100,13 @@ func nonnegativeJSONIndex(value any) (string, bool) {
 	return number.String(), true
 }
 
-func (e *sseJSONEvent) applyEdits(wire []byte, edits []domain.BodyEdit) ([]byte, error) {
-	if len(edits) == 0 {
-		return wire, nil
-	}
-	mapped := make([]domain.BodyEdit, 0, len(edits))
-	for _, edit := range edits {
-		found := false
-		for _, span := range e.spans {
-			if edit.Start >= span.payloadStart && edit.End <= span.payloadEnd {
-				edit.Start, edit.End = span.wireStart+edit.Start-span.payloadStart, span.wireStart+edit.End-span.payloadStart
-				mapped = append(mapped, edit)
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+func (e *sseJSONEvent) wireEdit(edit domain.BodyEdit) (domain.BodyEdit, error) {
+	for _, s := range e.spans {
+		if edit.Start >= s.payloadStart && edit.End <= s.payloadEnd {
+			edit.Start += s.wireStart - s.payloadStart
+			edit.End += s.wireStart - s.payloadStart
+			return edit, nil
 		}
 	}
-	out, err := ApplyBodyEdits(wire, mapped)
-	if err != nil {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
-	}
-	return out, nil
+	return domain.BodyEdit{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 }

@@ -153,3 +153,26 @@ func TestUnstoredReplayLeavesDeadline(t *testing.T) {
 		t.Fatal("retry extended deadline")
 	}
 }
+
+func TestPairOriginCloneAndCollision(t *testing.T) {
+	var pairs Pairs
+	v, _ := domain.NewSecretText("synthetic")
+	const k = domain.Placeholder("synthetic-token")
+	if err := pairs.Remember(k, v); err != nil {
+		t.Fatal(err)
+	}
+	clone := pairs.Clone()
+	first := PairSource{Origin: domain.Origin{ExchangeID: "synthetic-turn", OccurrenceID: "q1", RuleVersion: "v1"}}
+	clone.Attribute(k, first)
+	if _, ok := pairs.Source(k); ok {
+		t.Fatal("source escaped clone")
+	}
+	clone.Attribute(k, PairSource{Origin: domain.Origin{ExchangeID: "later-turn"}})
+	other, _ := domain.NewSecretText("different")
+	if err := clone.Remember(k, other); err == nil {
+		t.Fatal("collision accepted")
+	}
+	if got, ok := clone.Clone().Source(k); !ok || got != first {
+		t.Fatal("first provenance lost", got)
+	}
+}

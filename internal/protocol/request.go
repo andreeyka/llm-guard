@@ -136,21 +136,41 @@ func (r *redaction) itemsField(m map[string]any, key, path string) bool {
 func (r *redaction) item(m map[string]any, path string) bool {
 	changed := r.contentField(m, "content", path)
 	if r.format == domain.WireFormatOpenAIChat {
-		calls, _ := jsonArrayItems(m["tool_calls"])
+		calls, ok := jsonArrayItems(m["tool_calls"])
+		if _, null := m["tool_calls"].(jsonNull); m["tool_calls"] != nil && !null && !ok {
+			r.invalid()
+		}
 		for i, v := range calls {
-			call, _ := v.(*jsonObject)
-			fn, _ := call.field("function").(*jsonObject)
-			changed = r.toolArguments(fn.field("arguments"), indexPath(joinPath(path, "tool_calls"), i)+"/function/arguments") || changed
+			call := object(v)
+			p := indexPath(joinPath(path, "tool_calls"), i)
+			if str(call.field("type")) == "custom" {
+				custom := object(call.field("custom"))
+				if text, ok := custom.field("input").(*jsonString); ok {
+					changed = r.text(text, p+"/custom/input") || changed
+				} else {
+					r.invalid()
+				}
+				continue
+			}
+			fn := object(call.field("function"))
+			changed = r.toolArguments(fn.field("arguments"), p+"/function/arguments") || changed
 		}
 	}
 	typ, _ := stringValue(m["type"])
-	switch responsesItemKind(typ) {
+	switch itemKind(typ, m["action"]) {
 	case responsesFunctionOutput, responsesCustomOutput:
 		changed = r.contentField(m, "output", path) || changed
 	case responsesCustomItem:
 		changed = r.stringField(m, "input", joinPath(path, "input")) || changed
 	case responsesFunctionItem:
 		changed = r.toolArguments(m["arguments"], joinPath(path, "arguments")) || changed
+	case responsesActionItem:
+		if r.err == nil {
+			r.err = visitToolAction(m["action"], func(n *jsonString) error {
+				changed = r.text(n, n.location.pointer()) || changed
+				return r.err
+			})
+		}
 	case responsesAdditionalTool:
 		r.descriptions(m["tools"], joinPath(path, "tools"))
 	case responsesReasoningItem:

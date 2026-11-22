@@ -72,6 +72,9 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 		o.Result.Start = o.Source.Start + shift
 		o.Result.End += o.Result.Start
 		shift = o.Result.End - o.Source.End
+		if mode == domain.Mask {
+			stage.Snapshot.Pairs.Attribute(o.Replacement, state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
+		}
 	}
 	t.Occurrences = append(t.Occurrences, hits...)
 	t.Snapshot = stage.Snapshot
@@ -85,4 +88,15 @@ func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain
 	stage.Occurrences = nil
 	_, err := stage.Mask(ctx, engine, domain.Mask, format, body)
 	return stage.Occurrences, err
+}
+
+func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityType, *domain.Origin) {
+	source, ok := t.Snapshot.Pairs.Source(k)
+	if !ok {
+		return "", "", nil
+	}
+	if source.Origin.ExchangeID == "" {
+		return source.RuleID, source.Type, nil
+	}
+	return source.RuleID, source.Type, &source.Origin
 }

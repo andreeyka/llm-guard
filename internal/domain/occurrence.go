@@ -15,6 +15,7 @@ type Occurrence struct {
 	Decoded, Source, Result Span
 	Original                SecretText
 	Replacement             Placeholder
+	SourceParts             []Span
 	Frames                  []int
 	Origin                  *Origin
 }
