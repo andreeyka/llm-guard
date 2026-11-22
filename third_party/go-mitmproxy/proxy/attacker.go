@@ -454,6 +454,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		"method": req.Method,
 	})
 
+	delivery := &deliveryWriter{ResponseWriter: res}
 	reply := func(response *Response, body io.Reader) {
 		if response.Header != nil {
 			for key, value := range response.Header {
@@ -468,25 +469,33 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		res.WriteHeader(response.StatusCode)
 
 		if body != nil {
-			err := copyResponseStream(res, body)
+			err := copyResponseStream(delivery, body)
 			if err != nil {
 				logErr(log, err)
 				return
 			}
 		}
 		if response.BodyReader != nil {
-			err := copyResponseStream(res, response.BodyReader)
+			err := copyResponseStream(delivery, response.BodyReader)
 			if err != nil {
 				logErr(log, err)
 				return
 			}
 		}
 		if len(response.Body) > 0 {
-			_, err := res.Write(response.Body)
+			_, err := delivery.Write(response.Body)
 			if err != nil {
 				logErr(log, err)
+				return
 			}
 		}
+		if delivery.written != delivery.confirmed || delivery.written == 0 {
+			if err := delivery.FlushError(); err != nil {
+				logErr(log, err)
+				return
+			}
+		}
+		delivery.complete = true
 	}
 
 	// when addons panic
@@ -500,6 +509,13 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	f.Request = newRequest(req)
 	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
 	defer f.finish()
+	defer func() {
+		for _, addon := range proxy.Addons {
+			if observer, ok := addon.(interface{ FlowFinished(*Flow, int64, bool) }); ok {
+				observer.FlowFinished(f, delivery.confirmed, delivery.complete)
+			}
+		}
+	}()
 
 	f.ConnContext.FlowCount.Add(1)
 
@@ -638,13 +654,15 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	isSSE := strings.Contains(f.Response.Header.Get("Content-Type"), "text/event-stream")
 	if isSSE {
 		f.Stream = true
-		f.SSE = newSSEData()
+		if !proxy.Opts.DisableSSERecording {
+			f.SSE = newSSEData()
 
-		// 触发 SSEStart hook
-		for _, addon := range proxy.Addons {
-			addon.SSEStart(f)
+			// 触发 SSEStart hook
+			for _, addon := range proxy.Addons {
+				addon.SSEStart(f)
+			}
+
 		}
-
 		log.Debugf("SSE stream detected for %s", f.Request.URL.String())
 	}
 
@@ -674,7 +692,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	}
 
 	// 如果是 SSE，包装 reader 以实时解析事件
-	if isSSE {
+	if isSSE && !proxy.Opts.DisableSSERecording {
 		resBody = newSSEReader(f, resBody)
 	}
 

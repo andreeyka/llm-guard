@@ -27,3 +27,5 @@ state: {session_ttl: 24h}
 # Example endpoints.d/team.yaml (reload with SIGHUP):
 # endpoints:
 #   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
+admin: {listen: '127.0.0.1:9081'}
+journal: {dir: .llm-guard-journal, ttl: 30d, store_originals: true}

@@ -8,8 +8,11 @@ import (
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
+	"llm-guard/internal/inspector"
+	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,7 +20,7 @@ import (
 	"time"
 )
 
-func run(file string) error {
+func run(file string) (result error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -55,13 +58,31 @@ func run(file string) error {
 	if info.Mode().Perm()&0077 != 0 {
 		return errors.New("CA directory requires owner-only permissions")
 	}
-	p, err := proxy.NewProxy(&proxy.Options{Addr: cfg.Listen, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir})
+	p, err := proxy.NewProxy(&proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir})
 	if err != nil {
 		return err
 	}
 	history := state.NewMemoryHistory(cfg.State.TTL, time.Now)
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
-	p.AddAddon(guard.New(cfg, rules, history, key))
+	store, err := journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
+	if err != nil {
+		return fmt.Errorf("open journal: %w", err)
+	}
+	defer func() { result = errors.Join(result, store.Close()) }()
+	writer := journal.NewWriter(store, cfg.Journal.StoreOriginals)
+	defer func() { result = errors.Join(result, writer.Close()) }()
+	p.AddAddon(guard.WithJournal(guard.New(cfg, rules, history, key), writer, cfg.Journal.StoreOriginals))
+	listener, err := net.Listen("tcp", cfg.Admin.Listen)
+	if err != nil {
+		return fmt.Errorf("listen for journal viewer: %w", err)
+	}
+	reader := inspector.WithCatalog(store, rules)
+	if !cfg.Journal.StoreOriginals {
+		reader = inspector.PrivateView{Reader: reader}
+	}
+	viewer := &http.Server{Handler: inspector.NewHandler(reader, writer.Dropped), ReadHeaderTimeout: 5 * time.Second}
+	defer viewer.Close()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go history.Run(ctx)
@@ -81,7 +102,12 @@ func run(file string) error {
 			}
 		}
 	}()
-	err = p.Start()
+	serveErrors := make(chan error, 2)
+	go func() { serveErrors <- viewer.Serve(listener) }()
+	go func() { serveErrors <- p.Start() }()
+	err = <-serveErrors
+	viewer.Close()
+	p.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

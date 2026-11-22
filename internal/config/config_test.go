@@ -29,3 +29,19 @@ func TestUnsupportedPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalConfiguration(t *testing.T) {
+	cfg, e := Read(strings.NewReader("{}"))
+	if e != nil || !cfg.Journal.StoreOriginals || cfg.Admin.Listen != "127.0.0.1:9081" || time.Duration(cfg.Journal.TTL) != 30*24*time.Hour {
+		t.Fatal(cfg, e)
+	}
+	cfg, e = Read(strings.NewReader("journal: {ttl: 7d, store_originals: false}"))
+	if e != nil || cfg.Journal.StoreOriginals || time.Duration(cfg.Journal.TTL) != 7*24*time.Hour {
+		t.Fatal(cfg, e)
+	}
+	for _, s := range []string{"journal: {ttl: 0d}", "journal: {ttl: 999999999d}", "admin: {listen: '0.0.0.0:9081'}"} {
+		if _, e = Read(strings.NewReader(s)); e == nil {
+			t.Fatal("accepted", s)
+		}
+	}
+}

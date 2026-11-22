@@ -60,7 +60,14 @@ func (a *Addon) streamResponse(f *proxy.Flow, x *activeFlow, r io.Reader) io.Rea
 		closeFn = sync.OnceFunc(func() { decoded.Close() })
 	}
 	h.Del("Content-Length")
+	if x.audit != nil && x.audit.captureOriginals {
+		x.audit.received = &capture{}
+		r = io.TeeReader(r, x.audit.received)
+	}
 	wire := protocol.NewWireStream(x.ctx, r, x.format, &x.turn, int(min(a.cfg.MaxBodyBytes, 4<<20)))
+	if x.audit != nil {
+		x.audit.wire = wire
+	}
 	if closeFn != nil && f.Done() != nil {
 		go func() { <-f.Done(); closeFn() }()
 	}

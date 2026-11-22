@@ -17,3 +17,10 @@ It preserves the client's chunked framing and the length of a fixed-length
 body when streaming a buffered prefix and the remaining input. The guard
 integration test TestUnsupportedNeverReachesUpstream checks delivery counts,
 encoded bytes, framing and the local error for both request policies.
+
+
+The optional FlowFinished callback reports bytes accepted by the downstream
+writer and delivery completion before the flow is released. The journal uses
+this boundary when a stream breaks between two fragments of a placeholder.
+DisableSSERecording bypasses the upstream in-memory event list while keeping
+streamed transport. The read-only journal frontend is embedded from web/client.

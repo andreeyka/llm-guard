@@ -29,6 +29,7 @@ type Addon struct {
 	flows   sync.Map
 }
 type activeFlow struct {
+	audit          *capturedFlow
 	status, reason string
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -86,6 +87,10 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	}
 }
 func (a *Addon) pass(f *proxy.Flow, reason string) {
+	if x := a.flow(f); x != nil && reason != "" && x.audit != nil {
+		x.audit.record.Partial = true
+		x.reason = reason
+	}
 	a.release(f)
 	if reason != "" {
 		slog.Info("request passed without processing", "reason", reason)
@@ -176,12 +181,21 @@ func (a *Addon) Request(f *proxy.Flow) {
 			}
 		}
 	}
-	mode := domain.Mode(a.cfg.Mode)
 	if a.cfg.Mode == "observe" {
-		mode = domain.Redact
+		hits, err := active.turn.Observe(ctx, active.policy.Engine, format, body)
+		if err != nil {
+			a.unsupported(f, "unsupported_or_observe_failed")
+			return
+		}
+		active.status = "clean"
+		if len(hits) > 0 {
+			active.status = "observed"
+		}
+		active.turn.Occurrences = hits
+		return
 	}
 	stage := active.turn
-	masked, e := stage.Mask(ctx, active.policy.Engine, mode, format, body)
+	masked, e := stage.Mask(ctx, active.policy.Engine, domain.Mode(a.cfg.Mode), format, body)
 	if e != nil {
 		reason := "unsupported_or_mask_failed"
 		var de *domain.Error
@@ -191,15 +205,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, reason)
 		return
 	}
-	if a.cfg.Mode == "observe" {
-		slog.Info("request observed", "format", format, "findings", !bytes.Equal(masked, body))
-		active.status = "clean"
-		if !bytes.Equal(masked, body) {
-			active.status = "observed"
-		}
-		active.turn = stage
-		return
-	}
+
 	active.status = "clean"
 	if !bytes.Equal(masked, body) {
 		if signedBody(req) {
@@ -236,7 +242,7 @@ func (a *Addon) Response(f *proxy.Flow) {
 		a.pass(f, "uninspected_response")
 		return
 	}
-	original, e := protocol.Demask(x.ctx, b, x.format, &x.turn)
+	original, hits, e := protocol.DemaskObserved(x.ctx, b, x.format, &x.turn)
 	if e != nil {
 		slog.Debug("response restoration failed", "error", e, "context", flowContext(f).Err())
 		a.pass(f, "unsupported_response")
@@ -250,6 +256,9 @@ func (a *Addon) Response(f *proxy.Flow) {
 		}
 		res.Body = wire
 		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
+	}
+	if x.audit != nil {
+		x.audit.responseHits = hits
 	}
 	if x.keep || x.renewParent != "" {
 		var m struct {

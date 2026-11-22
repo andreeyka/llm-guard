@@ -37,6 +37,7 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	}
 	file := filepath.Join(dir, "config.yaml")
 	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\nrules: {extra_dir: %s}\n", addr, filepath.Join(dir, "ca"), rules)
+	cfg += fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: '127.0.0.1:0'}\n", filepath.Join(dir, "journal"))
 	if err := os.WriteFile(file, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
