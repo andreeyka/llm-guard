@@ -1,11 +1,19 @@
 package detect
 
-import "strings"
+import (
+	"llm-guard/internal/placeholder"
+	"strings"
+)
 
 func shellFields(raw string) ([]fieldSpan, bool) {
 	user, rest, ok := strings.Cut(raw, "@")
 	if !ok {
 		return nil, false
+	}
+	if strings.HasPrefix(user, "[") || strings.HasPrefix(user, "~") {
+		if _, ok := placeholder.Parse(user); !ok {
+			return nil, false
+		}
 	}
 	stop := strings.LastIndexAny(rest, "#$%")
 	if stop < 0 {
@@ -13,10 +21,17 @@ func shellFields(raw string) ([]fieldSpan, bool) {
 	}
 	rest = strings.TrimRight(rest[:stop], " \t")
 	cut := len(rest)
-	for _, sep := range []string{":~", ":/"} {
-		if i := strings.Index(rest, sep); i >= 0 {
-			cut = min(cut, i)
+	for i := 0; i+1 < len(rest); i++ {
+		if rest[i] != ':' || (rest[i+1] != '/' && rest[i+1] != '~') {
+			continue
 		}
+		// A legacy marker can start with ~ immediately after the port colon.
+		if token, ok := placeholder.ParsePrefix(rest[i+1:]); ok {
+			i += int(token.Span.End)
+			continue
+		}
+		cut = i
+		break
 	}
 	var f fields
 	f.add("user", 0, len(user))

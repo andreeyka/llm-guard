@@ -12,19 +12,24 @@ func (f *fields) authority(raw string, base int, requirePort bool) bool {
 	host := raw
 	begin := 0
 	end := len(raw)
-	if strings.HasPrefix(raw, "[") {
-		close := strings.IndexByte(raw, ']')
-		if close < 0 {
-			return false
-		}
-		host = raw[1:close]
+	if token, ok := placeholder.ParsePrefix(raw); ok {
+		end = int(token.Span.End)
+		host = raw[:end]
+	} else if strings.HasPrefix(raw, "[") {
 		begin = 1
-		end = close + 1
-		if _, err := netip.ParseAddr(host); err != nil {
-			if _, ok := placeholder.Parse(host); !ok {
+		close := strings.IndexByte(raw, ']')
+		if token, ok := placeholder.ParsePrefix(raw[begin:]); ok {
+			close = begin + int(token.Span.End)
+			if close >= len(raw) || raw[close] != ']' {
 				return false
 			}
+		} else if close < 0 {
+			return false
+		} else if _, err := netip.ParseAddr(raw[begin:close]); err != nil {
+			return false
 		}
+		host = raw[begin:close]
+		end = close + 1
 	} else if i := strings.IndexByte(raw, ':'); i >= 0 {
 		host = raw[:i]
 		end = i
@@ -96,11 +101,20 @@ func uriFields(raw string) ([]fieldSpan, bool) {
 	return f, true
 }
 func (f *fields) credentials(raw string, base int) {
-	user, pass, ok := strings.Cut(raw, ":")
-	f.add("user", base, base+len(user))
-	if ok {
-		f.add("password", base+len(user)+1, base+len(user)+1+len(pass))
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '[':
+			// A username can contain a marker alongside literal text.
+			if token, ok := placeholder.ParsePrefix(raw[i:]); ok {
+				i += int(token.Span.End) - 1
+			}
+		case ':':
+			f.add("user", base, base+i)
+			f.add("password", base+i+1, base+len(raw))
+			return
+		}
 	}
+	f.add("user", base, base+len(raw))
 }
 func (f *fields) pathQuery(raw string, start int, role string) {
 	end := len(raw)

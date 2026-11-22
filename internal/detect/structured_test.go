@@ -74,3 +74,49 @@ rules:
 		}
 	}
 }
+
+func TestPartiallyMaskedComponents(t *testing.T) {
+	e := fixtureEngine(t, "")
+	const user = "[dlp:user:abc12345]"
+	const login = "[dlp:login:abc12345]"
+	const host = "[dlp:domain:abc12345]"
+	const port = "[dlp:port:abc12345]"
+	const ip = "[dlp:ip:abc12345]"
+	const secret = "[dlp:secret:abc12345]"
+	cases := []struct {
+		text string
+		want []string
+	}{
+		{login + "@lab.test", []string{"domain_name=lab.test"}},
+		{"ada@" + host, []string{"email_local_part=ada"}},
+		{host + ":443", []string{"port=443"}},
+		{"node:" + port, []string{"domain_name=node"}},
+		{"[" + ip + "]:8443", []string{"port=8443"}},
+		{"[2001:db8::1]:" + port, []string{"ip_address=2001:db8::1"}},
+		{user + "@node:" + port + ":~/work$ ", []string{"domain_name=node", "path_segment=work"}},
+		{"ada@" + host + ":22:/srv# ", []string{"username=ada", "port=22", "path_segment=srv"}},
+		{"ada@node:~gP12345678~:~/work$ ", []string{"username=ada", "domain_name=node", "path_segment=work"}},
+		{"https://" + user + ":pass@" + host + ":8443/sales", []string{"secret=pass", "port=8443", "path_segment=sales"}},
+		{"https://ada:" + secret + "@[" + ip + "]:" + port + "/sales", []string{"username=ada", "path_segment=sales"}},
+		{"postgresql://" + user + ":" + secret + "@" + host + ":" + port + "/sales", []string{"asset_id=sales"}},
+		{"https://east." + user + ".ops:pass@db.test", []string{"username=east.", "username=.ops", "secret=pass", "domain_name=db.test"}},
+		{user + ":pass@tcp(" + host + ":3306)/sales", []string{"secret=pass", "port=3306", "asset_id=sales"}},
+		{"host=" + host + " port=" + port + " user=ada password='two words' dbname=sales", []string{"username=ada", "secret=two words", "asset_id=sales"}},
+	}
+	for _, tc := range cases {
+		checkParts(t, e, tc.text, tc.want...)
+	}
+}
+
+func TestStructuredMarkerCandidates(t *testing.T) {
+	for _, tc := range []struct{ format, text string }{
+		{"host_port", "node:[port:abc12345]"},
+		{"host_port", "[dlp:no_such_type:abc12345]:80"},
+		{"host_port", "[[dlp:ip:abc12345]:80"},
+		{"bash_prompt", "[user:abc12345]@node:~/dir$"},
+	} {
+		if _, ok := splitStructured(tc.format, tc.text); ok {
+			t.Errorf("accepted %q as %s", tc.text, tc.format)
+		}
+	}
+}

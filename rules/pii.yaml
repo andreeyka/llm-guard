@@ -1299,11 +1299,12 @@ rules:
                 type: national_id
       checks:
         - social_security
+    # These two structured rules locate candidate envelopes; the parser verifies their type and ID.
     - id: shell_prompt_components
       origin: go-baseline
       category: PII
       action: enforce
-      pattern: '(?:[\w.-]+|~g[A-Za-z][\w-]{8}~)@(?:\[[\w:%.~-]+\]|[\w.~-]+)(?::(?:[0-9]{1,5}|~g[A-Za-z][\w-]{8}~))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
+      pattern: '(?:[\w.-]+|~[\w-]+~|\[[\w:-]+\])@(?:\[\[?[\w:%.~-]+\]\]?|[\w.~-]+)(?::(?:[0-9]{1,5}|~[\w-]+~|\[[\w:-]+\]))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
       layout:
         value: $match
         format: bash_prompt
@@ -1312,7 +1313,7 @@ rules:
       origin: go-baseline
       category: PII
       action: enforce
-      pattern: '(?:\[[0-9a-fA-F:.%]+\]|[A-Za-z0-9_][A-Za-z0-9._-]*|~g[A-Za-z][\w-]{8}~):(?:[0-9]{1,5}\b|~g[A-Za-z][\w-]{8}~)'
+      pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
       layout:
         value: $match
         format: host_port
