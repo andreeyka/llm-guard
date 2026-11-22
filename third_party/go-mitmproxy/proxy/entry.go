@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -122,7 +123,7 @@ func (c *wrapServerConn) Close() error {
 	}
 
 	if !c.connCtx.ClientConn.Tls {
-		c.connCtx.ClientConn.Conn.(*wrapClientConn).Conn.(*net.TCPConn).CloseRead()
+		closeClientRead(c.connCtx.ClientConn.Conn.(*wrapClientConn).Conn)
 	} else {
 		// if keep-alive connection close
 		if !c.connCtx.closeAfterResponse {
@@ -141,8 +142,9 @@ type entry struct {
 func newEntry(proxy *Proxy) *entry {
 	e := &entry{proxy: proxy}
 	e.server = &http.Server{
-		Addr:    proxy.Opts.Addr,
-		Handler: e,
+		Addr:              proxy.Opts.Addr,
+		Handler:           e,
+		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*wrapClientConn).connCtx)
 		},
@@ -158,6 +160,9 @@ func (e *entry) start() error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
+	}
+	if cfg := e.proxy.Opts.TLSConfig; cfg != nil {
+		ln = &tlsListener{Listener: tls.NewListener(ln, cfg)}
 	}
 
 	log.Infof("Proxy start listen at %v\n", e.server.Addr)
@@ -183,6 +188,9 @@ func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		"in":   "Proxy.entry.ServeHTTP",
 		"host": req.Host,
 	})
+	if e.proxy.entryFilter != nil && !e.proxy.entryFilter(res, req) {
+		return
+	}
 	// Add entry proxy authentication
 	if e.proxy.authProxy != nil {
 		b, err := e.proxy.authProxy(res, req)
@@ -473,4 +481,30 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 	transfer(log, conn, cconn)
 	conn.Close()
 	cconn.Close()
+}
+
+// tlsListener reports failed TLS handshakes on the entry. The handshake runs
+// inside the first read, where net/http would otherwise drop the error silently.
+type tlsListener struct{ net.Listener }
+
+func (l *tlsListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &handshakeConn{Conn: c.(*tls.Conn)}, nil
+}
+
+type handshakeConn struct {
+	*tls.Conn
+	once sync.Once
+}
+
+func (c *handshakeConn) Read(b []byte) (int, error) {
+	c.once.Do(func() {
+		if err := c.Conn.Handshake(); err != nil {
+			log.Warnf("proxy TLS handshake error from %s: %v", c.RemoteAddr(), err)
+		}
+	})
+	return c.Conn.Read(b)
 }

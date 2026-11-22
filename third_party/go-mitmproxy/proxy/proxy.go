@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"syscall"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
@@ -23,6 +25,12 @@ type Options struct {
 	NewCaFunc           func() (cert.CA, error) //创建 Ca 的函数
 	Upstream            string
 	LogFilePath         string // Path to write logs to file
+	// TLSConfig, when set, makes the entry listener accept TLS (an HTTPS proxy).
+	TLSConfig *tls.Config
+	// DialControl vets every upstream connection after name resolution.
+	DialControl func(network, address string, c syscall.RawConn) error
+	// ReadHeaderTimeout bounds the TLS handshake and request headers on the entry.
+	ReadHeaderTimeout time.Duration
 }
 
 type Proxy struct {
@@ -36,6 +44,7 @@ type Proxy struct {
 	shouldIntercept  func(req *http.Request) bool              // req is received by proxy.server
 	upstreamProxy    func(req *http.Request) (*url.URL, error) // req is received by proxy.server, not client request
 	authProxy        func(res http.ResponseWriter, req *http.Request) (bool, error)
+	entryFilter      func(res http.ResponseWriter, req *http.Request) bool
 }
 
 // proxy.server req context key
@@ -133,11 +142,22 @@ func (proxy *Proxy) getUpstreamConn(ctx context.Context, req *http.Request) (net
 	if proxyUrl != nil {
 		conn, err = helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
 	} else {
-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
+		conn, err = proxy.dialer().DialContext(ctx, "tcp", address)
 	}
 	return conn, err
 }
 
 func (proxy *Proxy) SetAuthProxy(fn func(res http.ResponseWriter, req *http.Request) (bool, error)) {
 	proxy.authProxy = fn
+}
+
+// SetEntryFilter runs fn before any other handling of a request received by
+// the entry, CONNECT included. When fn returns false it has written the response.
+func (proxy *Proxy) SetEntryFilter(fn func(res http.ResponseWriter, req *http.Request) bool) {
+	proxy.entryFilter = fn
+}
+
+// dialer opens upstream connections, applying Options.DialControl.
+func (proxy *Proxy) dialer() *net.Dialer {
+	return &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: proxy.Opts.DialControl}
 }
