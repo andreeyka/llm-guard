@@ -27,6 +27,7 @@ type jsonNumber struct {
 // close is the byte offset of the closing brace, where fields can be inserted
 // without rewriting any existing field or whitespace.
 type jsonObject struct {
+	keys   []string
 	fields map[string]any
 	close  int
 }
@@ -156,6 +157,7 @@ func (p *spanParser) object(depth int) (*jsonObject, error) {
 		if err != nil {
 			return nil, err
 		}
+		object.keys = append(object.keys, key.value)
 		object.fields[key.value] = v
 		p.skipSpace()
 		if p.data[p.pos] != ',' {

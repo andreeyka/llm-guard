@@ -102,7 +102,85 @@ func TestNestedArgumentsAndSignedParts(t *testing.T) {
 	}
 	raw := []byte(`{"contents":[{"parts":[{"text":"ada@lab.test","thoughtSignature":"signed"}]}],"instructions":"ada@lab.test"}`)
 	masked, e := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatGemini, raw)
-	if e != nil || !bytes.Equal(masked, raw) {
-		t.Fatal("signed or non-protocol fields rewritten")
+	if e == nil || masked != nil {
+		t.Fatal("signed user content requiring edits must make the request uninspectable")
+	}
+}
+
+func TestToolFieldsBothDirectionsInput(t *testing.T) {
+	eng := testEngine(t)
+	var key [32]byte
+	for i := range key {
+		key[i] = byte(i)
+	}
+	for _, tc := range []struct {
+		format     domain.WireFormat
+		body, path string
+	}{
+		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionResponse":{"name":"synthetic","response":{"logs":[["ada@lab.test"],["leo@other.test"]]}}}]}]}`, "/contents/0/parts/0/functionResponse/response/logs/1/0"},
+		{domain.WireFormatOpenAIResponses, `{"tools":[{"type":"function","name":"synthetic","description":"ada@lab.test"}],"input":[{"type":"function_call","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}]}`, "/input/0/arguments/data/1"},
+		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","input":{"subject":"ada@lab.test"}},{"type":"tool_result","content":[{"type":"text","text":"leo@other.test"}]}]}]}`, "/messages/0/content/1/content/0/text"},
+		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"id":"link","function":{"name":"synthetic","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}}]}]}`, "/messages/0/tool_calls/0/function/arguments/data/1"},
+	} {
+		tr := Turn{Key: domain.NewSessionKey(key)}
+		got, err := tr.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(tc.body))
+		if err != nil || bytes.Contains(got, []byte("leo@other.test")) || bytes.Contains(got, []byte("ada@lab.test")) || !bytes.Contains(got, []byte("~gL7P-l_po_~@~gDO88xZYid~")) {
+			t.Fatalf("%s: %s %v", tc.format, got, err)
+		}
+		checkRequestOccurrences(t, &tr, tc.body, got, tc.path)
+	}
+}
+
+func TestOccurrenceRollback(t *testing.T) {
+	tr := Turn{}
+	eng := testEngine(t)
+	if _, err := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIResponses, []byte(`{"input":"ada@lab.test"}`)); err != nil {
+		t.Fatal(err)
+	}
+	before := len(tr.Occurrences)
+	input := []byte(`{"input":[{"type":"message","content":"leo@other.test"},{"type":"function_call","arguments":"bad"}]}`)
+	if _, err := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIResponses, input); err == nil || len(tr.Occurrences) != before {
+		t.Fatal("partial publication", err)
+	}
+}
+
+func checkRequestOccurrences(t *testing.T, tr *Turn, raw string, out []byte, wantPath string) {
+	t.Helper()
+	found := false
+	for _, o := range tr.Occurrences {
+		if o.Path == wantPath {
+			found = true
+		}
+		if raw[o.Source.Start:o.Source.End] != o.Original.Reveal() || string(out[o.Result.Start:o.Result.End]) != string(o.Replacement) || o.RuleID == "" {
+			t.Fatal("incorrect span or rule", o)
+		}
+	}
+	if !found {
+		t.Fatal("missing path", wantPath, tr.Occurrences)
+	}
+}
+
+func TestObserveAndUninspectableField(t *testing.T) {
+	eng := testEngine(t)
+	tr := Turn{}
+	raw := []byte(`{"tools":[{"type":"web_search"}],"input":"ada@lab.test","stream":true}`)
+	doc, err := protocol.PrepareRequestDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := doc.MaskedStreamSupport(domain.WireFormatOpenAIResponses); !ok {
+		t.Fatal("web_search blocked")
+	}
+	hits, err := tr.Observe(t.Context(), eng, domain.WireFormatOpenAIResponses, raw)
+	if err != nil || len(hits) != 2 || len(tr.Occurrences) != 0 {
+		t.Fatalf("observe %v %v", hits, err)
+	}
+	if _, ok := tr.Snapshot.Pairs.Lookup(hits[0].Replacement); ok {
+		t.Fatal("observe published a pair")
+	}
+	for _, body := range []string{`{"input":[{"type":"message","content":{"invalid":"ada@lab.test"}}]}`, `{"input":[{"type":"function_call","arguments":42}]}`} {
+		if _, err := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body)); err == nil {
+			t.Fatal("accepted malformed selected field", body)
+		}
 	}
 }

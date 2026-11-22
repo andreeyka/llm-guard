@@ -128,7 +128,11 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 
 func (r *redaction) toolArguments(value any, path string) bool {
 	node, ok := value.(*jsonString)
-	if !ok || r.err != nil {
+	if !ok {
+		r.invalid()
+		return false
+	}
+	if r.err != nil {
 		return false
 	}
 	object, err := parseToolArguments(node.value)
@@ -137,8 +141,8 @@ func (r *redaction) toolArguments(value any, path string) bool {
 		return false
 	}
 	inner := redaction{transform: r.transform}
-	r.err = visitArgumentStrings(object, func(leaf *jsonString) error {
-		inner.text(leaf, path)
+	r.err = walkStrings(object, path, func(leaf *jsonString, p string) error {
+		inner.text(leaf, p)
 		return inner.err
 	})
 	if r.err != nil || len(inner.edits) == 0 {
@@ -189,12 +193,15 @@ func validResponsesTools(value any, allowNamespaces bool) bool {
 		if !ok {
 			return false
 		}
+		kind, _ := stringValue(tool.field("type"))
+		if kind != "" && kind != "function" && kind != "custom" && kind != "namespace" {
+			continue
+		}
 		name, ok := streamToolName(tool.field("name"))
 		if _, duplicate := names[name]; !ok || duplicate {
 			return false
 		}
 		names[name] = struct{}{}
-		kind, _ := stringValue(tool.field("type"))
 		switch kind {
 		case "function":
 			params, ok := tool.field("parameters").(*jsonObject)

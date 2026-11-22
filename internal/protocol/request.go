@@ -5,6 +5,8 @@ import (
 
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 type RedactResult struct {
@@ -30,6 +32,10 @@ func PrepareRequestDocument(body []byte) (RequestDocument, error) {
 
 // Redact applies transform to each selected text value in the document.
 func (d RequestDocument) Redact(format domain.WireFormat, transform func(string) ([]domain.BodyEdit, error)) (RedactResult, error) {
+	return d.RedactFields(format, func(_ string, text string) ([]domain.BodyEdit, error) { return transform(text) })
+}
+
+func (d RequestDocument) RedactFields(format domain.WireFormat, transform func(path, text string) ([]domain.BodyEdit, error)) (RedactResult, error) {
 	r := &redaction{transform: transform, format: format}
 	r.payload(d.object.fields, "")
 	if r.err != nil {
@@ -56,13 +62,10 @@ func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 	return append(out, body[prev:]...), nil
 }
 
-// redaction walks the prompt-bearing fields of the client request formats the
-// host passes to interceptors (OpenAI chat, OpenAI Responses, OpenAI image and
-// video generation, Claude, Gemini and Gemini CLI). Only free-form text is rewritten; structured data such as tool
-// call arguments, function responses, files and images is left untouched.
+// redaction selects protocol-defined content and records localized edits.
 type redaction struct {
 	format    domain.WireFormat
-	transform func(string) ([]domain.BodyEdit, error)
+	transform func(string, string) ([]domain.BodyEdit, error)
 	hits      []string
 	edits     []domain.BodyEdit
 	err       error
@@ -78,6 +81,7 @@ func stringValue(v any) (string, bool) {
 }
 
 func (r *redaction) payload(m map[string]any, path string) bool {
+	r.descriptions(m["tools"], joinPath(path, "tools"))
 	switch r.format {
 	case domain.WireFormatOpenAIChat:
 		return r.itemsField(m, "messages", path)
@@ -91,7 +95,7 @@ func (r *redaction) payload(m map[string]any, path string) bool {
 		changed := r.itemsField(m, "contents", path)
 		for _, key := range []string{"systemInstruction", "system_instruction"} {
 			if o, ok := m[key].(*jsonObject); ok {
-				changed = r.item(o.fields, key) || changed
+				changed = r.item(o.fields, joinPath(path, key)) || changed
 			}
 		}
 		return changed
@@ -105,15 +109,24 @@ func (r *redaction) itemsField(m map[string]any, key, path string) bool {
 	path = joinPath(path, key)
 	switch v := m[key].(type) {
 	case *jsonString:
+		if key != "input" {
+			r.invalid()
+			return false
+		}
 		return r.stringField(m, key, path)
 	case *jsonArray:
 		changed := false
 		for i, item := range v.items {
 			if itemObject, ok := item.(*jsonObject); ok {
-				changed = r.item(itemObject.fields, fmt.Sprintf("%s[%d]", path, i)) || changed
+				changed = r.item(itemObject.fields, indexPath(path, i)) || changed
+			} else {
+				r.invalid()
 			}
 		}
 		return changed
+	}
+	if m[key] != nil {
+		r.invalid()
 	}
 	return false
 }
@@ -124,10 +137,10 @@ func (r *redaction) item(m map[string]any, path string) bool {
 	changed := r.contentField(m, "content", path)
 	if r.format == domain.WireFormatOpenAIChat {
 		calls, _ := jsonArrayItems(m["tool_calls"])
-		for _, v := range calls {
+		for i, v := range calls {
 			call, _ := v.(*jsonObject)
 			fn, _ := call.field("function").(*jsonObject)
-			changed = r.toolArguments(fn.field("arguments"), path+".arguments") || changed
+			changed = r.toolArguments(fn.field("arguments"), indexPath(joinPath(path, "tool_calls"), i)+"/function/arguments") || changed
 		}
 	}
 	typ, _ := stringValue(m["type"])
@@ -135,11 +148,16 @@ func (r *redaction) item(m map[string]any, path string) bool {
 	case responsesFunctionOutput, responsesCustomOutput:
 		changed = r.contentField(m, "output", path) || changed
 	case responsesCustomItem:
-		changed = r.stringField(m, "input", path) || changed
+		changed = r.stringField(m, "input", joinPath(path, "input")) || changed
 	case responsesFunctionItem:
 		changed = r.toolArguments(m["arguments"], joinPath(path, "arguments")) || changed
+	case responsesAdditionalTool:
+		r.descriptions(m["tools"], joinPath(path, "tools"))
 	case responsesReasoningItem:
 		changed = r.contentField(m, "summary", path) || changed
+	}
+	if m["parts"] != nil && object(m["parts"]) != nil {
+		r.invalid()
 	}
 	if parts, ok := jsonArrayItems(m["parts"]); ok {
 		changed = r.parts(parts, joinPath(path, "parts")) || changed
@@ -151,27 +169,44 @@ func (r *redaction) parts(parts []any, path string) bool {
 	changed := false
 	for i, part := range parts {
 		if partObject, ok := part.(*jsonObject); ok {
-			changed = r.part(partObject.fields, fmt.Sprintf("%s[%d]", path, i)) || changed
+			changed = r.part(partObject.fields, indexPath(path, i)) || changed
+		} else {
+			r.invalid()
 		}
 	}
 	return changed
 }
 
 func (r *redaction) part(m map[string]any, path string) bool {
-	// Gemini thought parts are bound to a thoughtSignature; rewriting their
-	// text would make the upstream reject the signature.
-	if _, signed := m["thoughtSignature"]; signed {
-		return false
-	}
-	if _, signed := m["thought_signature"]; signed {
-		return false
-	}
-	if _, thought := m["thought"]; thought {
-		return false
-	}
+	before := len(r.edits)
+	signed := m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true || m["signature"] != nil
+	defer func() {
+		if signed && len(r.edits) > before {
+			r.err = &domain.Error{Code: domain.ErrorCodeInvalidOpaqueComponent}
+		}
+	}()
 	if r.format == domain.WireFormatGemini {
-		if call, ok := m["functionCall"].(*jsonObject); ok {
-			return r.argumentValues(call.field("args"), path)
+		for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
+			if m[key] == nil {
+				continue
+			}
+			field := "args"
+			if key == "functionResponse" || key == "function_response" {
+				field = "response"
+			}
+			obj, ok := m[key].(*jsonObject)
+			if !ok {
+				r.invalid()
+				return false
+			}
+			if obj.field(field) == nil && field == "args" {
+				return false
+			}
+			if _, ok := obj.field(field).(*jsonObject); !ok {
+				r.invalid()
+				return false
+			}
+			return r.argumentValues(obj.field(field), joinPath(joinPath(path, key), field))
 		}
 	}
 	typ, _ := stringValue(m["type"])
@@ -179,7 +214,13 @@ func (r *redaction) part(m map[string]any, path string) bool {
 	case "", "text", string(responsesInputText), string(responsesOutputText), string(responsesSummaryText), string(responsesReasoningText):
 		return r.stringField(m, "text", joinPath(path, "text"))
 	case "tool_use":
-		return r.argumentValues(m["input"], path)
+		if _, ok := m["input"].(*jsonObject); !ok {
+			r.invalid()
+			return false
+		}
+		return r.argumentValues(m["input"], joinPath(path, "input"))
+	case "thinking":
+		return r.stringField(m, "thinking", joinPath(path, "thinking"))
 	case "tool_result":
 		return r.contentField(m, "content", path)
 	default:
@@ -195,26 +236,9 @@ func (r *redaction) contentField(m map[string]any, key, path string) bool {
 		return r.stringField(m, key, path)
 	case *jsonArray:
 		return r.parts(v.items, path)
-	}
-	return false
-}
-
-// promptField handles the image/video generation prompt (a string or a list of
-// strings). Completions requests never reach interceptors in this shape: the
-// host converts them to chat completions first.
-func (r *redaction) promptField(m map[string]any, path string) bool {
-	path = joinPath(path, "prompt")
-	switch v := m["prompt"].(type) {
-	case *jsonString:
-		return r.stringField(m, "prompt", path)
-	case *jsonArray:
-		changed := false
-		for i, item := range v.items {
-			if text, ok := item.(*jsonString); ok {
-				changed = r.text(text, fmt.Sprintf("%s[%d]", path, i)) || changed
-			}
-		}
-		return changed
+	case nil, jsonNull:
+	default:
+		r.invalid()
 	}
 	return false
 }
@@ -222,6 +246,9 @@ func (r *redaction) promptField(m map[string]any, path string) bool {
 func (r *redaction) stringField(m map[string]any, key, path string) bool {
 	text, ok := m[key].(*jsonString)
 	if !ok {
+		if m[key] != nil {
+			r.invalid()
+		}
 		return false
 	}
 	return r.text(text, path)
@@ -232,7 +259,7 @@ func (r *redaction) text(node *jsonString, path string) bool {
 	if r.err != nil {
 		return false
 	}
-	result, err := r.transform(node.value)
+	result, err := r.transform(path, node.value)
 	if err != nil {
 		r.err = err
 		return false
@@ -253,18 +280,18 @@ func (r *redaction) record(node *jsonString, path string, edits []domain.BodyEdi
 	return true
 }
 
+var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
+
 func joinPath(path, key string) string {
-	if path == "" {
-		return key
-	}
-	return path + "." + key
+	return path + "/" + pointerEscaper.Replace(key)
 }
+func indexPath(path string, index int) string { return path + "/" + strconv.Itoa(index) }
 
 func (r *redaction) argumentValues(v any, path string) bool {
-	before := len(r.edits)
-	err := visitArgumentStrings(v, func(node *jsonString) error { r.text(node, path); return r.err })
-	if err != nil {
-		r.err = err
+	if r.err != nil {
+		return false
 	}
+	before := len(r.edits)
+	r.err = walkStrings(v, path, func(n *jsonString, p string) error { r.text(n, p); return r.err })
 	return len(r.edits) > before
 }
