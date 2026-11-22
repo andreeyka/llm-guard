@@ -37,6 +37,7 @@ const (
 	responsesFunctionOutput responsesItemKind = "function_call_output"
 	responsesCustomOutput   responsesItemKind = "custom_tool_call_output"
 	responsesAdditionalTool responsesItemKind = "additional_tools"
+	responsesConfigUpdate   responsesItemKind = "configuration_update"
 )
 
 func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
@@ -102,6 +103,11 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 				return false, false
 			}
 			extended = true
+		case responsesConfigUpdate:
+			// Codex can update the reasoning options between messages.
+			if len(item.fields) != 2 || !validResponsesOptions(item.field("reasoning"), "effort", "summary", "context") {
+				return false, false
+			}
 		case responsesReasoningItem:
 			if _, ok := nonemptyString(item.field("id")); !ok || !validResponsesReasoning(item) {
 				return false, false
@@ -114,7 +120,7 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 			if !call || !tool || !ok {
 				return false, false
 			}
-			if _, err := parseToolArguments(args); err != nil {
+			if _, err := parseJSONObjectText(args); err != nil {
 				return false, false
 			}
 			extended = true
@@ -146,7 +152,7 @@ func (r *redaction) toolArguments(value any, path string) bool {
 	if r.err != nil {
 		return false
 	}
-	object, err := parseToolArguments(node.value)
+	object, err := parseJSONObjectText(node.value)
 	if err != nil {
 		r.err = err
 		return false
@@ -173,12 +179,7 @@ func validResponsesOptions(value any, keys ...string) bool {
 			continue
 		}
 		if key == "format" {
-			format, ok := field.(*jsonObject)
-			if !ok || len(format.fields) != 1 {
-				return false
-			}
-			kind, _ := stringValue(format.field("type"))
-			if kind != "text" {
+			if !validResponsesOutputFormat(field) {
 				return false
 			}
 		} else if _, ok := nonemptyString(field); !ok {
@@ -191,6 +192,46 @@ func validResponsesOptions(value any, keys ...string) bool {
 		}
 	}
 	return true
+}
+
+func validResponsesOutputFormat(value any) bool {
+	format := object(value)
+	switch str(format.field("type")) {
+	case "text":
+		return len(format.fields) == 1
+	case "json_schema":
+		if _, ok := nonemptyString(format.field("name")); !ok || object(format.field("schema")) == nil {
+			return false
+		}
+		for key, field := range format.fields {
+			switch key {
+			case "type", "name", "schema":
+			case "description":
+				if _, ok := stringValue(field); !ok {
+					return false
+				}
+			case "strict":
+				if _, ok := field.(bool); !ok {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func responsesJSONOutput(root *jsonObject) bool {
+	text := object(root.field("text"))
+	return str(object(text.field("format")).field("type")) == "json_schema"
+}
+
+// ResponsesJSONOutput reports whether output_text carries a JSON object.
+func (d RequestDocument) ResponsesJSONOutput() bool {
+	return responsesJSONOutput(d.object)
 }
 
 func validResponsesTools(value any, allowNamespaces bool) bool {

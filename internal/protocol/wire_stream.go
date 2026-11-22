@@ -39,11 +39,11 @@ type wirePiece struct {
 	node  *jsonString
 }
 
-// A lane holds only the frames needed to resolve a split token or tool input.
+// A lane holds only the frames needed to restore a split token or JSON object.
 type wireLane struct {
 	pieces       []wirePiece
 	suffix       string
-	tool, closed bool
+	json, closed bool
 }
 
 // One small frame can repeat a token whose original is much larger. Charge
@@ -85,6 +85,7 @@ type WireStream struct {
 	groups                                    []*wireLane
 	size                                      int
 	terminal, failed, first                   bool
+	jsonOutput                                bool
 	id                                        string
 	end                                       error
 	frameCount, srcBytes, outBytes, readBytes int
@@ -96,6 +97,13 @@ type WireStream struct {
 func NewWireStream(ctx context.Context, src io.Reader, format domain.WireFormat, resolver payload.Resolver, limit int) *WireStream {
 	framer, _ := newSSEFramer(limit)
 	return &WireStream{ctx: ctx, src: src, format: format, resolver: &boundedResolver{source: resolver, remaining: limit}, limit: limit, framer: framer, lanes: make(map[string]*wireLane), first: true, buf: make([]byte, min(16384, limit+1))}
+}
+
+// NewResponsesJSONStream restores structured output within JSON string values.
+func NewResponsesJSONStream(ctx context.Context, src io.Reader, resolver payload.Resolver, limit int) *WireStream {
+	stream := NewWireStream(ctx, src, domain.WireFormatOpenAIResponses, resolver, limit)
+	stream.jsonOutput = true
+	return stream
 }
 
 // ConfirmedThrough returns only replacements whose complete frames reached
@@ -201,7 +209,7 @@ func (s *WireStream) frames(frames []sseFrame) {
 		}
 		pending := false
 		for _, lane := range s.lanes {
-			if !lane.closed && (lane.suffix != "" || lane.tool) {
+			if !lane.closed && (lane.suffix != "" || lane.json) {
 				pending = true
 				break
 			}
@@ -295,7 +303,7 @@ func (s *WireStream) flush() error {
 	s.resolver.remaining = s.limit
 	return nil
 }
-func (s *WireStream) add(key string, f *heldFrame, value any, tool bool) error {
+func (s *WireStream) add(key string, f *heldFrame, value any, json bool) error {
 	node, ok := value.(*jsonString)
 	if !ok {
 		return nil
@@ -305,12 +313,12 @@ func (s *WireStream) add(key string, f *heldFrame, value any, tool bool) error {
 		if len(s.groups) >= MaxTextStreamChannels {
 			return ErrSSEFrameTooLarge
 		}
-		l = &wireLane{tool: tool}
+		l = &wireLane{json: json}
 		s.lanes[key] = l
 		s.groups = append(s.groups, l)
 	}
 	l.pieces = append(l.pieces, wirePiece{f, node})
-	if !tool {
+	if !json {
 		text := l.suffix + node.value
 		l.suffix = text[placeholder.IncompleteOwnSuffix(text):]
 	}
@@ -332,11 +340,11 @@ func (s *WireStream) restore(l *wireLane) error {
 	var edits []domain.BodyEdit
 	var hits []streamHit
 	var err error
-	if l.tool {
+	if l.json {
 		if !l.closed {
-			return errors.New("unfinished tool arguments")
+			return errors.New("unfinished JSON in stream")
 		}
-		object, e := parseToolArguments(text)
+		object, e := parseJSONObjectText(text)
 		if e != nil {
 			return e
 		}
@@ -354,7 +362,7 @@ func (s *WireStream) restore(l *wireLane) error {
 			return err
 		}
 	}
-	if !l.tool {
+	if !l.json {
 		for _, e := range edits {
 			hits = append(hits, streamHit{hit: restoration(s.resolver, text, "", e)})
 		}

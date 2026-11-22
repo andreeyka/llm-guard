@@ -64,7 +64,13 @@ func (a *Addon) streamResponse(f *proxy.Flow, x *activeFlow, r io.Reader) io.Rea
 		x.audit.received = &capture{}
 		r = io.TeeReader(r, x.audit.received)
 	}
-	wire := protocol.NewWireStream(x.ctx, r, x.format, &x.turn, int(min(a.cfg.MaxBodyBytes, 4<<20)))
+	limit := int(min(a.cfg.MaxBodyBytes, 4<<20))
+	var wire *protocol.WireStream
+	if x.responsesJSON {
+		wire = protocol.NewResponsesJSONStream(x.ctx, r, &x.turn, limit)
+	} else {
+		wire = protocol.NewWireStream(x.ctx, r, x.format, &x.turn, limit)
+	}
 	if x.audit != nil {
 		x.audit.wire = wire
 	}

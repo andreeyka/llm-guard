@@ -48,6 +48,7 @@ type activeFlow struct {
 	admitted       bool
 	id             string
 	stream         bool
+	responsesJSON  bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
@@ -167,6 +168,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 			a.unsupported(f, "unsupported_stream")
 			return
 		}
+		active.responsesJSON = format == domain.WireFormatOpenAIResponses && doc.ResponsesJSONOutput()
 	}
 	ctx := flowContext(f)
 	limits := a.cfg.Work

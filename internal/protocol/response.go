@@ -69,8 +69,9 @@ func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, 
 
 // All edits stay private until every selected field and lookup has succeeded.
 type responseRestorer struct {
-	ctx      context.Context
-	resolver payload.Resolver
+	ctx        context.Context
+	resolver   payload.Resolver
+	jsonOutput bool
 
 	edits []domain.BodyEdit
 	hits  []domain.Occurrence
@@ -108,7 +109,7 @@ func (r *responseRestorer) chat(root *jsonObject) error {
 				continue
 			}
 			function, _ := call.field("function").(*jsonObject)
-			if err := r.arguments(function.field("arguments")); err != nil {
+			if err := r.jsonObjectText(function.field("arguments")); err != nil {
 				return err
 			}
 		}
@@ -117,6 +118,7 @@ func (r *responseRestorer) chat(root *jsonObject) error {
 }
 
 func (r *responseRestorer) responses(root *jsonObject) error {
+	r.jsonOutput = r.jsonOutput || responsesJSONOutput(root)
 	output, _ := jsonArrayItems(root.field("output"))
 	for _, item := range output {
 		item, _ := item.(*jsonObject)
@@ -127,7 +129,7 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 			for _, item := range content {
 				part, _ := item.(*jsonObject)
 				if typ, _ := stringValue(part.field("type")); typ == "output_text" {
-					if err := r.text(part.field("text")); err != nil {
+					if err := r.outputText(part.field("text")); err != nil {
 						return err
 					}
 				}
@@ -137,7 +139,7 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 				return err
 			}
 		case responsesFunctionItem:
-			if err := r.arguments(item.field("arguments")); err != nil {
+			if err := r.jsonObjectText(item.field("arguments")); err != nil {
 				return err
 			}
 		case responsesCustomItem:
@@ -151,6 +153,13 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 		}
 	}
 	return nil
+}
+
+func (r *responseRestorer) outputText(value any) error {
+	if r.jsonOutput && str(value) != "" {
+		return r.jsonObjectText(value)
+	}
+	return r.text(value)
 }
 
 func restoreResponsesReasoning(r *responseRestorer, item *jsonObject) error {
@@ -274,14 +283,14 @@ func (r *responseRestorer) text(value any) error {
 	return nil
 }
 
-// arguments decodes only the selected JSON string, splices its string leaves,
+// jsonObjectText decodes only the selected JSON string, splices its string leaves,
 // then escapes the resulting text once for its outer JSON string literal.
-func (r *responseRestorer) arguments(value any) error {
+func (r *responseRestorer) jsonObjectText(value any) error {
 	node, ok := value.(*jsonString)
 	if !ok {
 		return &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
-	object, err := parseToolArguments(node.value)
+	object, err := parseJSONObjectText(node.value)
 	if err != nil {
 		return err
 	}
@@ -303,7 +312,7 @@ func (r *responseRestorer) arguments(value any) error {
 	return err
 }
 
-func parseToolArguments(text string) (*jsonObject, error) {
+func parseJSONObjectText(text string) (*jsonObject, error) {
 	value, err := parseJSONSpans([]byte(text))
 	object, ok := value.(*jsonObject)
 	if err != nil || !ok {
