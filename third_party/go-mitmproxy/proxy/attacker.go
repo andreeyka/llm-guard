@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 
@@ -229,6 +230,15 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 	}
 }
 
+// Clients omit TLS SNI for IP literals. The CONNECT authority still
+// identifies the certificate name to issue and to verify upstream.
+func connectTLSName(authority, sni string) string {
+	if sni != "" {
+		return sni
+	}
+	return (&url.URL{Host: authority}).Hostname()
+}
+
 // send clientHello to server, server handshake
 func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext) error {
 	proxy := a.proxy
@@ -238,7 +248,7 @@ func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext)
 	serverTlsConfig := &tls.Config{
 		InsecureSkipVerify: proxy.Opts.SslInsecure,
 		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
-		ServerName:         clientHello.ServerName,
+		ServerName:         connectTLSName(serverConn.Address, clientHello.ServerName),
 		NextProtos:         clientHello.SupportedProtos,
 		// CurvePreferences:   clientHello.SupportedCurves, // todo: 如果打开会出错
 		CipherSuites: clientHello.CipherSuites,
@@ -358,7 +368,7 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 				}
 			}
 
-			c, err := a.ca.GetCert(chi.ServerName)
+			c, err := a.ca.GetCert(connectTLSName(connCtx.ServerConn.Address, chi.ServerName))
 			if err != nil {
 				return nil, err
 			}
@@ -423,7 +433,7 @@ func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *htt
 		SessionTicketsDisabled: true, // 设置此值为 true ，确保每次都会调用下面的 GetConfigForClient 方法
 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
 			connCtx.ClientConn.clientHello = chi
-			c, err := a.ca.GetCert(chi.ServerName)
+			c, err := a.ca.GetCert(connectTLSName(req.Host, chi.ServerName))
 			if err != nil {
 				return nil, err
 			}

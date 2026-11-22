@@ -24,3 +24,7 @@ writer and delivery completion before the flow is released. The journal uses
 this boundary when a stream breaks between two fragments of a placeholder.
 DisableSSERecording bypasses the upstream in-memory event list while keeping
 streamed transport. The read-only journal frontend is embedded from web/client.
+
+When ClientHello omits SNI, the proxy uses the CONNECT hostname for its
+downstream certificate and for upstream TLS verification. This covers clients
+connecting to an IP literal, which carries no SNI in a standard Go TLS client.
