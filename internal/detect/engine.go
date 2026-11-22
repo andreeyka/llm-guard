@@ -105,7 +105,10 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 			return domain.ScanResult{}, err
 		}
 	}
-	findings := resolveCandidates(candidates)
+	findings, err := resolveCandidates(candidates, budget)
+	if err != nil {
+		return domain.ScanResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.ScanResult{}, err
 	}

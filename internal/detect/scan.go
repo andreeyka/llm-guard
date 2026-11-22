@@ -74,8 +74,12 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 				return nil, err
 			}
 		}
+		var group *componentGroup
+		if len(r.layout.parts) > 1 {
+			group = &componentGroup{span: value, order: r.order}
+		}
 		for _, part := range r.layout.parts {
-			if part.literal != "" {
+			if part.literal != "" || part.keep != "" {
 				continue
 			}
 			candidates, err = appendUnprotected(candidates, candidate{
@@ -83,7 +87,7 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 					RuleID: r.rule.ID, Category: r.rule.Category, Type: part.entity, Action: domain.Enforce,
 					Span: part.hiddenSpan(match, value),
 				},
-				order:       r.order,
+				group: group, order: r.order,
 				specificity: r.rule.Specificity,
 			}, protected, budget)
 			if err != nil {

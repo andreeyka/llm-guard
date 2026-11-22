@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 type Capture string
@@ -25,9 +26,14 @@ type Layout struct {
 }
 
 // LayoutPart declares exactly one hidden or literal part.
+type KeepCapture struct {
+	Capture Capture `yaml:"capture"`
+	Chars   string  `yaml:"chars"`
+}
 type LayoutPart struct {
-	Hide    *Hide    `yaml:"hide,omitempty"`
-	Literal *Literal `yaml:"literal,omitempty"`
+	Keep    *KeepCapture `yaml:"keep_capture,omitempty"`
+	Hide    *Hide        `yaml:"hide,omitempty"`
+	Literal *Literal     `yaml:"literal,omitempty"`
 }
 
 // Hide assigns a semantic type to one protected range.
@@ -67,6 +73,10 @@ func (l Layout) valid(category domain.Category) bool {
 	targets := 0
 	for _, part := range l.Parts {
 		switch {
+		case part.Keep != nil:
+			if part.Hide != nil || part.Literal != nil || !part.Keep.Capture.valid(false) || part.Keep.Chars == "" || strings.ContainsFunc(part.Keep.Chars, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) || l.OpaqueTokens {
+				return false
+			}
 		case part.Literal != nil && part.Hide == nil && *part.Literal != "":
 		case part.Literal == nil && part.Hide != nil && part.Hide.Capture.valid(true) &&
 			part.Hide.Type.Category() == category:

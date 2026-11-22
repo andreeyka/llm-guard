@@ -7,13 +7,14 @@ import (
 )
 
 type candidate struct {
+	group       *componentGroup
 	finding     domain.Finding
 	order       int
 	specificity catalog.Specificity
 }
 
 // resolveCandidates unions connected overlaps. Adjacent spans stay separate.
-func resolveCandidates(candidates []candidate) []domain.Finding {
+func unionCandidates(candidates []candidate) []domain.Finding {
 	ordered := make([]candidate, 0, len(candidates))
 	for _, current := range candidates {
 		if current.finding.Action == domain.Enforce {

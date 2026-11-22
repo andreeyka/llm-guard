@@ -8,6 +8,7 @@ import (
 	"regexp/syntax"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // captureIndex identifies a regular-expression submatch or a normalized value.
@@ -49,6 +50,7 @@ type compiledLayoutPart struct {
 	capture captureIndex
 	entity  domain.EntityType
 	literal catalog.Literal
+	keep    string
 }
 
 func (part compiledLayoutPart) hiddenSpan(match []int, value domain.Span) domain.Span {
@@ -76,6 +78,12 @@ func compileLayout(id domain.RuleID, category domain.Category, definition catalo
 	targets := make(map[captureIndex]struct{}, len(definition.Parts))
 	for _, part := range definition.Parts {
 		switch {
+		case part.Keep != nil:
+			capture, ok := captures[part.Keep.Capture]
+			if !ok || capture <= 0 {
+				return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+			}
+			layout.parts = append(layout.parts, compiledLayoutPart{capture: capture, keep: part.Keep.Chars})
 		case part.Hide != nil && part.Literal == nil:
 			capture, known := captures[part.Hide.Capture]
 			if part.Hide.Capture == catalog.CaptureValue {
@@ -121,7 +129,7 @@ func (l compiledLayout) compileOpaquePattern(id domain.RuleID, source string) (*
 		return nil, configError(catalog.ConfigErrorInvalidRegex, id)
 	}
 	targets := make(map[captureIndex]struct{}, l.targetCount)
-	reserved := []rune{'<', '>'}
+	reserved := []rune{'<', '>', '~'}
 	separated := true
 	for _, part := range l.parts {
 		if part.literal != "" {
@@ -199,13 +207,16 @@ func (l compiledLayout) cover(text string, match []int, value domain.Span, token
 				return 0, layoutGeometryError()
 			}
 		}
+		if part.keep != "" && strings.ContainsFunc(text[span.Start:span.End], func(r rune) bool { return !strings.ContainsRune(part.keep, r) }) {
+			return 0, layoutGeometryError()
+		}
 		cursor = span.End
 		if tokenIndex < len(tokens) && tokens[tokenIndex].Span.Start < cursor {
-			if part.literal != "" || tokens[tokenIndex].Span != span {
+			if part.literal != "" || part.keep != "" || tokens[tokenIndex].Span != span {
 				return 0, opaqueComponentError()
 			}
 			tokenIndex++
-		} else if part.literal == "" {
+		} else if part.literal == "" && part.keep == "" {
 			openTargets++
 		}
 	}
