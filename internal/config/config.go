@@ -13,15 +13,23 @@ import (
 	"time"
 )
 
+type CacheConfig struct {
+	MaxBytes   int           `yaml:"max_bytes"`
+	MaxEntries int           `yaml:"max_entries"`
+	TTL        time.Duration `yaml:"ttl"`
+}
+
 type Config struct {
-	Journal       JournalConfig `yaml:"journal"`
-	Admin         AdminConfig   `yaml:"admin"`
-	Listen        string        `yaml:"listen"`
-	Mode          string        `yaml:"mode"`
-	MaxBodyBytes  int64         `yaml:"max_body_bytes"`
-	Unsupported   string        `yaml:"on_unsupported"`
-	CADir         string        `yaml:"ca_dir"`
-	TrustedClient string        `yaml:"trusted_client"`
+	Work          domain.WorkLimits `yaml:"work"`
+	Cache         *CacheConfig      `yaml:"cache"`
+	Journal       JournalConfig     `yaml:"journal"`
+	Admin         AdminConfig       `yaml:"admin"`
+	Listen        string            `yaml:"listen"`
+	Mode          string            `yaml:"mode"`
+	MaxBodyBytes  int64             `yaml:"max_body_bytes"`
+	Unsupported   string            `yaml:"on_unsupported"`
+	CADir         string            `yaml:"ca_dir"`
+	TrustedClient string            `yaml:"trusted_client"`
 	State         struct {
 		TTL time.Duration `yaml:"session_ttl"`
 	} `yaml:"state"`
@@ -38,7 +46,7 @@ type Config struct {
 }
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Listen: "127.0.0.1:8080", Mode: "mask", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
+	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
 	c.Journal = JournalConfig{Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State.TTL = 24 * time.Hour
@@ -51,6 +59,12 @@ func Read(r io.Reader) (Config, error) {
 	var extra any
 	if !errors.Is(d.Decode(&extra), io.EOF) {
 		return c, errors.New("expected one config document")
+	}
+	if err := c.Work.Validate(); err != nil {
+		return c, errors.New("invalid work limits or accounting mode")
+	}
+	if v := c.Cache; v != nil && (v.MaxBytes <= 0 || v.MaxEntries <= 0 || v.TTL <= 0) {
+		return c, errors.New("cache requires positive max_bytes, max_entries and ttl")
 	}
 	if c.Journal.Dir == "" || c.Journal.TTL <= 0 || !localAddress(c.Admin.Listen) {
 		return c, errors.New("invalid journal configuration or admin loopback address")

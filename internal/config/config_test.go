@@ -45,3 +45,15 @@ func TestJournalConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkConfigDefaultsAndOverrides(t *testing.T) {
+	c, err := Read(strings.NewReader("work: {max_candidates: 12000}"))
+	if err != nil || c.Work.ScanBytes != 32<<20 || c.Work.Tokens != 4096 || c.Work.Candidates != 12000 {
+		t.Fatal(c.Work, err)
+	}
+	for _, bad := range []string{"work: {max_scan_bytes: 0}", "work: {max_input_tokens: -1}", "work: {max_candidates: 999999999999999999999}", "work: {extra: 1}", "work: {accounting: measured}", "cache: {max_bytes: 1}"} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
