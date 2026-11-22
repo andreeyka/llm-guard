@@ -114,15 +114,6 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	if e != nil {
 		t.Skipf("Codex CLI unavailable: %v", e)
 	}
-	rg, e := exec.LookPath("rg")
-	if e != nil {
-		installed, err := filepath.EvalSymlinks(codex)
-		must(t, err)
-		rg = filepath.Join(filepath.Dir(installed), "..", "codex-path", "rg")
-		if _, err = os.Stat(rg); err != nil {
-			t.Fatalf("ripgrep is required for the synthetic local search: %v", err)
-		}
-	}
 	tmp := t.TempDir()
 	work := dir(t, filepath.Join(tmp, "repo"))
 	// Codex refuses to create execution helper aliases under the OS temporary
@@ -136,8 +127,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	bin := dir(t, filepath.Join(tmp, "bin"))
-	clientEnv := []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + tmp, "CODEX_HOME=" + profile, "SHELL=/bin/bash", "GIT_CONFIG_NOSYSTEM=1", "LANG=C.UTF-8", "TERM=dumb", "DO_NOT_TRACK=1"}
+	clientEnv := []string{"PATH=/usr/bin:/bin", "HOME=" + tmp, "CODEX_HOME=" + profile, "SHELL=/bin/bash", "GIT_CONFIG_NOSYSTEM=1", "LANG=C.UTF-8", "TERM=dumb", "DO_NOT_TRACK=1"}
 	ver := exec.Command(codex, "--version")
 	ver.Env = clientEnv
 	v, err := ver.CombinedOutput()
@@ -154,11 +144,9 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	git.Env = clientEnv
 	must(t, git.Run())
 	write(t, filepath.Join(work, "fixture.log"), "owner="+userAddress+" reviewer="+reviewer+"\n", 0600)
-	// The helper records exactly the arguments the real local ripgrep received.
-	realRg, e := os.ReadFile(rg)
-	must(t, e)
-	must(t, os.WriteFile(filepath.Join(bin, "rg-real"), realRg, 0700))
-	write(t, filepath.Join(bin, "rg"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > .synthetic-argv\nexec \"$(dirname \"$0\")/rg-real\" \"$@\"\n", 0700)
+	// Codex prepends its bundled rg to PATH. Address the observer explicitly,
+	// then forward exactly the recorded arguments to the real local rg.
+	write(t, filepath.Join(work, ".synthetic-rg"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > .synthetic-argv || exit 1\nexec rg \"$@\"\n", 0700)
 
 	simulator := &upstream{t: t}
 	server, providerCA := fixtureServer(t, tmp, simulator)
@@ -233,7 +221,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	must(t, e)
 	clientEnv = append(clientEnv, "HTTPS_PROXY=http://"+addr, "HTTP_PROXY=http://"+addr, "ALL_PROXY=http://"+addr, "NO_PROXY=", "CODEX_CA_CERTIFICATE="+mitmCA, "SSL_CERT_FILE="+mitmCA, "SYNTHETIC_API_KEY=synthetic-test-only")
 	output := filepath.Join(tmp, "final.txt")
-	args := []string{"exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-C", work, "--sandbox", "workspace-write", "-m", "gpt-5.5", "-c", "model_catalog_json=" + strconv.Quote(catalogPath), "-c", `model_provider="synthetic"`, "-c", `model_providers.synthetic.name="Synthetic"`, "-c", `model_providers.synthetic.wire_api="responses"`, "-c", `model_providers.synthetic.base_url="https://` + logicalHost + `/v1"`, "-c", `model_providers.synthetic.env_key="SYNTHETIC_API_KEY"`, "-c", "model_providers.synthetic.supports_websockets=false", "-c", "model_providers.synthetic.request_max_retries=0", "-c", "model_providers.synthetic.stream_max_retries=0", "-c", `approval_policy="never"`, "-c", "allow_login_shell=false", "-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set.PATH=" + strconv.Quote(bin+":/usr/bin:/bin"), "--disable", "apps", "--disable", "hooks", "--disable", "code_mode", "-c", "analytics.enabled=false", "-c", `feedback.enabled=false`, "-o", output, "Search fixture.log for " + userAddress + " using exec_command."}
+	args := []string{"exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-C", work, "--sandbox", "workspace-write", "-m", "gpt-5.5", "-c", "model_catalog_json=" + strconv.Quote(catalogPath), "-c", `model_provider="synthetic"`, "-c", `model_providers.synthetic.name="Synthetic"`, "-c", `model_providers.synthetic.wire_api="responses"`, "-c", `model_providers.synthetic.base_url="https://` + logicalHost + `/v1"`, "-c", `model_providers.synthetic.env_key="SYNTHETIC_API_KEY"`, "-c", "model_providers.synthetic.supports_websockets=false", "-c", "model_providers.synthetic.request_max_retries=0", "-c", "model_providers.synthetic.stream_max_retries=0", "-c", `approval_policy="never"`, "-c", "allow_login_shell=false", "-c", `shell_environment_policy.inherit="all"`, "--disable", "apps", "--disable", "hooks", "--disable", "code_mode", "-c", "analytics.enabled=false", "-c", `feedback.enabled=false`, "-o", output, "Search fixture.log for " + userAddress + " using exec_command."}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	client := exec.CommandContext(ctx, codex, args...)

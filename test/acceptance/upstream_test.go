@@ -139,7 +139,7 @@ func responseObject(id, status string, output []obj) obj {
 func (s *upstream) calls(w http.ResponseWriter) {
 	emit := streamWriter(w)
 	emit("response.created", obj{"response": responseObject("resp_synthetic_tool", "in_progress", []obj{})})
-	cmds := []string{"rg -F -- '" + s.owner + "' fixture.log", `printf '%s\n' 'quote "slash\' ` + "'" + s.owner + "'"}
+	cmds := []string{"./.synthetic-rg -F -- '" + s.owner + "' fixture.log", `printf '%s\n' 'quote "slash\' ` + "'" + s.owner + "'"}
 	items := make([]obj, len(cmds))
 	args := make([]string, len(cmds))
 	cut := make([]int, len(cmds))
