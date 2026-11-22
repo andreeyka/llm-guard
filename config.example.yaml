@@ -45,6 +45,17 @@ state: {session_ttl: 24h}
 # endpoints:
 #   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 admin: {listen: '127.0.0.1:9081'}
+# Public mode: tls switches both listeners to TLS and requires keys in the
+# environment: LLM_GUARD_PROXY_KEY, and LLM_GUARD_ADMIN_KEY when the journal is
+# enabled (each from `openssl rand -hex 32`). Listeners may then leave loopback.
+# Use a CA-issued certificate (e.g. Let's Encrypt); rustls clients such as Codex
+# reject a self-signed leaf. SIGHUP reloads the certificate with the rules.
+# Clients: HTTPS_PROXY=https://guard:$LLM_GUARD_PROXY_KEY@guard.example.com:8443
+# The proxy then accepts only CONNECT to egress.ports on public addresses.
+# listen: 0.0.0.0:8443
+# admin: {listen: '0.0.0.0:9443'}
+# tls: {cert_file: /etc/letsencrypt/live/guard.example.com/fullchain.pem, key_file: /etc/letsencrypt/live/guard.example.com/privkey.pem}
+# egress: {ports: [443], allow_cidrs: []}
 # Set enabled: false to run without the journal and its viewer port.
 # store_bodies: false keeps only metadata, counters and placeholders.
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}

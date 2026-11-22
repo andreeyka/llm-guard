@@ -5,7 +5,15 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,9 +22,28 @@ import (
 	"syscall"
 	"time"
 
+	"llm-guard/internal/access"
 	"llm-guard/internal/inspector"
 	"llm-guard/internal/journal"
 )
+
+// fixtureConsoleKey is the synthetic key of the console served on 127.0.0.1:19443.
+const fixtureConsoleKey = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed"
+
+// selfSigned issues a throwaway certificate for the keyed console.
+func selfSigned() (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
 
 func run() error {
 	dir, err := os.MkdirTemp("", "llm-guard-browser-")
@@ -120,6 +147,25 @@ func run() error {
 	}
 	srv := http.Server{Addr: "127.0.0.1:19081", Handler: inspector.NewHandler(reopened, status)}
 	go func() { <-ctx.Done(); srv.Close() }()
+	// The same journal behind a console key, as in public mode.
+	key, err := access.ParseKey("fixture console key", fixtureConsoleKey)
+	if err != nil {
+		return err
+	}
+	cert, err := selfSigned()
+	if err != nil {
+		return err
+	}
+	keyed := func() inspector.Status { s := status(); s.ConsoleAuth = true; return s }
+	secure := http.Server{Addr: "127.0.0.1:19443", Handler: inspector.RequireKey(inspector.NewHandler(reopened, keyed), key, time.Now),
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	go func() { <-ctx.Done(); secure.Close() }()
+	go func() {
+		if err := secure.ListenAndServeTLS("", ""); err != http.ErrServerClosed {
+			fmt.Fprintln(os.Stderr, "keyed console:", err)
+			stop()
+		}
+	}()
 	err = srv.ListenAndServe()
 	if err == http.ErrServerClosed {
 		return nil

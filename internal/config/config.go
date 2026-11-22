@@ -8,6 +8,7 @@ import (
 	"llm-guard/internal/domain"
 	"math"
 	"net"
+	"net/netip"
 	"path"
 	"strings"
 	"time"
@@ -19,7 +20,22 @@ type CacheConfig struct {
 	TTL        time.Duration `yaml:"ttl"`
 }
 
+// TLSConfig switches both listeners to TLS. Its presence turns on public mode:
+// keys are required, listeners may leave loopback and egress is restricted.
+type TLSConfig struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+// EgressConfig limits the destinations a public proxy may connect to.
+type EgressConfig struct {
+	Ports      []int    `yaml:"ports"`
+	AllowCIDRs []string `yaml:"allow_cidrs"`
+}
+
 type Config struct {
+	TLS           *TLSConfig        `yaml:"tls"`
+	Egress        *EgressConfig     `yaml:"egress"`
 	Work          domain.WorkLimits `yaml:"work"`
 	Cache         *CacheConfig      `yaml:"cache"`
 	Journal       JournalConfig     `yaml:"journal"`
@@ -66,12 +82,11 @@ func Read(r io.Reader) (Config, error) {
 	if v := c.Cache; v != nil && (v.MaxBytes <= 0 || v.MaxEntries <= 0 || v.TTL <= 0) {
 		return c, errors.New("cache requires positive max_bytes, max_entries and ttl")
 	}
-	if c.Journal.Dir == "" || c.Journal.TTL <= 0 || !localAddress(c.Admin.Listen) {
-		return c, errors.New("invalid journal configuration or admin loopback address")
+	if c.Journal.Dir == "" || c.Journal.TTL <= 0 {
+		return c, errors.New("invalid journal configuration")
 	}
-	host, _, err := net.SplitHostPort(c.Listen)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return c, errors.New("listen must use an explicit loopback address")
+	if err := c.validateExposure(); err != nil {
+		return c, err
 	}
 	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != "pass" && c.Unsupported != "block") || c.CADir == "" {
 		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
@@ -83,6 +98,57 @@ func Read(r io.Reader) (Config, error) {
 	}
 	return c, nil
 }
+
+// Public reports whether the listeners serve TLS with key authentication.
+func (c Config) Public() bool { return c.TLS != nil }
+
+// validateExposure keeps local mode on loopback and checks the public settings.
+func (c *Config) validateExposure() error {
+	if !c.Public() {
+		if !localAddress(c.Admin.Listen) {
+			return errors.New("admin listen must use an explicit loopback address without tls")
+		}
+		if !localAddress(c.Listen) {
+			return errors.New("listen must use an explicit loopback address without tls")
+		}
+		if c.Egress != nil {
+			return errors.New("egress applies only with tls")
+		}
+		return nil
+	}
+	if c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
+		return errors.New("tls requires cert_file and key_file")
+	}
+	_, proxyPort, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return errors.New("invalid listen address")
+	}
+	_, adminPort, err := net.SplitHostPort(c.Admin.Listen)
+	if err != nil {
+		return errors.New("invalid admin listen address")
+	}
+	if c.Journal.Enabled && proxyPort == adminPort && proxyPort != "0" {
+		return errors.New("admin and proxy listeners need different ports")
+	}
+	if c.Egress == nil {
+		c.Egress = &EgressConfig{}
+	}
+	if len(c.Egress.Ports) == 0 {
+		c.Egress.Ports = []int{443}
+	}
+	for _, port := range c.Egress.Ports {
+		if port < 1 || port > 65535 {
+			return errors.New("egress ports must be between 1 and 65535")
+		}
+	}
+	for _, cidr := range c.Egress.AllowCIDRs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return errors.New("invalid egress allow_cidrs entry " + cidr)
+		}
+	}
+	return nil
+}
+
 func (c Config) Bypassed(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, pattern := range c.Intercept.Bypass {

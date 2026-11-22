@@ -127,3 +127,36 @@ test('a long dialog opens on its latest messages and loads earlier ones on deman
   await expect(card.locator('details.body')).toHaveCount(2)
   await expect(card.locator('pre').last()).toContainText('"role": "system"')
 })
+
+test.describe('console behind a key', () => {
+  test.use({ baseURL: 'https://127.0.0.1:19443', ignoreHTTPSErrors: true })
+
+  test('signs in with the key, keeps it out of page scripts and signs out', async ({ page }) => {
+    await page.goto('/')
+    const form = page.locator('form.login-card')
+    await expect(form.getByRole('heading', { name: 'Журнал LLM Guard' })).toBeVisible()
+    await expect(page.locator('.top')).toHaveCount(0)
+    expect((await page.request.get('/api/v1/flows')).status()).toBe(401)
+
+    await form.getByLabel('Ключ').fill('ff'.repeat(32))
+    await form.getByRole('button', { name: 'Войти' }).click()
+    await expect(form.getByRole('alert')).toHaveText('Ключ не подошёл.')
+
+    await form.getByLabel('Ключ').fill('5eed'.repeat(16))
+    await form.getByRole('button', { name: 'Войти' }).click()
+    await expect(page.locator('.top')).toBeVisible()
+    await expect(page.locator('.list-pane')).toContainText('synthetic.test')
+    expect(await page.evaluate(() => document.cookie)).toBe('')
+    const cookies = await page.context().cookies()
+    expect(cookies.map(c => [c.name, c.httpOnly, c.secure, c.sameSite])).toEqual([['__Host-llmguard', true, true, 'Strict']])
+    expect(cookies[0].value).not.toContain('5eed5eed')
+
+    await page.getByRole('button', { name: 'Выйти' }).click()
+    await expect(form).toBeVisible()
+    expect(await page.context().cookies()).toEqual([])
+
+    // The viewer learns that it needs the key from 401 answers, which Chromium logs.
+    const errors = (page as any).errors as string[]
+    errors.splice(0, errors.length, ...errors.filter(e => !/status of 401/.test(e)))
+  })
+})

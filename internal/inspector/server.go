@@ -32,6 +32,8 @@ type Status struct {
 	BodyLimitBytes   int    `json:"body_limit_bytes"`
 	Dropped          uint64 `json:"dropped"`
 	DiskBytes        int64  `json:"disk_bytes"`
+	// ConsoleAuth tells the viewer to offer signing out.
+	ConsoleAuth bool `json:"console_auth"`
 }
 
 func NewHandler(reader Reader, status func() Status) http.Handler {

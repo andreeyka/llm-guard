@@ -61,3 +61,37 @@ func TestWorkConfigDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicExposure(t *testing.T) {
+	const tls = "tls: {cert_file: c.pem, key_file: k.pem}\n"
+	c, err := Read(strings.NewReader(tls + "listen: 0.0.0.0:8443\nadmin: {listen: '0.0.0.0:9443'}\n"))
+	if err != nil || !c.Public() || len(c.Egress.Ports) != 1 || c.Egress.Ports[0] != 443 || len(c.Egress.AllowCIDRs) != 0 {
+		t.Fatal(c.Egress, err)
+	}
+	c, err = Read(strings.NewReader(tls + "egress: {ports: [443, 8443], allow_cidrs: ['10.20.0.0/16', 'fd00::/8']}\n"))
+	if err != nil || len(c.Egress.Ports) != 2 || len(c.Egress.AllowCIDRs) != 2 {
+		t.Fatal(c.Egress, err)
+	}
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.Public() {
+		t.Fatal("local mode by default", err)
+	}
+	for _, bad := range []string{
+		"listen: 0.0.0.0:8443\n",
+		"egress: {ports: [443]}\n",
+		"tls: {cert_file: c.pem}\n",
+		"tls: {key_file: k.pem}\n",
+		tls + "listen: 0.0.0.0:8443\nadmin: {listen: '0.0.0.0:8443'}\n",
+		tls + "egress: {ports: [0]}\n",
+		tls + "egress: {ports: [70000]}\n",
+		tls + "egress: {allow_cidrs: ['10.0.0.1']}\n",
+		tls + "listen: not-an-address\n",
+		tls + "egress: {extra: 1}\n",
+	} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if _, err := Read(strings.NewReader(tls + "listen: 0.0.0.0:8443\nadmin: {listen: '0.0.0.0:8443'}\njournal: {enabled: false}\n")); err != nil {
+		t.Fatal("without the journal there is no admin listener to clash with", err)
+	}
+}
