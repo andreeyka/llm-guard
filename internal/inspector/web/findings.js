@@ -1,0 +1,88 @@
+import { useState } from './vendor/preact-htm.js'
+import { html, href, useFetch, Notice, Loading } from './lib.js'
+
+const context = 240
+
+// highlight splits a body at recorded wire ranges, including JSON escapes and
+// interleaved SSE frames. Go measures bytes, JavaScript strings use UTF-16.
+export function highlight(text, hit, output) {
+  const single = output ? { start: hit.output_start, end: hit.output_end } : { start: hit.start, end: hit.end }
+  const spans = !output && hit.source_parts?.length ? hit.source_parts : [single]
+  const bytes = new TextEncoder().encode(text)
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const parts = []
+  let cursor = 0
+  try {
+    for (const { start, end } of spans) {
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < cursor || end <= start || end > bytes.length) return null
+      parts.push(decoder.decode(bytes.subarray(cursor, start)), decoder.decode(bytes.subarray(start, end)))
+      cursor = end
+    }
+    parts.push(decoder.decode(bytes.subarray(cursor)))
+    return parts
+  } catch { return null }
+}
+
+// Excerpt keeps a window around the marks; the whole body is one click away.
+function Excerpt({ parts }) {
+  const [full, setFull] = useState(false)
+  const head = parts[0], tail = parts[parts.length - 1]
+  const cut = !full && (head.length > context || tail.length > context)
+  const shown = parts.map((p, i) => {
+    if (i % 2) return html`<mark key=${i}>${p}</mark>`
+    if (full) return p
+    if (i === 0 && p.length > context) return '…' + p.slice(-context)
+    if (i === parts.length - 1 && p.length > context) return p.slice(0, context) + '…'
+    return p
+  })
+  return html`<pre class="code">${shown}</pre>
+    ${(cut || full) && html`<button type="button" class="link" onClick=${() => setFull(!full)}>${full ? 'Показать фрагмент' : 'Показать тело полностью'}</button>`}`
+}
+
+function Side({ flow, kind, label, hit, output }) {
+  const info = flow.bodies[kind]
+  const body = useFetch(info?.available ? `/api/v1/flows/${encodeURIComponent(flow.id)}/bodies/${kind}` : null)
+  let content
+  if (!info?.available) content = html`<${Notice}>Текст не сохранён.<//>`
+  else if (body.error) content = html`<${Notice} tone="danger">${body.error}<//>`
+  else if (!body.data) content = html`<${Loading}/>`
+  else {
+    const parts = highlight(body.data.text, hit, output)
+    content = parts ? html`<${Excerpt} parts=${parts}/>` : html`<${Notice}>Точный фрагмент недоступен.<//>`
+  }
+  return html`<section class="side"><h3>${label}</h3>${content}${info?.truncated && html`<p class="muted small">Тело усечено.</p>`}</section>`
+}
+
+export function Findings({ flow, occurrence, query }) {
+  const hits = flow.hits
+  const hit = hits.find(h => h.id === occurrence)
+  if (occurrence && !hit) return html`<${Notice}>Срабатывание отсутствует.<//>`
+  if (!hit) {
+    if (!hits.length) return html`<${Notice}>Срабатываний нет.<//>`
+    return html`<div class="table-scroll"><table class="grid compact">
+      <thead><tr><th>Правило</th><th>Тип</th><th>Направление</th><th>Подмена</th><th>Поле</th></tr></thead>
+      <tbody>${hits.map(h => html`<tr key=${h.id} onClick=${() => { location.hash = href(['flows', flow.id, 'findings', h.id], query) }}>
+        <td><a href=${href(['flows', flow.id, 'findings', h.id], query)} onClick=${e => e.stopPropagation()}>${h.rule_id}</a></td>
+        <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
+        <td><span class="ph">${h.replacement || '—'}</span></td><td class="mono truncate">${h.path || '—'}</td>
+      </tr>`)}</tbody></table></div>`
+  }
+  const response = hit.direction === 'response'
+  const sides = response ? [['received_response', 'Ответ провайдера'], ['client_response', 'Ответ клиенту']]
+    : [['original_request', 'Исходный запрос'], ['sent_request', 'Запрос провайдеру']]
+  return html`<section class="finding">
+    <a class="back" href=${href(['flows', flow.id, 'findings'], query)}>← Все находки обмена</a>
+    <h2>${hit.rule_id}</h2>
+    <dl class="kv">
+      <div><dt>Где</dt><dd>${response ? 'Ответ' : 'Запрос'} · ${hit.path || 'поле скрыто'} · ${hit.type}</dd></div>
+      <div><dt>Исходное значение</dt><dd><code>${hit.original || 'Скрыто'}</code></dd></div>
+      <div><dt>Подмена</dt><dd><span class="ph">${hit.replacement || '—'}</span></dd></div>
+      ${hit.frames?.length > 0 && html`<div><dt>Кадры</dt><dd>${hit.frames.join(', ')}</dd></div>`}
+    </dl>
+    <nav class="links">
+      ${hit.source_flow_id && hit.source_id && html`<a href=${href(['flows', hit.source_flow_id, 'findings', hit.source_id], query)}>Исходное срабатывание</a>`}
+      <a href=${href(['rules', hit.rule_id, 'versions', hit.revision])}>YAML правила</a>
+    </nav>
+    <div class="sides">${sides.map(([kind, label], i) => html`<${Side} key=${kind} flow=${flow} kind=${kind} label=${label} hit=${hit} output=${i === 1}/>`)}</div>
+  </section>`
+}

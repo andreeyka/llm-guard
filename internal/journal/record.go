@@ -58,6 +58,7 @@ type RequestSizeStats struct {
 
 type Record struct {
 	OriginalsOmitted    bool              `json:"originals_omitted"`
+	BodiesOmitted       bool              `json:"bodies_omitted"`
 	ID                  string            `json:"id"`
 	Endpoint            string            `json:"endpoint"`
 	Format              string            `json:"format"`

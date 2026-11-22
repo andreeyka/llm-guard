@@ -23,7 +23,8 @@ The optional FlowFinished callback reports bytes accepted by the downstream
 writer and delivery completion before the flow is released. The journal uses
 this boundary when a stream breaks between two fragments of a placeholder.
 DisableSSERecording bypasses the upstream in-memory event list while keeping
-streamed transport. The read-only journal frontend is embedded from web/client.
+streamed transport. The upstream web client is not included: the journal
+viewer lives in internal/inspector/web.
 
 When ClientHello omits SNI, the proxy uses the CONNECT hostname for its
 downstream certificate and for upstream TLS verification. This covers clients

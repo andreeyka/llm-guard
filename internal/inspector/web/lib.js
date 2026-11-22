@@ -1,0 +1,137 @@
+// Shared helpers: routing, data loading and formatting.
+import { html, useEffect, useState } from './vendor/preact-htm.js'
+
+export { html }
+
+// Routes live in the hash: #/section/id/tab/detail?filters.
+export function parseRoute() {
+  const raw = location.hash.slice(1) || '/flows'
+  const i = raw.indexOf('?')
+  const path = i < 0 ? raw : raw.slice(0, i)
+  let parts
+  try { parts = path.split('/').filter(Boolean).map(decodeURIComponent) } catch { parts = [] }
+  return { parts, query: new URLSearchParams(i < 0 ? '' : raw.slice(i + 1)) }
+}
+
+export function href(parts, query) {
+  const q = query ? new URLSearchParams(query) : new URLSearchParams()
+  for (const [k, v] of [...q]) if (!v) q.delete(k)
+  const s = q.toString()
+  return '#/' + parts.map(encodeURIComponent).join('/') + (s ? '?' + s : '')
+}
+
+export function useRoute() {
+  const [route, setRoute] = useState(parseRoute)
+  useEffect(() => {
+    const update = () => setRoute(parseRoute())
+    addEventListener('hashchange', update)
+    return () => removeEventListener('hashchange', update)
+  }, [])
+  return route
+}
+
+export class HTTPError extends Error {
+  constructor(status) {
+    super(status === 404 ? 'Запись отсутствует или срок хранения истёк.' : status === 400 ? 'Неверный запрос.' : 'Журнал недоступен.')
+    this.status = status
+  }
+}
+
+export async function getJSON(url, signal) {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new HTTPError(res.status)
+  return res.json()
+}
+
+// useFetch loads url (null skips) and reloads when url or tick changes.
+export function useFetch(url, tick = 0) {
+  const [state, setState] = useState({ key: null })
+  const key = url + '#' + tick
+  useEffect(() => {
+    if (!url) return
+    const ctl = new AbortController()
+    getJSON(url, ctl.signal).then(
+      data => ctl.signal.aborted || setState({ key, data }),
+      error => ctl.signal.aborted || setState({ key, error: error.message }))
+    return () => ctl.abort()
+  }, [key])
+  if (!url) return {}
+  return state.key === key ? state : { loading: true, data: state.data }
+}
+
+export function stored(name, fallback) {
+  try { return localStorage.getItem(name) ?? fallback } catch { return fallback }
+}
+export function store(name, value) {
+  try { localStorage.setItem(name, value) } catch { /* private mode */ }
+}
+
+const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
+const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ']
+
+export function formatBytes(bytes, exact = false) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
+  let value = bytes, unit = 0
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++ }
+  const label = number.format(value) + ' ' + units[unit]
+  return exact && unit > 0 ? label + ' (' + number.format(bytes) + ' Б)' : label
+}
+
+export function formatDuration(ns) {
+  if (!Number.isFinite(ns) || ns < 0) return '—'
+  if (ns > 0 && ns < 1000) return '< 1 мкс'
+  if (ns < 1e6) return number.format(ns / 1000) + ' мкс'
+  if (ns < 1e9) return number.format(ns / 1e6) + ' мс'
+  return number.format(ns / 1e9) + ' с'
+}
+
+export const formatCount = n => Number.isFinite(n) ? number.format(n) : '—'
+
+export function elapsedMs(flow) {
+  const ms = Date.parse(flow.finished) - Date.parse(flow.started)
+  return Number.isFinite(ms) && ms >= 0 ? number.format(ms) + ' мс' : '—'
+}
+
+const timeFmt = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' })
+export function formatTime(iso) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return { time: '—', date: '' }
+  const today = new Date().toDateString() === d.toDateString()
+  return { time: timeFmt.format(d), date: today ? 'сегодня' : dateFmt.format(d) }
+}
+
+const statuses = {
+  clean: ['Проверено', 'ok'], observed: ['Совпадение', 'info'], masked: ['Замаскировано', 'accent'],
+  redacted: ['Удалено', 'accent'], passed: ['Пропущено без проверки', 'muted'], blocked: ['Заблокировано', 'danger'],
+}
+export const statusLabel = s => statuses[s]?.[0] || s || '—'
+export const statusTone = s => statuses[s]?.[1] || 'muted'
+
+export function Status({ status, partial }) {
+  return html`<span class="badge ${statusTone(status)}">${statusLabel(status)}</span>${partial && html` <span class="badge warn" title="Поток получен не полностью">Частично</span>`}`
+}
+
+// Placeholders such as [dlp:email:AbC123] are the visible result of masking.
+const placeholder = /\[dlp:[^\]\s]{1,80}\]/g
+export function Masked({ text }) {
+  if (!text) return null
+  const out = []
+  let last = 0
+  for (const m of text.matchAll(placeholder)) {
+    if (m.index > last) out.push(text.slice(last, m.index))
+    out.push(html`<span class="ph">${m[0]}</span>`)
+    last = m.index + m[0].length
+  }
+  if (last === 0) return text
+  out.push(text.slice(last))
+  return out
+}
+
+export function Notice({ children, tone = 'muted', role = 'status' }) {
+  return html`<p class="notice ${tone}" role=${role}>${children}</p>`
+}
+
+export function Loading() {
+  return html`<p class="notice muted loading" role="status" aria-live="polite">Загрузка…</p>`
+}

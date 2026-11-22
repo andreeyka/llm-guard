@@ -18,12 +18,18 @@ type Audited struct {
 	*Addon
 	writer    *journal.Writer
 	originals bool
+	bodies    bool
 	pending   sync.Map
 }
 
-func WithJournal(a *Addon, w *journal.Writer, originals bool) *Audited {
-	return &Audited{Addon: a, writer: w, originals: originals}
+// WithJournal records each AI exchange. Without bodies no request or response
+// text is buffered, so the journal costs only metadata per exchange.
+func WithJournal(a *Addon, w *journal.Writer, originals, bodies bool) *Audited {
+	return &Audited{Addon: a, writer: w, originals: originals, bodies: bodies}
 }
+
+// keepOriginals reports whether unmasked texts are buffered for the journal.
+func (a *Audited) keepOriginals() bool { return a.originals && a.bodies }
 
 type capturedFlow struct {
 	captureOriginals          bool
@@ -128,7 +134,7 @@ func (a *Audited) Requestheaders(f *proxy.Flow) {
 		r.Path = f.Request.URL.EscapedPath()
 	}
 	c := &capturedFlow{x: x, record: r}
-	c.captureOriginals = a.originals
+	c.captureOriginals = a.keepOriginals()
 	x.audit = c
 	a.pending.Store(f, c)
 }
@@ -151,10 +157,10 @@ func (a *Audited) Request(f *proxy.Flow) {
 	if c.record.RequestBodyBytes == nil && (enc == "" || enc == "identity") {
 		c.record.RequestBodyBytes = new(int64(len(before)))
 	}
-	if a.originals {
+	if a.keepOriginals() {
 		c.record.OriginalRequest = bufferedBody(before, enc)
 	}
-	if c.x.status != "blocked" && (a.originals || c.x.admitted) {
+	if c.x.status != "blocked" && a.bodies && (a.originals || c.x.admitted) {
 		c.record.SentRequest = bufferedBody(f.Request.Body, enc)
 		if !a.originals {
 			c.record.SentRequest = privateCopy(flowContext(f), c.x.policy.Engine, c.record.SentRequest)
@@ -171,7 +177,7 @@ func (a *Audited) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	if enc != "" && enc != "identity" {
 		return r
 	}
-	if a.originals && enc == "" {
+	if a.keepOriginals() && enc == "" {
 		c.request = &capture{}
 		r = io.TeeReader(r, c.request)
 	}
@@ -191,12 +197,12 @@ func (a *Audited) Response(f *proxy.Flow) {
 		return
 	}
 	enc := f.Response.Header.Get("Content-Encoding")
-	if a.originals {
+	if a.keepOriginals() {
 		c.record.ReceivedResponse = bufferedBody(f.Response.Body, enc)
 	}
 	a.Addon.Response(f)
 	c.clientEncoded = enc != "" && enc != "identity"
-	if a.originals {
+	if a.keepOriginals() {
 		c.record.ClientResponse = bufferedBody(f.Response.Body, enc)
 	}
 }
@@ -212,12 +218,12 @@ func (a *Audited) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
 			c.x.reason = "uninspected_stream_response"
 		}
 	}
-	if a.originals && !restoring && r != nil && f.Response.Header.Get("Content-Encoding") == "" {
+	if a.keepOriginals() && !restoring && r != nil && f.Response.Header.Get("Content-Encoding") == "" {
 		c.received = &capture{}
 		r = io.TeeReader(r, c.received)
 	}
 	r = a.Addon.StreamResponseModifier(f, r)
-	if a.originals && r != nil && f.Response.Header.Get("Content-Encoding") == "" {
+	if a.keepOriginals() && r != nil && f.Response.Header.Get("Content-Encoding") == "" {
 		c.client = &capture{}
 		r = io.TeeReader(r, c.client)
 	}
@@ -295,7 +301,7 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	} else {
 		addHits(&r, x.turn.Occurrences, a.originals)
 	}
-	if x.status == "blocked" && a.originals && f.Response != nil {
+	if x.status == "blocked" && a.keepOriginals() && f.Response != nil {
 		r.ClientResponse = bufferedBody(f.Response.Body, "")
 	}
 	if c.received != nil {

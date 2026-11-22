@@ -47,7 +47,7 @@ type Config struct {
 
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
-	c.Journal = JournalConfig{Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
+	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State.TTL = 24 * time.Hour
 	c.Intercept.Sniff = true

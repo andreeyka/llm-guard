@@ -16,6 +16,7 @@ const HitLimit = 512
 type Writer struct {
 	store     *Store
 	originals bool
+	bodies    bool
 	queue     chan Record
 	mu        sync.RWMutex
 	closed    bool
@@ -24,8 +25,10 @@ type Writer struct {
 	err       error
 }
 
-func NewWriter(s *Store, originals bool) *Writer {
-	w := &Writer{store: s, originals: originals, queue: make(chan Record, 32), done: make(chan struct{})}
+// NewWriter persists records asynchronously. Without originals only masked
+// copies are kept; without bodies only metadata and placeholders remain.
+func NewWriter(s *Store, originals, bodies bool) *Writer {
+	w := &Writer{store: s, originals: originals, bodies: bodies, queue: make(chan Record, 32), done: make(chan struct{})}
 	go w.run()
 	return w
 }
@@ -93,6 +96,10 @@ func (w *Writer) TryRecord(r Record) bool {
 		}
 		r.Path = "" // A custom URL can contain credentials or user-defined path segments.
 	}
+	if !w.bodies {
+		r.BodiesOmitted = true
+		r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = Body{}, Body{}, Body{}, Body{}
+	}
 	r.OriginalRequest = limitBody(r.OriginalRequest)
 	r.SentRequest = limitBody(r.SentRequest)
 	r.ReceivedResponse = limitBody(r.ReceivedResponse)
@@ -104,8 +111,10 @@ func (w *Writer) TryRecord(r Record) bool {
 	hits := make([]Hit, 0, len(r.Hits))
 	budget := BodyLimit
 	for _, h := range r.Hits {
-		if !w.originals {
+		if !w.originals || !w.bodies {
 			h.Original = ""
+		}
+		if !w.originals {
 			h.Path = ""
 		}
 		cost := len(h.Path) + len(h.Original) + len(h.Replacement) + len(h.SourceParts)*16 + len(h.Frames)*8

@@ -64,26 +64,40 @@ func run(file string) (result error) {
 	}
 	history := state.NewMemoryHistory(cfg.State.TTL, time.Now)
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
-	store, err := journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
-	if err != nil {
-		return fmt.Errorf("open journal: %w", err)
-	}
-	defer func() { result = errors.Join(result, store.Close()) }()
-	writer := journal.NewWriter(store, cfg.Journal.StoreOriginals)
-	defer func() { result = errors.Join(result, writer.Close()) }()
 	addon := guard.New(cfg, rules, history, key)
 	defer addon.Close()
-	p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals))
-	listener, err := net.Listen("tcp", cfg.Admin.Listen)
-	if err != nil {
-		return fmt.Errorf("listen for journal viewer: %w", err)
+	var viewer *http.Server
+	var listener net.Listener
+	if cfg.Journal.Enabled {
+		store, err := journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
+		if err != nil {
+			return fmt.Errorf("open journal: %w", err)
+		}
+		defer func() { result = errors.Join(result, store.Close()) }()
+		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
+		defer func() { result = errors.Join(result, writer.Close()) }()
+		p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
+		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
+			return fmt.Errorf("listen for journal viewer: %w", err)
+		}
+		reader := inspector.WithCatalog(store, rules)
+		if !cfg.Journal.StoreOriginals {
+			reader = inspector.PrivateView{Reader: reader}
+		}
+		if !cfg.Journal.StoreBodies {
+			reader = inspector.MetadataView{Reader: reader}
+		}
+		status := func() inspector.Status {
+			return inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
+				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
+				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes()}
+		}
+		viewer = &http.Server{Handler: inspector.NewHandler(reader, status), ReadHeaderTimeout: 5 * time.Second}
+		defer viewer.Close()
+	} else {
+		// No journal: nothing is buffered per exchange and no viewer port is opened.
+		p.AddAddon(addon)
 	}
-	reader := inspector.WithCatalog(store, rules)
-	if !cfg.Journal.StoreOriginals {
-		reader = inspector.PrivateView{Reader: reader}
-	}
-	viewer := &http.Server{Handler: inspector.NewHandler(reader, writer.Dropped), ReadHeaderTimeout: 5 * time.Second}
-	defer viewer.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -105,10 +119,14 @@ func run(file string) (result error) {
 		}
 	}()
 	serveErrors := make(chan error, 2)
-	go func() { serveErrors <- viewer.Serve(listener) }()
+	if viewer != nil {
+		go func() { serveErrors <- viewer.Serve(listener) }()
+	}
 	go func() { serveErrors <- p.Start() }()
 	err = <-serveErrors
-	viewer.Close()
+	if viewer != nil {
+		viewer.Close()
+	}
 	p.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

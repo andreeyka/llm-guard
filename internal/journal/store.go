@@ -3,29 +3,41 @@ package journal
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 )
 
 type Store struct {
-	db  *sql.DB
-	ttl time.Duration
-	now func() time.Time
+	db   *sql.DB
+	path string
+	ttl  time.Duration
+	now  func() time.Time
 }
 
-// Index the numeric metrics once on write. Missing fields in historical
-// summaries yield NULL and each metric has its own count of known values.
-const (
-	requestSizeExpr     = `CAST(json_extract(CAST(summary AS TEXT), '$.request_body_bytes') AS INTEGER)`
-	processingNSExpr    = `CAST(json_extract(CAST(summary AS TEXT), '$.request_processing_ns') AS INTEGER)`
-	requestFindingsExpr = `CAST(json_extract(CAST(summary AS TEXT), '$.request_findings') AS INTEGER)`
-)
+// schemaVersion identifies the table layout. A journal written with another
+// layout holds only diagnostic history, so it is discarded instead of migrated.
+const schemaVersion = 2
+
+const schema = `
+ CREATE TABLE flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL,
+  status TEXT NOT NULL, endpoint TEXT NOT NULL, request_bytes INTEGER, processing_ns INTEGER, findings INTEGER,
+  summary BLOB NOT NULL, bodies BLOB NOT NULL);
+ CREATE INDEX flows_finished ON flows(finished DESC, id DESC);
+ CREATE INDEX flows_status ON flows(status, finished DESC, id DESC);
+ CREATE INDEX flows_endpoint ON flows(endpoint, finished DESC, id DESC);
+ CREATE INDEX flows_findings ON flows(finished DESC, id DESC) WHERE findings > 0;
+ CREATE TABLE hits(flow_id TEXT REFERENCES flows(id) ON DELETE CASCADE, id TEXT NOT NULL, seq INTEGER NOT NULL, rule_id TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(flow_id,id));
+ CREATE INDEX hits_by_rule ON hits(rule_id, flow_id, seq);
+ CREATE TABLE versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`
 
 func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 	if dir == "" || ttl <= 0 || now == nil {
@@ -61,14 +73,8 @@ func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db, ttl, now}
-	_, err = db.Exec(`
- CREATE TABLE IF NOT EXISTS flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL, summary BLOB NOT NULL, bodies BLOB NOT NULL);
- CREATE INDEX IF NOT EXISTS flows_finished ON flows(finished DESC,id);
- CREATE INDEX IF NOT EXISTS flows_request_metrics ON flows(finished, ` + requestSizeExpr + `, ` + processingNSExpr + `, ` + requestFindingsExpr + `);
- CREATE TABLE IF NOT EXISTS hits(flow_id TEXT REFERENCES flows(id) ON DELETE CASCADE, id TEXT NOT NULL, seq INTEGER NOT NULL, rule_id TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(flow_id,id));
- CREATE INDEX IF NOT EXISTS hits_by_rule ON hits(rule_id, flow_id,seq);
- CREATE TABLE IF NOT EXISTS versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`)
+	s := &Store{db, path, ttl, now}
+	err = s.migrate()
 	if err == nil {
 		err = s.Prune(context.Background())
 	}
@@ -78,8 +84,48 @@ func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 	}
 	return s, nil
 }
+
+func (s *Store) migrate() error {
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"hits", "versions", "flows"} {
+		if _, err = tx.Exec("DROP TABLE IF EXISTS " + table); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(schema); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("PRAGMA user_version = " + strconv.Itoa(schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Close() error  { return s.db.Close() }
 func (s *Store) cutoff() int64 { return s.now().Add(-s.ttl).UnixNano() }
+
+// DiskBytes reports the database and its write-ahead log.
+func (s *Store) DiskBytes() int64 {
+	var total int64
+	for _, suffix := range []string{"", "-wal"} {
+		if info, err := os.Stat(s.path + suffix); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 func (s *Store) Prune(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -119,7 +165,8 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO flows VALUES(?,?,?,?,?)", r.ID, r.Finished.UnixNano(), r.Revision, summary, bodies)
+	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO flows VALUES(?,?,?,?,?,?,?,?,?,?)", r.ID, r.Finished.UnixNano(), r.Revision,
+		r.Status, r.Endpoint, r.RequestBodyBytes, r.RequestProcessingNS, r.RequestFindings, summary, bodies)
 	if err != nil {
 		return err
 	}
@@ -143,6 +190,7 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 	}
 	return tx.Commit()
 }
+
 func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	var r Record
 	var summary, bodies []byte
@@ -170,6 +218,7 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	r.Hits, err = decodeRows[Hit](rows)
 	return r, err
 }
+
 func decodeRows[T any](rows *sql.Rows) ([]T, error) {
 	defer rows.Close()
 	out := []T{}
@@ -186,44 +235,201 @@ func decodeRows[T any](rows *sql.Rows) ([]T, error) {
 	}
 	return out, rows.Err()
 }
-func page(n int) int {
+
+// MaxPage bounds a single listing; callers page further with the returned cursor.
+const MaxPage = 200
+
+func pageSize(n int) int {
 	if n <= 0 {
-		return 50
+		return 20
 	}
-	return min(n, 500)
+	return min(n, MaxPage)
 }
-func (s *Store) List(ctx context.Context, limit, offset int) ([]Record, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT summary FROM flows WHERE finished>? ORDER BY finished DESC,id DESC LIMIT ? OFFSET ?", s.cutoff(), page(limit), max(0, offset))
+
+// ErrCursor reports a cursor that this journal did not issue.
+var ErrCursor = errors.New("invalid cursor")
+
+// A cursor is the sort key of the last row on a page. Keyset pagination keeps
+// every page equally cheap, however deep the reader scrolls.
+func encodeCursor(parts ...string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strings.Join(parts, "\x00")))
+}
+
+func decodeCursor(cursor string, n int) ([]string, error) {
+	b, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, err
+		return nil, ErrCursor
 	}
-	return decodeRows[Record](rows)
+	parts := strings.Split(string(b), "\x00")
+	if len(parts) != n {
+		return nil, ErrCursor
+	}
+	return parts, nil
+}
+
+type FlowQuery struct {
+	Limit        int
+	Cursor       string
+	Status       string
+	Endpoint     string
+	WithFindings bool
+}
+
+type FlowPage struct {
+	Items []Record
+	Next  string
+}
+
+// Flows lists summaries, newest first. Bodies and occurrences are not loaded.
+func (s *Store) Flows(ctx context.Context, q FlowQuery) (FlowPage, error) {
+	limit := pageSize(q.Limit)
+	where := []string{"finished>?"}
+	args := []any{s.cutoff()}
+	if q.Cursor != "" {
+		parts, err := decodeCursor(q.Cursor, 2)
+		if err != nil {
+			return FlowPage{}, err
+		}
+		finished, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil {
+			return FlowPage{}, ErrCursor
+		}
+		where = append(where, "(finished<? OR (finished=? AND id<?))")
+		args = append(args, finished, finished, parts[1])
+	}
+	if q.Status != "" {
+		where = append(where, "status=?")
+		args = append(args, q.Status)
+	}
+	if q.Endpoint != "" {
+		where = append(where, "endpoint=?")
+		args = append(args, q.Endpoint)
+	}
+	if q.WithFindings {
+		where = append(where, "findings>0")
+	}
+	args = append(args, limit+1)
+	rows, err := s.db.QueryContext(ctx, "SELECT summary FROM flows WHERE "+strings.Join(where, " AND ")+" ORDER BY finished DESC, id DESC LIMIT ?", args...)
+	if err != nil {
+		return FlowPage{}, err
+	}
+	items, err := decodeRows[Record](rows)
+	if err != nil {
+		return FlowPage{}, err
+	}
+	page := FlowPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		last := page.Items[limit-1]
+		page.Next = encodeCursor(strconv.FormatInt(last.Finished.UnixNano(), 10), last.ID)
+	}
+	return page, nil
+}
+
+type Facets struct {
+	Endpoints []string `json:"endpoints"`
+	Statuses  []string `json:"statuses"`
+}
+
+// Facets returns the distinct filter values present in the retained journal.
+func (s *Store) Facets(ctx context.Context) (Facets, error) {
+	f := Facets{Endpoints: []string{}, Statuses: []string{}}
+	for _, c := range []struct {
+		column string
+		out    *[]string
+	}{{"endpoint", &f.Endpoints}, {"status", &f.Statuses}} {
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT "+c.column+" FROM flows WHERE finished>? AND "+c.column+"<>'' ORDER BY 1", s.cutoff())
+		if err != nil {
+			return f, err
+		}
+		for rows.Next() {
+			var v string
+			if err = rows.Scan(&v); err != nil {
+				rows.Close()
+				return f, err
+			}
+			*c.out = append(*c.out, v)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
 }
 
 func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) {
 	var stats RequestSizeStats
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(size), COALESCE(SUM(size), 0), MAX(size),
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
 		COUNT(processing_ns), COALESCE(SUM(processing_ns), 0), MAX(processing_ns),
 		COUNT(findings), COALESCE(SUM(findings), 0)
-		FROM (SELECT `+requestSizeExpr+` AS size, `+processingNSExpr+` AS processing_ns, `+requestFindingsExpr+` AS findings
-			FROM flows INDEXED BY flows_request_metrics WHERE finished>?)`, s.cutoff()).
+		FROM flows WHERE finished>?`, s.cutoff()).
 		Scan(&stats.Requests, &stats.Measured, &stats.TotalBytes, &stats.MaxBytes,
 			&stats.TimedRequests, &stats.TotalProcessingNS, &stats.MaxProcessingNS, &stats.ScannedRequests, &stats.TotalFindings)
 	return stats, err
 }
 
-func (s *Store) Hits(ctx context.Context, rule string, limit, offset int) ([]Hit, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.data FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=? AND f.finished>? ORDER BY f.finished DESC,f.id DESC,h.seq DESC LIMIT ? OFFSET ?`, rule, s.cutoff(), page(limit), max(0, offset))
-	if err != nil {
-		return nil, err
-	}
-	return decodeRows[Hit](rows)
+type HitPage struct {
+	Items []Hit
+	Next  string
 }
+
+// Hits lists one rule's occurrences, newest exchange first.
+func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string) (HitPage, error) {
+	limit = pageSize(limit)
+	where := "h.rule_id=? AND f.finished>?"
+	args := []any{rule, s.cutoff()}
+	if cursor != "" {
+		parts, err := decodeCursor(cursor, 3)
+		if err != nil {
+			return HitPage{}, err
+		}
+		finished, e1 := strconv.ParseInt(parts[0], 10, 64)
+		seq, e2 := strconv.Atoi(parts[2])
+		if e1 != nil || e2 != nil {
+			return HitPage{}, ErrCursor
+		}
+		where += " AND (f.finished<? OR (f.finished=? AND (f.id<? OR (f.id=? AND h.seq<?))))"
+		args = append(args, finished, finished, parts[1], parts[1], seq)
+	}
+	args = append(args, limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT f.finished, h.seq, h.data FROM hits h JOIN flows f ON f.id=h.flow_id WHERE `+where+
+		` ORDER BY f.finished DESC, f.id DESC, h.seq DESC LIMIT ?`, args...)
+	if err != nil {
+		return HitPage{}, err
+	}
+	defer rows.Close()
+	page := HitPage{Items: []Hit{}}
+	var lastFinished int64
+	var lastSeq int
+	for rows.Next() {
+		var finished int64
+		var seq int
+		var data []byte
+		if err := rows.Scan(&finished, &seq, &data); err != nil {
+			return HitPage{}, err
+		}
+		if len(page.Items) == limit {
+			last := page.Items[limit-1]
+			page.Next = encodeCursor(strconv.FormatInt(lastFinished, 10), last.FlowID, strconv.Itoa(lastSeq))
+			break
+		}
+		var h Hit
+		if err := json.Unmarshal(data, &h); err != nil {
+			return HitPage{}, err
+		}
+		page.Items = append(page.Items, h)
+		lastFinished, lastSeq = finished, seq
+	}
+	return page, rows.Err()
+}
+
 func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error) {
 	var yaml string
 	err := s.db.QueryRowContext(ctx, `SELECT yaml FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&yaml)
 	return yaml, err
 }
+
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
  catalog AS (SELECT v.rule_id, v.revision,MAX(f.finished) AS t FROM versions v JOIN live f USING(revision) GROUP BY v.rule_id,v.revision),

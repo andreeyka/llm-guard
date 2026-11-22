@@ -69,3 +69,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 *
+
+Journal viewer runtime
+
+internal/inspector/web/vendor/preact-htm.js is distributed from htm 3.1.1
+(Apache License 2.0, Copyright 2018 Google Inc.) and bundles Preact
+(MIT License, Copyright (c) 2015-present Jason Miller). The full license texts
+are in internal/inspector/web/vendor/.
