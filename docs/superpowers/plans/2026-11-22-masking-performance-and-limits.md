@@ -8,7 +8,7 @@
 
 **Tech Stack:** модуль `llm-guard`, Go 1.26.0 по `go.mod`, существующие go-mitmproxy, Go regexp, YAML и SQLite. Пути в задачах указаны от корня `llm-guard/`. Базовая ревизия для сравнения — `47b63b6`.
 
-**Spec:** раздел «Что заложить в спецификацию» и результаты [исследования маскирования](../../../../docs/message-fragment-cache-real-benchmark.md), [проверка алгоритма поиска](../../../../docs/anchored-rules-real-benchmark.md), [контракт хранения](../../../../docs/superpowers/specs/2026-11-21-placeholder-storage-design.md) и [контракт инструментов и журнала](../specs/2026-11-22-ai-endpoints-tools-and-inspector-design.md). Для синтаксиса текущих плейсхолдеров эталоном служат код и [матрица провайдеров](../../provider-coverage.md).
+**Spec:** раздел «Что заложить в спецификацию» и результаты [исследования маскирования](../../message-fragment-cache-real-benchmark.md), [проверка алгоритма поиска](../../anchored-rules-real-benchmark.md), [контракт хранения](../specs/2026-11-21-placeholder-storage-design.md) и [контракт инструментов и журнала](../specs/2026-11-22-ai-endpoints-tools-and-inspector-design.md). Для синтаксиса текущих плейсхолдеров эталоном служат код и [матрица провайдеров](../../provider-coverage.md).
 
 ## Границы и решения для выпуска
 
