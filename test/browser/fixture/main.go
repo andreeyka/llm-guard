@@ -31,18 +31,31 @@ func run() error {
 		return err
 	}
 	defer db.Close()
-	const original = `{"first":"ёж ada@lab.test","second":"🙂 ada@lab.test повтор ada@lab.test <img src=x>","third":"leo@other.test"}`
-	masked := strings.NewReplacer("ada@lab.test", "ALIAS@DOMAIN", "leo@other.test", "PEER@OTHER").Replace(original)
+	const original = `{"other":"leo@other.test","first":"ёж ada@lab.test","second":"🙂 ada@lab.test повтор ada@lab.test <img src=x>"}`
+	const ada = "~gL7P-l_po_~@~gDO88xZYid~"
+	const leo = "~gLabc12345~@~gDabc12345~"
+	masked := strings.NewReplacer("ada@lab.test", ada, "leo@other.test", leo).Replace(original)
 	old := journal.Record{ID: "synthetic", Endpoint: "synthetic.test", Format: "openai-responses", Method: "POST", Path: "/v1/responses", Status: "masked", Revision: "v1", Started: now, Finished: now, Partial: true, OriginalRequest: journal.Body{Text: original, Available: true}, SentRequest: journal.Body{Text: masked, Available: true}, RuleYAML: map[string]string{"email": "id: email\n# synthetic-before-reload"}}
 	for _, entry := range []struct {
-		id, path   string
-		start, out int
+		id, path, address, token string
+		start, out               int
 	}{
-		{"first", "/first", strings.Index(original, "ada@lab.test"), strings.Index(masked, "ALIAS@DOMAIN")},
-		{"repeat", "/second", strings.Index(original, "🙂 ") + len("🙂 "), strings.Index(masked, "🙂 ") + len("🙂 ")},
-		{"second", "/second", strings.LastIndex(original, "ada@lab.test"), strings.LastIndex(masked, "ALIAS@DOMAIN")},
+		{"other", "/other", "leo@other.test", leo, strings.Index(original, "leo@other.test"), strings.Index(masked, leo)},
+		{"first", "/first", "ada@lab.test", ada, strings.Index(original, "ada@lab.test"), strings.Index(masked, ada)},
+		{"repeat", "/second", "ada@lab.test", ada, strings.Index(original, "🙂 ") + len("🙂 "), strings.Index(masked, "🙂 ") + len("🙂 ")},
+		{"second", "/second", "ada@lab.test", ada, strings.LastIndex(original, "ada@lab.test"), strings.LastIndex(masked, ada)},
 	} {
-		old.Hits = append(old.Hits, journal.Hit{ID: entry.id, FlowID: old.ID, Path: entry.path, RuleID: "email", Revision: "v1", Direction: "request", Type: "email", Original: "ada@lab.test", Replacement: "ALIAS@DOMAIN", Start: entry.start, End: entry.start + len("ada@lab.test"), OutputStart: entry.out, OutputEnd: entry.out + len("ALIAS@DOMAIN")})
+		login, domain, _ := strings.Cut(entry.address, "@")
+		loginToken, domainToken, _ := strings.Cut(entry.token, "@")
+		for _, part := range []struct {
+			id, kind, clear, token string
+			start, out             int
+		}{
+			{"login", "email_local_part", login, loginToken, entry.start, entry.out},
+			{"domain", "domain_name", domain, domainToken, entry.start + len(login) + 1, entry.out + len(loginToken) + 1},
+		} {
+			old.Hits = append(old.Hits, journal.Hit{ID: entry.id + "-" + part.id, FlowID: old.ID, Path: entry.path, RuleID: "email", Revision: "v1", Direction: "request", Type: part.kind, Original: part.clear, Replacement: part.token, Start: part.start, End: part.start + len(part.clear), OutputStart: part.out, OutputEnd: part.out + len(part.token)})
+		}
 	}
 	if err := db.Put(context.Background(), old); err != nil {
 		return err
@@ -58,7 +71,7 @@ func run() error {
 	safe := old
 	safe.ID = "masked"
 	safe.Partial = false
-	hit := old.Hits[0]
+	hit := old.Hits[2]
 	hit.FlowID, hit.ID, hit.RuleID = safe.ID, "masked-hit", "private-email"
 	safe.Hits = []journal.Hit{hit}
 	writer := journal.NewWriter(db, false)
