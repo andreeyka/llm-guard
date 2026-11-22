@@ -11,6 +11,7 @@ endpoints:
   - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
   - {id: mistral-chat, url: 'https://api.mistral.ai/v1/chat/completions', format: openai-chat}
   - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses}
+  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses}
   - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
   - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
   - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}
