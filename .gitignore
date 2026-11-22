@@ -1,3 +1,4 @@
 /llm-guard
 /.llm-guard-ca/
 /.llm-guard-journal/
+/.llm-guard-tls/

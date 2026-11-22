@@ -95,3 +95,31 @@ func TestPublicExposure(t *testing.T) {
 		t.Fatal("without the journal there is no admin listener to clash with", err)
 	}
 }
+
+func TestACMEIPConfiguration(t *testing.T) {
+	public := "tls: {acme_ip: {ip: 9.9.9.9}}\nlisten: '0.0.0.0:8080'\nadmin: {listen: '0.0.0.0:443'}\n"
+	c, err := Read(strings.NewReader(public))
+	if err != nil || !c.Public() {
+		t.Fatal(c.TLS, err)
+	}
+	a := c.TLS.ACMEIP
+	if a.Directory != LetsEncryptDirectory || a.Profile != "shortlived" || a.CacheDir != ".llm-guard-tls" || a.RenewBefore != 72*time.Hour || a.RetryMin != 5*time.Minute || a.RetryMax != time.Hour {
+		t.Fatalf("defaults %+v", a)
+	}
+	if _, err := Read(strings.NewReader("tls: {acme_ip: {ip: 9.9.9.9}}\nlisten: '0.0.0.0:443'\njournal: {enabled: false}")); err != nil {
+		t.Fatal("proxy on 443 rejected:", err)
+	}
+	for _, bad := range []string{
+		"tls: {acme_ip: {ip: 192.168.0.3}}\nlisten: '0.0.0.0:443'",
+		"tls: {acme_ip: {}}\nlisten: '0.0.0.0:443'",
+		"tls: {acme_ip: {ip: 9.9.9.9}}\nlisten: '0.0.0.0:8080'",
+		"tls: {acme_ip: {ip: 9.9.9.9}}\nlisten: '0.0.0.0:8080'\nadmin: {listen: ':443'}\njournal: {enabled: false}",
+		"tls: {acme_ip: {ip: 9.9.9.9, directory: 'http://ca'}}\nlisten: '0.0.0.0:443'",
+		"tls: {acme_ip: {ip: 9.9.9.9, retry_min: 2h}}\nlisten: '0.0.0.0:443'",
+		"tls: {cert_file: c.pem, key_file: k.pem, acme_ip: {ip: 9.9.9.9}}\nlisten: '0.0.0.0:443'",
+	} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

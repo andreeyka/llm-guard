@@ -55,6 +55,8 @@ admin: {listen: '127.0.0.1:9081'}
 # listen: 0.0.0.0:8443
 # admin: {listen: '0.0.0.0:9443'}
 # tls: {cert_file: /etc/letsencrypt/live/guard.example.com/fullchain.pem, key_file: /etc/letsencrypt/live/guard.example.com/privkey.pem}
+# Without a domain, tls: {acme_ip: {ip: 203.0.113.10}} obtains and renews a
+# Let's Encrypt IP certificate instead; see config.public.example.yaml.
 # egress: {ports: [443], allow_cidrs: []}
 # Set enabled: false to run without the journal and its viewer port.
 # store_bodies: false keeps only metadata, counters and placeholders.

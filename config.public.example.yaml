@@ -1,0 +1,27 @@
+# Public mode without a domain (docs/running.md, docs/certificates.md).
+# Guard obtains a Let's Encrypt certificate for its public IP itself
+# (tls-alpn-01 on port 443), tracks its lifetime and reissues it renew_before
+# ahead of expiry, retrying with backoff (also past expiry) until it succeeds.
+# Both listeners serve HTTPS with that certificate and require keys from the
+# environment, each from `openssl rand -hex 32`: LLM_GUARD_PROXY_KEY and
+# LLM_GUARD_ADMIN_KEY. scripts/run-public.sh generates this file and the keys.
+#
+# Client:  HTTPS_PROXY=https://guard:$LLM_GUARD_PROXY_KEY@203.0.113.10:8080
+# Console: https://203.0.113.10/  (sign in with LLM_GUARD_ADMIN_KEY)
+# MITM CA: https://203.0.113.10/ca.pem
+listen: 0.0.0.0:8080
+admin: {listen: '0.0.0.0:443'}
+tls:
+  acme_ip:
+    ip: 203.0.113.10            # public IP for the certificate (the NAT address, not the local one)
+    # directory: https://acme-staging-v02.api.letsencrypt.org/directory   # trials without rate limits
+    # profile: shortlived       # Let's Encrypt issues IP certificates only under this ~160h profile
+    # email: ops@example.com    # optional ACME contact
+    # cache_dir: .llm-guard-tls # account key and current certificate, owner-only
+    # renew_before: 72h         # start renewing this long before expiry (half the lifetime if longer)
+    # retry_min: 5m             # backoff between failed attempts, doubling up to retry_max
+    # retry_max: 1h
+# egress: {ports: [443], allow_cidrs: []}
+mode: mask
+ca_dir: .llm-guard-ca
+journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
