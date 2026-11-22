@@ -1,0 +1,169 @@
+package protocol
+
+import "llm-guard/internal/domain"
+
+const MaxTextStreamChannels = 256
+
+// MaskedStreamSupport reports whether reversible streaming is supported and
+// whether the request needs the format's tool or reasoning events.
+func (d RequestDocument) MaskedStreamSupport(format domain.WireFormat) (supported, extended bool) {
+	if format == domain.WireFormatOpenAIResponses {
+		return responsesStreamSupport(d.object)
+	}
+	return supportsMaskedTextStream(format, d.object), validStreamFunctionTools(format, d.object.field("tools"))
+}
+
+func supportsMaskedTextStream(format domain.WireFormat, root *jsonObject) bool {
+	if format == domain.WireFormatClaude {
+		return true
+	}
+	for _, key := range []string{"tool_choice", "functions", "function_call"} {
+		if root.field(key) != nil {
+			return false
+		}
+	}
+	tools := root.field("tools")
+	if tools != nil && !validStreamFunctionTools(format, tools) {
+		return false
+	}
+	switch format {
+	case domain.WireFormatOpenAIChat:
+		return true
+	case domain.WireFormatGemini:
+		return supportsGeminiTextRequest(root)
+	default:
+		return false
+	}
+}
+
+func validStreamFunctionTools(format domain.WireFormat, value any) bool {
+	tools, ok := jsonArrayItems(value)
+	if !ok || len(tools) == 0 || len(tools) > MaxTextStreamChannels {
+		return false
+	}
+	names := make(map[string]struct{}, len(tools))
+	for _, value := range tools {
+		tool, ok := value.(*jsonObject)
+		if !ok {
+			return false
+		}
+		var definition *jsonObject
+		switch format {
+		case domain.WireFormatOpenAIChat:
+			kind, _ := stringValue(tool.field("type"))
+			definition, ok = tool.field("function").(*jsonObject)
+			if !ok || chatToolType(kind) != chatToolFunction {
+				return false
+			}
+			if params := definition.field("parameters"); params != nil {
+				if _, ok := params.(*jsonObject); !ok {
+					return false
+				}
+			}
+		case domain.WireFormatClaude:
+			if tool.field("type") != nil {
+				return false
+			}
+			params, ok := tool.field("input_schema").(*jsonObject)
+			if !ok {
+				return false
+			}
+			if kind, _ := stringValue(params.field("type")); kind != "object" {
+				return false
+			}
+			definition = tool
+		default:
+			return false
+		}
+		name, ok := streamToolName(definition.field("name"))
+		if !ok {
+			return false
+		}
+		if _, duplicate := names[name]; duplicate {
+			return false
+		}
+		names[name] = struct{}{}
+	}
+	return true
+}
+
+func streamToolName(value any) (string, bool) {
+	name, ok := stringValue(value)
+	if !ok || len(name) == 0 || len(name) > 64 {
+		return "", false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+func supportsGeminiTextRequest(root *jsonObject) bool {
+	for _, key := range []string{"toolConfig", "tool_config", "cachedContent", "cached_content", "messages", "request"} {
+		if root.field(key) != nil {
+			return false
+		}
+	}
+	for _, key := range []string{"generationConfig", "generation_config"} {
+		if value := root.field(key); value != nil {
+			config, ok := value.(*jsonObject)
+			if !ok {
+				return false
+			}
+			for field, option := range config.fields {
+				switch field {
+				case "candidateCount", "candidate_count":
+					// The pinned translator emits index zero for every upstream choice.
+					if count, ok := option.(*jsonNumber); !ok || count.String() != "1" {
+						return false
+					}
+				case "temperature", "topP", "top_p", "topK", "top_k", "maxOutputTokens", "max_output_tokens", "stopSequences", "stop_sequences":
+				default:
+					return false
+				}
+			}
+		}
+	}
+	contents, ok := jsonArrayItems(root.field("contents"))
+	if !ok || len(contents) == 0 {
+		return false
+	}
+	for _, value := range contents {
+		content, ok := value.(*jsonObject)
+		if !ok || !isPlainGeminiContent(content) {
+			return false
+		}
+		role, _ := stringValue(content.field("role"))
+		if role != "user" && role != "model" {
+			return false
+		}
+	}
+	for _, key := range []string{"systemInstruction", "system_instruction"} {
+		if value := root.field(key); value != nil {
+			instruction, ok := value.(*jsonObject)
+			if !ok || !isPlainGeminiContent(instruction) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isPlainGeminiContent(content *jsonObject) bool {
+	parts, ok := jsonArrayItems(content.field("parts"))
+	if !ok || len(parts) == 0 {
+		return false
+	}
+	for _, value := range parts {
+		part, ok := value.(*jsonObject)
+		if !ok || len(part.fields) != 1 {
+			return false
+		}
+		if _, ok := stringValue(part.field("text")); !ok {
+			return false
+		}
+	}
+	return true
+}
