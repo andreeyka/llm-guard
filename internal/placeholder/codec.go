@@ -14,7 +14,9 @@ import (
 
 const (
 	ownIDBytes      = 6
-	compactIDWidth  = ownIDBytes * 4 / 3
+	readableIDWidth = ownIDBytes * 4 / 3
+	compactIDWidth  = 8 // Old typed and tilde envelopes.
+	readableStart   = "[dlp:"
 	legacyIDWidth   = 32
 	wideIDWidth     = 22
 	legacyIDPattern = `[0-9A-F]{32}`
@@ -44,7 +46,7 @@ func wireLabel(entity domain.EntityType) string {
 
 func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 	entities := domain.EntityTypes()
-	formats := make([]ownFormat, 0, 2*len(entities)+len(mintCategories))
+	formats := make([]ownFormat, 0, 3*len(entities)+len(mintCategories))
 	legacyLabels := make([]string, 0, len(mintCategories))
 	for _, category := range mintCategories {
 		label := string(category)
@@ -52,7 +54,15 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 		formats = append(formats, ownFormat{ownEnvelopeStart + label + "_", legacyIDWidth, "0"})
 	}
 	typedLabels := make([]string, 0, len(entities))
+	readableLabels := make([]string, 0, len(entities))
 	for _, entity := range entities {
+		readable := entityNames[entity].label
+		if readable == "" || len(readableStart)+len(readable)+len(":]")+readableIDWidth > MaxOwnTokenBytes {
+			panic("missing or oversized placeholder type name")
+		}
+		readableLabels = append(readableLabels, regexp.QuoteMeta(readable))
+		formats = append(formats, ownFormat{readableStart + readable + ":", readableIDWidth, "A"})
+
 		label := wireLabel(entity)
 		if len(label) > maxTypeLabel {
 			panic("placeholder entity type exceeds wire bound")
@@ -65,7 +75,9 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 	expression := ownEnvelopeStart + "(?:(" + strings.Join(legacyLabels, "|") + ")_(" + legacyIDPattern +
 		")|(" + strings.Join(typedLabels, "|") + ")_(" + compactIDPattern + "|" + wideIDPattern +
 		"))>|<GDLP_(PII|SECRETS|PROMPT_INJECTION|OUTPUT_POLICY)_([0-9A-F]{12}(?:_[1-9][0-9]{0,18})?)>"
-	return regexp.MustCompile(expression + `|~g([A-Za-z])([A-Za-z0-9_-]{8})~`), formats
+	expression += `|~g([A-Za-z])(` + compactIDPattern + `)~`
+	expression += "|" + regexp.QuoteMeta(readableStart) + "(" + strings.Join(readableLabels, "|") + "):([A-Za-z0-9_-]{" + strconv.Itoa(readableIDWidth) + `})\]`
+	return regexp.MustCompile(expression), formats
 }
 
 // EnvelopeSyntax returns the canonical grammar without the codec's captures.
@@ -102,8 +114,18 @@ func Parse(text string) (Token, bool) {
 	if len(text) > maxTokenBytes {
 		return Token{}, false
 	}
-	match := envelope.FindStringSubmatchIndex(text)
-	if match == nil || match[0] != 0 || match[1] != len(text) {
+	token, ok := ParsePrefix(text)
+	if !ok || int(token.Span.End) != len(text) {
+		return Token{}, false
+	}
+	return token, true
+}
+
+// ParsePrefix reports a complete token at the beginning of text and its byte
+// span. A bounded scan also permits callers to parse structural text after it.
+func ParsePrefix(text string) (Token, bool) {
+	match := envelope.FindStringSubmatchIndex(text[:min(len(text), maxTokenBytes)])
+	if match == nil || match[0] != 0 {
 		return Token{}, false
 	}
 	return tokenAt(text, match), true
@@ -145,7 +167,7 @@ func ScanBounded(text string, limit int) ([]Token, error) {
 // is a continuation of the codec grammar, not another token scanner.
 func IncompleteOwnSuffix(text string) domain.ByteOffset {
 	window := max(0, len(text)-(MaxOwnTokenBytes-1))
-	last := strings.LastIndexAny(text[window:], "<~")
+	last := strings.LastIndexAny(text[window:], "<~[")
 	if last < 0 {
 		return domain.ByteOffset(len(text))
 	}
@@ -169,12 +191,16 @@ func IncompleteOwnSuffix(text string) domain.ByteOffset {
 		}
 		return domain.ByteOffset(len(text))
 	}
+	closing := ">"
+	if suffix[0] == '[' {
+		closing = "]"
+	}
 	for _, format := range ownFormats {
 		if strings.HasPrefix(format.prefix, suffix) {
 			return domain.ByteOffset(start)
 		}
 		if id, ok := strings.CutPrefix(suffix, format.prefix); ok && len(id) <= format.width {
-			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + ">"
+			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + closing
 			if _, ok := Parse(completed); ok {
 				return domain.ByteOffset(start)
 			}
@@ -191,6 +217,10 @@ func tokenAt(text string, match []int) Token {
 		typedID
 		foreignCategory
 		foreignID
+		tildeCode
+		tildeID
+		readableLabel
+		readableID
 	)
 	group := func(n int) string { return text[match[2*n]:match[2*n+1]] }
 	token := Token{
@@ -198,10 +228,14 @@ func tokenAt(text string, match []int) Token {
 		Span:      domain.Span{Start: domain.ByteOffset(match[0]), End: domain.ByteOffset(match[1])},
 	}
 	switch {
-	case match[14] >= 0:
-		token.Type = codeTypes[group(7)]
+	case match[2*readableLabel] >= 0:
+		token.Type = labelTypes[group(readableLabel)]
 		token.Category = token.Type.Category()
-		token.ID = group(8)
+		token.ID = group(readableID)
+	case match[2*tildeCode] >= 0:
+		token.Type = codeTypes[group(tildeCode)]
+		token.Category = token.Type.Category()
+		token.ID = group(tildeID)
 	case match[2*legacyCategory] >= 0:
 		token.Category = domain.Category(group(legacyCategory))
 		token.ID = group(legacyID)
@@ -229,7 +263,7 @@ func Format(category domain.Category, entity domain.EntityType, digest [32]byte)
 		return "", &domain.Error{Code: domain.ErrorCodeInvalidCategory}
 	}
 	id := base64.RawURLEncoding.EncodeToString(digest[:ownIDBytes])
-	return domain.Placeholder("~g" + entityCodes[entity] + id + "~"), nil
+	return domain.Placeholder(readableStart + entityNames[entity].label + ":" + id + "]"), nil
 }
 
 func validateMintCategory(category domain.Category) error {
