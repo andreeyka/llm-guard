@@ -1,0 +1,25 @@
+# Export a persistent LLM_GUARD_PROJECT_KEY containing 32 bytes in Base64.
+# go run ./cmd/llm-guard -config config.example.yaml
+# HTTPS_PROXY=http://127.0.0.1:8080
+# Configure the client to trust the public .llm-guard-ca/mitmproxy-ca-cert.pem.
+listen: 127.0.0.1:8080
+mode: mask
+max_body_bytes: 33554432
+on_unsupported: pass
+ca_dir: .llm-guard-ca
+trusted_client: local-single-user
+intercept:
+  bypass: []
+  sniff_body: true
+state: {session_ttl: 24h}
+# rules: {extra_dir: ./rules.d}
+# Example rules.d/local.yaml (send SIGHUP after editing):
+# version: 2
+# rules:
+#   - {id: email, override: true, action: disabled}
+#   - id: inventory
+#     origin: custom
+#     category: PII
+#     action: enforce
+#     pattern: 'INV-[0-9]+'
+#     layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}

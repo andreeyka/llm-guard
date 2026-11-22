@@ -1,0 +1,253 @@
+package guard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"io"
+	"llm-guard/internal/config"
+	"llm-guard/internal/detect"
+	"llm-guard/internal/domain"
+	"llm-guard/internal/protocol"
+	"llm-guard/internal/rulesmgr"
+	"llm-guard/internal/state"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+type Addon struct {
+	proxy.BaseAddon
+	cfg     config.Config
+	rules   *rulesmgr.Manager
+	history state.History
+	key     domain.SessionKey
+	flows   sync.Map
+}
+type activeFlow struct {
+	turn     Turn
+	engine   *detect.Engine
+	scope    state.Scope
+	format   domain.WireFormat
+	keep     bool
+	admitted bool
+	id       string
+	stream   bool
+}
+
+func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
+	return &Addon{cfg: cfg, rules: rules, history: h, key: key}
+}
+func (a *Addon) flow(f *proxy.Flow) *activeFlow {
+	v, ok := a.flows.Load(f)
+	if !ok {
+		return nil
+	}
+	return v.(*activeFlow)
+}
+func flowContext(f *proxy.Flow) context.Context {
+	if r := f.Request.Raw(); r != nil {
+		return r.Context()
+	}
+	return context.Background()
+}
+func (a *Addon) Requestheaders(f *proxy.Flow) {
+	r := f.Request
+	if r.Method != http.MethodPost || a.cfg.Bypassed(r.URL.Hostname()) || !jsonMedia(r.Header) {
+		return
+	}
+	a.flows.Store(f, &activeFlow{engine: a.rules.Engine(), turn: Turn{Key: a.key}})
+	if done := f.Done(); done != nil {
+		go func() { <-done; a.flows.Delete(f) }()
+	}
+}
+func (a *Addon) pass(f *proxy.Flow, reason string) {
+	a.flows.Delete(f)
+	if reason != "" {
+		slog.Info("request passed without processing", "reason", reason)
+	}
+}
+func (a *Addon) RequestError(f *proxy.Flow, _ error) { a.flows.Delete(f) }
+func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
+	if f.Stream && a.flow(f) != nil {
+		a.pass(f, "uninspected_body_limit")
+	}
+	return r
+}
+func (a *Addon) Request(f *proxy.Flow) {
+	active := a.flow(f)
+	if active == nil {
+		return
+	}
+	req := f.Request
+	body, e := decode(req.Body, req.Header.Get("Content-Encoding"), a.cfg.MaxBodyBytes)
+	if e != nil {
+		a.pass(f, "uninspected_body")
+		return
+	}
+	var meta inputMeta
+	if json.Unmarshal(body, &meta) != nil {
+		a.pass(f, "invalid_json")
+		return
+	}
+	format, reason := route(req.URL.Path, req.Header, meta, a.cfg.Intercept.Sniff)
+	if format == "" {
+		a.pass(f, reason)
+		return
+	}
+	active.format = format
+	active.stream = meta.Stream || strings.HasSuffix(req.URL.Path, ":streamGenerateContent")
+	if active.stream && a.cfg.Mode == "mask" {
+		doc, e := protocol.PrepareRequestDocument(body)
+		if e != nil {
+			a.pass(f, "invalid_document")
+			return
+		}
+		if supported, _ := doc.MaskedStreamSupport(format); !supported {
+			a.pass(f, "unsupported_stream")
+			return
+		}
+	}
+	ctx := flowContext(f)
+	active.scope = a.scope(f, format)
+	parent := ""
+	if active.scope.Client != "" && a.cfg.Mode == "mask" {
+		switch format {
+		case domain.WireFormatOpenAIResponses:
+			active.keep = meta.Store == nil || *meta.Store
+			parent = meta.Previous
+		case domain.WireFormatClaude:
+			active.keep = meta.Thread.Type == "create" || meta.Thread.Type == "continue"
+			if meta.Thread.Type == "continue" {
+				parent = meta.Thread.Previous
+			}
+		}
+	}
+	if parent != "" {
+		s, ok, e := a.history.Load(ctx, active.scope, parent)
+		if e != nil {
+			a.pass(f, "history_unavailable")
+			return
+		}
+		if ok {
+			active.turn.Snapshot = s
+		}
+	}
+	mode := domain.Mode(a.cfg.Mode)
+	if a.cfg.Mode == "observe" {
+		mode = domain.Redact
+	}
+	masked, e := active.turn.Mask(ctx, active.engine, mode, format, body)
+	if e != nil {
+		a.pass(f, "unsupported_or_mask_failed")
+		return
+	}
+	if a.cfg.Mode == "observe" {
+		slog.Info("request observed", "format", format, "findings", !bytes.Equal(masked, body))
+		a.flows.Delete(f)
+		return
+	}
+	if !bytes.Equal(masked, body) {
+		wire, e := encode(masked, req.Header.Get("Content-Encoding"))
+		if e != nil {
+			a.pass(f, "encoding_failed")
+			return
+		}
+		req.Body = wire
+		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
+	}
+	active.admitted = true
+}
+func (a *Addon) Response(f *proxy.Flow) {
+	x := a.flow(f)
+	if x == nil || !x.admitted || a.cfg.Mode != "mask" {
+		return
+	}
+	res := f.Response
+	if res.StatusCode < 200 || res.StatusCode >= 300 || !jsonMedia(res.Header) {
+		a.pass(f, "")
+		return
+	}
+	b, e := decode(res.Body, res.Header.Get("Content-Encoding"), a.cfg.MaxBodyBytes)
+	if e != nil {
+		a.pass(f, "uninspected_response")
+		return
+	}
+	original, e := protocol.Demask(flowContext(f), b, x.format, &x.turn)
+	if e != nil {
+		a.pass(f, "unsupported_response")
+		return
+	}
+	if !bytes.Equal(b, original) {
+		wire, e := encode(original, res.Header.Get("Content-Encoding"))
+		if e != nil {
+			a.pass(f, "encoding_failed")
+			return
+		}
+		res.Body = wire
+		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
+	}
+	if x.keep {
+		var m struct {
+			ID, Status string
+			Stop       string `json:"stop_reason"`
+		}
+		if json.Unmarshal(b, &m) == nil && (x.format == domain.WireFormatOpenAIResponses && m.Status == "completed" || x.format == domain.WireFormatClaude && m.Stop != "" && m.Stop != "refusal") {
+			x.id = m.ID
+		}
+	}
+}
+func (a *Addon) complete(f *proxy.Flow, x *activeFlow) {
+	if a.flow(f) != x {
+		return
+	}
+	defer a.flows.Delete(f)
+	if x.keep && x.id != "" {
+		if e := a.history.Save(flowContext(f), x.scope, x.id, x.turn.Snapshot); e != nil {
+			slog.Warn("could not save completed response")
+		}
+	}
+}
+
+type completionReader struct {
+	r          io.Reader
+	complete   func()
+	pendingEOF bool
+}
+
+func (r *completionReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.pendingEOF {
+		if r.complete != nil {
+			r.complete()
+			r.complete = nil
+		}
+		return 0, io.EOF
+	}
+	n, e := r.r.Read(p)
+	if e == io.EOF {
+		r.pendingEOF = true
+		if n > 0 {
+			return n, nil
+		}
+		return r.Read(p)
+	}
+	return n, e
+}
+func (a *Addon) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
+	x := a.flow(f)
+	if x == nil || !x.admitted {
+		return r
+	}
+	if !f.Stream && x.id != "" {
+		reader := bytes.NewReader(f.Response.Body)
+		f.Response.Body = nil
+		return &completionReader{r: reader, complete: func() { a.complete(f, x) }}
+	}
+	return r
+}
