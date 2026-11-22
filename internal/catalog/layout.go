@@ -1,0 +1,79 @@
+package catalog
+
+import (
+	"llm-guard/internal/domain"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type Capture string
+
+const (
+	CaptureMatch Capture = "$match" // The entire regular-expression match.
+	CaptureValue Capture = "$value" // The normalized value, available to Hide.
+)
+
+// Layout chooses the value to validate and declares how to cover its bytes.
+type Layout struct {
+	Value          Capture      `yaml:"value"`
+	FallbackValues []Capture    `yaml:"fallback_values,omitempty"`
+	Parts          []LayoutPart `yaml:"parts"`
+	// OpaqueTokens requires literal separators between targets, whose raw
+	// captures cannot consume any layout literal rune or '<' or '>'.
+	OpaqueTokens bool `yaml:"opaque_tokens,omitempty"`
+}
+
+// LayoutPart declares exactly one hidden or literal part.
+type LayoutPart struct {
+	Hide    *Hide    `yaml:"hide,omitempty"`
+	Literal *Literal `yaml:"literal,omitempty"`
+}
+
+// Hide assigns a semantic type to one protected range.
+type Hide struct {
+	Capture Capture           `yaml:"capture"`
+	Type    domain.EntityType `yaml:"type"`
+}
+
+// Literal is an exact, non-empty sequence of public bytes.
+type Literal string
+
+func (c Capture) valid(allowValue bool) bool {
+	switch c {
+	case CaptureMatch:
+		return true
+	case CaptureValue:
+		return allowValue
+	case "":
+		return false
+	}
+	if number, ok := strings.CutPrefix(string(c), "$"); ok {
+		index, err := strconv.Atoi(number)
+		return err == nil && index >= 1 && index <= 99 && number == strconv.Itoa(index)
+	}
+	return strings.IndexFunc(string(c), func(r rune) bool {
+		return r != '_' && !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9')
+	}) == -1
+}
+
+func (l Layout) valid(category domain.Category) bool {
+	if !l.Value.valid(false) || slices.ContainsFunc(l.FallbackValues, func(value Capture) bool { return !value.valid(false) }) {
+		return false
+	}
+	if len(l.FallbackValues) > 0 && (len(l.Parts) != 1 || l.Parts[0].Hide == nil || l.Parts[0].Hide.Capture != CaptureValue) {
+		return false
+	}
+	targets := 0
+	for _, part := range l.Parts {
+		switch {
+		case part.Literal != nil && part.Hide == nil && *part.Literal != "":
+		case part.Literal == nil && part.Hide != nil && part.Hide.Capture.valid(true) &&
+			part.Hide.Type.Category() == category:
+			targets++
+		default:
+			return false
+		}
+	}
+	return targets > 0 && (!l.OpaqueTokens || targets > 1)
+}

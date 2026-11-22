@@ -1,0 +1,133 @@
+package detect
+
+import (
+	"llm-guard/internal/catalog"
+	"llm-guard/internal/domain"
+	"regexp"
+	"slices"
+	"unicode/utf8"
+)
+
+type compiledRule struct {
+	rule          catalog.Rule
+	pattern       *regexp.Regexp
+	matcher       regexMatcher
+	opaquePattern *regexp.Regexp
+	layout        compiledLayout
+	context       captureIndex
+	allowlist     []*regexp.Regexp
+	negative      []catalog.Keyword
+	keywords      []int
+	negativeIDs   []int
+	validators    []validatorSpec
+	behaviors     []catalog.CheckID
+	assignment    *catalog.AssignmentValue
+	quotedBase64  bool
+	order         int
+}
+
+func configError(kind catalog.ConfigErrorKind, id domain.RuleID) *catalog.ConfigError {
+	return &catalog.ConfigError{Kind: kind, RuleID: id}
+}
+
+func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
+	if err := rule.Validate(); err != nil {
+		return compiledRule{}, err
+	}
+	prefix := ""
+	if slices.Contains(rule.Flags, catalog.RegexFlagIgnoreCase) {
+		prefix += "i"
+	}
+	if slices.Contains(rule.Flags, catalog.RegexFlagMultiline) {
+		prefix += "m"
+	}
+	source := rule.Pattern
+	if prefix != "" {
+		source = "(?" + prefix + ")" + source
+	}
+	pattern, err := regexp.Compile(source)
+	if err != nil {
+		return compiledRule{}, configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+	}
+	layout, err := compileLayout(rule.ID, rule.Category, rule.Layout, pattern)
+	if err != nil {
+		return compiledRule{}, err
+	}
+
+	matcher, err := compileMatcher(pattern)
+	if err != nil {
+		return compiledRule{}, configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+	}
+	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, order: order}
+	if rule.Context != "" {
+		index, ok := regexpCaptures(pattern)[rule.Context]
+		if !ok || index == ambiguousName {
+			return compiledRule{}, configError(catalog.ConfigErrorInvalidGroup, rule.ID)
+		}
+		c.context = index
+	}
+	if rule.Layout.OpaqueTokens {
+		c.opaquePattern, err = layout.compileOpaquePattern(rule.ID, source)
+		if err != nil {
+			return compiledRule{}, err
+		}
+	}
+	c.allowlist, err = compileAllowlist(rule.ID, rule.Allowlist)
+	if err != nil {
+		return compiledRule{}, err
+	}
+	for _, check := range rule.Checks {
+		switch v, found := validatorRegistry[check.ID]; {
+		case found:
+			c.validators = append(c.validators, v)
+		case check.ID == catalog.CheckAssignmentValue:
+			if c.assignment != nil || layout.targetCount != 1 || len(layout.parts) != 1 || len(layout.fallback) > 0 ||
+				layout.parts[0].capture != normalizedValue || c.context != wholeMatch ||
+				!supportsAssignmentMarker(pattern, layout.value) {
+				return compiledRule{}, configError(catalog.ConfigErrorInvalidRule, rule.ID)
+			}
+			c.assignment = new(*check.AssignmentValue)
+		case check.ID == catalog.CheckQuotedBase64Continuation:
+			if layout.targetCount != 1 || len(layout.parts) != 1 || layout.parts[0].capture != normalizedValue {
+				return compiledRule{}, configError(catalog.ConfigErrorInvalidRule, rule.ID)
+			}
+			c.quotedBase64 = true
+		default:
+			c.behaviors = append(c.behaviors, check.ID)
+		}
+	}
+	c.rule.Keywords = slices.Clone(rule.Keywords)
+	for i := range c.rule.Keywords {
+		c.rule.Keywords[i].Value = pythonLower(c.rule.Keywords[i].Value)
+	}
+	for _, k := range rule.NegativeKeywords {
+		c.negative = append(c.negative, guardedKeyword(k))
+	}
+	c.rule.Banlist = slices.Clone(rule.Banlist)
+	c.rule.ContextDampeners = slices.Clone(rule.ContextDampeners)
+	c.rule.Stopwords = make([]string, len(rule.Stopwords))
+	for i, word := range rule.Stopwords {
+		c.rule.Stopwords[i] = pythonLower(word)
+	}
+	// The compiled snapshot retains no mutable authoring fields.
+	c.rule.Layout = catalog.Layout{}
+	c.rule.Checks, c.rule.Flags = nil, nil
+	c.rule.Allowlist, c.rule.NegativeKeywords = nil, nil
+	return c, nil
+}
+
+func guardedKeyword(value string) catalog.Keyword {
+	value = pythonLower(value)
+	first, _ := utf8.DecodeRuneInString(value)
+	last, _ := utf8.DecodeLastRuneInString(value)
+	k := catalog.Keyword{Value: value, Boundary: catalog.KeywordNone}
+	switch lead, trail := isKeywordBoundaryRune(first), isKeywordBoundaryRune(last); {
+	case lead && trail:
+		k.Boundary = catalog.KeywordBoth
+	case lead:
+		k.Boundary = catalog.KeywordLeading
+	case trail:
+		k.Boundary = catalog.KeywordTrailing
+	}
+	return k
+}

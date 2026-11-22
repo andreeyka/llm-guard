@@ -1,0 +1,79 @@
+package rulesmgr
+
+import (
+	"fmt"
+	"llm-guard/internal/catalog"
+	"llm-guard/rules"
+	"os"
+	"path/filepath"
+	"testing"
+	"testing/fstest"
+)
+
+const added = `{id: local-foo, origin: custom, action: enforce, category: PII, pattern: 'FOO[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}`
+
+func doc(entries ...string) []byte {
+	s := "version: 2\nrules:\n"
+	for _, e := range entries {
+		s += "  - " + e + "\n"
+	}
+	return []byte(s)
+}
+func TestCatalogOverlay(t *testing.T) {
+	change := "{id: email, override: true, action: disabled}"
+	makeFS := func(x ...string) fstest.MapFS { return fstest.MapFS{"local.yaml": &fstest.MapFile{Data: doc(x...)}} }
+	base, e := catalog.LoadLayers(rules.FS, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	got, e := catalog.LoadLayers(rules.FS, makeFS(added, change))
+	if e != nil || len(got.Rules) != len(base.Rules)+1 {
+		t.Fatal(e)
+	}
+	for _, r := range got.Rules {
+		if r.ID == "email" && r.Action != "disabled" {
+			t.Fatal("still enabled")
+		}
+	}
+	for _, bad := range []string{"{id: absent, override: true, action: disabled}", "{id: email, action: disabled}", "{id: email, override: true, action: disabled, typo: true}"} {
+		if _, e := catalog.LoadLayers(rules.FS, makeFS(bad)); e == nil {
+			t.Fatal(bad)
+		}
+	}
+	d := makeFS(change)
+	d["second.yaml"] = &fstest.MapFile{Data: doc(change)}
+	if _, e := catalog.LoadLayers(rules.FS, d); e == nil {
+		t.Fatal("cross-file duplicate")
+	}
+}
+func TestAtomicReload(t *testing.T) {
+	dir := t.TempDir()
+	m, e := New(dir, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	before := m.Engine()
+	f := filepath.Join(dir, "local.yaml")
+	if e = os.WriteFile(f, doc(added), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Reload(); e != nil {
+		t.Fatal(e)
+	}
+	after := m.Engine()
+	if after == before {
+		t.Fatal("not published")
+	}
+	if e = os.WriteFile(f, []byte("unknown: ["), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if m.Reload() == nil || m.Engine() != after {
+		t.Fatal("bad reload replaced engine")
+	}
+	for _, optional := range []bool{false, true} {
+		_, e = New(filepath.Join(dir, "missing"), optional)
+		if (e == nil) != optional {
+			t.Fatal(fmt.Sprint(optional, e))
+		}
+	}
+}
