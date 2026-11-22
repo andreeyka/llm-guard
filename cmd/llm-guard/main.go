@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"llm-guard/internal/access"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
 	"llm-guard/internal/inspector"
@@ -34,6 +35,10 @@ func run(file string) (result error) {
 	if err != nil {
 		return err
 	}
+	pub, err := loadPublic(cfg, key)
+	if err != nil {
+		return err
+	}
 	dir := "./rules.d"
 	optional := cfg.Rules.ExtraDir == nil
 	if !optional {
@@ -58,9 +63,18 @@ func run(file string) (result error) {
 	if info.Mode().Perm()&0077 != 0 {
 		return errors.New("CA directory requires owner-only permissions")
 	}
-	p, err := proxy.NewProxy(&proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir})
+	opts := &proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir}
+	if pub != nil {
+		opts.TLSConfig = pub.certs.Config()
+		opts.DialControl = access.DialControl(cfg.Egress.Ports, pub.allow)
+		opts.ReadHeaderTimeout = 10 * time.Second
+	}
+	p, err := proxy.NewProxy(opts)
 	if err != nil {
 		return err
+	}
+	if pub != nil {
+		p.SetEntryFilter(access.ProxyFilter(pub.proxyKey, cfg.Egress.Ports))
 	}
 	history := state.NewMemoryHistory(cfg.State.TTL, time.Now)
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
@@ -90,9 +104,16 @@ func run(file string) (result error) {
 		status := func() inspector.Status {
 			return inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
 				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes()}
+				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: pub != nil}
 		}
-		viewer = &http.Server{Handler: inspector.NewHandler(reader, status), ReadHeaderTimeout: 5 * time.Second}
+		handler := inspector.NewHandler(reader, status)
+		if pub != nil {
+			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
+		}
+		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+		if pub != nil {
+			viewer.TLSConfig = pub.certs.Config()
+		}
 		defer viewer.Close()
 	} else {
 		// No journal: nothing is buffered per exchange and no viewer port is opened.
@@ -115,11 +136,18 @@ func run(file string) (result error) {
 				if e := rules.Reload(); e != nil {
 					fmt.Fprintln(os.Stderr, e)
 				}
+				if pub != nil {
+					if e := pub.certs.Reload(); e != nil {
+						fmt.Fprintln(os.Stderr, "reload certificate:", e)
+					}
+				}
 			}
 		}
 	}()
 	serveErrors := make(chan error, 2)
-	if viewer != nil {
+	if viewer != nil && pub != nil {
+		go func() { serveErrors <- viewer.ServeTLS(listener, "", "") }()
+	} else if viewer != nil {
 		go func() { serveErrors <- viewer.Serve(listener) }()
 	}
 	go func() { serveErrors <- p.Start() }()

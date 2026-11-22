@@ -1,5 +1,6 @@
-import { render } from './vendor/preact-htm.js'
-import { html, href, useRoute, useFetch, formatBytes, formatCount } from './lib.js'
+import { render, useEffect, useState } from './vendor/preact-htm.js'
+import { html, href, useRoute, useFetch, formatBytes, formatCount, LOCKED } from './lib.js'
+import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
 import { RuleList, RuleHits, RuleVersion } from './rules.js'
@@ -23,6 +24,7 @@ function Header({ section, status }) {
       <span class="chip" title="Что сохраняется в журнале">${!s.store_bodies ? 'Только метаданные' : s.store_originals ? 'Оригиналы и копии' : 'Только маскированные копии'}</span>
       <span class="chip" title="Размер базы журнала на диске">БД: ${formatBytes(s.disk_bytes)}</span>
       <span class=${'chip' + (s.dropped ? ' warn' : '')} title="Записи, не попавшие в журнал из-за переполнения очереди">Потеряно: ${formatCount(s.dropped)}</span>
+      ${s.console_auth && html`<button class="chip" type="button" onClick=${signOut} title="Забыть ключ на этом устройстве">Выйти</button>`}
     </div>`}
   </header>`
 }
@@ -32,6 +34,13 @@ function App() {
   const { parts, query } = route
   const [section, id, tab, detail] = parts
   const status = useFetch('/api/v1/status', section)
+  const [locked, setLocked] = useState(false)
+  useEffect(() => {
+    const lock = () => setLocked(true)
+    addEventListener(LOCKED, lock)
+    return () => removeEventListener(LOCKED, lock)
+  }, [])
+  if (locked) return html`<${Login}/>`
   let main
   if (section === 'flows' || !section) {
     const rule = query.get('rule')

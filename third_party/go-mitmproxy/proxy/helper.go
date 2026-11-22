@@ -61,8 +61,8 @@ func transfer(log *log.Entry, server, client io.ReadWriteCloser) {
 		server.Close()
 
 		if clientConn, ok := client.(*wrapClientConn); ok {
-			err := clientConn.Conn.(*net.TCPConn).CloseRead()
-			log.Debugln("clientConn.Conn.(*net.TCPConn).CloseRead()", err)
+			err := closeClientRead(clientConn.Conn)
+			log.Debugln("closeClientRead", err)
 		}
 
 		select {
@@ -86,4 +86,13 @@ func httpError(w http.ResponseWriter, error string, code int) {
 	w.Header().Set("Proxy-Authenticate", `Basic realm="proxy"`) // Indicates that the proxy server requires client credentials
 	w.WriteHeader(code)
 	fmt.Fprintln(w, error)
+}
+
+// closeClientRead stops reading from a client. A TLS client has no read-side
+// shutdown, so its connection is closed instead of panicking on a type assertion.
+func closeClientRead(c net.Conn) error {
+	if r, ok := c.(interface{ CloseRead() error }); ok {
+		return r.CloseRead()
+	}
+	return c.Close()
 }

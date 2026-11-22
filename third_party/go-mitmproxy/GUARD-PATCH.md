@@ -29,3 +29,15 @@ viewer lives in internal/inspector/web.
 When ClientHello omits SNI, the proxy uses the CONNECT hostname for its
 downstream certificate and for upstream TLS verification. This covers clients
 connecting to an IP literal, which carries no SNI in a standard Go TLS client.
+
+For public deployment the entry can serve TLS (an HTTPS proxy). Options.TLSConfig
+wraps the entry listener; Hijack then yields the TLS connection, so interception
+inside a tunnel runs TLS in TLS. Failed handshakes are logged, since they happen
+inside the first read where net/http would drop the error. ReadHeaderTimeout
+bounds the handshake and the CONNECT header. The client half-close no longer
+asserts *net.TCPConn: a TLS client is closed instead of panicking the process.
+SetEntryFilter runs ahead of every entry request, CONNECT included, and writes
+its own refusal (guard uses it for the proxy key, CONNECT-only and port policy).
+Options.DialControl vets each upstream connection after name resolution, both in
+getUpstreamConn and in the attacker's shared client.
+Regression: `go test ./cmd/llm-guard -run TestPublicMode` in the guard module.

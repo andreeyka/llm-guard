@@ -32,13 +32,17 @@ export function useRoute() {
 
 export class HTTPError extends Error {
   constructor(status) {
-    super(status === 404 ? 'Запись отсутствует или срок хранения истёк.' : status === 400 ? 'Неверный запрос.' : 'Журнал недоступен.')
+    super(status === 404 ? 'Запись отсутствует или срок хранения истёк.' : status === 400 ? 'Неверный запрос.' : status === 401 ? 'Нужен ключ консоли.' : 'Журнал недоступен.')
     this.status = status
   }
 }
 
+// LOCKED fires when the console asks for its key; app.js shows the sign-in screen.
+export const LOCKED = 'llm-guard:locked'
+
 export async function getJSON(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
+  if (res.status === 401) dispatchEvent(new Event(LOCKED))
   if (!res.ok) throw new HTTPError(res.status)
   return res.json()
 }

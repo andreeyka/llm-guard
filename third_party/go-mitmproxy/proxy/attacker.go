@@ -58,6 +58,7 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:              proxy.realUpstreamProxy(),
+				DialContext:        proxy.dialer().DialContext,
 				ForceAttemptHTTP2:  true,
 				DisableCompression: true, // To get the original response from the server, set Transport.DisableCompression to true.
 				TLSClientConfig: &tls.Config{
