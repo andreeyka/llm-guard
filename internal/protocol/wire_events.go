@@ -13,7 +13,7 @@ func str(v any) string         { s, _ := stringValue(v); return s }
 func (s *WireStream) inspect(f *heldFrame) error {
 	ev := f.event
 	o := ev.object
-	r := responseRestorer{ctx: s.ctx, resolver: s.resolver}
+	r := responseRestorer{ctx: s.ctx, resolver: s.resolver, jsonOutput: s.jsonOutput}
 	if ev.kind == "error" || o.field("error") != nil {
 		return errors.New("provider stream error")
 	}
@@ -162,14 +162,17 @@ func (s *WireStream) inspect(f *heldFrame) error {
 		case "response.content_part.added", "response.content_part.done", "response.reasoning_summary_part.done":
 			b := object(o.field("part"))
 			switch responsesTextKind(str(b.field("type"))) {
-			case responsesOutputText, responsesReasoningText, responsesSummaryText:
+			case responsesOutputText:
+				err = r.outputText(b.field("text"))
+			case responsesReasoningText, responsesSummaryText:
 				err = r.text(b.field("text"))
 			}
 		default:
 			family, op, _ := strings.Cut(strings.TrimPrefix(ev.kind, "response."), ".")
 			tool := family == "function_call_arguments"
 			custom := family == "custom_tool_call_input"
-			if !tool && !custom && family != "output_text" && family != "reasoning_text" && family != "reasoning_summary_text" {
+			outputText := family == "output_text"
+			if !tool && !custom && !outputText && family != "reasoning_text" && family != "reasoning_summary_text" {
 				return nil
 			}
 			item := str(o.field("item_id"))
@@ -191,15 +194,17 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			k := family + "/" + item + "/" + part
 			switch op {
 			case "delta":
-				err = s.add(k, f, o.field("delta"), tool)
+				err = s.add(k, f, o.field("delta"), tool || outputText && s.jsonOutput)
 			case "done":
 				if l := s.lanes[k]; l != nil {
 					l.closed = true
 				}
 				if tool {
-					err = r.arguments(o.field("arguments"))
+					err = r.jsonObjectText(o.field("arguments"))
 				} else if custom {
 					err = r.text(o.field("input"))
+				} else if outputText {
+					err = r.outputText(o.field("text"))
 				} else {
 					err = r.text(o.field("text"))
 				}

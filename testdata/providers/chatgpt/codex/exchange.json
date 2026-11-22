@@ -12,6 +12,44 @@
       "name": "tool-history-sse",
       "request": {"model":"fixture-model","instructions":"fixture instructions","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"ada@lab.test"}]},{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"cmd\":\"rg ada@lab.test\"}"},{"type":"function_call_output","call_id":"fixture01","output":"ada@lab.test"}],"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}],"tool_choice":"auto","parallel_tool_calls":false,"store":false,"stream":true},
       "events": [{"type":"response.function_call_arguments.delta","item_id":"fixtureItem","output_index":0,"delta":"{\"cmd\":\"rg ada@lab.test\"}"},{"type":"response.function_call_arguments.done","item_id":"fixtureItem","output_index":0,"arguments":"{\"cmd\":\"rg ada@lab.test\"}"},{"type":"response.completed","response":{"id":"fixtureResponse","status":"completed","output":[{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"cmd\":\"rg ada@lab.test\"}"}]}}]
+    },
+    {
+      "name": "configuration-update-sse",
+      "request": {
+        "model": "fixture-model",
+        "reasoning": {"effort":"low","context":"current"},
+        "input": [
+          {"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"fixture","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}]},
+          {"type":"configuration_update","reasoning":{"effort":"medium"}},
+          {"type":"message","role":"user","content":[{"type":"input_text","text":"ada@lab.test"}]}
+        ],
+        "store": false,
+        "stream": true
+      },
+      "events": [
+        {"type":"response.output_text.delta","item_id":"fixtureItem","output_index":0,"content_index":0,"delta":"ada@lab.test"},
+        {"type":"response.completed","response":{"id":"fixtureResponse","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ada@lab.test"}]}]}}
+      ]
+    },
+    {
+      "name": "structured-output-sse",
+      "request": {
+        "model": "fixture-model",
+        "input": [{"type":"message","role":"user","content":[{"type":"input_text","text":"ada@lab.test"}]}],
+        "text": {"verbosity":"low","format":{"type":"json_schema","name":"contact","strict":true,"schema":{"type":"object","properties":{"email":{"type":"string","description":"For example, ada@lab.test"}},"required":["email"],"additionalProperties":false}}},
+        "store": false,
+        "stream": true
+      },
+      "events": [
+        {"type":"response.content_part.added","item_id":"fixtureItem","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}},
+        {"type":"response.output_text.delta","item_id":"fixtureItem","output_index":0,"content_index":0,"delta":"{\"email\":\""},
+        {"type":"response.output_text.delta","item_id":"fixtureItem","output_index":0,"content_index":0,"delta":"ada@lab.test"},
+        {"type":"response.output_text.delta","item_id":"fixtureItem","output_index":0,"content_index":0,"delta":"\"}"},
+        {"type":"response.output_text.done","item_id":"fixtureItem","output_index":0,"content_index":0,"text":"{\"email\":\"ada@lab.test\"}"},
+        {"type":"response.content_part.done","item_id":"fixtureItem","output_index":0,"content_index":0,"part":{"type":"output_text","text":"{\"email\":\"ada@lab.test\"}"}},
+        {"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"email\":\"ada@lab.test\"}"}]}},
+        {"type":"response.completed","response":{"id":"fixtureResponse","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"email\":\"ada@lab.test\"}"}]}]}}
+      ]
     }
   ]
 }

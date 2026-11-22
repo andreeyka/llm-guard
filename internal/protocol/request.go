@@ -96,6 +96,10 @@ func (r *redaction) payload(m map[string]any, path string) bool {
 	case domain.WireFormatOpenAIChat:
 		return r.itemsField(m, "messages", path)
 	case domain.WireFormatOpenAIResponses:
+		format := object(m["text"]).field("format")
+		if str(object(format).field("type")) == "json_schema" {
+			r.descriptions(format, joinPath(joinPath(path, "text"), "format"))
+		}
 		a := r.contentField(m, "instructions", path)
 		return r.itemsField(m, "input", path) || a
 	case domain.WireFormatClaude:

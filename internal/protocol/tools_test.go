@@ -90,6 +90,30 @@ type repeatedOriginal struct{ value domain.SecretText }
 func (r repeatedOriginal) Resolve(context.Context, domain.Placeholder) (domain.SecretText, bool, error) {
 	return r.value, true, nil
 }
+
+func TestResponsesJSONStreamRestoresEscapedValues(t *testing.T) {
+	value, err := domain.NewSecretText("a\"b\\c\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta := func(text string) string {
+		return fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"item_id\":\"item\",\"delta\":%q}\n\n", text)
+	}
+	done := func(text string) string {
+		return fmt.Sprintf("data: {\"type\":\"response.output_text.done\",\"item_id\":\"item\",\"text\":%q}\n\n", text)
+	}
+	complete := "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"status\":\"completed\"}}\n\n"
+	const marker = "[dlp:domain:XXXXXXXX]"
+	src := delta("{\"value\":\""+marker[:10]) + delta(marker[10:]+"\"}") + done("{\"value\":\""+marker+"\"}") + complete
+	escaped := "a\\\"b\\\\c\\n"
+	want := delta("{\"value\":\""+escaped) + delta("\"}") + done("{\"value\":\""+escaped+"\"}") + complete
+	stream := NewResponsesJSONStream(t.Context(), strings.NewReader(src), repeatedOriginal{value}, 65536)
+	got, err := io.ReadAll(stream)
+	if err != nil || stream.Incomplete() || len(stream.ConfirmedOccurrences()) != 2 || string(got) != want {
+		t.Fatalf("response = %q, incomplete=%t, error=%v", got, stream.Incomplete(), err)
+	}
+}
+
 func TestExpandedFrameBudget(t *testing.T) {
 	value, err := domain.NewSecretText(strings.Repeat("s", 1024))
 	if err != nil {
