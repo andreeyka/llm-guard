@@ -3,6 +3,7 @@ package guard
 import (
 	"encoding/json"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/endpoints"
 	"mime"
 	"net/http"
 	"regexp"
@@ -37,39 +38,71 @@ type inputMeta struct {
 	} `json:"thread"`
 }
 
-func route(path string, h http.Header, m inputMeta, sniff bool) (domain.WireFormat, string) {
+var geminiPath = regexp.MustCompile(`^/(?:v1(?:beta)?/models/[^/]+|v1/projects/[^/]+/locations/[^/]+/publishers/google/models/[^/]+):(?:generateContent|streamGenerateContent)$`)
+
+func pathFormat(path string) domain.WireFormat {
 	switch {
-	case path == "/v1/chat/completions" || azureChat.MatchString(path):
-		return domain.WireFormatOpenAIChat, ""
+	case path == "/v1/chat/completions" || path == "/openai/v1/chat/completions" || azureChat.MatchString(path):
+		return domain.WireFormatOpenAIChat
 	case path == "/v1/responses" || path == "/openai/v1/responses":
-		return domain.WireFormatOpenAIResponses, ""
+		return domain.WireFormatOpenAIResponses
 	case path == "/v1/messages":
-		return domain.WireFormatClaude, ""
-	case strings.HasSuffix(path, ":generateContent") || strings.HasSuffix(path, ":streamGenerateContent"):
-		return domain.WireFormatGemini, ""
+		return domain.WireFormatClaude
+	case geminiPath.MatchString(path):
+		return domain.WireFormatGemini
 	}
-	if !sniff {
+	return ""
+}
+
+// A path or an explicit registration disambiguates the two messages protocols.
+// On arbitrary services, a model-like JSON shape alone is insufficient.
+func route(entry endpoints.Entry, path string, h http.Header, m inputMeta, sniff bool) (domain.WireFormat, string) {
+	if entry.Support == "unsupported" {
+		return "", "unsupported_operation"
+	}
+	format := entry.Format
+	if format == "" || format == "auto" {
+		format = pathFormat(path)
+	}
+	registered := entry.ID != ""
+	if format == "" && !registered {
 		return "", ""
 	}
-	var options []domain.WireFormat
-	if m.Model != "" && m.Input != nil {
-		options = append(options, domain.WireFormatOpenAIResponses)
-	}
-	if m.Model != "" && len(m.Messages) > 0 && m.Messages[0].Role != "" && m.Messages[0].Content != nil {
-		if h.Get("Anthropic-Version") != "" || m.MaxTokens != nil && (m.System != nil || m.Messages[0].Content[0] == '[') {
-			options = append(options, domain.WireFormatClaude)
-		} else {
-			options = append(options, domain.WireFormatOpenAIChat)
+	hasInput := len(m.Input) > 0 && (m.Input[0] == '"' || m.Input[0] == '[')
+	hasMessages := len(m.Messages) > 0
+	hasContents := len(m.Contents) > 0 && len(m.Contents[0].Parts) > 0
+	if format != "" {
+		var consistent bool
+		switch format {
+		case domain.WireFormatOpenAIResponses:
+			consistent = hasInput && !hasMessages && !hasContents
+		case domain.WireFormatOpenAIChat, domain.WireFormatClaude:
+			consistent = hasMessages && !hasInput && !hasContents
+		case domain.WireFormatGemini:
+			consistent = hasContents && !hasMessages && !hasInput
 		}
+		if consistent {
+			return format, ""
+		}
+		if registered {
+			return "", "format_conflict"
+		}
+		return "", ""
 	}
-	if len(m.Contents) > 0 && len(m.Contents[0].Parts) > 0 {
-		options = append(options, domain.WireFormatGemini)
+	if !sniff {
+		return "", "unknown_format"
 	}
-	if len(options) == 1 {
-		return options[0], ""
+	if hasInput && !hasMessages && !hasContents {
+		return domain.WireFormatOpenAIResponses, ""
 	}
-	if len(options) > 1 {
+	if hasContents && !hasMessages && !hasInput {
+		return domain.WireFormatGemini, ""
+	}
+	if hasMessages && !hasInput && !hasContents && h.Get("Anthropic-Version") != "" {
+		return domain.WireFormatClaude, ""
+	}
+	if hasMessages || hasContents || hasInput {
 		return "", "ambiguous_format"
 	}
-	return "", ""
+	return "", "unknown_format"
 }

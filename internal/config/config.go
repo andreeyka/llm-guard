@@ -23,6 +23,9 @@ type Config struct {
 	State         struct {
 		TTL time.Duration `yaml:"session_ttl"`
 	} `yaml:"state"`
+	Endpoints struct {
+		ExtraDir *string `yaml:"extra_dir"`
+	} `yaml:"endpoints"`
 	Rules struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"rules"`

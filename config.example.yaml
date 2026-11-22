@@ -23,3 +23,7 @@ state: {session_ttl: 24h}
 #     action: enforce
 #     pattern: 'INV-[0-9]+'
 #     layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+# endpoints: {extra_dir: ./endpoints.d}
+# Example endpoints.d/team.yaml (reload with SIGHUP):
+# endpoints:
+#   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}

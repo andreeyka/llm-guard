@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"io/fs"
 	"llm-guard/internal/domain"
 	catalogdata "llm-guard/rules"
@@ -75,4 +76,17 @@ func LoadLayers(builtin, extra fs.FS) (Catalog, error) {
 		}
 	}
 	return base, nil
+}
+
+// EffectiveYAML describes each rule after all overrides, using the same schema as the loader.
+func (c Catalog) EffectiveYAML() (map[domain.RuleID]string, error) {
+	out := make(map[domain.RuleID]string, len(c.Rules))
+	for _, r := range c.Rules {
+		b, err := yaml.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		out[r.ID] = string(b)
+	}
+	return out, nil
 }

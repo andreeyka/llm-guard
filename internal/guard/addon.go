@@ -7,8 +7,8 @@ import (
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"llm-guard/internal/config"
-	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/endpoints"
 	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
@@ -32,7 +32,9 @@ type activeFlow struct {
 	cancel      context.CancelFunc
 	streamType  string
 	turn        Turn
-	engine      *detect.Engine
+	policy      *rulesmgr.Snapshot
+	endpoint    endpoints.Entry
+	known       bool
 	scope       state.Scope
 	format      domain.WireFormat
 	keep        bool
@@ -61,11 +63,16 @@ func flowContext(f *proxy.Flow) context.Context {
 }
 func (a *Addon) Requestheaders(f *proxy.Flow) {
 	r := f.Request
-	if r.Method != http.MethodPost || a.cfg.Bypassed(r.URL.Hostname()) || !jsonMedia(r.Header) {
+	if r.Method != http.MethodPost || a.cfg.Bypassed(r.URL.Hostname()) {
+		return
+	}
+	policy := a.rules.Snapshot()
+	endpoint, known := policy.Endpoints.Match(r.URL)
+	if !known && (!jsonMedia(r.Header) || pathFormat(r.URL.EscapedPath()) == "") {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	a.flows.Store(f, &activeFlow{engine: a.rules.Engine(), turn: Turn{Key: a.key}, ctx: ctx, cancel: cancel})
+	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: Turn{Key: a.key}, ctx: ctx, cancel: cancel})
 	if done := f.Done(); done != nil {
 		go func() {
 			select {
@@ -95,6 +102,10 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	req := f.Request
+	if !jsonMedia(req.Header) {
+		a.pass(f, "unsupported_media_type")
+		return
+	}
 	body, e := decode(req.Body, req.Header.Get("Content-Encoding"), a.cfg.MaxBodyBytes)
 	if e != nil {
 		a.pass(f, "uninspected_body")
@@ -105,7 +116,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.pass(f, "invalid_json")
 		return
 	}
-	format, reason := route(req.URL.Path, req.Header, meta, a.cfg.Intercept.Sniff)
+	format, reason := route(active.endpoint, req.URL.EscapedPath(), req.Header, meta, a.cfg.Intercept.Sniff)
 	if format == "" {
 		a.pass(f, reason)
 		return
@@ -156,7 +167,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	if a.cfg.Mode == "observe" {
 		mode = domain.Redact
 	}
-	masked, e := active.turn.Mask(ctx, active.engine, mode, format, body)
+	masked, e := active.turn.Mask(ctx, active.policy.Engine, mode, format, body)
 	if e != nil {
 		a.pass(f, "unsupported_or_mask_failed")
 		return

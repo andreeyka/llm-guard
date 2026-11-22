@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"llm-guard/internal/catalog"
 	"llm-guard/rules"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -90,5 +92,54 @@ func TestRoleTypoRejectsReload(t *testing.T) {
 	}
 	if e := m.Reload(); e == nil || m.Engine() != before {
 		t.Fatal("misspelled role published")
+	}
+}
+
+func TestAtomicPolicyReload(t *testing.T) {
+	rd, ed := t.TempDir(), t.TempDir()
+	write := func(dir, file, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	route := "endpoints:\n  - {id: team, url: 'https://*.corp.example/team/ask', format: openai-chat}\n"
+	write(ed, "team.yaml", route)
+	m, err := NewWithEndpoints(rd, false, ed, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("https://llm.corp.example/team/ask")
+	previous := m.Snapshot()
+	write(rd, "policy.yaml", string(doc("{id: email, override: true, action: disabled}")))
+	write(ed, "team.yaml", route+"  - {id: conflict, url: 'https://llm.corp.example/team/*', format: claude}\n")
+	if m.Reload() == nil || m.Snapshot() != previous {
+		t.Fatal("published a conflicting set")
+	}
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	done := make(chan bool)
+	go func() {
+		p := m.Snapshot()
+		close(started)
+		<-resume
+		e, _ := p.Endpoints.Match(u)
+		done <- e.Format == "openai-chat" && strings.Contains(p.RuleYAML["email"], "action: enforce")
+	}()
+	<-started
+	write(ed, "team.yaml", strings.ReplaceAll(route, "openai-chat", "openai-responses"))
+	err = m.Reload()
+	close(resume)
+	oldOK := <-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := m.Snapshot()
+	e, ok := p.Endpoints.Match(u)
+	if !oldOK || !ok || e.Format != "openai-responses" || !strings.Contains(p.RuleYAML["email"], "action: disabled") || previous.Revision == p.Revision || p.Engine != m.Engine() {
+		t.Fatal("mixed or unversioned snapshot")
+	}
+	if err = m.Reload(); err != nil || p.Revision != m.Snapshot().Revision {
+		t.Fatal("unstable revision", err)
 	}
 }

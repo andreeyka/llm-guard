@@ -1,0 +1,16 @@
+endpoints:
+  - {id: openai-chat, url: 'https://api.openai.com/v1/chat/completions', format: openai-chat}
+  - {id: openai-responses, url: 'https://api.openai.com/v1/responses', format: openai-responses}
+  - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
+  - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
+  - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: azure-responses, url: 'https://*.openai.azure.com/openai/v1/responses', format: openai-responses}
+  - {id: vertex-generate, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
+  - {id: mistral-chat, url: 'https://api.mistral.ai/v1/chat/completions', format: openai-chat}
+  - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses}
+  - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
+  - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
+  - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}

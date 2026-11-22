@@ -36,7 +36,12 @@ func run(file string) error {
 	if !optional {
 		dir = *cfg.Rules.ExtraDir
 	}
-	rules, err := rulesmgr.New(dir, optional)
+	endpointDir := "./endpoints.d"
+	optionalEndpoints := cfg.Endpoints.ExtraDir == nil
+	if !optionalEndpoints {
+		endpointDir = *cfg.Endpoints.ExtraDir
+	}
+	rules, err := rulesmgr.NewWithEndpoints(dir, optional, endpointDir, optionalEndpoints)
 	if err != nil {
 		return err
 	}
