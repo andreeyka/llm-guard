@@ -55,7 +55,7 @@ func TestToolChoiceAndSearchHistory(t *testing.T) {
 type syntheticResolver struct{}
 
 func (syntheticResolver) Resolve(_ context.Context, token domain.Placeholder) (domain.SecretText, bool, error) {
-	if token != "~gDXXXXXXXX~" {
+	if token != "[dlp:domain:XXXXXXXX]" {
 		return domain.SecretText{}, false, nil
 	}
 	v, err := domain.NewSecretText("lab.test")
@@ -67,18 +67,18 @@ func TestHostedAndCustomReplies(t *testing.T) {
 		f    domain.WireFormat
 		body string
 	}{
-		{domain.WireFormatOpenAIChat, `{"choices":[{"message":{"tool_calls":[{"type":"custom","custom":{"name":"synthetic","input":"~gDXXXXXXXX~"}}]}}]}`},
-		{domain.WireFormatOpenAIResponses, `{"output":[{"type":"web_search_call","action":{"type":"search","queries":["~gDXXXXXXXX~"]}}]}`},
+		{domain.WireFormatOpenAIChat, `{"choices":[{"message":{"tool_calls":[{"type":"custom","custom":{"name":"synthetic","input":"[dlp:domain:XXXXXXXX]"}}]}}]}`},
+		{domain.WireFormatOpenAIResponses, `{"output":[{"type":"web_search_call","action":{"type":"search","queries":["[dlp:domain:XXXXXXXX]"]}}]}`},
 	} {
 		got, hits, err := DemaskObserved(t.Context(), []byte(tc.body), tc.f, syntheticResolver{})
-		if err != nil || len(hits) != 1 || string(got) != strings.ReplaceAll(tc.body, "~gDXXXXXXXX~", "lab.test") {
+		if err != nil || len(hits) != 1 || string(got) != strings.ReplaceAll(tc.body, "[dlp:domain:XXXXXXXX]", "lab.test") {
 			t.Fatal(tc.f, string(got), hits, err)
 		}
 	}
 	frame := func(input string) string {
 		return fmt.Sprintf("data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"custom\":{\"input\":%q}}]}}]}\n\n", input)
 	}
-	r := NewWireStream(t.Context(), strings.NewReader(frame("~gDXXX")+frame("XXXXX~")+"data: [DONE]\n\n"), domain.WireFormatOpenAIChat, syntheticResolver{}, 65536)
+	r := NewWireStream(t.Context(), strings.NewReader(frame("[dlp:dom")+frame("ain:XXXXXXXX]")+"data: [DONE]\n\n"), domain.WireFormatOpenAIChat, syntheticResolver{}, 65536)
 	got, err := io.ReadAll(r)
 	if err != nil || r.Incomplete() || len(r.ConfirmedOccurrences()) != 1 || string(got) != frame("lab.test")+frame("")+"data: [DONE]\n\n" {
 		t.Fatal(string(got), err)
@@ -95,7 +95,7 @@ func TestExpandedFrameBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	frame := "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"~gDXXXXXXXX~ ~gDXXXXXXXX~\"}}]}\n\ndata: [DONE]\n\n"
+	frame := "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[dlp:domain:XXXXXXXX] [dlp:domain:XXXXXXXX]\"}}]}\n\ndata: [DONE]\n\n"
 	r := NewWireStream(t.Context(), strings.NewReader(frame), domain.WireFormatOpenAIChat, repeatedOriginal{value}, 1024)
 	out, err := io.ReadAll(r)
 	if err != nil || string(out) != frame || !r.Incomplete() || len(r.ConfirmedOccurrences()) != 0 {

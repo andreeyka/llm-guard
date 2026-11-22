@@ -98,7 +98,7 @@ func TestMaskedJournalAPI(t *testing.T) {
 	defer store.Close()
 	writer := journal.NewWriter(store, false)
 	secret := "ada@lab.test"
-	rec := journal.Record{ID: "safe", Revision: "v1", Status: "masked", OriginalRequest: journal.Body{Available: true, Text: secret}, SentRequest: journal.Body{Available: true, Text: "~gLsynthetic~@~gDsynthetic~"}, Hits: []journal.Hit{{ID: "hit", RuleID: "email", Original: secret, Replacement: "~gLsynthetic~"}}}
+	rec := journal.Record{ID: "safe", Revision: "v1", Status: "masked", OriginalRequest: journal.Body{Available: true, Text: secret}, SentRequest: journal.Body{Available: true, Text: "[dlp:login:SynLogin]@[dlp:domain:SynDom01]"}, Hits: []journal.Hit{{ID: "hit", RuleID: "email", Original: secret, Replacement: "[dlp:login:SynLogin]"}}}
 	if !writer.TryRecord(rec) {
 		t.Fatal("queue refused synthetic flow")
 	}
@@ -112,7 +112,7 @@ func TestMaskedJournalAPI(t *testing.T) {
 		if w.Code != 200 || strings.Contains(w.Body.String(), secret) {
 			t.Fatalf("%s: status %d, leaked=%t", route, w.Code, strings.Contains(w.Body.String(), secret))
 		}
-		if route == "/api/flows/safe" && !strings.Contains(w.Body.String(), "~gLsynthetic~") {
+		if route == "/api/flows/safe" && !strings.Contains(w.Body.String(), "[dlp:login:SynLogin]") {
 			t.Fatal("sanitized sent body missing")
 		}
 	}

@@ -18,7 +18,7 @@ const userAddress = "ada@lab.test"
 const reviewer = "leo@other.test"
 const finalText = "Synthetic search completed."
 
-var mailToken = regexp.MustCompile(`~gL[A-Za-z0-9_-]+~@~gD[A-Za-z0-9_-]+~`)
+var mailToken = regexp.MustCompile(`\[dlp:login:[A-Za-z0-9_-]{8}\]@\[dlp:domain:[A-Za-z0-9_-]{8}\]`)
 
 type upstream struct {
 	t                                  *testing.T

@@ -32,8 +32,8 @@ func run() error {
 	}
 	defer db.Close()
 	const original = `{"other":"leo@other.test","first":"ёж ada@lab.test","second":"🙂 ada@lab.test повтор ada@lab.test <img src=x>"}`
-	const ada = "~gL7P-l_po_~@~gDO88xZYid~"
-	const leo = "~gLabc12345~@~gDabc12345~"
+	const ada = "[dlp:login:7P-l_po_]@[dlp:domain:O88xZYid]"
+	const leo = "[dlp:login:abc12345]@[dlp:domain:abc12345]"
 	masked := strings.NewReplacer("ada@lab.test", ada, "leo@other.test", leo).Replace(original)
 	old := journal.Record{ID: "synthetic", Endpoint: "synthetic.test", Format: "openai-responses", Method: "POST", Path: "/v1/responses", Status: "masked", Revision: "v1", Started: now, Finished: now, Partial: true, OriginalRequest: journal.Body{Text: original, Available: true}, SentRequest: journal.Body{Text: masked, Available: true}, RuleYAML: map[string]string{"email": "id: email\n# synthetic-before-reload"}}
 	for _, entry := range []struct {

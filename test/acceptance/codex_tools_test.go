@@ -279,7 +279,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 
 func TestSyntheticUpstreamExchange(t *testing.T) {
 	s := &upstream{t: t}
-	tokens := []string{"~gLsynthetic~@~gDfixture~", "~gLpeer~@~gDother~"}
+	tokens := []string{"[dlp:login:7P-l_po_]@[dlp:domain:O88xZYid]", "[dlp:login:PeerLog2]@[dlp:domain:PeerDom2]"}
 	for i, input := range [][]obj{{{"role": "user", "content": "Search fixture.log for " + tokens[0]}}, {{"type": "function_call_output", "call_id": "call_search", "output": "owner=" + tokens[0] + " reviewer=" + tokens[1]}}} {
 		b, _ := json.Marshal(obj{"input": input, "stream": true, "tools": []obj{{"name": "exec_command"}}})
 		req := httptest.NewRequest("POST", "https://"+logicalHost+"/v1/responses", bytes.NewReader(b))

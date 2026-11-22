@@ -82,7 +82,7 @@ func TestWriterOmissionAndBounds(t *testing.T) {
 	w := NewWriter(s, false)
 	secret := "ada@lab.test"
 	for _, status := range []string{"masked", "passed", "observed", "blocked"} {
-		rec := Record{ID: status, Status: status, Finished: time.Now(), OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "~gToken~", Available: true}, ReceivedResponse: Body{Text: secret, Available: true}, ClientResponse: Body{Text: secret, Available: true}, Hits: []Hit{{ID: "h1", Original: secret, RuleID: "email", Replacement: "~gToken~"}}}
+		rec := Record{ID: status, Status: status, Finished: time.Now(), OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "[dlp:secret:Synthet1]", Available: true}, ReceivedResponse: Body{Text: secret, Available: true}, ClientResponse: Body{Text: secret, Available: true}, Hits: []Hit{{ID: "h1", Original: secret, RuleID: "email", Replacement: "[dlp:secret:Synthet1]"}}}
 		if !w.TryRecord(rec) {
 			t.Fatal("queue refused")
 		}
