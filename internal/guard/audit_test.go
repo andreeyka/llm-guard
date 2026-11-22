@@ -21,8 +21,8 @@ func TestJournalSafeCapture(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := journal.NewWriter(store, originals)
-		audit := WithJournal(a, w, originals)
+		w := journal.NewWriter(store, originals, true)
+		audit := WithJournal(a, w, originals, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
 		f.StartTime = time.Now().Add(-time.Hour)
@@ -54,9 +54,9 @@ func TestJournalSafeCapture(t *testing.T) {
 		if err = w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		list, err := store.List(context.Background(), 10, 0)
-		if err != nil || len(list) != 1 {
-			t.Fatalf("journal size %d %v", len(list), err)
+		list, err := store.Flows(context.Background(), journal.FlowQuery{Limit: 10})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("journal size %d %v", len(list.Items), err)
 		}
 		rec, err := store.Flow(context.Background(), f.Id.String())
 		if err != nil || rec.Status != "masked" || len(rec.Hits) != 4 || !rec.SentRequest.Available {
@@ -96,8 +96,8 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	writer := journal.NewWriter(store, false)
-	audit := WithJournal(a, writer, false)
+	writer := journal.NewWriter(store, false, true)
+	audit := WithJournal(a, writer, false, true)
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
 	zipped, err := encode([]byte(body), "gzip")
 	if err != nil {
@@ -185,8 +185,8 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := journal.NewWriter(store, true)
-		audit := WithJournal(a, w, true)
+		w := journal.NewWriter(store, true, true)
+		audit := WithJournal(a, w, true, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
 		f.Request.URL.Host = "api.openai.com"
@@ -245,8 +245,8 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	w := journal.NewWriter(store, false)
-	audit := WithJournal(a, w, false)
+	w := journal.NewWriter(store, false, true)
+	audit := WithJournal(a, w, false, true)
 	const emails = journal.HitLimit/2 + 20
 	f := flowFor("/v1/responses", `{"input":"`+strings.Repeat("ada@lab.test ", emails)+`"}`)
 	f.Id = uuid.New()
@@ -265,5 +265,43 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 	}
 	if r.RequestFindings == nil || *r.RequestFindings != emails*2 || len(r.Hits) != journal.HitLimit {
 		t.Fatalf("expected %d occurrences before truncation to %d, got count %v and %d stored details", emails*2, journal.HitLimit, r.RequestFindings, len(r.Hits))
+	}
+}
+
+func TestJournalMetadataOnly(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	w := journal.NewWriter(store, true, false)
+	audit := WithJournal(a, w, true, false)
+	f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
+	f.Id = uuid.New()
+	audit.Requestheaders(f)
+	audit.Request(f)
+	c := audit.capture(f)
+	if c == nil || c.record.OriginalRequest.Available || c.record.SentRequest.Available {
+		t.Fatal("metadata-only journal buffered a request body")
+	}
+	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"status":"completed","id":"A","output":[]}`)}
+	audit.Responseheaders(f)
+	audit.Response(f)
+	if c.record.ReceivedResponse.Available || c.record.ClientResponse.Available {
+		t.Fatal("metadata-only journal buffered a response body")
+	}
+	audit.FlowFinished(f, int64(len(f.Response.Body)), true)
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.Flow(context.Background(), f.Id.String())
+	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 {
+		t.Fatalf("record %+v err=%v", rec, err)
+	}
+	for _, h := range rec.Hits {
+		if h.Original != "" || !strings.HasPrefix(h.Replacement, "[dlp:") {
+			t.Fatalf("hit %+v", h)
+		}
 	}
 }

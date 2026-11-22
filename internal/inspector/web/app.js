@@ -1,0 +1,55 @@
+import { render } from './vendor/preact-htm.js'
+import { html, href, useRoute, useFetch, formatBytes, formatCount } from './lib.js'
+import { FlowList } from './flows.js'
+import { FlowCard } from './flow.js'
+import { RuleList, RuleHits, RuleVersion } from './rules.js'
+import { Stats } from './stats.js'
+
+function days(seconds) {
+  const d = seconds / 86400
+  return d >= 1 ? formatCount(Math.round(d * 10) / 10) + ' дн.' : formatCount(Math.round(seconds / 3600)) + ' ч'
+}
+
+function Header({ section, status }) {
+  const s = status.data
+  const nav = [['flows', 'Обмены'], ['rules', 'Правила'], ['stats', 'Статистика']]
+  return html`<header class="top">
+    <a class="brand" href="#/flows"><img src="/favicon.svg" alt="" width="22" height="22"/><span>LLM Guard</span><small>журнал</small></a>
+    <nav class="tabs" aria-label="Разделы">
+      ${nav.map(([id, label]) => html`<a href=${'#/' + id} aria-current=${section === id ? 'page' : null}>${label}</a>`)}
+    </nav>
+    ${s && html`<div class="chips" aria-label="Состояние журнала">
+      <span class="chip" title="Срок хранения записей">Хранение: ${days(s.retention_seconds)}</span>
+      <span class="chip" title="Что сохраняется в журнале">${!s.store_bodies ? 'Только метаданные' : s.store_originals ? 'Оригиналы и копии' : 'Только маскированные копии'}</span>
+      <span class="chip" title="Размер базы журнала на диске">БД: ${formatBytes(s.disk_bytes)}</span>
+      <span class=${'chip' + (s.dropped ? ' warn' : '')} title="Записи, не попавшие в журнал из-за переполнения очереди">Потеряно: ${formatCount(s.dropped)}</span>
+    </div>`}
+  </header>`
+}
+
+function App() {
+  const route = useRoute()
+  const { parts, query } = route
+  const [section, id, tab, detail] = parts
+  const status = useFetch('/api/v1/status', section)
+  let main
+  if (section === 'flows' || !section) {
+    const rule = query.get('rule')
+    const list = rule ? html`<${RuleHits} rule=${rule} query=${query} selected=${id}/>` : html`<${FlowList} query=${query} selected=${id}/>`
+    main = html`<div class=${'split' + (id ? ' has-detail' : '')}>
+      <section class="pane list-pane">${list}</section>
+      ${id && html`<${FlowCard} key=${id} id=${id} tab=${tab || 'conversation'} detail=${detail} query=${query}/>`}
+    </div>`
+  } else if (section === 'rules') {
+    main = !id ? html`<${RuleList}/>`
+      : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail}/>`
+      : html`<div class="split"><section class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></section></div>`
+  } else if (section === 'stats') {
+    main = html`<${Stats} status=${status.data}/>`
+  } else {
+    main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
+  }
+  return html`<${Header} section=${section || 'flows'} status=${status}/><main>${main}</main>`
+}
+
+render(html`<${App}/>`, document.getElementById('root'))

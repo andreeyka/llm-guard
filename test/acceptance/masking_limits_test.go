@@ -78,7 +78,7 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 			t.Error(err)
 		}
 	})
-	w := journal.NewWriter(s, originals)
+	w := journal.NewWriter(s, originals, true)
 	t.Cleanup(func() {
 		if err := w.Close(); err != nil {
 			t.Error(err)
@@ -88,7 +88,7 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 	must(t, err)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
-	p.AddAddon(guard.WithJournal(a, w, originals))
+	p.AddAddon(guard.WithJournal(a, w, originals, true))
 	done := make(chan error, 1)
 	go func() { done <- p.Start() }()
 	t.Cleanup(func() {
@@ -144,8 +144,9 @@ func (s *limitsTLS) flows(t *testing.T, n int) []journal.Record {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		list, err := s.store.List(context.Background(), n+1, 0)
+		page, err := s.store.Flows(context.Background(), journal.FlowQuery{Limit: n + 1})
 		must(t, err)
+		list := page.Items
 		if len(list) == n {
 			for i := range list {
 				list[i], err = s.store.Flow(context.Background(), list[i].ID)

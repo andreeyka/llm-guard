@@ -95,7 +95,7 @@ func run() error {
 	hit := old.Hits[2]
 	hit.FlowID, hit.ID, hit.RuleID = safe.ID, "masked-hit", "private-email"
 	safe.Hits = []journal.Hit{hit}
-	writer := journal.NewWriter(db, false)
+	writer := journal.NewWriter(db, false, true)
 	if !writer.TryRecord(safe) {
 		return fmt.Errorf("fixture queue full")
 	}
@@ -112,7 +112,13 @@ func run() error {
 	defer reopened.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv := http.Server{Addr: "127.0.0.1:19081", Handler: inspector.NewHandler(reopened, func() uint64 { return 3 })}
+	if err := putDialog(reopened, now); err != nil {
+		return err
+	}
+	status := func() inspector.Status {
+		return inspector.Status{StoreOriginals: true, StoreBodies: true, RetentionSeconds: 3600, BodyLimitBytes: journal.BodyLimit, Dropped: 3, DiskBytes: reopened.DiskBytes()}
+	}
+	srv := http.Server{Addr: "127.0.0.1:19081", Handler: inspector.NewHandler(reopened, status)}
 	go func() { <-ctx.Done(); srv.Close() }()
 	err = srv.ListenAndServe()
 	if err == http.ErrServerClosed {
@@ -120,6 +126,39 @@ func run() error {
 	}
 	return err
 }
+
+// putDialog stores a long masked conversation and older filler exchanges that
+// exercise message batches and keyset paging of the exchange list.
+func putDialog(db *journal.Store, now time.Time) error {
+	const ada = "[dlp:login:7P-l_po_]@[dlp:domain:O88xZYid]"
+	var msgs []string
+	for i := range 60 {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		msgs = append(msgs, fmt.Sprintf(`{"role":%q,"content":"реплика %d от ada@lab.test"}`, role, i+1))
+	}
+	msgs = append(msgs, `{"role":"assistant","content":null,"tool_calls":[{"id":"c1","function":{"name":"grep","arguments":"{\"q\":\"ada\"}"}}]}`)
+	original := `{"model":"fixture","messages":[{"role":"system","content":"` + strings.Repeat("Длинная инструкция. ", 120) + `"},` + strings.Join(msgs, ",") + `]}`
+	sent := strings.ReplaceAll(original, "ada@lab.test", ada)
+	dialog := journal.Record{ID: "dialog", Endpoint: "openai-chat", Format: "openai-chat", Method: "POST", Path: "/v1/chat/completions", Status: "masked", Revision: "v2",
+		Started: now.Add(500 * time.Millisecond), Finished: now.Add(1500 * time.Millisecond),
+		OriginalRequest: journal.Body{Text: original, Available: true}, SentRequest: journal.Body{Text: sent, Available: true},
+		ClientResponse: journal.Body{Text: `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`, Available: true}}
+	if err := db.Put(context.Background(), dialog); err != nil {
+		return err
+	}
+	for i := range 45 {
+		at := now.Add(-time.Duration(10+i) * time.Second)
+		r := journal.Record{ID: fmt.Sprintf("bulk-%02d", i), Endpoint: "bulk.test", Format: "openai-responses", Method: "POST", Path: fmt.Sprintf("/bulk/%02d", i), Status: "clean", Started: at, Finished: at}
+		if err := db.Put(context.Background(), r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

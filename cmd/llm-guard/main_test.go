@@ -137,3 +137,66 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// Without the journal no database is created and no viewer port is opened.
+func TestCLIWithoutJournal(t *testing.T) {
+	free := func() string {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			t.Skipf("loopback unavailable: %v", err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		return l.Addr().String()
+	}
+	addr, admin := free(), free()
+	dir := t.TempDir()
+	journalDir, rules := filepath.Join(dir, "journal"), filepath.Join(dir, "rules.d")
+	if err := os.Mkdir(rules, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "config.yaml")
+	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\nrules: {extra_dir: %s}\njournal: {enabled: false, dir: %s}\nadmin: {listen: %q}\n",
+		addr, filepath.Join(dir, "ca"), rules, journalDir, admin)
+	if err := os.WriteFile(file, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LLM_GUARD_PROJECT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	done := make(chan error, 1)
+	go func() { done <- run(file) }()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		select {
+		case e := <-done:
+			t.Fatalf("startup: %v", e)
+		default:
+		}
+		if c, e := net.DialTimeout("tcp", addr, 100*time.Millisecond); e == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("startup timeout")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c, e := net.DialTimeout("tcp", admin, 200*time.Millisecond); e == nil {
+		c.Close()
+		t.Error("viewer port opened with the journal disabled")
+	}
+	if _, e := os.Stat(journalDir); !errors.Is(e, os.ErrNotExist) {
+		t.Error("journal directory created with the journal disabled", e)
+	}
+	if e := syscall.Kill(os.Getpid(), syscall.SIGTERM); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case e := <-done:
+		if e != nil {
+			t.Error(e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("shutdown timeout")
+	}
+}

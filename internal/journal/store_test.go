@@ -43,9 +43,16 @@ func TestJournalLifecycle(t *testing.T) {
 	if e != nil || len(rules) != 1 || rules[0].LastHit != "two" || rules[0].Count != 2 {
 		t.Fatalf("rules %+v %v", rules, e)
 	}
-	page, e := s.Hits(ctx, "email", 1, 1)
-	if e != nil || len(page) != 1 || page[0].ID != "one" {
+	page, e := s.Hits(ctx, "email", 1, "")
+	if e != nil || len(page.Items) != 1 || page.Items[0].ID != "two" || page.Next == "" {
 		t.Fatalf("hits %+v %v", page, e)
+	}
+	page, e = s.Hits(ctx, "email", 1, page.Next)
+	if e != nil || len(page.Items) != 1 || page.Items[0].ID != "one" || page.Next != "" {
+		t.Fatalf("hits %+v %v", page, e)
+	}
+	if _, e = s.Hits(ctx, "email", 1, "bad"); !errors.Is(e, ErrCursor) {
+		t.Fatal("accepted foreign cursor", e)
 	}
 	yaml, e := s.RuleVersion(ctx, "email", "rev-1")
 	if e != nil || yaml != "id: email" {
@@ -80,7 +87,7 @@ func TestWriterOmissionAndBounds(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	w := NewWriter(s, false)
+	w := NewWriter(s, false, true)
 	secret := "ada@lab.test"
 	for _, status := range []string{"masked", "passed", "observed", "blocked"} {
 		rec := Record{ID: status, Status: status, Finished: time.Now(), OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "[dlp:secret:Synthet1]", Available: true}, ReceivedResponse: Body{Text: secret, Available: true}, ClientResponse: Body{Text: secret, Available: true}, Hits: []Hit{{ID: "h1", Original: secret, RuleID: "email", Replacement: "[dlp:secret:Synthet1]"}}}
@@ -119,7 +126,7 @@ func TestQueueAndTTL(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	w := NewWriter(s, true)
+	w := NewWriter(s, true, true)
 	dropped := 0
 	for i := 0; i < 128; i++ {
 		if !w.TryRecord(Record{ID: "repeat", Status: "passed"}) {
@@ -180,7 +187,7 @@ func TestRequestSizeStatsAcrossJournalVersions(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// Start with the old schema and a summary written before lengths were recorded.
+	// A journal with an earlier layout holds only diagnostics and is reset.
 	db, err := sql.Open("sqlite3", filepath.Join(dir, "journal.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -206,12 +213,12 @@ func TestRequestSizeStatsAcrossJournalVersions(t *testing.T) {
 			t.Fatalf("stats %+v, want %+v, err %v", stats, want, err)
 		}
 	}
-	check(RequestSizeStats{Requests: 1})
+	check(RequestSizeStats{})
 	zero, size, elapsed, findings := int64(0), int64(2<<20), int64(time.Millisecond), int64(HitLimit+8)
 	if err := store.Put(ctx, Record{ID: "empty", RequestBodyBytes: &zero, RequestProcessingNS: &zero, RequestFindings: &zero}); err != nil {
 		t.Fatal(err)
 	}
-	check(RequestSizeStats{Requests: 2, Measured: 1, MaxBytes: &zero, TimedRequests: 1, MaxProcessingNS: &zero, ScannedRequests: 1})
+	check(RequestSizeStats{Requests: 1, Measured: 1, MaxBytes: &zero, TimedRequests: 1, MaxProcessingNS: &zero, ScannedRequests: 1})
 	for _, r := range []Record{
 		{ID: "large", RequestBodyBytes: &size},
 		{ID: "large", RequestBodyBytes: &size, RequestProcessingNS: &elapsed, RequestFindings: &findings, Hits: []Hit{{ID: "first"}, {ID: "second"}}},
@@ -222,8 +229,87 @@ func TestRequestSizeStatsAcrossJournalVersions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(RequestSizeStats{Requests: 4, Measured: 2, TotalBytes: size, MaxBytes: &size,
+	check(RequestSizeStats{Requests: 3, Measured: 2, TotalBytes: size, MaxBytes: &size,
 		TimedRequests: 3, TotalProcessingNS: 2 * elapsed, MaxProcessingNS: &elapsed, ScannedRequests: 2, TotalFindings: findings})
 	now = now.Add(time.Hour)
 	check(RequestSizeStats{})
+}
+
+func TestFlowPagesAndFilters(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(20000, 0)
+	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	one := int64(1)
+	for i, r := range []Record{
+		{ID: "a", Status: "masked", Endpoint: "openai-chat", RequestFindings: &one},
+		{ID: "b", Status: "clean", Endpoint: "openai-chat"},
+		{ID: "c", Status: "masked", Endpoint: "anthropic-messages", RequestFindings: &one},
+		{ID: "d", Status: "blocked", Endpoint: "anthropic-messages"},
+		{ID: "e", Status: "clean", Endpoint: "openai-chat"}, // same instant as d: ordered by id
+	} {
+		r.Finished = now.Add(time.Duration(min(i, 3)) * time.Second)
+		if err := s.Put(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(q FlowQuery) (out []string) {
+		t.Helper()
+		for {
+			page, err := s.Flows(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range page.Items {
+				out = append(out, r.ID)
+			}
+			if page.Next == "" {
+				return out
+			}
+			q.Cursor = page.Next
+		}
+	}
+	for _, tc := range []struct {
+		q    FlowQuery
+		want []string
+	}{
+		{FlowQuery{Limit: 2}, []string{"e", "d", "c", "b", "a"}},
+		{FlowQuery{Limit: 1, Status: "masked"}, []string{"c", "a"}},
+		{FlowQuery{Limit: 1, Endpoint: "openai-chat"}, []string{"e", "b", "a"}},
+		{FlowQuery{Limit: 3, WithFindings: true}, []string{"c", "a"}},
+	} {
+		if got := ids(tc.q); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%+v: %v, want %v", tc.q, got, tc.want)
+		}
+	}
+	if _, err := s.Flows(ctx, FlowQuery{Cursor: "%%"}); !errors.Is(err, ErrCursor) {
+		t.Fatal(err)
+	}
+	f, err := s.Facets(ctx)
+	if err != nil || !reflect.DeepEqual(f.Endpoints, []string{"anthropic-messages", "openai-chat"}) || !reflect.DeepEqual(f.Statuses, []string{"blocked", "clean", "masked"}) {
+		t.Fatal(f, err)
+	}
+}
+
+func TestMetadataOnlyWriter(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := NewWriter(s, true, false)
+	secret := "ada@lab.test"
+	if !w.TryRecord(Record{ID: "m", Status: "masked", Path: "/v1/chat", OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "[dlp:x]", Available: true}, Hits: []Hit{{ID: "h", RuleID: "email", Original: secret, Replacement: "[dlp:x]"}}}) {
+		t.Fatal("queue refused")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Flow(context.Background(), "m")
+	if err != nil || !r.BodiesOmitted || r.OriginalRequest.Available || r.SentRequest.Available || r.Hits[0].Original != "" || r.Hits[0].Replacement != "[dlp:x]" || r.Path != "/v1/chat" {
+		t.Fatalf("%+v %v", r, err)
+	}
 }

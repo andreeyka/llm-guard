@@ -45,4 +45,6 @@ state: {session_ttl: 24h}
 # endpoints:
 #   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 admin: {listen: '127.0.0.1:9081'}
-journal: {dir: .llm-guard-journal, ttl: 30d, store_originals: true}
+# Set enabled: false to run without the journal and its viewer port.
+# store_bodies: false keeps only metadata, counters and placeholders.
+journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
