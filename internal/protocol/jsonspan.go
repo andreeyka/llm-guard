@@ -75,11 +75,15 @@ func validJSONWire(data []byte) bool {
 // parseJSONSpans preserves source positions for containers, strings, numbers and
 // nulls. Numbers retain their original lexemes.
 func parseJSONSpans(data []byte) (any, error) {
+	return parseJSONSpansAtDepth(data, 0)
+}
+
+func parseJSONSpansAtDepth(data []byte, depth int) (any, error) {
 	if !validJSONWire(data) {
 		return nil, errInvalidJSON
 	}
 	p := &spanParser{data: data}
-	v, err := p.value(0)
+	v, err := p.value(depth)
 	if err != nil {
 		return nil, err
 	}

@@ -407,3 +407,29 @@ func TestUnsupportedKeepsOriginalWire(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestBudgetPassBlock(t *testing.T) {
+	for _, mode := range []string{"mask", "redact", "observe"} {
+		for _, policy := range []string{"pass", "block"} {
+			a, _ := fixtureAddon(t)
+			a.cfg.Mode = mode
+			a.cfg.Unsupported = policy
+			a.cfg.Work.ScanBytes = 3
+			raw := []byte(`{"input":"ada@lab.test"}`)
+			wire, e := encode(raw, "gzip")
+			if e != nil {
+				t.Fatal(e)
+			}
+			f := flowFor("/v1/responses", "")
+			f.Request.URL.Host = "api.openai.com"
+			f.Request.Body = wire
+			f.Request.Header.Set("Content-Encoding", "gzip")
+			a.Requestheaders(f)
+			a.Request(f)
+			x := a.flow(f)
+			if x == nil || x.admitted || len(x.turn.Occurrences) != 0 || !bytes.Equal(f.Request.Body, wire) || (f.Response != nil) != (policy == "block") || (f.Response != nil && f.Response.StatusCode != 422) {
+				t.Fatalf("%s/%s", mode, policy)
+			}
+		}
+	}
+}

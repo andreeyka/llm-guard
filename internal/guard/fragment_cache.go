@@ -1,0 +1,161 @@
+package guard
+
+import (
+	"context"
+	"hash"
+	"math"
+	"sort"
+	"strings"
+
+	"llm-guard/internal/detect"
+	"llm-guard/internal/domain"
+	"llm-guard/internal/protocol"
+)
+
+// Entries are immutable. Positions and paths refer only to the fragment. The
+// Result.End of a stored occurrence is the encoded width of its replacement.
+type fragmentRecord struct {
+	masked []byte // nil means the original bytes are copied unchanged
+	hits   []domain.Occurrence
+	cost   domain.WorkLimits
+}
+
+func (r *fragmentRecord) retainedBytes() int {
+	// Charge the slice capacity as well as the detached variable-sized payload.
+	n := int64(256) + int64(cap(r.masked)) + int64(cap(r.hits))*384
+	for _, o := range r.hits {
+		n += int64(len(o.Path)) + int64(len(o.Original.Reveal())) + int64(len(o.Replacement)) + int64(len(o.RuleID))
+	}
+	return int(min(n, int64(math.MaxInt)))
+}
+
+type fragmentPatch struct {
+	start, end int
+	masked     []byte
+}
+
+func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, bool, error) {
+	// Each selector gets a separate keyed namespace. Reuse its hasher for the
+	// entire array, including duplicate items first encountered in this turn.
+	hashers := make(map[string]hash.Hash, 3)
+	var hits []domain.Occurrence
+	var patches []fragmentPatch
+	var processed, source int
+	handled, err := protocol.VisitRequestFragments(ctx, format, body, func(f protocol.RequestFragment) error {
+		raw := body[f.Start:f.End]
+		if err := budget.ChargeItemHash(len(raw)); err != nil {
+			return f.FinishValidation(format, raw, err)
+		}
+		h := hashers[f.Field]
+		if h == nil {
+			h = t.cache.hasher(t.Key, t.revision, format, f.Field)
+			hashers[f.Field] = h
+		}
+		h.Reset()
+		h.Write(raw)
+		var id [32]byte
+		h.Sum(id[:0])
+		cached := t.cached(id)
+		var r *fragmentRecord
+		if cached == nil {
+			var err error
+			r, err = t.maskFragment(ctx, engine, stage, format, f, raw, processed, budget)
+			if err != nil {
+				return err
+			}
+			if t.retain(id, r, r.retainedBytes()) {
+				// Only the private staged entry owns this record. Detach originals
+				// from their potentially much larger decoded leaf after reservation.
+				for i := range r.hits {
+					o := &r.hits[i]
+					o.Original, err = domain.NewSecretText(strings.Clone(o.Original.Reveal()))
+					if err != nil {
+						return err
+					}
+				}
+			}
+		} else {
+			r = cached.(*fragmentRecord)
+			if err := budget.Replay(r.cost); err != nil {
+				return err
+			}
+			for _, o := range r.hits {
+				if err := stage.Snapshot.Pairs.Remember(o.Replacement, o.Original); err != nil {
+					return err
+				}
+			}
+		}
+		n := len(raw)
+		if r.masked != nil {
+			n = len(r.masked)
+		}
+		if n > math.MaxInt-processed {
+			return outputOverflow(budget)
+		}
+		processed += n
+		if err := budget.CheckOutput(processed); err != nil {
+			return err
+		}
+		source += len(raw)
+		if r.masked != nil {
+			patches = append(patches, fragmentPatch{f.Start, f.End, r.masked})
+		}
+		if len(r.hits) > 0 {
+			prefix := f.Path()
+			for _, o := range r.hits {
+				o.Source.Start += domain.ByteOffset(f.Start)
+				o.Source.End += domain.ByteOffset(f.Start)
+				o.Path = prefix + o.Path
+				hits = append(hits, o)
+			}
+		}
+		return nil
+	})
+	if !handled || err != nil {
+		return nil, nil, handled, err
+	}
+	overhead := len(body) - source
+	if overhead > math.MaxInt-processed {
+		return nil, nil, true, outputOverflow(budget)
+	}
+	size := overhead + processed
+	if err := budget.CheckOutput(size); err != nil {
+		return nil, nil, true, err
+	}
+	if len(patches) == 0 {
+		return body, nil, true, nil
+	}
+	sort.Slice(patches, func(i, j int) bool { return patches[i].start < patches[j].start })
+	out := make([]byte, 0, size)
+	pos := 0
+	for _, p := range patches {
+		out = append(out, body[pos:p.start]...)
+		out = append(out, p.masked...)
+		pos = p.end
+	}
+	return append(out, body[pos:]...), hits, true, nil
+}
+
+func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, f protocol.RequestFragment, raw []byte, prior int, budget *domain.WorkBudget) (*fragmentRecord, error) {
+	before := budget.Used()
+	var hits []domain.Occurrence
+	edits, err := f.RedactFields(format, raw, func(path, text string) ([]domain.BodyEdit, error) {
+		edits, found, err := t.transformField(ctx, engine, domain.Mask, stage, path, text, budget)
+		hits = append(hits, found...)
+		return edits, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out, err := maskedBytes(raw, edits, hits, prior, budget)
+	if err != nil {
+		return nil, err
+	}
+	r := &fragmentRecord{cost: budget.Used().Delta(before)}
+	if len(hits) == 0 {
+		return r, nil
+	}
+	r.hits = hits
+	r.masked = out
+	return r, nil
+}

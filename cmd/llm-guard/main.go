@@ -71,7 +71,9 @@ func run(file string) (result error) {
 	defer func() { result = errors.Join(result, store.Close()) }()
 	writer := journal.NewWriter(store, cfg.Journal.StoreOriginals)
 	defer func() { result = errors.Join(result, writer.Close()) }()
-	p.AddAddon(guard.WithJournal(guard.New(cfg, rules, history, key), writer, cfg.Journal.StoreOriginals))
+	addon := guard.New(cfg, rules, history, key)
+	defer addon.Close()
+	p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals))
 	listener, err := net.Listen("tcp", cfg.Admin.Listen)
 	if err != nil {
 		return fmt.Errorf("listen for journal viewer: %w", err)

@@ -4,6 +4,7 @@ import (
 	"llm-guard/internal/domain"
 
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,12 +50,21 @@ func (d RequestDocument) RedactFields(format domain.WireFormat, transform func(p
 func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 	sorted := append([]domain.BodyEdit(nil), edits...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Start < sorted[j].Start })
-	out := make([]byte, 0, len(body))
-	prev := 0
+	size, prev := len(body), 0
 	for _, e := range sorted {
 		if e.Start < prev || e.End < e.Start || e.End > len(body) {
 			return nil, fmt.Errorf("invalid body edit [%d:%d]", e.Start, e.End)
 		}
+		change := len(e.Replacement) - (e.End - e.Start)
+		if change > 0 && size > math.MaxInt-change {
+			return nil, fmt.Errorf("body edits exceed maximum output size")
+		}
+		size += change
+		prev = e.End
+	}
+	out := make([]byte, 0, size)
+	prev = 0
+	for _, e := range sorted {
 		out = append(out, body[prev:e.Start]...)
 		out = append(out, e.Replacement...)
 		prev = e.End
@@ -250,10 +260,13 @@ func (r *redaction) part(m map[string]any, path string) bool {
 
 // contentField redacts a value that is either plain text or a list of parts.
 func (r *redaction) contentField(m map[string]any, key, path string) bool {
-	path = joinPath(path, key)
-	switch v := m[key].(type) {
+	return r.content(m[key], joinPath(path, key))
+}
+
+func (r *redaction) content(value any, path string) bool {
+	switch v := value.(type) {
 	case *jsonString:
-		return r.stringField(m, key, path)
+		return r.text(v, path)
 	case *jsonArray:
 		return r.parts(v.items, path)
 	case nil, jsonNull:

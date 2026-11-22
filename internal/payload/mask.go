@@ -17,11 +17,18 @@ func TransformTextWithBudget(ctx context.Context, engine *detect.Engine, mode do
 }
 
 func TransformField(ctx context.Context, engine *detect.Engine, mode domain.Mode, minter Minter, path, text string, budget *domain.WorkBudget) ([]domain.BodyEdit, []domain.Occurrence, error) {
+	return TransformFieldWithDetector(ctx, engine.DetectWithBudget, mode, minter, path, text, budget)
+}
+
+func TransformFieldWithDetector(ctx context.Context, detectField func(context.Context, string, *domain.WorkBudget) (domain.ScanResult, error), mode domain.Mode, minter Minter, path, text string, budget *domain.WorkBudget) ([]domain.BodyEdit, []domain.Occurrence, error) {
 	if err := mode.Validate(); err != nil {
 		return nil, nil, err
 	}
-	scan, err := engine.DetectWithBudget(ctx, text, budget)
+	scan, err := detectField(ctx, text, budget)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := budget.ChargeOccurrences(len(scan.Findings)); err != nil {
 		return nil, nil, err
 	}
 	var edits []domain.BodyEdit

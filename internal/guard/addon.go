@@ -18,9 +18,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Addon struct {
+	cache *maskCache
 	proxy.BaseAddon
 	cfg     config.Config
 	rules   *rulesmgr.Manager
@@ -49,7 +51,18 @@ type activeFlow struct {
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
-	return &Addon{cfg: cfg, rules: rules, history: h, key: key}
+	a := &Addon{cfg: cfg, rules: rules, history: h, key: key}
+	if cfg.Cache != nil && cfg.Mode == "mask" {
+		a.cache = newMaskCache(*cfg.Cache, time.Now)
+	}
+	return a
+}
+
+// Close releases the in-memory performance cache when the proxy shuts down.
+func (a *Addon) Close() {
+	if a.cache != nil {
+		a.cache.close()
+	}
 }
 func (a *Addon) flow(f *proxy.Flow) *activeFlow {
 	v, ok := a.flows.Load(f)
@@ -153,6 +166,18 @@ func (a *Addon) Request(f *proxy.Flow) {
 		}
 	}
 	ctx := flowContext(f)
+	limits := a.cfg.Work
+	if limits == (domain.WorkLimits{}) {
+		limits = domain.DefaultWorkLimits()
+	}
+	budget, err := domain.NewWorkBudget(limits)
+	if err != nil {
+		a.unsupported(f, "invalid_work_limits")
+		return
+	}
+	active.turn.budget = budget
+	active.turn.cache = a.cache
+	active.turn.revision = active.policy.Revision
 	active.scope = a.scope(f, format)
 	parent := ""
 	if active.scope.Client != "" && a.cfg.Mode == "mask" {
@@ -195,6 +220,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	stage := active.turn
+	defer stage.discardCache()
 	masked, e := stage.Mask(ctx, active.policy.Engine, domain.Mode(a.cfg.Mode), format, body)
 	if e != nil {
 		reason := "unsupported_or_mask_failed"
@@ -221,9 +247,14 @@ func (a *Addon) Request(f *proxy.Flow) {
 		if a.cfg.Mode == "redact" {
 			active.status = "redacted"
 		}
+		if ctx.Err() != nil {
+			a.unsupported(f, "unsupported_or_mask_failed")
+			return
+		}
 		req.Body = wire
 		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
+	stage.publishCache()
 	active.turn = stage
 	active.admitted = true
 }

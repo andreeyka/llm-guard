@@ -3,6 +3,7 @@ package guard
 import (
 	"encoding/json"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -17,6 +18,11 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	if !x.known && x.format == "" {
 		a.release(f)
 		return
+	}
+	if x.turn.budget != nil {
+		if d := x.turn.budget.Failure(); d.Counter != "" {
+			slog.Info("masking work limit reached", "counter", d.Counter, "used", d.Used, "requested", d.Requested, "limit", d.Limit)
+		}
 	}
 	x.reason = reason
 	x.admitted = false
