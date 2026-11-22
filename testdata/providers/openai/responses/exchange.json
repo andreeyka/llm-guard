@@ -1,0 +1,27 @@
+{
+  "id": "openai-responses",
+  "url": "https://api.openai.com/v1/responses",
+  "format": "openai-responses",
+  "cases": [
+    {
+      "name": "text-json",
+      "request": {"model":"fixture-model","input":"ada@lab.test","tools":[{"type":"web_search"}]},
+      "response": {"id":"fixtureResponse","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ada@lab.test"}]}]}
+    },
+    {
+      "name": "tool-history-json",
+      "request": {"model":"fixture-model","input":[{"role":"user","content":"ada@lab.test"},{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"},{"type":"function_call_output","call_id":"fixture01","output":"ada@lab.test"}],"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{"query":{"type":"string"}}}},{"type":"web_search"}]},
+      "response": {"id":"fixtureResponse","status":"completed","output":[{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}]}
+    },
+    {
+      "name": "text-sse",
+      "request": {"model":"fixture-model","input":"ada@lab.test","tools":[{"type":"web_search"}],"stream":true},
+      "events": [{"type":"response.output_text.delta","item_id":"fixtureItem","output_index":0,"content_index":0,"delta":"ada@lab.test"},{"type":"response.completed","response":{"id":"fixtureResponse","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ada@lab.test"}]}]}}]
+    },
+    {
+      "name": "tool-history-sse",
+      "request": {"model":"fixture-model","input":[{"role":"user","content":"ada@lab.test"},{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"},{"type":"function_call_output","call_id":"fixture01","output":"ada@lab.test"}],"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object","properties":{"query":{"type":"string"}}}},{"type":"web_search"}],"stream":true},
+      "events": [{"type":"response.function_call_arguments.delta","item_id":"fixtureItem","output_index":0,"delta":"{\"query\":\"ada@lab.test\"}"},{"type":"response.function_call_arguments.done","item_id":"fixtureItem","output_index":0,"arguments":"{\"query\":\"ada@lab.test\"}"},{"type":"response.completed","response":{"id":"fixtureResponse","status":"completed","output":[{"type":"function_call","call_id":"fixture01","name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}]}}]
+    }
+  ]
+}

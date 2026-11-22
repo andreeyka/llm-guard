@@ -1,0 +1,27 @@
+{
+  "id": "anthropic-messages",
+  "url": "https://api.anthropic.com/v1/messages",
+  "format": "claude",
+  "cases": [
+    {
+      "name": "text-json",
+      "request": {"model":"fixture-model","max_tokens":64,"messages":[{"role":"user","content":"ada@lab.test"}]},
+      "response": {"id":"fixtureMessage","type":"message","role":"assistant","content":[{"type":"text","text":"ada@lab.test"}],"stop_reason":"end_turn"}
+    },
+    {
+      "name": "tool-history-json",
+      "request": {"model":"fixture-model","max_tokens":64,"messages":[{"role":"user","content":"ada@lab.test"},{"role":"assistant","content":[{"type":"tool_use","id":"fixture01","name":"exec_command","input":{"query":"ada@lab.test"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"fixture01","content":"ada@lab.test"}]}],"tools":[{"name":"exec_command","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}]},
+      "response": {"id":"fixtureMessage","type":"message","role":"assistant","content":[{"type":"tool_use","id":"fixture01","name":"exec_command","input":{"query":"ada@lab.test"}}],"stop_reason":"tool_use"}
+    },
+    {
+      "name": "text-sse",
+      "request": {"model":"fixture-model","max_tokens":64,"messages":[{"role":"user","content":"ada@lab.test"}],"stream":true},
+      "events": [{"type":"message_start","message":{"id":"fixtureMessage","type":"message","role":"assistant","content":[],"model":"fixture-model","stop_reason":null,"usage":{"input_tokens":8,"output_tokens":1}}},{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ada@lab.test"}},{"type":"content_block_stop","index":0},{"type":"message_stop"}]
+    },
+    {
+      "name": "tool-history-sse",
+      "request": {"model":"fixture-model","max_tokens":64,"messages":[{"role":"user","content":"ada@lab.test"},{"role":"assistant","content":[{"type":"tool_use","id":"fixture01","name":"exec_command","input":{"query":"ada@lab.test"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"fixture01","content":"ada@lab.test"}]}],"tools":[{"name":"exec_command","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}],"stream":true},
+      "events": [{"type":"message_start","message":{"id":"fixtureMessage","type":"message","role":"assistant","content":[],"model":"fixture-model","stop_reason":null,"usage":{"input_tokens":8,"output_tokens":1}}},{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"fixture01","name":"exec_command","input":{}}},{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"ada@lab.test\"}"}},{"type":"content_block_stop","index":0},{"type":"message_stop"}]
+    }
+  ]
+}

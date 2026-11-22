@@ -1,0 +1,12 @@
+{
+  "id": "cohere-chat",
+  "url": "https://api.cohere.com/v2/chat",
+  "format": "unsupported",
+  "cases": [
+    {
+      "name": "unsupported",
+      "request": {"model":"fixture-model","messages":[{"role":"user","content":"ada@lab.test"}]},
+      "response": {"message":{"role":"assistant","content":[{"type":"text","text":"ada@lab.test"}]}}
+    }
+  ]
+}

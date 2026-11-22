@@ -1,0 +1,17 @@
+{
+  "id": "gemini-generate",
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/fixture:generateContent",
+  "format": "gemini",
+  "cases": [
+    {
+      "name": "text-json",
+      "request": {"contents":[{"role":"user","parts":[{"text":"ada@lab.test"}]}]},
+      "response": {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ada@lab.test"}]},"finishReason":"STOP"}]}
+    },
+    {
+      "name": "tool-history-json",
+      "request": {"contents":[{"role":"user","parts":[{"text":"ada@lab.test"}]},{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"query":"ada@lab.test"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ada@lab.test"}}}]}],"tools":[{"functionDeclarations":[{"name":"exec_command","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}}}}]}]},
+      "response": {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"query":"ada@lab.test"}}}]},"finishReason":"STOP"}]}
+    }
+  ]
+}

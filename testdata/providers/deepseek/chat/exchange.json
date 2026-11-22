@@ -1,0 +1,27 @@
+{
+  "id": "deepseek-chat",
+  "url": "https://api.deepseek.com/chat/completions",
+  "format": "openai-chat",
+  "cases": [
+    {
+      "name": "text-json",
+      "request": {"model":"fixture-model","messages":[{"role":"user","content":"ada@lab.test"}]},
+      "response": {"choices":[{"index":0,"message":{"role":"assistant","content":"ada@lab.test"},"finish_reason":"stop"}]}
+    },
+    {
+      "name": "tool-history-json",
+      "request": {"model":"fixture-model","messages":[{"role":"user","content":"ada@lab.test"},{"role":"assistant","content":null,"tool_calls":[{"id":"fixture01","type":"function","function":{"name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}}]},{"role":"tool","tool_call_id":"fixture01","content":"ada@lab.test"}],"tools":[{"type":"function","function":{"name":"exec_command","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}}]},
+      "response": {"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture01","type":"function","function":{"name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}}]},"finish_reason":"tool_calls"}]}
+    },
+    {
+      "name": "text-sse",
+      "request": {"model":"fixture-model","messages":[{"role":"user","content":"ada@lab.test"}],"stream":true},
+      "events": [{"choices":[{"index":0,"delta":{"role":"assistant","content":"ada@lab.test"}}]},"[DONE]"]
+    },
+    {
+      "name": "tool-history-sse",
+      "request": {"model":"fixture-model","messages":[{"role":"user","content":"ada@lab.test"},{"role":"assistant","content":null,"tool_calls":[{"id":"fixture01","type":"function","function":{"name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}}]},{"role":"tool","tool_call_id":"fixture01","content":"ada@lab.test"}],"tools":[{"type":"function","function":{"name":"exec_command","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}}],"stream":true},
+      "events": [{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"fixture01","type":"function","function":{"name":"exec_command","arguments":"{\"query\":\"ada@lab.test\"}"}}]}}]},{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]},"[DONE]"]
+    }
+  ]
+}

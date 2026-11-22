@@ -1,0 +1,12 @@
+{
+  "id": "bedrock-converse-stream",
+  "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/fixture/converse-stream",
+  "format": "unsupported",
+  "cases": [
+    {
+      "name": "unsupported",
+      "request": {"messages":[{"role":"user","content":[{"text":"ada@lab.test"}]}]},
+      "response": {"output":{"message":{"role":"assistant","content":[{"text":"ada@lab.test"}]}}}
+    }
+  ]
+}
