@@ -47,6 +47,14 @@ export async function getJSON(url, signal) {
   return res.json()
 }
 
+// putJSON sends a change. Its errors carry the HTTP status for the caller to word.
+export async function putJSON(url, body) {
+  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
+  if (res.status === 401) dispatchEvent(new Event(LOCKED))
+  if (!res.ok) throw new HTTPError(res.status)
+  return res.json()
+}
+
 // useFetch loads url (null skips) and reloads when url or tick changes.
 export function useFetch(url, tick = 0) {
   const [state, setState] = useState({ key: null })

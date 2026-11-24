@@ -434,8 +434,8 @@ func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
  catalog AS (SELECT v.rule_id, v.revision,MAX(f.finished) AS t FROM versions v JOIN live f USING(revision) GROUP BY v.rule_id,v.revision),
  ids AS (SELECT rule_id FROM catalog UNION SELECT rule_id FROM hits JOIN live ON hits.flow_id=live.id),
- ranked AS (SELECT h.rule_id,h.revision,h.flow_id,h.id,COUNT(*) OVER (PARTITION BY h.rule_id) n,ROW_NUMBER() OVER(PARTITION BY h.rule_id ORDER BY f.finished DESC,f.id DESC,h.seq DESC) pos FROM hits h JOIN live f ON f.id=h.flow_id)
- SELECT ids.rule_id,COALESCE((SELECT revision FROM catalog c WHERE c.rule_id=ids.rule_id ORDER BY t DESC,revision DESC LIMIT 1),r.revision,''),COALESCE(r.n,0),COALESCE(r.flow_id,''),COALESCE(r.id,'') FROM ids LEFT JOIN ranked r ON ids.rule_id=r.rule_id AND r.pos=1 ORDER BY ids.rule_id`, s.cutoff())
+ ranked AS (SELECT h.rule_id,h.revision,h.flow_id,h.id,f.finished,COUNT(*) OVER (PARTITION BY h.rule_id) n,ROW_NUMBER() OVER(PARTITION BY h.rule_id ORDER BY f.finished DESC,f.id DESC,h.seq DESC) pos FROM hits h JOIN live f ON f.id=h.flow_id)
+ SELECT ids.rule_id,COALESCE((SELECT revision FROM catalog c WHERE c.rule_id=ids.rule_id ORDER BY t DESC,revision DESC LIMIT 1),r.revision,''),COALESCE(r.n,0),COALESCE(r.flow_id,''),COALESCE(r.id,''),COALESCE(r.finished,0) FROM ids LEFT JOIN ranked r ON ids.rule_id=r.rule_id AND r.pos=1 ORDER BY ids.rule_id`, s.cutoff())
 	if err != nil {
 		return nil, err
 	}
@@ -443,8 +443,13 @@ func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 	out := []Rule{}
 	for rows.Next() {
 		var r Rule
-		if err := rows.Scan(&r.ID, &r.Revision, &r.Count, &r.LastFlow, &r.LastHit); err != nil {
+		var seen int64
+		if err := rows.Scan(&r.ID, &r.Revision, &r.Count, &r.LastFlow, &r.LastHit, &seen); err != nil {
 			return nil, err
+		}
+		if seen > 0 {
+			t := time.Unix(0, seen).UTC()
+			r.LastSeen = &t
 		}
 		out = append(out, r)
 	}

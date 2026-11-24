@@ -123,3 +123,17 @@ func TestACMEIPConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestRulesConsoleMode(t *testing.T) {
+	for in, want := range map[string]string{"{}": "read", "rules: {console: read}": "read", "rules: {console: write}": "write"} {
+		c, err := Read(strings.NewReader(in))
+		if err != nil || c.Rules.Console != want {
+			t.Errorf("%s: %q %v", in, c.Rules.Console, err)
+		}
+	}
+	for _, bad := range []string{"rules: {console: yes}", "rules: {console: ''}", "rules: {console: Write}"} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

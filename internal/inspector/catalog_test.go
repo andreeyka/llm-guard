@@ -21,6 +21,9 @@ func TestCurrentRuleBeforeFirstExchange(t *testing.T) {
 	}
 	for _, r := range rules {
 		if r.ID == "email" && r.Revision == manager.Snapshot().Revision {
+			if r.Category != "PII" || r.Action != "enforce" || r.Origin == "" || !r.Active {
+				t.Fatalf("catalog attributes missing: %+v", r)
+			}
 			yaml, e := view.RuleVersion(context.Background(), r.ID, r.Revision)
 			if e != nil || !strings.Contains(yaml, "email") {
 				t.Fatal(e, yaml)
@@ -54,5 +57,95 @@ func TestPrivateViewHidesOlderOriginals(t *testing.T) {
 	NewHandler(PrivateView{fixtureStore{record: r}}, nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/flows", nil))
 	if w.Code != 200 || strings.Contains(w.Body.String(), raw) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+// removedRule is a journal that remembers a rule absent from the current catalog.
+type removedRule struct{ fixtureStore }
+
+func (removedRule) Rules(context.Context) ([]journal.Rule, error) {
+	return []journal.Rule{{ID: "legacy_token", Revision: "old", Count: 3}}, nil
+}
+func (removedRule) RuleVersion(_ context.Context, rule, revision string) (string, error) {
+	return "id: legacy_token\ncategory: SECRETS\naction: disabled\norigin: custom\n", nil
+}
+
+func TestRemovedRuleKeepsLastAttributes(t *testing.T) {
+	manager, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := WithCatalog(removedRule{}, manager).Rules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if r.ID == "legacy_token" {
+			if r.Active || r.Revision != "old" || r.Category != "SECRETS" || r.Action != "disabled" || r.Origin != "custom" {
+				t.Fatalf("%+v", r)
+			}
+			return
+		}
+	}
+	t.Fatal("removed rule missing")
+}
+
+func TestConsoleSwitchesRule(t *testing.T) {
+	manager, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
+	put := func(path, body string, header ...string) int {
+		r := httptest.NewRequest("PUT", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		for i := 0; i < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, tc := range []struct {
+		path, body string
+		header     []string
+		code       int
+	}{
+		{"/api/v1/rules/email/action", `{"action":"disabled"}`, []string{"Sec-Fetch-Site", "cross-site"}, 403},
+		{"/api/v1/rules/email/action", `{"action":"disabled"}`, []string{"Origin", "https://evil.test"}, 403},
+		{"/api/v1/rules/email/action", `{"action":"disabled"}`, []string{"Content-Type", "text/plain"}, 415},
+		{"/api/v1/rules/email/action", `{"action":"off"}`, nil, 400},
+		{"/api/v1/rules/email/action", `{"action":"disabled","extra":1}`, nil, 400},
+		{"/api/v1/rules/absent/action", `{"action":"disabled"}`, nil, 404},
+	} {
+		if code := put(tc.path, tc.body, tc.header...); code != tc.code {
+			t.Fatalf("%s %s %v: %d, want %d", tc.path, tc.body, tc.header, code, tc.code)
+		}
+	}
+	if strings.Contains(manager.Snapshot().RuleYAML["email"], "action: disabled") {
+		t.Fatal("rejected request changed the rule")
+	}
+	if code := put("/api/v1/rules/email/action", `{"action":"disabled"}`, "Sec-Fetch-Site", "same-origin", "Origin", "http://example.com"); code != 200 {
+		t.Fatal(code)
+	}
+	rules, _ := WithCatalog(fixtureStore{}, manager).Rules(context.Background())
+	for _, r := range rules {
+		if r.ID == "email" && (r.Action != "disabled" || r.Configured != "enforce") {
+			t.Fatalf("%+v", r)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status", nil))
+	if !strings.Contains(w.Body.String(), `"rule_control":true`) {
+		t.Fatal(w.Body.String())
+	}
+	// Without the option the console stays read-only.
+	plain := NewHandler(WithCatalog(fixtureStore{}, manager), nil)
+	r := httptest.NewRequest("PUT", "/api/v1/rules/email/action", strings.NewReader(`{"action":"enforce"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	plain.ServeHTTP(w, r)
+	if w.Code < 400 || !strings.Contains(manager.Snapshot().RuleYAML["email"], "action: disabled") {
+		t.Fatal(w.Code)
 	}
 }

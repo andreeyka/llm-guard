@@ -50,7 +50,7 @@ function App() {
       ${id && html`<${FlowCard} key=${id} id=${id} tab=${tab || 'conversation'} detail=${detail} query=${query}/>`}
     </div>`
   } else if (section === 'rules') {
-    main = !id ? html`<${RuleList}/>`
+    main = !id ? html`<${RuleList} query=${query} control=${!!status.data?.rule_control}/>`
       : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail}/>`
       : html`<div class="split"><section class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></section></div>`
   } else if (section === 'stats') {

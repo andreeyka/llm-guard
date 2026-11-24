@@ -1,6 +1,8 @@
 package rulesmgr
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"llm-guard/internal/catalog"
 	"llm-guard/rules"
@@ -141,5 +143,74 @@ func TestAtomicPolicyReload(t *testing.T) {
 	}
 	if err = m.Reload(); err != nil || p.Revision != m.Snapshot().Revision {
 		t.Fatal("unstable revision", err)
+	}
+}
+
+func TestConsoleSwitchPersists(t *testing.T) {
+	dir := t.TempDir()
+	// A project override of the same rule must not conflict with the switch.
+	if e := os.WriteFile(filepath.Join(dir, "local.yaml"), doc("{id: email, override: true, action: disabled}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m, e := New(dir, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	before := m.Snapshot()
+	if e = m.SetAction("email", "enforce"); e != nil {
+		t.Fatal(e)
+	}
+	p := m.Snapshot()
+	if p.Revision == before.Revision || !strings.Contains(p.RuleYAML["email"], "action: enforce") || p.Configured["email"] != "disabled" {
+		t.Fatalf("switch not applied: %v", p.Configured)
+	}
+	// The switch survives SIGHUP and a restart.
+	if e = m.Reload(); e != nil || !strings.Contains(m.Snapshot().RuleYAML["email"], "action: enforce") {
+		t.Fatal("lost on reload", e)
+	}
+	again, e := New(dir, false)
+	if e != nil || again.Snapshot().Revision != p.Revision {
+		t.Fatal("lost on restart", e)
+	}
+	// Returning to the file-defined action drops the entry.
+	if e = m.SetAction("email", "disabled"); e != nil || len(m.Snapshot().Configured) != 0 {
+		t.Fatal(e, m.Snapshot().Configured)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, ActionsFile))
+	if strings.Contains(string(raw), "email") {
+		t.Fatal(string(raw))
+	}
+	if e = m.SetAction("absent", "enforce"); !errors.Is(e, ErrUnknownRule) {
+		t.Fatal(e)
+	}
+	if e = m.SetAction("email", "maybe"); e == nil {
+		t.Fatal("invalid action accepted")
+	}
+	// A broken file fails the reload and keeps the running catalog.
+	current := m.Snapshot()
+	if e = os.WriteFile(filepath.Join(dir, ActionsFile), []byte(`{"version":1,"actions":{"email":"maybe"}}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if m.Reload() == nil || m.Snapshot() != current {
+		t.Fatal("broken actions accepted")
+	}
+}
+
+func TestEveryRuleCanBeEnabled(t *testing.T) {
+	c, e := catalog.LoadLayers(rules.FS, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	actions := map[string]string{}
+	for _, r := range c.Rules {
+		actions[string(r.ID)] = "enforce"
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(map[string]any{"version": 1, "actions": actions})
+	if e = os.WriteFile(filepath.Join(dir, ActionsFile), raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = New(dir, false); e != nil {
+		t.Fatal(e)
 	}
 }

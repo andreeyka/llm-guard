@@ -1,4 +1,6 @@
-// Package inspector serves the AI journal API and its embedded read-only viewer.
+// Package inspector serves the AI journal API and its embedded viewer. The
+// journal is read-only; the only write is switching a rule on or off, and only
+// when the caller passes WithRuleControl.
 package inspector
 
 import (
@@ -8,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 )
 
@@ -32,14 +35,29 @@ type Status struct {
 	BodyLimitBytes   int    `json:"body_limit_bytes"`
 	Dropped          uint64 `json:"dropped"`
 	DiskBytes        int64  `json:"disk_bytes"`
+	// RuleControl tells the viewer it may switch rules on and off.
+	RuleControl bool `json:"rule_control"`
 	// ConsoleAuth tells the viewer to offer signing out.
 	ConsoleAuth bool `json:"console_auth"`
 	// TLS describes the self-renewing certificate when tls.acme_ip manages it.
 	TLS any `json:"tls,omitempty"`
 }
 
-func NewHandler(reader Reader, status func() Status) http.Handler {
-	api := handlers{reader, status}
+// RuleControl switches a rule at runtime.
+type RuleControl interface {
+	SetAction(domain.RuleID, domain.RuleAction) error
+}
+
+type Option func(*handlers)
+
+// WithRuleControl lets the console switch rules on and off.
+func WithRuleControl(c RuleControl) Option { return func(h *handlers) { h.control = c } }
+
+func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
+	api := handlers{reader: reader, info: status}
+	for _, o := range opts {
+		o(&api)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/status", api.status)
 	mux.HandleFunc("GET /api/v1/stats", api.stats)
@@ -51,6 +69,9 @@ func NewHandler(reader Reader, status func() Status) http.Handler {
 	mux.HandleFunc("GET /api/v1/rules", api.rules)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/hits", api.hits)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/versions/{revision}", api.version)
+	if api.control != nil {
+		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
+	}
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 
 	assets, err := fs.Sub(webFiles, "web")

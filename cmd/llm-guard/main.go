@@ -111,7 +111,11 @@ func run(file string) (result error) {
 			base := status
 			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
 		}
-		handler := inspector.NewHandler(reader, status)
+		var opts []inspector.Option
+		if cfg.Rules.Console == config.RulesConsoleWrite {
+			opts = append(opts, inspector.WithRuleControl(rules))
+		}
+		handler := inspector.NewHandler(reader, status, opts...)
 		if pub != nil {
 			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
 			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
