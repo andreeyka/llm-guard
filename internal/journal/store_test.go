@@ -40,7 +40,7 @@ func TestJournalLifecycle(t *testing.T) {
 		t.Fatalf("flow %+v %v", found, e)
 	}
 	rules, e := s.Rules(ctx)
-	if e != nil || len(rules) != 1 || rules[0].LastHit != "two" || rules[0].Count != 2 {
+	if e != nil || len(rules) != 1 || rules[0].LastHit != "two" || rules[0].Count != 2 || rules[0].LastSeen == nil {
 		t.Fatalf("rules %+v %v", rules, e)
 	}
 	page, e := s.Hits(ctx, "email", 1, "")

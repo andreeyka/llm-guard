@@ -37,11 +37,19 @@ type Span struct {
 }
 
 type Rule struct {
-	ID       string `json:"id"`
-	Revision string `json:"revision"`
-	LastFlow string `json:"last_flow"`
-	LastHit  string `json:"last_hit"`
-	Count    int    `json:"count"`
+	ID       string     `json:"id"`
+	Revision string     `json:"revision"`
+	LastFlow string     `json:"last_flow"`
+	LastHit  string     `json:"last_hit"`
+	LastSeen *time.Time `json:"last_seen,omitempty"`
+	Count    int        `json:"count"`
+	// Catalog attributes are filled by the inspector from the rule source.
+	Category string `json:"category,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Origin   string `json:"origin,omitempty"`
+	Active   bool   `json:"active"`
+	// Configured is the file-defined action when the console switched the rule.
+	Configured string `json:"configured,omitempty"`
 }
 
 type RequestSizeStats struct {

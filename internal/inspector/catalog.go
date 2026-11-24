@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
@@ -29,18 +31,40 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 	seen := make(map[string]bool, len(rows))
 	for i, r := range rows {
 		seen[r.ID] = true
-		if _, ok := current.RuleYAML[domain.RuleID(r.ID)]; ok {
-			rows[i].Revision = current.Revision
+		if source, ok := current.RuleYAML[domain.RuleID(r.ID)]; ok {
+			rows[i].Revision, rows[i].Active = current.Revision, true
+			describe(&rows[i], source)
+			rows[i].Configured = string(current.Configured[domain.RuleID(r.ID)])
+		} else if r.Revision != "" {
+			// A rule removed from the catalog keeps the attributes of its last version.
+			if source, e := c.Reader.RuleVersion(ctx, r.ID, r.Revision); e == nil {
+				describe(&rows[i], source)
+			}
 		}
 	}
-	for id := range current.RuleYAML {
+	for id, source := range current.RuleYAML {
 		if !seen[string(id)] {
-			rows = append(rows, journal.Rule{ID: string(id), Revision: current.Revision})
+			r := journal.Rule{ID: string(id), Revision: current.Revision, Active: true, Configured: string(current.Configured[id])}
+			describe(&r, source)
+			rows = append(rows, r)
 		}
 	}
 	slices.SortFunc(rows, func(a, b journal.Rule) int { return strings.Compare(a.ID, b.ID) })
 	return rows, nil
 }
+
+// describe copies the attributes the console filters by from a rule source.
+func describe(r *journal.Rule, source string) {
+	var attrs struct {
+		Category string `yaml:"category"`
+		Action   string `yaml:"action"`
+		Origin   string `yaml:"origin"`
+	}
+	if yaml.Unmarshal([]byte(source), &attrs) == nil {
+		r.Category, r.Action, r.Origin = attrs.Category, attrs.Action, attrs.Origin
+	}
+}
+
 func (c *activeCatalog) RuleVersion(ctx context.Context, id, version string) (string, error) {
 	curr := c.rules.Snapshot()
 	if curr.Revision == version {

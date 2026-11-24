@@ -107,6 +107,70 @@ td.links, nav.links { display: flex; gap: 1rem; flex-wrap: wrap }
 .more.top { padding: 0 0 .75rem }
 .list-end { color: var(--muted); padding: .9rem 1rem; margin: 0; font-size: .85rem }
 
+/* Rules */
+.rules-pane .toolbar.head { align-items: center; padding-top: .85rem; padding-bottom: .85rem }
+.rules-pane h1 { font-size: 1.15rem }
+.summary { display: flex; gap: .4rem; margin: 0; flex-wrap: wrap }
+.summary div { display: flex; gap: .35rem; align-items: baseline; padding: .2rem .65rem; border-radius: 999px; background: var(--surface-2); font-size: .8rem }
+.summary dt { color: var(--muted) }
+.summary dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums }
+.toolbar label.grow { flex: 1 1 14rem; max-width: 22rem }
+input[type=search] { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .35rem .7rem; min-height: 34px; width: 100% }
+/* Fixed columns keep widths steady across pages, sorts and filters. */
+.grid.rules { table-layout: fixed; min-width: 860px }
+.rules .c-id { width: auto } .rules .c-cat { width: 7.5rem } .rules .c-state { width: 9.5rem } .rules .c-origin { width: 8.5rem }
+.rules .c-count { width: 10rem } .rules .c-last { width: 9rem } .rules .c-links { width: 14rem }
+.rules td, .rules tbody th { vertical-align: middle; white-space: nowrap }
+.rules .truncate { max-width: none }
+.rules tbody th a { color: var(--text) }
+.rules tbody th a:hover { color: var(--accent) }
+.rules tr.idle th[scope=row], .rules tr.idle th[scope=row] a { color: var(--muted) }
+.rules td.links { display: table-cell }
+.rules td.links a + a { margin-left: .9rem }
+.rules thead th { padding: 0 }
+.sort { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: .35rem; width: 100%; padding: .5rem .75rem; cursor: pointer; color: var(--muted) }
+.num .sort { justify-content: flex-end }
+.sort:hover, .sort.active { color: var(--text) }
+.sort:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.sort .arrow { font-size: .7em; opacity: .45 }
+.sort.active .arrow { opacity: 1; color: var(--accent) }
+.rules thead th:last-child { padding: .5rem .75rem }
+.switch-cell { display: inline-flex; align-items: center; gap: .5rem; vertical-align: middle; line-height: 20px }
+.switch { position: relative; flex: none; width: 34px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: var(--border); cursor: pointer; transition: background .15s }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px #0003; transition: transform .15s }
+.switch.on { background: var(--ok) }
+.switch.on .knob { transform: translateX(14px) }
+.switch:disabled { opacity: .55; cursor: progress }
+.switch.locked:disabled { opacity: .45; cursor: not-allowed }
+.chip.mode.write { background: var(--accent-soft); color: var(--accent-text) }
+.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.switch-label { font-size: .82rem; color: var(--muted) }
+.switch-label.on { color: var(--ok); font-weight: 600 }
+.changed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none }
+.summary .changed dt { color: var(--accent-text) }
+.confirm-bar { position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 10; width: min(calc(100% - 2rem), 560px);
+  display: flex; align-items: center; gap: .6rem; padding: .75rem .9rem; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: var(--radius); box-shadow: var(--shadow), 0 8px 32px #0002 }
+.confirm-bar > div { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--surface) }
+.btn.danger:hover:not(:disabled) { background: var(--danger); filter: brightness(1.08) }
+.switch-error { display: flex; justify-content: space-between; gap: 1rem; margin: .5rem 1rem }
+@media (prefers-reduced-motion: reduce) { .switch, .switch .knob { transition: none } }
+.bar { display: inline-block; width: 3.5rem; height: 6px; margin-right: .5rem; border-radius: 3px; background: var(--surface-2); overflow: hidden; vertical-align: middle }
+.bar span { display: block; height: 100%; background: var(--ph-text); opacity: .55; border-radius: 3px }
+.table-foot { display: flex; align-items: center; min-height: 3.1rem; gap: .75rem; padding: .55rem 1rem; border-top: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; font-variant-numeric: tabular-nums }
+.pager { display: flex; align-items: center; gap: .25rem }
+.pager .btn { min-width: 34px; justify-content: center; padding: .3rem .5rem }
+.pager .btn[aria-current=page] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text) }
+.pager .gap { color: var(--muted); padding: 0 .2rem }
+@media (max-width: 900px) {
+  .grid.rules { min-width: 680px }
+  /* Hide the <col> too: a fixed layout maps visible cells onto visible columns. */
+  .rules .c-origin, .rules th:nth-child(4), .rules td:nth-child(4), .rules .c-last, .rules th:nth-child(6), .rules td:nth-child(6) { display: none }
+  .rules .c-links { width: 9rem }
+  .bar { display: none }
+  .rules .c-count { width: 6rem }
+}
+
 /* Badges */
 .badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .78rem; font-weight: 600; white-space: nowrap; background: var(--surface-2); color: var(--muted) }
 .badge.ok { background: var(--ok-soft); color: var(--ok) }

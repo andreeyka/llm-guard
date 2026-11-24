@@ -56,6 +56,8 @@ type Config struct {
 	} `yaml:"endpoints"`
 	Rules struct {
 		ExtraDir *string `yaml:"extra_dir"`
+		// Console is "read" (switches shown locked) or "write" (switches work).
+		Console string `yaml:"console"`
 	} `yaml:"rules"`
 	Intercept struct {
 		Bypass []string `yaml:"bypass"`
@@ -69,6 +71,7 @@ func Read(r io.Reader) (Config, error) {
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State.TTL = 24 * time.Hour
 	c.Intercept.Sniff = true
+	c.Rules.Console = RulesConsoleRead
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
 	if err := d.Decode(&c); err != nil {
@@ -93,6 +96,9 @@ func Read(r io.Reader) (Config, error) {
 	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != "pass" && c.Unsupported != "block") || c.CADir == "" {
 		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
 	}
+	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
+		return c, errors.New("rules.console must be read or write")
+	}
 	for _, p := range c.Intercept.Bypass {
 		if _, err := path.Match(p, ""); err != nil {
 			return c, err
@@ -100,6 +106,12 @@ func Read(r io.Reader) (Config, error) {
 	}
 	return c, nil
 }
+
+// Console modes for switching rules from the journal viewer.
+const (
+	RulesConsoleRead  = "read"
+	RulesConsoleWrite = "write"
+)
 
 // Public reports whether the listeners serve TLS with key authentication.
 func (c Config) Public() bool { return c.TLS != nil }

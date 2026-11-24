@@ -4,16 +4,21 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"time"
 
+	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
+	"llm-guard/internal/rulesmgr"
 )
 
 type handlers struct {
-	reader Reader
-	info   func() Status
+	reader  Reader
+	info    func() Status
+	control RuleControl
 }
 
 func send(w http.ResponseWriter, data any, err error) {
@@ -71,7 +76,12 @@ type page[T any] struct {
 }
 
 func (h handlers) status(w http.ResponseWriter, r *http.Request) {
-	send(w, h.info(), nil)
+	var s Status
+	if h.info != nil {
+		s = h.info()
+	}
+	s.RuleControl = h.control != nil
+	send(w, s, nil)
 }
 
 func (h handlers) stats(w http.ResponseWriter, r *http.Request) {
@@ -230,4 +240,40 @@ func (h handlers) version(w http.ResponseWriter, r *http.Request) {
 	send(w, struct {
 		YAML string `json:"yaml"`
 	}{source}, err)
+}
+
+// setAction switches one rule: PUT {"action":"enforce"|"disabled"}. The JSON
+// body forces a CORS preflight the console never answers, and sameOrigin
+// covers browsers that skip it.
+func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "cross-site request", http.StatusForbidden)
+		return
+	}
+	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
+		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	var body struct {
+		Action domain.RuleAction `json:"action"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || body.Action.Validate() != nil {
+		http.Error(w, "invalid action", http.StatusBadRequest)
+		return
+	}
+	id := domain.RuleID(r.PathValue("rule"))
+	err := h.control.SetAction(id, body.Action)
+	switch {
+	case errors.Is(err, rulesmgr.ErrUnknownRule):
+		http.Error(w, "unknown rule", http.StatusNotFound)
+		return
+	case err != nil:
+		slog.Error("console rule switch failed", "rule", id, "action", body.Action, "error", err)
+		http.Error(w, "rule could not be applied", http.StatusUnprocessableEntity)
+		return
+	}
+	slog.Info("rule switched from console", "rule", id, "action", body.Action, "remote", r.RemoteAddr)
+	send(w, body, nil)
 }
