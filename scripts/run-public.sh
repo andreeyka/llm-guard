@@ -23,6 +23,9 @@
 #   ACME_EMAIL    контакт для аккаунта ACME
 #   BYPASS        хосты через запятую, которые прокси пропускает без расшифровки,
 #                 например 'github.com,*.github.com,registry.npmjs.org'
+#   RULES_CONSOLE read — правила в консоли только для просмотра (по умолчанию);
+#                 write — их можно включать, выключать и редактировать в консоли.
+#                 Выбор запоминается: следующие start и restart без переменной его сохраняют.
 # Ключи лежат в $RUN_DIR/env: LLM_GUARD_PROXY_KEY (клиенты прокси) и
 # LLM_GUARD_ADMIN_KEY (вход в консоль журнала).
 set -euo pipefail
@@ -107,6 +110,14 @@ prepare() {
         [[ -n $host ]] && bypass+="${bypass:+, }'$host'"
     done
 
+    # Режим правил в консоли запоминается в прежнем config.yaml.
+    local rules_console=${RULES_CONSOLE:-}
+    if [[ -z $rules_console && -f $run_dir/config.yaml ]]; then
+        rules_console=$(conf console)
+    fi
+    rules_console=${rules_console:-read}
+    [[ $rules_console == read || $rules_console == write ]] || fail "RULES_CONSOLE должен быть read или write, а не '$rules_console'."
+
     local directory=https://acme-v02.api.letsencrypt.org/directory
     [[ ${STAGING:-} == 1 ]] && directory=https://acme-staging-v02.api.letsencrypt.org/directory
     cat >"$run_dir/config.yaml" <<EOF
@@ -121,6 +132,8 @@ intercept: {bypass: [$bypass], sniff_body: true}
 mode: mask
 ca_dir: .llm-guard-ca
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
+rules:
+  console: $rules_console
 EOF
 }
 
@@ -131,7 +144,7 @@ conf() { sed -n "s/^ *$1: *'\{0,1\}\([^'}]*\)'\{0,1\}}\{0,1\}$/\1/p" "$run_dir/c
 banner() {
     load_env
     [[ -f $run_dir/config.yaml ]] || fail "Нет $run_dir/config.yaml — сначала запустите: $self start"
-    local ip proxy_listen admin_listen directory proxy_port proxy_url ca_name cert_file cert_state until mode
+    local ip proxy_listen admin_listen directory proxy_port proxy_url ca_name cert_file cert_state until mode rules_console
     ip=$(conf ip)
     proxy_listen=$(conf listen)
     admin_listen=$(sed -n "s/^admin: {listen: '\(.*\)'}$/\1/p" "$run_dir/config.yaml")
@@ -165,6 +178,12 @@ banner() {
     row "MITM CA" "https://$ip/ca.pem"
     row "Слушает" "прокси $proxy_listen, консоль $admin_listen"
     row "Режим"   "$mode"
+    rules_console=$(conf console)
+    if [[ $rules_console == write ]]; then
+        row "Правила" "${G}write${N}: включение, выключение и редактор в консоли"
+    else
+        row "Правила" "read: только просмотр ${D}(включить правку: RULES_CONSOLE=write $self restart)${N}"
+    fi
     section "СЕРТИФИКАТ"
     row "IP"         "$ip"
     row "CA"         "$ca_name"
