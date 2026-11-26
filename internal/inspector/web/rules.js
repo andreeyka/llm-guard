@@ -212,7 +212,10 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       ${rules.data && html`<span class=${'chip mode' + (control ? ' write' : '')} title=${control ? 'rules.console: write — правила можно включать и выключать прямо здесь' : lockedTitle}>
         ${control ? 'Переключение разрешено' : 'Только просмотр'}</span>`}
       <button type="button" class="btn" onClick=${() => setTick(t => t + 1)} disabled=${rules.loading} title="Загрузить свежие счётчики">Обновить</button>
+      ${control && html`<a class="btn primary" href="#/rule-editor">Новое правило</a>`}
     </div>
+    ${query.get('saved') && html`<div class="notice ok switch-error" role="status"><span>Правило <code>${query.get('saved')}</code> сохранено и применено.</span>
+      <button type="button" class="link" onClick=${() => setRuleQuery(query, { saved: '' })}>Скрыть</button></div>`}
     ${rules.data && html`<${RuleFilters} query=${query} rules=${all} search=${search}/>`}
     ${asking && html`<${ConfirmBar} rule=${asking} onYes=${() => apply(asking, 'disabled')} onNo=${() => setAsking(null)}/>`}
     ${failure && html`<div class="notice danger switch-error" role="alert">${failure}<button type="button" class="link" onClick=${() => setFailure(null)}>Скрыть</button></div>`}
@@ -241,6 +244,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
             ${r.count > 0 && html`<a href=${href(['rules', r.id, 'hits'])}>Все</a>`}
             ${r.last_hit && html`<a href=${href(['flows', r.last_flow, 'findings', r.last_hit], { rule: r.id })} title="Открыть последнее срабатывание">Последнее</a>`}
             ${r.revision && html`<a href=${href(['rules', r.id, 'versions', r.revision])}>YAML</a>`}
+            ${control && r.active && html`<a href=${href(['rule-editor', r.id])}>Изменить</a>`}
           </td></tr>`
         })}</tbody>
       </table>
@@ -277,11 +281,13 @@ export function RuleHits({ rule, query, selected }) {
     </div>`
 }
 
-export function RuleVersion({ rule, revision }) {
+export function RuleVersion({ rule, revision, control }) {
   const v = useFetch(`/api/v1/rules/${encodeURIComponent(rule)}/versions/${encodeURIComponent(revision || '')}`)
   return html`<section class="page">
     <a class="back" href="#/rules">← Все правила</a>
-    <h1>Правило <code>${rule}</code></h1>
+    <div class="editor-head"><h1>Правило <code>${rule}</code></h1><span class="spacer"></span>
+      ${control && html`<a class="btn" href=${href(['rule-editor'], { from: rule })} title="Новое правило проекта на основе этого">Копировать</a>
+        <a class="btn primary" href=${href(['rule-editor', rule])}>Изменить</a>`}</div>
     <p class="muted">Версия каталога ${revision}</p>
     ${v.error ? html`<${Notice} tone="danger">${v.error}<//>` : !v.data ? html`<${Loading}/>` : html`<pre class="code">${v.data.yaml}</pre>`}
   </section>`

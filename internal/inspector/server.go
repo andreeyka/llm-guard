@@ -1,6 +1,6 @@
 // Package inspector serves the AI journal API and its embedded viewer. The
-// journal is read-only; the only write is switching a rule on or off, and only
-// when the caller passes WithRuleControl.
+// journal is read-only; the only writes are switching and editing rules, and
+// only when the caller passes WithRuleControl.
 package inspector
 
 import (
@@ -12,6 +12,7 @@ import (
 
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
+	"llm-guard/internal/rulesmgr"
 )
 
 //go:embed web
@@ -43,14 +44,18 @@ type Status struct {
 	TLS any `json:"tls,omitempty"`
 }
 
-// RuleControl switches a rule at runtime.
+// RuleControl switches and edits rules at runtime. *rulesmgr.Manager implements it.
 type RuleControl interface {
 	SetAction(domain.RuleID, domain.RuleAction) error
+	Source(domain.RuleID) (rulesmgr.RuleSource, error)
+	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
+	SaveRule(source []byte, replaces domain.RuleID) (domain.RuleID, error)
+	DeleteRule(domain.RuleID) error
 }
 
 type Option func(*handlers)
 
-// WithRuleControl lets the console switch rules on and off.
+// WithRuleControl lets the console switch rules on and off and edit them.
 func WithRuleControl(c RuleControl) Option { return func(h *handlers) { h.control = c } }
 
 func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
@@ -71,6 +76,12 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	mux.HandleFunc("GET /api/v1/rules/{rule}/versions/{revision}", api.version)
 	if api.control != nil {
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
+		mux.HandleFunc("GET /api/v1/rule-schema", api.ruleSchema)
+		mux.HandleFunc("GET /api/v1/rules/{rule}/source", api.ruleSource)
+		mux.HandleFunc("POST /api/v1/rule-drafts", api.ruleDraft)
+		mux.HandleFunc("POST /api/v1/rule-drafts/backtest", api.ruleBacktest)
+		mux.HandleFunc("PUT /api/v1/rules/{rule}", api.saveRule)
+		mux.HandleFunc("DELETE /api/v1/rules/{rule}", api.deleteRule)
 	}
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 

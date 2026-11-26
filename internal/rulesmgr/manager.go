@@ -26,6 +26,8 @@ type Snapshot struct {
 	RuleYAML  map[domain.RuleID]string
 	// Configured holds the file-defined action of each rule switched from the console.
 	Configured map[domain.RuleID]domain.RuleAction
+	// Sources tells which layer defines each rule.
+	Sources map[domain.RuleID]catalog.Source
 }
 type Manager struct {
 	ruleDir, endpointDir             string
@@ -93,28 +95,11 @@ func (m *Manager) readActions() (map[domain.RuleID]domain.RuleAction, error) {
 
 // writeActions replaces the file atomically so a crash never leaves half a document.
 func (m *Manager) writeActions(actions map[domain.RuleID]domain.RuleAction) error {
-	if err := os.MkdirAll(m.ruleDir, 0700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(actionsDoc{Version: 1, Actions: actions}, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(m.ruleDir, ".console-actions-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(append(raw, '\n')); err == nil {
-		err = tmp.Sync()
-	}
-	if e := tmp.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), m.actionsPath())
+	return writeAtomic(m.ruleDir, ActionsFile, append(raw, '\n'))
 }
 
 func (m *Manager) Reload() error {
@@ -165,15 +150,20 @@ func (m *Manager) SetAction(id domain.RuleID, action domain.RuleAction) error {
 
 // build compiles a snapshot and reports the file-defined action of every rule.
 func (m *Manager) build(actions map[domain.RuleID]domain.RuleAction) (*Snapshot, map[domain.RuleID]domain.RuleAction, error) {
-	rd, err := directory(m.ruleDir, m.optionalRules)
+	layers, err := m.layers()
 	if err != nil {
 		return nil, nil, err
 	}
+	return m.compile(actions, layers)
+}
+
+// compile builds a snapshot from project layers already read.
+func (m *Manager) compile(actions map[domain.RuleID]domain.RuleAction, layers []catalog.LayerFile) (*Snapshot, map[domain.RuleID]domain.RuleAction, error) {
 	ed, err := directory(m.endpointDir, m.optionalEndpoints)
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := catalog.LoadLayers(rules.FS, rd)
+	c, err := catalog.LoadLayerFiles(rules.FS, layers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -210,5 +200,5 @@ func (m *Manager) build(actions map[domain.RuleID]domain.RuleAction) (*Snapshot,
 	if err = enc.Encode(routes.Entries()); err != nil {
 		return nil, nil, err
 	}
-	return &Snapshot{Engine: engine, Endpoints: routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, Configured: switched}, configured, nil
+	return &Snapshot{Engine: engine, Endpoints: routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, Configured: switched, Sources: c.Sources}, configured, nil
 }

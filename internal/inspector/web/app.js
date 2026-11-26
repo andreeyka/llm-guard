@@ -5,6 +5,7 @@ import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
 import { RuleList, RuleHits, RuleVersion } from './rules.js'
 import { Stats } from './stats.js'
+import { RuleEditor } from './rule-editor.js'
 
 function days(seconds) {
   const d = seconds / 86400
@@ -51,14 +52,16 @@ function App() {
     </div>`
   } else if (section === 'rules') {
     main = !id ? html`<${RuleList} query=${query} control=${!!status.data?.rule_control}/>`
-      : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail}/>`
+      : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail} control=${!!status.data?.rule_control}/>`
       : html`<div class="split"><section class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></section></div>`
+  } else if (section === 'rule-editor') {
+    main = status.data ? html`<${RuleEditor} key=${id || 'new'} id=${id} query=${query} status=${status.data}/>` : null
   } else if (section === 'stats') {
     main = html`<${Stats} status=${status.data}/>`
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${section || 'flows'} status=${status}/><main>${main}</main>`
+  return html`<${Header} section=${section === 'rule-editor' ? 'rules' : section || 'flows'} status=${status}/><main>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

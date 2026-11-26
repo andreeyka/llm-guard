@@ -29,7 +29,7 @@ intercept:
   bypass: []
   sniff_body: true
 state: {session_ttl: 24h}
-# rules: {extra_dir: ./rules.d, console: read}  # console: write lets the journal viewer switch rules
+# rules: {extra_dir: ./rules.d, console: read}  # console: write lets the journal viewer switch and edit rules
 # Example rules.d/local.yaml (send SIGHUP after editing):
 # version: 2
 # rules:

@@ -55,6 +55,25 @@ export async function putJSON(url, body) {
   return res.json()
 }
 
+// sendJSON makes a change and resolves with the parsed reply. A failed reply
+// rejects with an HTTPError whose .data holds the server's JSON, if any.
+export async function sendJSON(method, url, body, signal) {
+  const init = { method, signal, headers: { Accept: 'application/json' } }
+  if (body !== undefined) {
+    init.headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+  const res = await fetch(url, init)
+  if (res.status === 401) dispatchEvent(new Event(LOCKED))
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    const err = new HTTPError(res.status)
+    err.data = data
+    throw err
+  }
+  return data
+}
+
 // useFetch loads url (null skips) and reloads when url or tick changes.
 export function useFetch(url, tick = 0) {
   const [state, setState] = useState({ key: null })

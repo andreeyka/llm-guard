@@ -62,17 +62,24 @@ func decode(data []byte) ([]Rule, error) {
 // yaml.v3's typed decoder coerces some scalar kinds and drops null slice
 // elements. Check the parsed node shape before those distinctions are lost.
 func matchYAMLShape(node *yaml.Node, shape reflect.Type) bool {
+	_, ok := shapeMismatch(node, shape, "")
+	return ok
+}
+
+// shapeMismatch reports the path of the first node that does not fit shape,
+// such as "layout.parts[1].hide.type", so the editor can point at the field.
+func shapeMismatch(node *yaml.Node, shape reflect.Type, path string) (string, bool) {
 	if shape.Kind() == reflect.Pointer {
 		shape = shape.Elem()
 	}
 	if shape == reflect.TypeFor[Check]() {
 		_, valid := checkNodeID(node)
-		return valid
+		return path, valid
 	}
 	switch shape.Kind() {
 	case reflect.Struct:
 		if node.Kind != yaml.MappingNode || node.ShortTag() != "!!map" {
-			return false
+			return path, false
 		}
 		fields := make(map[string]reflect.Type)
 		for _, field := range reflect.VisibleFields(shape) {
@@ -83,50 +90,65 @@ func matchYAMLShape(node *yaml.Node, shape reflect.Type) bool {
 		}
 		for i := 0; i < len(node.Content); i += 2 {
 			key, value := node.Content[i], node.Content[i+1]
+			at := joinField(path, key.Value)
 			field, exists := fields[key.Value]
-			if !exists || key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" || !matchYAMLShape(value, field) {
-				return false
+			if !exists || key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
+				return at, false
+			}
+			if p, ok := shapeMismatch(value, field, at); !ok {
+				return p, false
 			}
 			delete(fields, key.Value)
 		}
-		return true
+		return "", true
 	case reflect.Map:
 		if node.ShortTag() != "!!map" || shape.Key().Kind() != reflect.String {
-			return false
+			return path, false
 		}
 		seen := map[string]bool{}
 		for i := 0; i < len(node.Content); i += 2 {
 			k := node.Content[i]
-			if k.ShortTag() != "!!str" || seen[k.Value] || !matchYAMLShape(node.Content[i+1], shape.Elem()) {
-				return false
+			at := joinField(path, k.Value)
+			if k.ShortTag() != "!!str" || seen[k.Value] {
+				return at, false
+			}
+			if p, ok := shapeMismatch(node.Content[i+1], shape.Elem(), at); !ok {
+				return p, false
 			}
 			seen[k.Value] = true
 		}
-		return true
+		return "", true
 	case reflect.Slice:
 		if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
-			return false
+			return path, false
 		}
-		for _, item := range node.Content {
-			if !matchYAMLShape(item, shape.Elem()) {
-				return false
+		for i, item := range node.Content {
+			if p, ok := shapeMismatch(item, shape.Elem(), fmt.Sprintf("%s[%d]", path, i)); !ok {
+				return p, false
 			}
 		}
-		return true
+		return "", true
 	case reflect.String:
-		return node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str"
+		return path, node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str"
 	case reflect.Bool:
-		return node.Kind == yaml.ScalarNode && node.ShortTag() == "!!bool"
+		return path, node.Kind == yaml.ScalarNode && node.ShortTag() == "!!bool"
 	case reflect.Int:
-		return node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int"
+		return path, node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int"
 	case reflect.Float32, reflect.Float64:
-		return node.Kind == yaml.ScalarNode && (node.ShortTag() == "!!int" || node.ShortTag() == "!!float")
+		return path, node.Kind == yaml.ScalarNode && (node.ShortTag() == "!!int" || node.ShortTag() == "!!float")
 	default:
-		return false
+		return path, false
 	}
 }
 
-func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, changed map[domain.RuleID]bool) error {
+func joinField(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, changed map[domain.RuleID]string, file string) error {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(&doc); err != nil || len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
@@ -173,10 +195,10 @@ func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, chang
 			return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: rule.ID}
 		}
 		at, exists := index[rule.ID]
-		if changed[rule.ID] || override != exists {
+		if changed[rule.ID] != "" || override != exists {
 			return &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: rule.ID}
 		}
-		changed[rule.ID] = true
+		changed[rule.ID] = file
 		if override && rule.Action == domain.Disabled && len(clean.Content) == 4 {
 			base.Rules[at].Action = domain.Disabled
 			continue
@@ -192,4 +214,41 @@ func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, chang
 		}
 	}
 	return nil
+}
+
+// DecodeRule reads one rule written as a YAML (or JSON) mapping, the way the
+// console editor sends it. The overlay key "override" is not accepted here:
+// whoever stores the rule decides it.
+func DecodeRule(data []byte) (Rule, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var doc, trailing yaml.Node
+	if err := decoder.Decode(&doc); err != nil {
+		e := &ConfigError{Kind: ConfigErrorInvalidYAML}
+		var typeErr *yaml.TypeError
+		if !errors.As(err, &typeErr) {
+			e.Detail = strings.TrimPrefix(err.Error(), "yaml: ")
+		}
+		return Rule{}, e
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode || !errors.Is(decoder.Decode(&trailing), io.EOF) {
+		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a single rule mapping"}
+	}
+	node := doc.Content[0]
+	var id string
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "id" {
+			id = node.Content[i+1].Value
+		}
+	}
+	if path, ok := shapeMismatch(node, reflect.TypeFor[Rule](), ""); !ok {
+		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: domain.RuleID(id), Field: path, Detail: "unknown field or wrong value type"}
+	}
+	var rule Rule
+	if err := node.Decode(&rule); err != nil {
+		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: domain.RuleID(id)}
+	}
+	if err := rule.Validate(); err != nil {
+		return Rule{}, err
+	}
+	return rule, nil
 }

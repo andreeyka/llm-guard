@@ -1,9 +1,11 @@
 package detect
 
 import (
+	"errors"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"unicode/utf8"
 )
@@ -31,6 +33,15 @@ func configError(kind catalog.ConfigErrorKind, id domain.RuleID) *catalog.Config
 	return &catalog.ConfigError{Kind: kind, RuleID: id}
 }
 
+// regexDetail keeps the syntax diagnosis without echoing the whole pattern back.
+func regexDetail(err error) string {
+	var syntaxErr *syntax.Error
+	if errors.As(err, &syntaxErr) {
+		return syntaxErr.Code.String() + ": " + syntaxErr.Expr
+	}
+	return err.Error()
+}
+
 func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 	if err := rule.Validate(); err != nil {
 		return compiledRule{}, err
@@ -48,7 +59,9 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 	}
 	pattern, err := regexp.Compile(source)
 	if err != nil {
-		return compiledRule{}, configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+		e.Field, e.Detail = "pattern", regexDetail(err)
+		return compiledRule{}, e
 	}
 	layout, err := compileLayout(rule.ID, rule.Category, rule.Layout, pattern)
 	if err != nil {
@@ -57,13 +70,17 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 
 	matcher, err := compileMatcher(pattern)
 	if err != nil {
-		return compiledRule{}, configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+		e.Field, e.Detail = "pattern", "the pattern is too complex to prefilter"
+		return compiledRule{}, e
 	}
 	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, order: order}
 	if rule.Context != "" {
 		index, ok := regexpCaptures(pattern)[rule.Context]
 		if !ok || index == ambiguousName {
-			return compiledRule{}, configError(catalog.ConfigErrorInvalidGroup, rule.ID)
+			e := configError(catalog.ConfigErrorInvalidGroup, rule.ID)
+			e.Field, e.Detail = "context", "capture group is missing from the pattern or named twice"
+			return compiledRule{}, e
 		}
 		c.context = index
 	}
@@ -85,12 +102,16 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 			if c.assignment != nil || layout.targetCount != 1 || len(layout.parts) != 1 || len(layout.fallback) > 0 ||
 				layout.parts[0].capture != normalizedValue || c.context != wholeMatch ||
 				!supportsAssignmentMarker(pattern, layout.value) {
-				return compiledRule{}, configError(catalog.ConfigErrorInvalidRule, rule.ID)
+				e := configError(catalog.ConfigErrorInvalidRule, rule.ID)
+				e.Field, e.Detail = "checks", "assignment_value needs a single part hiding $value"
+				return compiledRule{}, e
 			}
 			c.assignment = new(*check.AssignmentValue)
 		case check.ID == catalog.CheckQuotedBase64Continuation:
 			if layout.targetCount != 1 || len(layout.parts) != 1 || layout.parts[0].capture != normalizedValue {
-				return compiledRule{}, configError(catalog.ConfigErrorInvalidRule, rule.ID)
+				e := configError(catalog.ConfigErrorInvalidRule, rule.ID)
+				e.Field, e.Detail = "checks", "quoted_base64_continuation needs a single part hiding $value"
+				return compiledRule{}, e
 			}
 			c.quotedBase64 = true
 		default:

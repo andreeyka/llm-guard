@@ -1,8 +1,9 @@
 package catalog
 
 import (
-	"llm-guard/internal/domain"
 	"errors"
+	"fmt"
+	"llm-guard/internal/domain"
 	"math"
 	"reflect"
 	"strings"
@@ -37,35 +38,64 @@ type Rule struct {
 
 // Validate checks semantics that do not require compiling the regular expression.
 func (r Rule) Validate() error {
-	if r.ID == "" || r.Origin.Description() == "" || r.Pattern == "" ||
-		(r.Category != domain.CategoryPII && r.Category != domain.CategorySecrets) ||
-		r.Action.Validate() != nil || r.Boundary.Description() == "" || r.Specificity.Description() == "" ||
-		r.MinLength < 0 || r.MaxInputRunes < 0 || r.MinEntropy < 0 || math.IsNaN(r.MinEntropy) || math.IsInf(r.MinEntropy, 0) {
-		return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: r.ID}
+	invalid := func(field string) error {
+		return (&ConfigError{Kind: ConfigErrorInvalidRule, RuleID: r.ID}).at(field)
 	}
-	if !r.Layout.valid(r.Category) || r.Context != "" && !r.Context.valid(false) {
-		return &ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}
+	switch {
+	case r.ID == "":
+		return invalid("id")
+	case r.Origin.Description() == "":
+		return invalid("origin")
+	case r.Category != domain.CategoryPII && r.Category != domain.CategorySecrets:
+		return invalid("category")
+	case r.Action.Validate() != nil:
+		return invalid("action")
+	case r.Pattern == "":
+		return invalid("pattern")
+	case r.Boundary.Description() == "":
+		return invalid("boundary")
+	case r.Specificity.Description() == "":
+		return invalid("specificity")
+	case r.MinLength < 0:
+		return invalid("min_length")
+	case r.MaxInputRunes < 0:
+		return invalid("max_input_runes")
+	case r.MinEntropy < 0 || math.IsNaN(r.MinEntropy) || math.IsInf(r.MinEntropy, 0):
+		return invalid("min_entropy")
 	}
-	for _, flag := range r.Flags {
+	if field := r.Layout.problem(r.Category); field != "" {
+		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at(field)
+	}
+	if r.Context != "" && !r.Context.valid(false) {
+		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at("context")
+	}
+	for i, flag := range r.Flags {
 		if flag.Description() == "" {
-			return &ConfigError{Kind: ConfigErrorUnknownFlag, RuleID: r.ID}
+			return (&ConfigError{Kind: ConfigErrorUnknownFlag, RuleID: r.ID}).at(fmt.Sprintf("flags[%d]", i))
 		}
 	}
-	for _, keyword := range r.Keywords {
-		if strings.TrimSpace(keyword.Value) == "" || !utf8.ValidString(keyword.Value) || keyword.Boundary.Description() == "" {
-			return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: r.ID}
+	for i, keyword := range r.Keywords {
+		if strings.TrimSpace(keyword.Value) == "" || !utf8.ValidString(keyword.Value) {
+			return invalid(fmt.Sprintf("keywords[%d].value", i))
+		}
+		if keyword.Boundary.Description() == "" {
+			return invalid(fmt.Sprintf("keywords[%d].boundary", i))
 		}
 	}
-	for _, list := range [][]string{r.NegativeKeywords, r.Banlist, r.Stopwords, r.Allowlist, r.ContextDampeners} {
-		for _, entry := range list {
+	lists := []struct {
+		name    string
+		entries []string
+	}{{"negative_keywords", r.NegativeKeywords}, {"banlist", r.Banlist}, {"stopwords", r.Stopwords}, {"allowlist", r.Allowlist}, {"context_dampeners", r.ContextDampeners}}
+	for _, list := range lists {
+		for i, entry := range list.entries {
 			if strings.TrimSpace(entry) == "" || !utf8.ValidString(entry) {
-				return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: r.ID}
+				return invalid(fmt.Sprintf("%s[%d]", list.name, i))
 			}
 		}
 	}
-	for _, check := range r.Checks {
+	for i, check := range r.Checks {
 		if !check.valid() {
-			return &ConfigError{Kind: ConfigErrorUnknownValidator, RuleID: r.ID}
+			return (&ConfigError{Kind: ConfigErrorUnknownValidator, RuleID: r.ID}).at(fmt.Sprintf("checks[%d]", i))
 		}
 	}
 	return nil

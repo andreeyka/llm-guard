@@ -1,0 +1,137 @@
+package inspector
+
+import (
+	"encoding/json"
+	"llm-guard/internal/journal"
+	"llm-guard/internal/rulesmgr"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const inventoryRule = `{"id":"inventory","origin":"custom","category":"PII","action":"enforce","pattern":"INV-[0-9]{4,}",` +
+	`"layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`
+
+func editorHandler(t *testing.T, record journal.Record) (func(method, path string, body any, header ...string) (int, map[string]any), *rulesmgr.Manager) {
+	t.Helper()
+	manager, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(WithCatalog(fixtureStore{record: record}, manager), nil, WithRuleControl(manager))
+	return func(method, path string, body any, header ...string) (int, map[string]any) {
+		var raw string
+		if body != nil {
+			b, _ := json.Marshal(body)
+			raw = string(b)
+		}
+		r := httptest.NewRequest(method, path, strings.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		for i := 0; i < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}, manager
+}
+
+func TestEditorDraftPreviewsSample(t *testing.T) {
+	do, manager := editorHandler(t, journal.Record{})
+	before := manager.Snapshot()
+	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": inventoryRule, "sample": "ticket INV-12345, mail ada@lab.example.org"})
+	if code != 200 || out["error"] != nil {
+		t.Fatal(code, out)
+	}
+	var rules []string
+	for _, s := range out["segments"].([]any) {
+		// One rule may hide several parts of a value, as email does.
+		if r := s.(map[string]any)["rule"]; r != nil && (len(rules) == 0 || rules[len(rules)-1] != r) {
+			rules = append(rules, r.(string))
+		}
+	}
+	if strings.Join(rules, ",") != "inventory,email" {
+		t.Fatal(rules)
+	}
+	if !strings.Contains(out["yaml"].(string), "pattern: INV-[0-9]{4,}") || out["model"].(map[string]any)["id"] != "inventory" {
+		t.Fatal(out)
+	}
+	if manager.Snapshot() != before {
+		t.Fatal("draft changed the catalog")
+	}
+	// A broken draft still answers 200 with a pointed error and the parsed model.
+	code, out = do("POST", "/api/v1/rule-drafts", map[string]any{"source": strings.Replace(inventoryRule, "[0-9]", "[0-9", 1), "sample": "x"})
+	e, _ := out["error"].(map[string]any)
+	if code != 200 || e == nil || e["field"] != "pattern" || out["model"] == nil {
+		t.Fatal(code, out)
+	}
+}
+
+func TestEditorSavesAndResets(t *testing.T) {
+	do, manager := editorHandler(t, journal.Record{})
+	if code, _ := do("PUT", "/api/v1/rules/inventory", map[string]any{"source": inventoryRule, "create": true}, "Sec-Fetch-Site", "cross-site"); code != 403 {
+		t.Fatal(code)
+	}
+	if code, _ := do("PUT", "/api/v1/rules/other", map[string]any{"source": inventoryRule, "create": true}); code != 409 {
+		t.Fatal(code)
+	}
+	code, out := do("PUT", "/api/v1/rules/inventory", map[string]any{"source": inventoryRule, "create": true})
+	if code != 200 || out["console"] != true {
+		t.Fatal(code, out)
+	}
+	if _, ok := manager.Snapshot().Sources["inventory"]; !ok {
+		t.Fatal("not applied")
+	}
+	if code, _ = do("PUT", "/api/v1/rules/inventory", map[string]any{"source": inventoryRule, "create": true}); code != 409 {
+		t.Fatal(code)
+	}
+	code, out = do("GET", "/api/v1/rules/email/source", nil)
+	if code != 200 || out["builtin"] != true || out["editable"] != true || out["model"].(map[string]any)["id"] != "email" {
+		t.Fatal(code, out)
+	}
+	if code, _ = do("DELETE", "/api/v1/rules/email", nil); code != 409 {
+		t.Fatal("reset of an untouched built-in", code)
+	}
+	if code, _ = do("DELETE", "/api/v1/rules/inventory", nil); code != 200 {
+		t.Fatal(code)
+	}
+	if code, _ = do("GET", "/api/v1/rules/inventory/source", nil); code != 404 {
+		t.Fatal(code)
+	}
+	code, out = do("GET", "/api/v1/rule-schema", nil)
+	if code != 200 || len(out["types"].([]any)) == 0 || len(out["checks"].([]any)) < 30 {
+		t.Fatal(code, out)
+	}
+}
+
+func TestEditorBacktestReplaysJournal(t *testing.T) {
+	body := `{"model":"m","messages":[{"role":"user","content":"order INV-12345 for ada@lab.example.org"}]}`
+	record := journal.Record{ID: "flow1", Format: "openai-chat", OriginalRequest: journal.Body{Text: body, Available: true}}
+	do, _ := editorHandler(t, record)
+	code, out := do("POST", "/api/v1/rule-drafts/backtest", map[string]any{"source": inventoryRule})
+	if code != 200 || out["available"] != true || out["flows"].(float64) != 1 {
+		t.Fatal(code, out)
+	}
+	rule := out["rule"].(map[string]any)
+	added := out["added"].([]any)
+	if rule["before"].(float64) != 0 || rule["after"].(float64) != 1 || len(added) != 1 || added[0].(map[string]any)["text"] != "INV-12345" {
+		t.Fatal(out)
+	}
+	// Without originals the private view leaves nothing to replay.
+	manager, _ := rulesmgr.New(t.TempDir(), false)
+	h := NewHandler(PrivateView{WithCatalog(fixtureStore{record: record}, manager)}, nil, WithRuleControl(manager))
+	r := httptest.NewRequest("POST", "/api/v1/rule-drafts/backtest", strings.NewReader(`{"source":`+mustJSON(inventoryRule)+`}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"available":false`) || strings.Contains(w.Body.String(), "INV-12345") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func mustJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
