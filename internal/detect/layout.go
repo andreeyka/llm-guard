@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
@@ -68,24 +69,28 @@ func compileLayout(id domain.RuleID, category domain.Category, definition catalo
 	if ok && value != ambiguousName && definition.Format != "" {
 		return compiledLayout{value: value, structured: definition}, nil
 	}
-	if !ok || value == ambiguousName || len(definition.Parts) == 0 {
-		return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+	if !ok || value == ambiguousName {
+		return compiledLayout{}, layoutError(id, "layout.value", "capture group is missing from the pattern or named twice")
+	}
+	if len(definition.Parts) == 0 {
+		return compiledLayout{}, layoutError(id, "layout.parts", "")
 	}
 	layout := compiledLayout{value: value, parts: make([]compiledLayoutPart, 0, len(definition.Parts))}
-	for _, name := range definition.FallbackValues {
+	for i, name := range definition.FallbackValues {
 		index, ok := captures[name]
 		if !ok || index == ambiguousName {
-			return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+			return compiledLayout{}, layoutError(id, fmt.Sprintf("layout.fallback_values[%d]", i), "capture group is missing from the pattern")
 		}
 		layout.fallback = append(layout.fallback, index)
 	}
 	targets := make(map[captureIndex]struct{}, len(definition.Parts))
-	for _, part := range definition.Parts {
+	for i, part := range definition.Parts {
+		at := fmt.Sprintf("layout.parts[%d]", i)
 		switch {
 		case part.Keep != nil:
 			capture, ok := captures[part.Keep.Capture]
 			if !ok || capture <= 0 {
-				return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+				return compiledLayout{}, layoutError(id, at+".keep_capture.capture", "capture group is missing from the pattern")
 			}
 			layout.parts = append(layout.parts, compiledLayoutPart{capture: capture, keep: part.Keep.Chars})
 		case part.Hide != nil && part.Literal == nil:
@@ -93,29 +98,35 @@ func compileLayout(id domain.RuleID, category domain.Category, definition catalo
 			if part.Hide.Capture == catalog.CaptureValue {
 				capture, known = normalizedValue, true
 			}
-			if !known || capture == ambiguousName || part.Hide.Type.Category() != category {
-				return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+			if !known || capture == ambiguousName {
+				return compiledLayout{}, layoutError(id, at+".hide.capture", "capture group is missing from the pattern or named twice")
+			}
+			if part.Hide.Type.Category() != category {
+				return compiledLayout{}, layoutError(id, at+".hide.type", "type belongs to another category")
 			}
 			source := capture
 			if source == normalizedValue {
 				source = value
 			}
 			if len(definition.Parts) > 1 && (source == value || source == wholeMatch) {
-				return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+				return compiledLayout{}, layoutError(id, at+".hide.capture", "with several parts each one hides its own group, not the whole value")
 			}
 			if _, duplicate := targets[source]; duplicate {
-				return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+				return compiledLayout{}, layoutError(id, at+".hide.capture", "group is already hidden by another part")
 			}
 			targets[source] = struct{}{}
 			layout.parts = append(layout.parts, compiledLayoutPart{capture: capture, entity: part.Hide.Type})
 		case part.Literal != nil && part.Hide == nil && *part.Literal != "":
 			layout.parts = append(layout.parts, compiledLayoutPart{literal: *part.Literal})
 		default:
-			return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+			return compiledLayout{}, layoutError(id, at, "")
 		}
 	}
-	if len(targets) == 0 || definition.OpaqueTokens && len(targets) < 2 {
-		return compiledLayout{}, configError(catalog.ConfigErrorInvalidLayout, id)
+	if len(targets) == 0 {
+		return compiledLayout{}, layoutError(id, "layout.parts", "nothing is hidden")
+	}
+	if definition.OpaqueTokens && len(targets) < 2 {
+		return compiledLayout{}, layoutError(id, "layout.opaque_tokens", "needs at least two hidden parts")
 	}
 	layout.targetCount = len(targets)
 	return layout, nil
@@ -257,4 +268,8 @@ func regexpCaptures(pattern *regexp.Regexp) map[catalog.Capture]captureIndex {
 		}
 	}
 	return captures
+}
+
+func layoutError(id domain.RuleID, field, detail string) *catalog.ConfigError {
+	return &catalog.ConfigError{Kind: catalog.ConfigErrorInvalidLayout, RuleID: id, Field: field, Detail: detail}
 }

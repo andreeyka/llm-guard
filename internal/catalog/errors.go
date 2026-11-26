@@ -1,8 +1,8 @@
 package catalog
 
 import (
-	"llm-guard/internal/domain"
 	"fmt"
+	"llm-guard/internal/domain"
 )
 
 // ConfigErrorKind is a closed, non-sensitive configuration failure vocabulary.
@@ -49,11 +49,27 @@ func (k ConfigErrorKind) Description() string {
 type ConfigError struct {
 	Kind   ConfigErrorKind
 	RuleID domain.RuleID
+	// Field is the YAML path of the offending value, such as "layout.parts[0]".
+	Field string
+	// Detail explains the failure in terms of the rule source, e.g. a regex syntax error.
+	Detail string
 }
 
 func (e *ConfigError) Error() string {
-	if e.RuleID != "" {
-		return fmt.Sprintf("pii-guard: %s (rule %s)", e.Kind.Description(), e.RuleID)
+	msg := "pii-guard: " + e.Kind.Description()
+	if e.Field != "" {
+		msg += " at " + e.Field
 	}
-	return "pii-guard: " + e.Kind.Description()
+	if e.Detail != "" {
+		msg += ": " + e.Detail
+	}
+	if e.RuleID != "" {
+		msg += fmt.Sprintf(" (rule %s)", e.RuleID)
+	}
+	return msg
+}
+
+func (e *ConfigError) at(field string) *ConfigError {
+	e.Field = field
+	return e
 }
