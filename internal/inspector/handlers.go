@@ -63,6 +63,8 @@ type flowSummary struct {
 	RequestBodyBytes    *int64    `json:"request_body_bytes"`
 	RequestProcessingNS *int64    `json:"request_processing_ns"`
 	RequestFindings     *int64    `json:"request_findings"`
+	ObservedFindings    *int64    `json:"observed_findings,omitempty"`
+	ObserveSkipped      bool      `json:"observe_skipped,omitempty"`
 }
 
 func summarize(r journal.Record) flowSummary {
@@ -70,6 +72,7 @@ func summarize(r journal.Record) flowSummary {
 		ID: r.ID, Endpoint: r.Endpoint, Format: r.Format, Method: r.Method, Path: r.Path,
 		Status: r.Status, Partial: r.Partial, Started: r.Started, Finished: r.Finished,
 		RequestBodyBytes: r.RequestBodyBytes, RequestProcessingNS: r.RequestProcessingNS, RequestFindings: r.RequestFindings,
+		ObservedFindings: r.ObservedFindings, ObserveSkipped: r.ObserveSkipped,
 	}
 }
 
@@ -245,7 +248,7 @@ func (h handlers) version(w http.ResponseWriter, r *http.Request) {
 	}{source}, err)
 }
 
-// setAction switches one rule: PUT {"action":"enforce"|"disabled"}. The JSON
+// setAction switches one rule: PUT {"action":"enforce"|"observe"|"disabled"}. The JSON
 // body forces a CORS preflight the console never answers, and sameOrigin
 // covers browsers that skip it.
 func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {

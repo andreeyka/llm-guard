@@ -42,6 +42,8 @@ function Metrics({ flow }) {
     <div class="request-size"><dt>Размер запроса до маскирования</dt><dd>${flow.request_body_bytes == null ? 'Неизвестен' : formatBytes(flow.request_body_bytes, true)}</dd></div>
     <div class="request-processing"><dt>Обработка PII</dt><dd>${formatDuration(flow.request_processing_ns)}</dd></div>
     <div class="request-findings"><dt>Найдено элементов PII</dt><dd>${formatCount(flow.request_findings)}</dd></div>
+    ${flow.observed_findings != null && html`<div class="observed-findings" title="Правила в режиме наблюдения: найдено, но не замаскировано">
+      <dt>Наблюдение</dt><dd>${flow.observe_skipped ? 'не выполнено' : formatCount(flow.observed_findings)}</dd></div>`}
     <div><dt>Весь обмен</dt><dd>${elapsedMs(flow)}</dd></div>
   </dl>`
 }

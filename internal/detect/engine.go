@@ -17,10 +17,14 @@ type Engine struct {
 	hasRuneLimit bool
 	prefilter    prefilter
 	pool         sync.Pool
+	// observer runs the rules in observe mode on their own, so they never
+	// change what the enforced rules find.
+	observer *Engine
 }
 
 func New(source catalog.Catalog) (*Engine, error) {
 	engine := &Engine{}
+	var observed []catalog.Rule
 	seen := make(map[domain.RuleID]struct{}, len(source.Rules))
 	for order, rule := range source.Rules {
 		if _, duplicate := seen[rule.ID]; duplicate {
@@ -34,6 +38,11 @@ func New(source catalog.Catalog) (*Engine, error) {
 			engine.disabled++
 			continue
 		}
+		if rule.Action == domain.Observe {
+			rule.Action = domain.Enforce
+			observed = append(observed, rule)
+			continue
+		}
 		compiled, err := compileRule(rule, order)
 		if err != nil {
 			return nil, err
@@ -42,11 +51,26 @@ func New(source catalog.Catalog) (*Engine, error) {
 		engine.hasRuneLimit = engine.hasRuneLimit || rule.MaxInputRunes > 0
 	}
 	engine.compilePrepass()
+	if len(observed) > 0 {
+		var err error
+		if engine.observer, err = New(catalog.Catalog{Rules: observed}); err != nil {
+			return nil, err
+		}
+	}
 	return engine, nil
 }
 
 func (e *Engine) RuleCount() (enforce, disabled int) {
 	return len(e.rules), e.disabled
+}
+
+// Observer is the engine of the rules in observe mode; nil when there are none.
+// Its findings report what those rules would mask. Nothing applies them.
+func (e *Engine) Observer() *Engine {
+	if e == nil {
+		return nil
+	}
+	return e.observer
 }
 
 func (e *Engine) Detect(ctx context.Context, text string) (domain.ScanResult, error) {

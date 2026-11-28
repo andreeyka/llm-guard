@@ -7,7 +7,7 @@ import { html, href, useFetch, sendJSON, stored, store, formatCount, Notice, Loa
 // --- Labels -----------------------------------------------------------------
 
 const categoryLabels = { PII: 'Персональные данные', SECRETS: 'Секреты' }
-const actionLabels = { enforce: 'Включено: маскировать', disabled: 'Отключено' }
+const actionLabels = { enforce: 'Включено: маскировать', observe: 'Наблюдение: находить, но не маскировать', disabled: 'Отключено' }
 const typeLabels = {
   email: 'Email', email_local_part: 'Имя ящика email', phone: 'Телефон', person_name: 'ФИО', address: 'Адрес',
   date_of_birth: 'Дата рождения', national_id: 'Личный номер (СНИЛС, SSN…)', tax_id: 'Налоговый номер (ИНН…)',
@@ -279,7 +279,7 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
       <${Field} label="Категория" err=${errAt(err, 'category')}>
         <${Select} value=${model.category} options=${opts(schema.categories, categoryLabels)} onChange=${v => set(['category'], v)}/>
       <//>
-      <${Field} label="Состояние" err=${errAt(err, 'action')} hint=${model.action === 'disabled' ? 'Правило сохранится, но не будет применяться' : ''}>
+      <${Field} label="Состояние" err=${errAt(err, 'action')} hint=${model.action === 'disabled' ? 'Правило сохранится, но не будет применяться' : model.action === 'observe' ? 'Находки пишутся в журнал, запрос уходит без изменений' : ''}>
         <${Select} value=${model.action} options=${opts(schema.actions, actionLabels)} onChange=${v => set(['action'], v)}/>
       <//>
       <${Field} label="Название" hint="Коротко для людей: что ловит правило" err=${errAt(err, 'title')}>
@@ -376,6 +376,8 @@ function Sandbox({ ruleId, sample, setSample, draft, pending }) {
         : html`<mark class=${'hit ' + (s.rule === ruleId ? 'mine' : 'other')} title=${`${s.rule} · ${label(typeLabels, s.type)}`}>${s.text}</mark>`)}</pre>
       ${draft?.shadowed?.length > 0 && html`<div class="side-list warn"><h3>Перехвачено другими правилами</h3>
         ${draft.shadowed.map(m => html`<div><code>${m.text}</code> → ${m.by ? html`<code>${m.by}</code>` : 'не замаскировано: не прошло фильтры каталога'}</div>`)}</div>`}
+      ${draft?.observed?.length > 0 && html`<div class="side-list info"><h3>Наблюдение: найдено, но не замаскировано</h3>
+        ${draft.observed.map(m => html`<div><code>${m.text}</code> <span class="muted">${m.rule}${m.by ? `, всё равно скрыто: ${m.by}` : ', уйдёт как есть'}</span></div>`)}</div>`}
       ${draft?.lost?.length > 0 && html`<div class="side-list danger"><h3>Перестанет находиться</h3>
         ${draft.lost.map(m => html`<div><code>${m.text}</code> <span class="muted">было: ${m.rule}${m.by ? `, теперь: ${m.by}` : ''}</span></div>`)}</div>`}`}
   </section>`
@@ -413,6 +415,7 @@ function Backtest({ source, replaces, disabled, originals }) {
         <div><dt>Обменов</dt><dd>${formatCount(r.flows)}</dd></div>
         <div><dt>Полей</dt><dd>${formatCount(r.fields)}</dd></div>
         <div><dt>Срабатываний правила</dt><dd>${formatCount(r.rule.before)} → <strong>${formatCount(r.rule.after)}</strong></dd></div>
+        ${r.rule.observed > 0 && html`<div><dt>В наблюдении</dt><dd>${formatCount(r.rule.observed)}</dd></div>`}
       </dl>
       ${(r.skipped > 0 || r.partial) && html`<p class="muted small">${r.skipped > 0 ? `Пропущено обменов без полного запроса: ${formatCount(r.skipped)}. ` : ''}${r.partial ? 'Прогон остановлен по времени.' : ''}</p>`}
       ${r.others.length > 0 && html`<div class="side-list warn"><h3>Затронуты другие правила</h3>

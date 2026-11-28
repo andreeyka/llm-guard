@@ -53,6 +53,14 @@ function Side({ flow, kind, label, hit, output }) {
   return html`<section class="side"><h3>${label}</h3>${content}${info?.truncated && html`<p class="muted small">Тело усечено.</p>`}</section>`
 }
 
+// Replacement says what happened to a value: its placeholder, or why it has none.
+export function Replacement({ hit }) {
+  if (!hit.observed) return html`<span class="ph">${hit.replacement || '—'}</span>`
+  return html`<span class="badge info" title="Правило в режиме наблюдения: значение найдено, но не замаскировано">Наблюдение</span>${hit.covered_by
+    ? html` <span class="muted small" title="Значение всё равно скрыто другим правилом">скрыто ${hit.covered_by}</span>`
+    : html` <span class="muted small">ушло как есть</span>`}`
+}
+
 export function Findings({ flow, occurrence, query }) {
   const hits = flow.hits
   const hit = hits.find(h => h.id === occurrence)
@@ -64,7 +72,7 @@ export function Findings({ flow, occurrence, query }) {
       <tbody>${hits.map(h => html`<tr key=${h.id} onClick=${() => { location.hash = href(['flows', flow.id, 'findings', h.id], query) }}>
         <td><a href=${href(['flows', flow.id, 'findings', h.id], query)} onClick=${e => e.stopPropagation()}>${h.rule_id}</a></td>
         <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
-        <td><span class="ph">${h.replacement || '—'}</span></td><td class="mono truncate">${h.path || '—'}</td>
+        <td><${Replacement} hit=${h}/></td><td class="mono truncate">${h.path || '—'}</td>
       </tr>`)}</tbody></table></div>`
   }
   const response = hit.direction === 'response'
@@ -76,13 +84,15 @@ export function Findings({ flow, occurrence, query }) {
     <dl class="kv">
       <div><dt>Где</dt><dd>${response ? 'Ответ' : 'Запрос'} · ${hit.path || 'поле скрыто'} · ${hit.type}</dd></div>
       <div><dt>Исходное значение</dt><dd><code>${hit.original || 'Скрыто'}</code></dd></div>
-      <div><dt>Подмена</dt><dd><span class="ph">${hit.replacement || '—'}</span></dd></div>
+      <div><dt>Подмена</dt><dd><${Replacement} hit=${hit}/></dd></div>
       ${hit.frames?.length > 0 && html`<div><dt>Кадры</dt><dd>${hit.frames.join(', ')}</dd></div>`}
     </dl>
     <nav class="links">
       ${hit.source_flow_id && hit.source_id && html`<a href=${href(['flows', hit.source_flow_id, 'findings', hit.source_id], query)}>Исходное срабатывание</a>`}
       <a href=${href(['rules', hit.rule_id, 'versions', hit.revision])}>YAML правила</a>
     </nav>
-    <div class="sides">${sides.map(([kind, label], i) => html`<${Side} key=${kind} flow=${flow} kind=${kind} label=${label} hit=${hit} output=${i === 1}/>`)}</div>
+    ${hit.observed && html`<${Notice}>Правило работает в режиме наблюдения: значение записано в журнал, ${hit.covered_by
+      ? html`а скрыто оно правилом <code>${hit.covered_by}</code>.` : 'но ушло провайдеру без изменений.'}<//>`}
+    <div class="sides">${(hit.observed ? sides.slice(0, 1) : sides).map(([kind, label], i) => html`<${Side} key=${kind} flow=${flow} kind=${kind} label=${label} hit=${hit} output=${i === 1}/>`)}</div>
   </section>`
 }

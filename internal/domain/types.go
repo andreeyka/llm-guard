@@ -128,6 +128,9 @@ type RuleAction string
 const (
 	Disabled RuleAction = "disabled"
 	Enforce  RuleAction = "enforce"
+	// Observe finds and records values without masking them, to try a rule
+	// on live traffic before it changes what reaches the provider.
+	Observe RuleAction = "observe"
 )
 
 func (a RuleAction) Description() string {
@@ -136,6 +139,8 @@ func (a RuleAction) Description() string {
 		return "Do not detect this rule"
 	case Enforce:
 		return "Protect detected values"
+	case Observe:
+		return "Record detected values without masking them"
 	default:
 		return ""
 	}

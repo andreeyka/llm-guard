@@ -18,4 +18,8 @@ type Occurrence struct {
 	SourceParts             []Span
 	Frames                  []int
 	Origin                  *Origin
+	// Observed marks a match of a rule in observe mode: nothing was replaced.
+	Observed bool
+	// CoveredBy names the rule whose masking already covers an observed match.
+	CoveredBy RuleID
 }
