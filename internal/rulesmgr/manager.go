@@ -87,6 +87,7 @@ type Manager struct {
 	mu                               sync.Mutex
 	current                          atomic.Pointer[Snapshot]
 	listeners                        []func(Change)
+	problemListeners                 []func(*Problem)
 	now                              func() time.Time
 	// readOnly keeps every change in memory, for checks.
 	readOnly bool
@@ -143,6 +144,37 @@ func (m *Manager) OnChange(f func(Change)) {
 	m.listeners = append(m.listeners, f)
 }
 
+// OnReloadProblem reports failed reloads and sends nil when a disk failure clears.
+// Like OnChange, listeners run under the manager lock.
+func (m *Manager) OnReloadProblem(f func(*Problem)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.problemListeners = append(m.problemListeners, f)
+}
+
+func (m *Manager) reportProblem(p *Problem) {
+	for _, f := range m.problemListeners {
+		f(p)
+	}
+}
+
+// A concurrent reload may already have replaced the failed attempt or snapshot.
+func (m *Manager) clearRevertedProblem(sum, failed fileFingerprint) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sum != fingerprint(m.Snapshot().in.files) {
+		return
+	}
+	m.statusMu.Lock()
+	if m.status.failedFiles != failed {
+		m.statusMu.Unlock()
+		return
+	}
+	m.status.err, m.status.failedFiles = nil, fileFingerprint{}
+	m.statusMu.Unlock()
+	m.reportProblem(nil)
+}
+
 func directory(path string, optional bool) (fs.FS, error) {
 	_, err := os.Stat(path)
 	if optional && errors.Is(err, os.ErrNotExist) {
@@ -156,13 +188,18 @@ func digest(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// fingerprint folds the file hashes into one value.
-func fingerprint(files map[string]string) string {
+// Separate the console layer so its own writes can update the watcher's
+// failed fingerprint without accepting unrelated changes on disk.
+type fileFingerprint struct{ layers, console string }
+
+func fingerprint(files map[string]string) fileFingerprint {
 	h := sha256.New()
 	for _, k := range slices.Sorted(maps.Keys(files)) {
-		fmt.Fprintf(h, "%s\x00%s\x00", k, files[k])
+		if k != rulesPrefix+RulesFile {
+			fmt.Fprintf(h, "%s\x00%s\x00", k, files[k])
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return fileFingerprint{layers: hex.EncodeToString(h.Sum(nil)), console: files[rulesPrefix+RulesFile]}
 }
 
 const (
@@ -269,6 +306,7 @@ func (m *Manager) ReloadBy(trigger Trigger) error {
 	}
 	if err != nil {
 		m.failed(trigger, in.files, err)
+		m.reportProblem(Describe(err))
 		slog.Warn("rules not reloaded, the running catalog stays", "trigger", trigger, "error", err)
 		return err
 	}
@@ -329,7 +367,9 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 
 func (m *Manager) publish(trigger Trigger, previous, next *Snapshot) {
 	m.current.Store(next)
-	m.loaded(trigger, next)
+	if m.loaded(trigger, previous, next) {
+		m.reportProblem(nil)
+	}
 	for _, f := range m.listeners {
 		f(Change{Trigger: trigger, Previous: previous, Next: next})
 	}
@@ -430,7 +470,7 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 	m.statusMu.Unlock()
 	t := time.NewTicker(every)
 	defer t.Stop()
-	var seen string
+	var seen fileFingerprint
 	for {
 		select {
 		case <-stop:
@@ -447,23 +487,21 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 		m.statusMu.Unlock()
 		if sum == fingerprint(m.Snapshot().in.files) {
 			// The files are back to what runs: a failure of other files is moot.
-			if failed != "" {
-				m.statusMu.Lock()
-				m.status.err, m.status.failedFiles = nil, ""
-				m.statusMu.Unlock()
+			if failed != (fileFingerprint{}) {
+				m.clearRevertedProblem(sum, failed)
 			}
-			seen = ""
+			seen = fileFingerprint{}
 			continue
 		}
 		if sum == failed {
-			seen = ""
+			seen = fileFingerprint{}
 			continue
 		}
 		if sum != seen {
 			seen = sum
 			continue
 		}
-		seen = ""
+		seen = fileFingerprint{}
 		_ = m.ReloadBy(TriggerWatch)
 	}
 }
@@ -476,17 +514,26 @@ type loadState struct {
 	attemptAt   time.Time
 	attemptBy   Trigger
 	err         error
-	failedFiles string
+	failedFiles fileFingerprint
 	watch       time.Duration
 }
 
-func (m *Manager) loaded(trigger Trigger, s *Snapshot) {
+func (m *Manager) loaded(trigger Trigger, previous, next *Snapshot) (resolved bool) {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	now := m.now()
 	m.status.loadedAt, m.status.loadedBy = now, trigger
+	if trigger == TriggerConsole && m.status.err != nil {
+		key := rulesPrefix + RulesFile
+		if m.status.failedFiles.layers != "" && m.status.failedFiles.console == previous.in.files[key] {
+			m.status.failedFiles.console = next.in.files[key]
+		}
+		return false
+	}
+	resolved = m.status.err != nil
 	m.status.attemptAt, m.status.attemptBy = now, trigger
-	m.status.err, m.status.failedFiles = nil, ""
+	m.status.err, m.status.failedFiles = nil, fileFingerprint{}
+	return resolved
 }
 
 func (m *Manager) failed(trigger Trigger, files map[string]string, err error) {
