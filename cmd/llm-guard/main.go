@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/access"
+	"llm-guard/internal/alerts"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
 	"llm-guard/internal/inspector"
@@ -83,6 +84,10 @@ func run(file string) (result error) {
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
 	addon := guard.New(cfg, rules, history, key)
 	defer addon.Close()
+	detector := alerts.New(cfg.Alerts, time.Now)
+	rules.OnReloadProblem(detector.Reload)
+	rules.OnChange(func(rulesmgr.Change) { detector.Reload(nil) })
+	var alertJournal alerts.Journal
 	var viewer *http.Server
 	var listener net.Listener
 	if cfg.Journal.Enabled {
@@ -91,6 +96,7 @@ func run(file string) (result error) {
 			return fmt.Errorf("open journal: %w", err)
 		}
 		defer func() { result = errors.Join(result, store.Close()) }()
+		alertJournal = store
 		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
 		defer func() { result = errors.Join(result, writer.Close()) }()
 		p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
@@ -132,7 +138,7 @@ func run(file string) (result error) {
 		// Changes made while the server was down show up as a startup change.
 		record(rulesmgr.TriggerStartup, rules.Snapshot())
 		rules.OnChange(func(c rulesmgr.Change) { record(c.Trigger, c.Next) })
-		opts := []inspector.Option{inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history), inspector.WithRuleCosts(rules.Costs),
+		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history), inspector.WithRuleCosts(rules.Costs),
 			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules))
@@ -154,6 +160,11 @@ func run(file string) (result error) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if alertJournal != nil || cfg.Alerts.Webhook.URL != "" {
+		done := make(chan struct{})
+		go func() { defer close(done); detector.Run(ctx, alertJournal) }()
+		defer func() { stop(); <-done }()
+	}
 	go history.Run(ctx)
 	if pub != nil && pub.acme != nil {
 		go pub.acme.Run(ctx)

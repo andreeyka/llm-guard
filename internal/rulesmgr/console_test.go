@@ -268,6 +268,8 @@ func TestWatchPicksUpChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	problems := make(chan *Problem, 2)
+	m.OnReloadProblem(func(p *Problem) { problems <- p })
 	stop := make(chan struct{})
 	defer close(stop)
 	go m.Watch(stop, 10*time.Millisecond)
@@ -307,6 +309,17 @@ func TestWatchPicksUpChanges(t *testing.T) {
 	if !wait(func() bool { return m.Status().Error == nil }) {
 		t.Fatal("stale failure kept")
 	}
+	for _, failed := range []bool{true, false} {
+		select {
+		case p := <-problems:
+			if (p != nil) != failed || (failed && p.File != "local.yaml") {
+				t.Fatalf("unexpected reload problem: %+v", p)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing reload notification")
+		}
+	}
+
 }
 
 func TestEditorErrorsNameTheField(t *testing.T) {

@@ -4,6 +4,7 @@ import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
 import { RuleList, RuleHits, RuleVersion } from './rules.js'
+import { Alerts } from './alerts.js'
 import { Stats } from './stats.js'
 import { RuleEditor } from './rule-editor.js'
 import { RuleHistory } from './history.js'
@@ -14,7 +15,7 @@ function days(seconds) {
   return d >= 1 ? formatCount(Math.round(d * 10) / 10) + ' дн.' : formatCount(Math.round(seconds / 3600)) + ' ч'
 }
 
-function Header({ section, status }) {
+function Header({ section, status, alerts }) {
   const s = status.data
   const nav = [['flows', 'Обмены'], ['rules', 'Правила'], ['stats', 'Статистика']]
   return html`<header class="top">
@@ -27,6 +28,7 @@ function Header({ section, status }) {
       <span class="chip" title="Что сохраняется в журнале">${!s.store_bodies ? 'Только метаданные' : s.store_originals ? 'Оригиналы и копии' : 'Только маскированные копии'}</span>
       <span class="chip" title="Размер базы журнала на диске">БД: ${formatBytes(s.disk_bytes)}</span>
       <span class=${'chip' + (s.dropped ? ' warn' : '')} title="Записи, не попавшие в журнал из-за переполнения очереди">Потеряно: ${formatCount(s.dropped)}</span>
+      <a class=${'chip' + (alerts.data?.active ? ' warn' : '')} href="#/alerts" aria-current=${section === 'alerts' ? 'page' : null}>Оповещения: ${formatCount(alerts.data?.active)}</a>
       ${s.console_auth && html`<button class="chip" type="button" onClick=${signOut} title="Забыть ключ на этом устройстве">Выйти</button>`}
     </div>`}
   </header>`
@@ -38,6 +40,13 @@ function App() {
   const [section, id, tab, detail] = parts
   const status = useFetch('/api/v1/status', section)
   const [locked, setLocked] = useState(false)
+  const [tick, setTick] = useState(0)
+  const alerts = useFetch(locked ? null : '/api/v1/alerts', section + tick)
+  useEffect(() => {
+    if (locked) return
+    const timer = setInterval(() => setTick(n => n + 1), 30000)
+    return () => clearInterval(timer)
+  }, [locked])
   useEffect(() => {
     const lock = () => setLocked(true)
     addEventListener(LOCKED, lock)
@@ -62,12 +71,14 @@ function App() {
     main = html`<${RuleReport}/>`
   } else if (section === 'rule-history') {
     main = html`<${RuleHistory} key=${query.get('rule') || ''} query=${query} control=${!!status.data?.rule_control}/>`
+  } else if (section === 'alerts') {
+    main = html`<${Alerts} result=${alerts}/>`
   } else if (section === 'stats') {
     main = html`<${Stats} status=${status.data}/>`
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report'].includes(section) ? 'rules' : section || 'flows'} status=${status}/><main>${main}</main>`
+  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report'].includes(section) ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

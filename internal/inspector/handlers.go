@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"llm-guard/internal/alerts"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulehistory"
@@ -17,6 +18,7 @@ import (
 )
 
 type handlers struct {
+	alerts     func() alerts.Status
 	reader     Reader
 	info       func() Status
 	control    RuleControl

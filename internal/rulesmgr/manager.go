@@ -87,6 +87,7 @@ type Manager struct {
 	mu                               sync.Mutex
 	current                          atomic.Pointer[Snapshot]
 	listeners                        []func(Change)
+	problemListeners                 []func(*Problem)
 	now                              func() time.Time
 	// readOnly keeps every change in memory, for checks.
 	readOnly bool
@@ -141,6 +142,37 @@ func (m *Manager) OnChange(f func(Change)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listeners = append(m.listeners, f)
+}
+
+// OnReloadProblem reports failed reloads and failures cleared by reverting files.
+// Like OnChange, listeners run under the manager lock.
+func (m *Manager) OnReloadProblem(f func(*Problem)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.problemListeners = append(m.problemListeners, f)
+}
+
+func (m *Manager) reportProblem(p *Problem) {
+	for _, f := range m.problemListeners {
+		f(p)
+	}
+}
+
+// A concurrent reload may already have replaced the failed attempt or snapshot.
+func (m *Manager) clearRevertedProblem(sum, failed string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sum != fingerprint(m.Snapshot().in.files) {
+		return
+	}
+	m.statusMu.Lock()
+	if m.status.failedFiles != failed {
+		m.statusMu.Unlock()
+		return
+	}
+	m.status.err, m.status.failedFiles = nil, ""
+	m.statusMu.Unlock()
+	m.reportProblem(nil)
 }
 
 func directory(path string, optional bool) (fs.FS, error) {
@@ -269,6 +301,7 @@ func (m *Manager) ReloadBy(trigger Trigger) error {
 	}
 	if err != nil {
 		m.failed(trigger, in.files, err)
+		m.reportProblem(Describe(err))
 		slog.Warn("rules not reloaded, the running catalog stays", "trigger", trigger, "error", err)
 		return err
 	}
@@ -448,9 +481,7 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 		if sum == fingerprint(m.Snapshot().in.files) {
 			// The files are back to what runs: a failure of other files is moot.
 			if failed != "" {
-				m.statusMu.Lock()
-				m.status.err, m.status.failedFiles = nil, ""
-				m.statusMu.Unlock()
+				m.clearRevertedProblem(sum, failed)
 			}
 			seen = ""
 			continue
