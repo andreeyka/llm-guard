@@ -21,6 +21,9 @@ type Store struct {
 	path string
 	ttl  time.Duration
 	now  func() time.Time
+	// salt keys the value fingerprints. It survives journal resets so a
+	// value keeps its fingerprint, and verdicts keep their meaning.
+	salt []byte
 }
 
 // schemaVersion identifies the table layout. A journal written with another
@@ -73,8 +76,11 @@ func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db, path, ttl, now}
+	s := &Store{db: db, path: path, ttl: ttl, now: now}
 	err = s.migrate()
+	if err == nil {
+		err = s.analysisTables()
+	}
 	if err == nil {
 		err = s.Prune(context.Background())
 	}

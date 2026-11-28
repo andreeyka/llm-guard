@@ -629,3 +629,41 @@ func checkExamples(c catalog.Catalog) error {
 	}
 	return nil
 }
+
+// Costs is the sampled scanning cost of each rule since the running catalog was built.
+type Costs struct {
+	Since time.Time `json:"since"`
+	// SampleRate: one Detect call in SampleRate is timed.
+	SampleRate int   `json:"sample_rate"`
+	Calls      int64 `json:"calls"`
+	// ObserveCalls counts the calls of the observe-mode engine.
+	ObserveCalls int64      `json:"observe_calls"`
+	Rules        []RuleCost `json:"rules"`
+}
+
+type RuleCost struct {
+	Rule string `json:"rule"`
+	// Mode is enforce or observe: observe rules run in their own engine.
+	Mode       string `json:"mode"`
+	Scans      int64  `json:"scans"`
+	NS         int64  `json:"ns"`
+	Candidates int64  `json:"candidates"`
+}
+
+func (m *Manager) Costs() Costs {
+	snap := m.Snapshot()
+	m.statusMu.Lock()
+	since := m.status.loadedAt
+	m.statusMu.Unlock()
+	out := Costs{Since: since, SampleRate: detect.CostSample, Rules: []RuleCost{}}
+	calls, costs := snap.Engine.Costs()
+	out.Calls = calls
+	for _, c := range costs {
+		out.Rules = append(out.Rules, RuleCost{Rule: string(c.Rule), Mode: string(domain.Enforce), Scans: c.Scans, NS: c.NS, Candidates: c.Candidates})
+	}
+	out.ObserveCalls, costs = snap.Engine.Observer().Costs()
+	for _, c := range costs {
+		out.Rules = append(out.Rules, RuleCost{Rule: string(c.Rule), Mode: string(domain.Observe), Scans: c.Scans, NS: c.NS, Candidates: c.Candidates})
+	}
+	return out
+}

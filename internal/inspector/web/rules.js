@@ -239,6 +239,7 @@ export function LoadStatus({ control, onLoaded }) {
       <span title=${s.files.map(f => `${f.name}: ${f.kind === 'endpoints' ? 'эндпоинты' : formatCount(f.rules) + ' правил'}`).join('\n')}>
         файлов: ${formatCount(s.files.length)}</span>
       <span>${watching ? `файлы проверяются каждые ${formatCount(s.watch_seconds)} с` : 'автоподхват выключен (rules.watch)'}</span>
+      <a href="#/rule-report">Анализ правил</a>
       <a href="#/rule-history">История изменений</a>
       ${!s.changed.length && !s.error && reloadButton}
     </p>
@@ -360,7 +361,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
           return html`<tr key=${r.id} class=${'rule' + (r.count > 0 ? '' : ' idle') + (selected.has(r.id) ? ' picked' : '')} data-rule=${r.id}>
           ${control && html`<td class="pick">${r.active && html`<input type="checkbox" aria-label=${'Выбрать ' + r.id} checked=${selected.has(r.id)} onChange=${() => toggle(r.id)}/>`}</td>`}
           <th scope="row" class="truncate" title=${r.title ? `${r.id} — ${r.title}` : r.id}>
-            <span class="mono">${r.revision ? html`<a href=${href(['rules', r.id, 'versions', r.revision])} title="Открыть YAML правила"><${Highlight} text=${r.id} term=${term}/></a>` : html`<${Highlight} text=${r.id} term=${term}/>`}</span>
+            <span class="mono"><a href=${href(['rules', r.id])} title="Аналитика правила"><${Highlight} text=${r.id} term=${term}/></a></span>
             ${(r.title || r.tags?.length > 0) && html`<span class="rule-meta">${r.title && html`<span class="muted"><${Highlight} text=${r.title} term=${term}/></span>`}${(r.tags || []).map(t => html`<button type="button" class="tag" title="Показать правила с этим тегом" onClick=${() => setRuleQuery(query, { tag: t })}>${t}</button>`)}</span>`}
           </th>
           <td>${r.category ? html`<span class=${'badge ' + (r.category === 'SECRETS' ? 'danger' : 'info')}>${categories[r.category] || r.category}</span>` : '—'}</td>

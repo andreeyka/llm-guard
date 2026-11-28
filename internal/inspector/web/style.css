@@ -6,6 +6,8 @@
   --mark: #ffe28a; --mark-text: #3a2a00; --ph: #ede9fe; --ph-text: #5b21b6;
   --radius: 10px; --shadow: 0 1px 2px #0000000d, 0 4px 16px #0000000a;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Chart series: validated for CVD separation and contrast on --surface. */
+  --series-masked: #4f46e5; --series-observed: #0284c7;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -16,6 +18,7 @@
     --warn: #f3b54a; --warn-soft: #33260c; --danger: #ff7b6e; --danger-soft: #3a1714;
     --mark: #6b5310; --mark-text: #fff3c4; --ph: #2e2350; --ph-text: #d6c8ff;
     --shadow: 0 1px 2px #0006, 0 4px 16px #0004;
+    --series-masked: #766ff0; --series-observed: #1f9fd4;
     color-scheme: dark;
   }
 }
@@ -381,3 +384,47 @@ form.inline input[type=search] { width: 14rem }
 .modes .mode-disabled[aria-checked=true] { background: var(--surface-2); color: var(--text); font-weight: 650 }
 .modes.locked { opacity: .7 }
 .summary .observing dt { color: var(--info) }
+
+/* Rule analytics */
+.tabs.inner { margin: .5rem 0 1rem; border-bottom: 1px solid var(--border); padding-bottom: .4rem }
+.rule-page .card-sub { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; color: var(--muted) }
+.rule-page .pane { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface) }
+.metrics small { display: block; margin-top: .15rem; font-size: .74rem; font-weight: 400 }
+.metrics .tone-danger dd { color: var(--danger) }
+.metrics .tone-warn dd { color: var(--warn) }
+.metrics .tone-info dd { color: var(--info) }
+.chart { margin: 0 0 1rem; padding: .75rem .9rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius) }
+.chart-head { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-weight: 600; font-size: .9rem; margin-bottom: .4rem }
+.legend { display: flex; gap: .9rem; font-weight: 400; font-size: .8rem; color: var(--muted) }
+.legend span, .tooltip span { display: inline-flex; align-items: center; gap: .35rem }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px }
+.sw.masked { background: var(--series-masked) }
+.sw.observed { background: var(--series-observed) }
+.chart-box { position: relative }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible }
+.chart .grid { stroke: var(--border); stroke-width: 1 }
+.chart .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums }
+.chart .seg.masked { fill: var(--series-masked) }
+.chart .seg.observed { fill: var(--series-observed) }
+.chart .hit { fill: transparent }
+.chart g:hover .hit { fill: var(--surface-2) }
+.tooltip { position: absolute; top: 0; transform: translateX(-50%); pointer-events: none; display: flex; flex-direction: column; gap: .15rem;
+  padding: .45rem .6rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); font-size: .8rem; white-space: nowrap; z-index: 2 }
+.table-view { margin-top: .4rem }
+.breakdowns { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .75rem; margin-bottom: 1rem }
+.breakdown { padding: .7rem .9rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0 }
+.breakdown h3 { margin: 0 0 .5rem; font-size: .88rem }
+.breakdown ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem }
+.breakdown li { display: grid; grid-template-columns: minmax(0, 1fr) 30% auto; gap: .5rem; align-items: center; font-size: .82rem }
+.breakdown .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.hbar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden }
+.hbar span { display: block; height: 100%; background: var(--series-masked); border-radius: 0 4px 4px 0 }
+.values .value-cell code { overflow-wrap: anywhere }
+.value-actions { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center }
+.btn.small { min-height: 0; padding: .1rem .5rem; font-size: .78rem }
+.btn.pressed { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text) }
+.danger-text { color: var(--danger) }
+.report-section { margin: 1.25rem 0 }
+.report-section h2 { display: flex; align-items: center; gap: .5rem; font-size: 1.05rem; margin: 0 0 .25rem }
+.report-section table { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius) }
+.chip-list { display: flex; flex-wrap: wrap; gap: .35rem }

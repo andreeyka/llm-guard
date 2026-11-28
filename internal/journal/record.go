@@ -31,7 +31,9 @@ type Hit struct {
 	// Observed marks a match of a rule in observe mode: the value was not replaced.
 	Observed bool `json:"observed,omitempty"`
 	// CoveredBy is the rule whose masking already hid an observed value.
-	CoveredBy   string `json:"covered_by,omitempty"`
+	CoveredBy string `json:"covered_by,omitempty"`
+	// Value is a keyed fingerprint of the original, the same for equal values.
+	Value       string `json:"value,omitempty"`
 	SourceParts []Span `json:"source_parts"`
 }
 
