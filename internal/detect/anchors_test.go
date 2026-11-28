@@ -258,7 +258,6 @@ func TestAnchorChangedRuleAndPrepass(t *testing.T) {
 	source := `version: 2
 rules:
   - id: address_cyrillic
-    origin: custom
     action: enforce
     category: PII
     pattern: '(?m)^[[:upper:]]{2}$'
@@ -294,7 +293,6 @@ func TestMeasuredAllowlistVerification(t *testing.T) {
 		rule := `version: 2
 rules:
   - id: review_rule
-    origin: custom
     category: PII
     action: enforce
     pattern: '[a-z]+'

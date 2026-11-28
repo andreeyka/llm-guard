@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
+	"llm-guard/internal/rulehistory"
 	"llm-guard/internal/rulesmgr"
 )
 
@@ -47,13 +49,27 @@ type Status struct {
 // RuleControl switches and edits rules at runtime. *rulesmgr.Manager implements it.
 type RuleControl interface {
 	SetAction(domain.RuleID, domain.RuleAction) error
+	SetActions([]domain.RuleID, domain.RuleAction) error
+	ReloadBy(rulesmgr.Trigger) error
 	Source(domain.RuleID) (rulesmgr.RuleSource, error)
 	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
 	SaveRule(source []byte, replaces domain.RuleID) (domain.RuleID, error)
 	DeleteRule(domain.RuleID) error
 }
 
+// RuleHistory lists recorded rule changes. *rulehistory.Store implements it.
+type RuleHistory interface {
+	List(ctx context.Context, rule string, limit int, before int64) (rulehistory.Page, error)
+	Since(context.Context) (time.Time, error)
+}
+
 type Option func(*handlers)
+
+// WithRuleStatus shows the state of the rule files and of the last load.
+func WithRuleStatus(f func() rulesmgr.Status) Option { return func(h *handlers) { h.ruleStatus = f } }
+
+// WithRuleHistory serves the recorded changes of the catalog.
+func WithRuleHistory(s RuleHistory) Option { return func(h *handlers) { h.history = s } }
 
 // WithRuleControl lets the console switch rules on and off and edit them.
 func WithRuleControl(c RuleControl) Option { return func(h *handlers) { h.control = c } }
@@ -74,8 +90,16 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	mux.HandleFunc("GET /api/v1/rules", api.rules)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/hits", api.hits)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/versions/{revision}", api.version)
+	if api.ruleStatus != nil {
+		mux.HandleFunc("GET /api/v1/rule-status", api.loadStatus)
+	}
+	if api.history != nil {
+		mux.HandleFunc("GET /api/v1/rule-history", api.ruleHistory)
+	}
 	if api.control != nil {
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
+		mux.HandleFunc("PUT /api/v1/rule-actions", api.setActions)
+		mux.HandleFunc("POST /api/v1/rule-reload", api.reloadRules)
 		mux.HandleFunc("GET /api/v1/rule-schema", api.ruleSchema)
 		mux.HandleFunc("GET /api/v1/rules/{rule}/source", api.ruleSource)
 		mux.HandleFunc("POST /api/v1/rule-drafts", api.ruleDraft)

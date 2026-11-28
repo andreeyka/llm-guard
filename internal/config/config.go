@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"gopkg.in/yaml.v3"
 	"io"
 	"llm-guard/internal/domain"
@@ -58,6 +59,9 @@ type Config struct {
 		ExtraDir *string `yaml:"extra_dir"`
 		// Console is "read" (switches shown locked) or "write" (switches work).
 		Console string `yaml:"console"`
+		// Watch is how often the rule and endpoint files are checked for
+		// changes, which are then loaded without SIGHUP. 0 turns it off.
+		Watch Interval `yaml:"watch"`
 	} `yaml:"rules"`
 	Intercept struct {
 		Bypass []string `yaml:"bypass"`
@@ -72,6 +76,7 @@ func Read(r io.Reader) (Config, error) {
 	c.State.TTL = 24 * time.Hour
 	c.Intercept.Sniff = true
 	c.Rules.Console = RulesConsoleRead
+	c.Rules.Watch = Interval(2 * time.Second)
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
 	if err := d.Decode(&c); err != nil {
@@ -98,6 +103,9 @@ func Read(r io.Reader) (Config, error) {
 	}
 	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
 		return c, errors.New("rules.console must be read or write")
+	}
+	if w := time.Duration(c.Rules.Watch); w < 0 || w > 0 && w < 100*time.Millisecond {
+		return c, errors.New("rules.watch must be 0 (off) or at least 100ms")
 	}
 	for _, p := range c.Intercept.Bypass {
 		if _, err := path.Match(p, ""); err != nil {
@@ -185,4 +193,20 @@ func ProjectKey(mode, encoded string) (domain.SessionKey, error) {
 		return domain.SessionKey{}, errors.New("LLM_GUARD_PROJECT_KEY requires 32 base64-encoded bytes")
 	}
 	return domain.NewSessionKey([32]byte(b)), nil
+}
+
+// Interval is a duration written as "2s", or 0 / "off" to turn something off.
+type Interval time.Duration
+
+func (d *Interval) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && (n.Value == "off" || n.Value == "0" && n.ShortTag() == "!!int") {
+		*d = 0
+		return nil
+	}
+	v, err := time.ParseDuration(n.Value)
+	if err != nil || n.Kind != yaml.ScalarNode {
+		return fmt.Errorf("invalid interval %q", n.Value)
+	}
+	*d = Interval(v)
+	return nil
 }

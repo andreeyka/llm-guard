@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
@@ -31,10 +32,9 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 	seen := make(map[string]bool, len(rows))
 	for i, r := range rows {
 		seen[r.ID] = true
-		if source, ok := current.RuleYAML[domain.RuleID(r.ID)]; ok {
+		if rule, ok := current.Rule(domain.RuleID(r.ID)); ok {
 			rows[i].Revision, rows[i].Active = current.Revision, true
-			describe(&rows[i], source)
-			rows[i].Configured = string(current.Configured[domain.RuleID(r.ID)])
+			fill(&rows[i], rule, current)
 		} else if r.Revision != "" {
 			// A rule removed from the catalog keeps the attributes of its last version.
 			if source, e := c.Reader.RuleVersion(ctx, r.ID, r.Revision); e == nil {
@@ -42,10 +42,11 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 			}
 		}
 	}
-	for id, source := range current.RuleYAML {
+	for id := range current.RuleYAML {
 		if !seen[string(id)] {
-			r := journal.Rule{ID: string(id), Revision: current.Revision, Active: true, Configured: string(current.Configured[id])}
-			describe(&r, source)
+			r := journal.Rule{ID: string(id), Revision: current.Revision, Active: true}
+			rule, _ := current.Rule(id)
+			fill(&r, rule, current)
 			rows = append(rows, r)
 		}
 	}
@@ -53,15 +54,35 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 	return rows, nil
 }
 
-// describe copies the attributes the console filters by from a rule source.
+// fill copies the attributes the console shows and filters by from a running rule.
+func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
+	r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
+	r.Types = nil
+	for _, t := range rule.EntityTypes() {
+		r.Types = append(r.Types, string(t))
+	}
+	src := snap.Sources[rule.ID]
+	r.Set, r.File, r.Version = src.Set, src.File, snap.Versions[rule.ID]
+	r.Configured = string(snap.Configured[rule.ID])
+}
+
+// describe copies the attributes of a rule known only by its stored source.
 func describe(r *journal.Rule, source string) {
+	if rule, err := catalog.DecodeRule([]byte(source)); err == nil {
+		r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
+		for _, t := range rule.EntityTypes() {
+			r.Types = append(r.Types, string(t))
+		}
+		return
+	}
+	// An old version may not decode with the current schema: keep what parses.
 	var attrs struct {
 		Category string `yaml:"category"`
 		Action   string `yaml:"action"`
-		Origin   string `yaml:"origin"`
+		Title    string `yaml:"title"`
 	}
 	if yaml.Unmarshal([]byte(source), &attrs) == nil {
-		r.Category, r.Action, r.Origin = attrs.Category, attrs.Action, attrs.Origin
+		r.Category, r.Action, r.Title = attrs.Category, attrs.Action, attrs.Title
 	}
 }
 

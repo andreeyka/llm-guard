@@ -118,7 +118,7 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "[dlp:login:") {
 		t.Fatal("email reached upstream", sent)
 	}
-	rule := "version: 2\nrules:\n  - {id: lab-ticket, origin: custom, category: PII, action: enforce, pattern: 'TICKET[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n"
+	rule := "version: 2\nrules:\n  - {id: lab-ticket, category: PII, action: enforce, pattern: 'TICKET[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n"
 	if e := os.WriteFile(filepath.Join(rules, "local.yaml"), []byte(rule), 0600); e != nil {
 		t.Fatal(e)
 	}

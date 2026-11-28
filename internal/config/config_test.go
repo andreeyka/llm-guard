@@ -137,3 +137,17 @@ func TestRulesConsoleMode(t *testing.T) {
 		}
 	}
 }
+
+func TestRulesWatch(t *testing.T) {
+	for in, want := range map[string]time.Duration{"{}": 2 * time.Second, "rules: {watch: 5s}": 5 * time.Second, "rules: {watch: 0s}": 0, "rules: {watch: 0}": 0, "rules: {watch: off}": 0} {
+		c, err := Read(strings.NewReader(in))
+		if err != nil || time.Duration(c.Rules.Watch) != want {
+			t.Errorf("%s: %v %v", in, c.Rules.Watch, err)
+		}
+	}
+	for _, bad := range []string{"rules: {watch: -1s}", "rules: {watch: 1ms}", "rules: {watch: soon}"} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

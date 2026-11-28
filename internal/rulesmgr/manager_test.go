@@ -14,7 +14,7 @@ import (
 	"testing/fstest"
 )
 
-const added = `{id: local-foo, origin: custom, action: enforce, category: PII, pattern: 'FOO[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}`
+const added = `{id: local-foo, action: enforce, category: PII, pattern: 'FOO[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}`
 
 func doc(entries ...string) []byte {
 	s := "version: 2\nrules:\n"
@@ -44,8 +44,14 @@ func TestCatalogOverlay(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
+	// Overrides stack across files; a new rule defined twice does not.
 	d := makeFS(change)
-	d["second.yaml"] = &fstest.MapFile{Data: doc(change)}
+	d["second.yaml"] = &fstest.MapFile{Data: doc("{id: email, override: true, action: enforce}")}
+	if got, e := catalog.LoadLayers(rules.FS, d); e != nil || got.Rules[got.Index("email")].Action != "enforce" {
+		t.Fatal("stacked override", e)
+	}
+	d = makeFS(added)
+	d["second.yaml"] = &fstest.MapFile{Data: doc(added)}
 	if _, e := catalog.LoadLayers(rules.FS, d); e == nil {
 		t.Fatal("cross-file duplicate")
 	}
@@ -88,7 +94,7 @@ func TestRoleTypoRejectsReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := m.Engine()
-	d := doc(`{id: policy, origin: custom, action: enforce, category: PII, pattern: 'db:[0-9]+', layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, prto: {type: port}}}}`)
+	d := doc(`{id: policy, action: enforce, category: PII, pattern: 'db:[0-9]+', layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, prto: {type: port}}}}`)
 	if err = os.WriteFile(filepath.Join(dir, "ports.yaml"), d, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -176,9 +182,8 @@ func TestConsoleSwitchPersists(t *testing.T) {
 	if e = m.SetAction("email", "disabled"); e != nil || len(m.Snapshot().Configured) != 0 {
 		t.Fatal(e, m.Snapshot().Configured)
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, ActionsFile))
-	if strings.Contains(string(raw), "email") {
-		t.Fatal(string(raw))
+	if _, err := os.Stat(filepath.Join(dir, RulesFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an empty console layer left its file")
 	}
 	if e = m.SetAction("absent", "enforce"); !errors.Is(e, ErrUnknownRule) {
 		t.Fatal(e)
@@ -193,6 +198,13 @@ func TestConsoleSwitchPersists(t *testing.T) {
 	}
 	if m.Reload() == nil || m.Snapshot() != current {
 		t.Fatal("broken actions accepted")
+	}
+	os.Remove(filepath.Join(dir, ActionsFile))
+	if e = os.WriteFile(filepath.Join(dir, RulesFile), doc("{id: email, override: true, action: maybe}"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if m.Reload() == nil || m.Snapshot() != current {
+		t.Fatal("broken console file accepted")
 	}
 }
 
@@ -210,7 +222,21 @@ func TestEveryRuleCanBeEnabled(t *testing.T) {
 	if e = os.WriteFile(filepath.Join(dir, ActionsFile), raw, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = New(dir, false); e != nil {
+	m, e := New(dir, false)
+	if e != nil {
 		t.Fatal(e)
+	}
+	// The legacy switches file is folded into the console layer and removed.
+	if _, e = os.Stat(filepath.Join(dir, ActionsFile)); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("legacy file kept", e)
+	}
+	for _, r := range c.Rules {
+		if !strings.Contains(m.Snapshot().RuleYAML[r.ID], "action: enforce") {
+			t.Fatal(r.ID)
+		}
+	}
+	again, e := New(dir, false)
+	if e != nil || again.Snapshot().Revision != m.Snapshot().Revision {
+		t.Fatal("migration not persisted", e)
 	}
 }

@@ -207,4 +207,7 @@ go run ./cmd/llm-guard -config config.example.yaml
 ssh -L 9081:127.0.0.1:9081 user@server
 ```
 
-Правила перечитываются без перезапуска: `kill -HUP <pid>`.
+Изменённые файлы `rules.d/` и `endpoints.d/` подхватываются сами за пару
+секунд (`rules.watch`), `kill -HUP <pid>` перечитывает их сразу. Проверить файлы
+до выкладки: `llm-guard rules check -config config.yaml`, см.
+[Конфигурацию](configuration.md#применение-изменений-на-лету).

@@ -1,7 +1,6 @@
 version: 2
 rules:
     - id: email
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?P<value>(?P<local>[A-Z0-9._%+-]{1,128})@(?P<domain>[A-Z0-9.-]{1,255}\.[A-Z]{2,24}))
@@ -24,7 +23,6 @@ rules:
         - email_ascii
         - email_personal
     - id: shell_user_dns
-      origin: merged-policy
       category: PII
       action: enforce
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))(?::[0-9]{1,5})?
@@ -41,7 +39,6 @@ rules:
                 type: domain_name
         opaque_tokens: true
     - id: shell_user_dns_prompt
-      origin: merged-policy
       category: PII
       action: enforce
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*))(?::[0-9]{1,5})?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]
@@ -61,7 +58,6 @@ rules:
       checks:
         - user_host_dns
     - id: shell_user_ipv4
-      origin: merged-policy
       category: PII
       action: enforce
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>(?:[0-9]{1,3}\.){3}[0-9]{1,3}))(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
@@ -80,7 +76,6 @@ rules:
       checks:
         - user_host_ipv4
     - id: shell_user_ipv6
-      origin: merged-policy
       category: PII
       action: enforce
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@\[(?P<host>[0-9A-Fa-f:.]{2,45})\])(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
@@ -100,7 +95,6 @@ rules:
       checks:
         - user_host_ipv6
     - id: phone_domestic_trunk
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:\+7|8)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\(?\d{3}\)?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{3}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}
@@ -179,7 +173,6 @@ rules:
         - "80000000000"
         - "+74959999999"
     - id: phone_international
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: \+[1-9]\d{6,14}
@@ -221,7 +214,6 @@ rules:
           boundary: both
       min_length: 8
     - id: name_with_patronymic
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: '[А-ЯЁ][а-яё]{1,30}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,20}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,30}'
@@ -235,7 +227,6 @@ rules:
       checks:
         - name_with_patronymic
     - id: name_with_initials
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:[А-ЯЁ][а-яё]{1,30}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?[А-ЯЁ]\.|[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,30})
@@ -249,7 +240,6 @@ rules:
       checks:
         - fio_initials
     - id: person_name_salutation
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:^|[^\pL\pN_])(?i:(?:(?:(?:email|letter|write|addressed|regards)[\p{Zs}\t]+to|dear|sincerely|mrs?\.?|ms\.?)[,:]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)+)(?P<value>[A-Z][a-z]{1,20}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[A-Z][a-z]{1,20})
@@ -262,7 +252,6 @@ rules:
                 type: person_name
       min_length: 5
     - id: person_name_context_single
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:имя|фамилия|отчество|клиент[а]?|пациент[а]?|заявител[ьяю]|арендатор[а]?|получател[ьяю]|истец|ответчик|доверител[ьяю]|курьер[а]?|инициатор[а]?|абонент[а]?|собственник[а]?)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[А-ЯЁ][а-яё]{1,30})
@@ -305,7 +294,6 @@ rules:
         - value: собственник
           boundary: both
     - id: person_name_greeting
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:Здравствуйте|Добрый день|Привет|Уважаемый|Уважаемая|Дорогой|Дорогая)[,!]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?P<value>[А-ЯЁ][а-яё]{1,30})
@@ -332,7 +320,6 @@ rules:
         - value: Дорогая
           boundary: both
     - id: person_name_self_introduction
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:^|[.!?][\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?:Я,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[А-ЯЁ][а-яё]{1,30})
@@ -350,7 +337,6 @@ rules:
           boundary: both
       min_length: 3
     - id: date_of_birth
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:0[1-9]|[12]\d|3[01])[.\-/](?:0[1-9]|1[0-2])[.\-/](?:19|20)\d{2})|(?:(?:19|20)\d{2}[.\-/](?:0[1-9]|1[0-2])[.\-/](?:0[1-9]|[12]\d|3[01]))
@@ -381,7 +367,6 @@ rules:
         - value: ДР
           boundary: both
     - id: address_cyrillic
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:(?:г\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+|город[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)?[А-ЯЁа-яё]+(?:-(?:на-)?[А-ЯЁа-яё]+)*(?:[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+обл(?:асть)?\.?)?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)*(?:(?:г\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+|город[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)[А-ЯЁа-яё]{2,}(?:-(?:на-)?[А-ЯЁа-яё]+)*[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)?(?:ул(?:ица)?\.?|пр(?:оспект)?\.?|пр-т\.?|пер(?:еулок)?\.?|б-р\.?|бульвар|набережн(?:ая|ую)\.?|наб\.?|шоссе|ш\.?|площадь|пл\.?|проезд|тупик|аллея|мкр\.?|микрорайон|пос\.?)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁа-яё0-9][А-ЯЁа-яё0-9\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\.\-]{1,40}?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:д(?:ом)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?\d+(?:к\d+|[а-яёА-ЯЁ]?)|[А-ЯЁа-яё][а-яё\-]{2,}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?:проспект|улиц[ау]|набережн(?:ая|ую)|площадь|бульвар|шоссе|переул(?:ок|ке)|проезд)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:д(?:ом)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?\d+(?:к\d+|[а-яёА-ЯЁ]?)|[А-ЯЁа-яё][а-яё]{2,}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+\d+(?:к\d+|[а-яёА-ЯЁ]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:кв\.?|квартир[ау]|корп(?:ус)?\.?|стр\.?|подъезд|подьезд|под)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+))(?:[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:к[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|корп(?:ус)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|стр\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|кв\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|квартир[ау][\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|офис[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*[0-9А-ЯA-Z]+|подъезд[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|подьезд[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|под[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+\d+))*
@@ -440,7 +425,6 @@ rules:
         - value: стр.
           boundary: leading
     - id: city_cyrillic
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:г\.|город|п\.|пос\.|посёлок|поселок|с\.|село|ст\.|станица|к\.|клх|пгт|рп|дер\.|деревня|хут\.|хутор|г\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.|с\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яёА-ЯЁ\-]{1,30}
@@ -485,7 +469,6 @@ rules:
         - value: деревня
           boundary: both
     - id: street_cyrillic
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:ул\.|улица|пр\.|проспект|пр-т\.|пер\.|переулок|б-р\.|бульвар|наб\.|набережная|набережную|шоссе|ш\.|площадь|пл\.|проезд|тупик|аллея|алл\.|мкр\.|микрорайон)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ0-9][А-ЯЁа-яё0-9\.\-]{1,40}
@@ -550,7 +533,6 @@ rules:
         - value: микрорайон
           boundary: both
     - id: postal_index_cyrillic
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:индекс|почтовый[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+индекс|почтовый[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+код)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*:?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>\d{5,6})
@@ -569,7 +551,6 @@ rules:
         - value: почтовый
           boundary: both
     - id: snils
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: \d{3}-\d{3}-\d{3}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]\d{2}
@@ -583,7 +564,6 @@ rules:
       checks:
         - snils
     - id: snils_compact
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:снилс|snils)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+){0,3}?(?P<value>\d{11})
@@ -609,7 +589,6 @@ rules:
       checks:
         - snils
     - id: inn_person
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: \d{12}
@@ -631,7 +610,6 @@ rules:
       checks:
         - inn_person
     - id: inn_org
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: \d{10}
@@ -653,7 +631,6 @@ rules:
       checks:
         - inn_org
     - id: ogrn
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: \d{13}
@@ -675,7 +652,6 @@ rules:
       checks:
         - ogrn
     - id: ogrnip
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: 3\d{14}
@@ -697,7 +673,6 @@ rules:
       checks:
         - ogrnip
     - id: inn_person_biz_context
-      origin: python-baseline
       category: PII
       action: disabled
       pattern: \d{12}
@@ -745,7 +720,6 @@ rules:
       checks:
         - inn_person
     - id: inn_org_biz_context
-      origin: python-baseline
       category: PII
       action: disabled
       pattern: \d{10}
@@ -793,7 +767,6 @@ rules:
       checks:
         - inn_org
     - id: ogrn_biz_context
-      origin: python-baseline
       category: PII
       action: disabled
       pattern: \d{13}
@@ -841,7 +814,6 @@ rules:
       checks:
         - ogrn
     - id: kpp
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:0[1-9]|[1-9]\d)(?:0[1-9]|[1-4]\d|50|51|52|99)\d{2}\d{3}
@@ -865,7 +837,6 @@ rules:
         - "111111111"
         - "123456789"
     - id: passport_number_series
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:0[1-9]|[1-9]\d)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?(?:0[0-9]|1[0-9]|2[0-6])[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?\d{6}
@@ -897,7 +868,6 @@ rules:
         - "0000000000"
         - 0000 000000
     - id: passport_number_series_without_label
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:0[1-9]|[1-9]\d)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?(?:0[0-9]|1[0-9]|2[0-6])[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]\d{6}
@@ -922,7 +892,6 @@ rules:
         - "0000000000"
         - 0000 000000
     - id: credit_card
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:4|5[1-5]|2(?:2(?:2[1-9]|[3-9]\d)|[3-6]\d{2}|7(?:0\d|20))|3[47]|6011|64[4-9]|65|62|220[0-4])(?:[ -]?\d){11,17}
@@ -948,7 +917,6 @@ rules:
         - luhn
         - payment_card
     - id: cvc_cvv
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:CVC2?|CVV2?|код[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+безопасности|security[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+code|код[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+карты|цвс)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]{0,5}?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>\d{3,4})
@@ -967,7 +935,6 @@ rules:
         - "123"
         - "1234"
     - id: iban
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: '[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}'
@@ -982,7 +949,6 @@ rules:
       checks:
         - iban_mod97
     - id: bank_account_context
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: '[34]\d{19}'
@@ -1027,7 +993,6 @@ rules:
         - value: settlement account
           boundary: both
     - id: bank_routing_code_context
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: 04\d{7}
@@ -1046,7 +1011,6 @@ rules:
         - value: bik
           boundary: both
     - id: ipv4_address
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)
@@ -1075,7 +1039,6 @@ rules:
       checks:
         - ip_v4
     - id: ipv4_cidr
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)/(?:3[0-2]|[12]?\d)
@@ -1095,7 +1058,6 @@ rules:
         - 224.0.0.0/4
         - 255.255.255.255/32
     - id: username
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:(?:логин|аккаунт|профил[ьея]|пользовател[ьяей]+|клиент|курьер|арендатор)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
@@ -1124,7 +1086,6 @@ rules:
         - value: арендатор
           boundary: both
     - id: username_greeting
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:Здравствуйте|Добрый день|Привет),[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})[!.\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]
@@ -1143,7 +1104,6 @@ rules:
         - value: Привет
           boundary: both
     - id: username_in_system
-      origin: python-baseline
       category: PII
       action: enforce
       pattern: (?:логин|аккаунт)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:в[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?(?:–|—|-|:)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
@@ -1162,7 +1122,6 @@ rules:
         - value: аккаунт
           boundary: both
     - id: dni
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '[0-9]{8}(?:-?[A-Za-z]| [A-Z])'
@@ -1176,7 +1135,6 @@ rules:
       checks:
         - dni
     - id: nie
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '[XYZxyz][\s-]?[0-9]{7}[\s-]?[A-Za-z]'
@@ -1190,7 +1148,6 @@ rules:
       checks:
         - dni
     - id: ssn
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '[0-9]{3}-[0-9]{2}-[0-9]{4}'
@@ -1204,7 +1161,6 @@ rules:
       checks:
         - ssn
     - id: ipv6
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*'
@@ -1218,7 +1174,6 @@ rules:
       checks:
         - ip_v6
     - id: phone_local_nine_digit
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: (?:(?:\+|00)34[\s.-]?)?[6789](?:[\s-]?[0-9]){8}
@@ -1230,7 +1185,6 @@ rules:
                 capture: $value
                 type: phone
     - id: phone_formatted_ten_digit
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: (?:\+?1[\s.-]?)?(?:\([2-9][0-9]{2}\)|[2-9][0-9]{2})[\s.-]?[2-9][0-9]{2}[\s.-]?[0-9]{4}
@@ -1244,7 +1198,6 @@ rules:
       checks:
         - phone_formatted_ten_digit
     - id: phone_e164
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: \+[1-9][0-9]{0,3}(?:[\s.-]?\(?[0-9]{1,4}\)?){2,6}
@@ -1258,7 +1211,6 @@ rules:
       checks:
         - phone_e164
     - id: date_of_birth_international
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: (?:fecha\s+de\s+nacimiento|f\.\s*nacimiento|nacid[oa]\s+el|date\s+of\s+birth|birth\s*date|\bdob\b|born\s+on)\s*[:=]?\s*(?P<value>[0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4})
@@ -1270,7 +1222,6 @@ rules:
         fallback_type: date_of_birth
         fields: {part: {type: date_of_birth}}
     - id: passport_international
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: (?:pasaporte|passport)(?:\s*(?:n[º°o.]?|no\.?|num\.?|número|numero|number|#))?\s*[:=]?\s*(?P<value>[A-Z]{1,3}[0-9]{6,9}|[0-9]{8,9})
@@ -1284,7 +1235,6 @@ rules:
                 capture: $value
                 type: passport
     - id: social_security_international
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: (?:\bssn\b|\bnss\b|n[º°]?\s*(?:de\s+)?(?:la\s+)?seguridad\s+social|seguridad\s+social|social\s+security(?:\s+number)?)\s*[:=#]?\s*(?P<value>[0-9][0-9 /-]{7,14}[0-9])
@@ -1301,7 +1251,6 @@ rules:
         - social_security
     # These two structured rules locate candidate envelopes; the parser verifies their type and ID.
     - id: shell_prompt_components
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '(?:[\w.-]+|~[\w-]+~|\[[\w:-]+\])@(?:\[\[?[\w:%.~-]+\]\]?|[\w.~-]+)(?::(?:[0-9]{1,5}|~[\w-]+~|\[[\w:-]+\]))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
@@ -1310,7 +1259,6 @@ rules:
         format: bash_prompt
         fields: {user: {type: username}, host: {type: domain_name}, port: {type: port}, path_segment: {type: path_segment}}
     - id: explicit_host_port
-      origin: go-baseline
       category: PII
       action: enforce
       pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'

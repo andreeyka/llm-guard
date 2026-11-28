@@ -128,7 +128,7 @@ func TestFirstReaderFitsFullCache(t *testing.T) {
 
 func TestCacheAccountsForRuleIdentifiers(t *testing.T) {
 	id := strings.Repeat("a", 8192)
-	raw := "version: 2\nrules:\n  - id: " + id + "\n    origin: custom\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
+	raw := "version: 2\nrules:\n  - id: " + id + "\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
 	rules, err := catalog.Decode("custom", []byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestCacheCatalogReload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rule := "version: 2\nrules:\n  - id: inventory\n    origin: custom\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
+	rule := "version: 2\nrules:\n  - id: inventory\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
 	write(rule)
 	m, err := rulesmgr.New(dir, false)
 	if err != nil {

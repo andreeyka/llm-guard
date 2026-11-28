@@ -43,7 +43,6 @@ type option struct {
 type ruleSchema struct {
 	Categories  []option            `json:"categories"`
 	Actions     []option            `json:"actions"`
-	Origins     []option            `json:"origins"`
 	Types       []option            `json:"types"`
 	Boundaries  []option            `json:"boundaries"`
 	Specificity []option            `json:"specificity"`
@@ -96,8 +95,6 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 	s := ruleSchema{
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
 		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Disabled}, domain.RuleAction.Description),
-		Origins: options([]catalog.Origin{catalog.OriginCustom, catalog.OriginPythonBaseline, catalog.OriginGoBaseline, catalog.OriginMergedPolicy},
-			catalog.Origin.Description),
 		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
 			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryUserHost},
 			catalog.Boundary.Description),
@@ -163,6 +160,8 @@ func readChange(w http.ResponseWriter, r *http.Request, limit int64, into any) b
 // ruleProblem is the editor-facing form of a rejected draft.
 type ruleProblem struct {
 	Kind    string `json:"kind"`
+	File    string `json:"file,omitempty"`
+	Rule    string `json:"rule,omitempty"`
 	Field   string `json:"field,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 	Message string `json:"message"`
@@ -172,20 +171,22 @@ func problem(err error) (ruleProblem, int) {
 	var ce *catalog.ConfigError
 	switch {
 	case errors.As(err, &ce):
-		return ruleProblem{Kind: string(ce.Kind), Field: ce.Field, Detail: ce.Detail, Message: ce.Kind.Description()}, http.StatusUnprocessableEntity
+		p := rulesmgr.Describe(err)
+		return ruleProblem{Kind: p.Kind, File: p.File, Rule: p.Rule, Field: p.Field, Detail: p.Detail, Message: p.Message}, http.StatusUnprocessableEntity
 	case errors.Is(err, rulesmgr.ErrRuleExists):
 		return ruleProblem{Kind: "exists", Field: "id", Message: err.Error()}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrRename):
 		return ruleProblem{Kind: "rename", Field: "id", Message: err.Error()}, http.StatusConflict
-	case errors.Is(err, rulesmgr.ErrNotEditable):
-		return ruleProblem{Kind: "not_editable", Message: err.Error()}, http.StatusConflict
+	case errors.Is(err, rulesmgr.ErrConsoleChanged):
+		return ruleProblem{Kind: "console_changed", File: rulesmgr.RulesFile, Message: err.Error()}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrUnknownRule):
 		return ruleProblem{Kind: "unknown", Message: err.Error()}, http.StatusNotFound
 	case errors.Is(err, rulesmgr.ErrNotConsole):
 		return ruleProblem{Kind: "not_console", Message: err.Error()}, http.StatusConflict
 	default:
 		// A failure of another layer, say a broken hand-written file, carries its name.
-		return ruleProblem{Kind: "catalog", Message: err.Error()}, http.StatusUnprocessableEntity
+		p := rulesmgr.Describe(err)
+		return ruleProblem{Kind: "catalog", File: p.File, Message: err.Error()}, http.StatusUnprocessableEntity
 	}
 }
 

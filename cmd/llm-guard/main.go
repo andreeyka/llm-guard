@@ -11,8 +11,10 @@ import (
 	"llm-guard/internal/guard"
 	"llm-guard/internal/inspector"
 	"llm-guard/internal/journal"
+	"llm-guard/internal/rulehistory"
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -111,7 +113,26 @@ func run(file string) (result error) {
 			base := status
 			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
 		}
-		var opts []inspector.Option
+		history, err := rulehistory.Open(filepath.Join(cfg.Journal.Dir, "rules-history.db"))
+		if err != nil {
+			return fmt.Errorf("open rule history: %w", err)
+		}
+		defer func() { result = errors.Join(result, history.Close()) }()
+		record := func(trigger rulesmgr.Trigger, snap *rulesmgr.Snapshot) {
+			state := make(map[string]string, len(snap.RuleYAML))
+			for id, y := range snap.RuleYAML {
+				state[string(id)] = y
+			}
+			if n, err := history.Record(context.Background(), time.Now(), string(trigger), state); err != nil {
+				slog.Warn("rule history not recorded", "error", err)
+			} else if n > 0 {
+				slog.Info("rule changes recorded", "trigger", trigger, "rules", n)
+			}
+		}
+		// Changes made while the server was down show up as a startup change.
+		record(rulesmgr.TriggerStartup, rules.Snapshot())
+		rules.OnChange(func(c rulesmgr.Change) { record(c.Trigger, c.Next) })
+		opts := []inspector.Option{inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules))
 		}
@@ -136,6 +157,9 @@ func run(file string) (result error) {
 	if pub != nil && pub.acme != nil {
 		go pub.acme.Run(ctx)
 	}
+	if every := time.Duration(cfg.Rules.Watch); every > 0 {
+		go rules.Watch(ctx.Done(), every)
+	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
@@ -146,9 +170,8 @@ func run(file string) (result error) {
 				p.Close()
 				return
 			case <-reload:
-				if e := rules.Reload(); e != nil {
-					fmt.Fprintln(os.Stderr, e)
-				}
+				// The manager logs the outcome and the console shows it.
+				_ = rules.Reload()
 				if pub != nil {
 					if e := pub.certs.Reload(); e != nil {
 						fmt.Fprintln(os.Stderr, "reload certificate:", e)
@@ -191,6 +214,9 @@ func withCADownload(next http.Handler, file string) http.Handler {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "rules" {
+		os.Exit(rulesCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	file := flag.String("config", "config.yaml", "configuration file")
 	flag.Parse()
 	if err := run(*file); err != nil {

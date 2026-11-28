@@ -44,7 +44,6 @@ func TestComponentCoverage(t *testing.T) {
 	g := fixtureEngine(t, `version: 2
 rules:
 - id: wide
-  origin: custom
   action: enforce
   category: SECRETS
   pattern: '(?:XX:)?(?:ada|leo)@lab\.test(?:/ZZ)?'
@@ -59,7 +58,6 @@ func TestKeepCapture(t *testing.T) {
 	g := fixtureEngine(t, `version: 2
 rules:
 - id: spaced
-  origin: custom
   action: enforce
   category: PII
   pattern: '(?P<a>AAA)(?P<ws>[ \t]+)(?P<b>BBB)'

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"llm-guard/internal/domain"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,8 +16,11 @@ import (
 
 // Rule declares a protection policy over the original bytes of a regex match.
 type Rule struct {
-	ID               domain.RuleID     `yaml:"id"`
-	Origin           Origin            `yaml:"origin"`
+	ID domain.RuleID `yaml:"id"`
+	// Title, Description and Tags describe the rule for people. Detection ignores them.
+	Title            string            `yaml:"title,omitempty"`
+	Description      string            `yaml:"description,omitempty"`
+	Tags             []string          `yaml:"tags,omitempty"`
 	Category         domain.Category   `yaml:"category"`
 	Action           domain.RuleAction `yaml:"action"`
 	Pattern          string            `yaml:"pattern"`
@@ -34,6 +39,36 @@ type Rule struct {
 	Allowlist        []string          `yaml:"allowlist,omitempty"`
 	ContextDampeners []string          `yaml:"context_dampeners,omitempty"`
 	Checks           []Check           `yaml:"checks,omitempty"`
+	// Examples are texts the rule must find or must leave alone. The catalog
+	// does not load while one of them fails.
+	Examples *Examples `yaml:"examples,omitempty"`
+}
+
+// Examples pin the behaviour of a rule on its own, without the rest of the catalog.
+type Examples struct {
+	Match []string `yaml:"match,omitempty"`
+	Skip  []string `yaml:"skip,omitempty"`
+}
+
+const (
+	maxTitle       = 120
+	maxDescription = 2000
+	maxTags        = 16
+	maxExamples    = 50
+	maxExample     = 4 << 10
+)
+
+// validTag keeps tags short, lowercase and free of separators so they filter well.
+func validTag(t string) bool {
+	if t == "" || len(t) > 32 {
+		return false
+	}
+	for i, c := range t {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || i > 0 && (c == '-' || c == '_')) {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate checks semantics that do not require compiling the regular expression.
@@ -44,8 +79,12 @@ func (r Rule) Validate() error {
 	switch {
 	case r.ID == "":
 		return invalid("id")
-	case r.Origin.Description() == "":
-		return invalid("origin")
+	case strings.ContainsAny(r.Title, "\r\n") || utf8.RuneCountInString(r.Title) > maxTitle || !utf8.ValidString(r.Title):
+		return invalid("title")
+	case utf8.RuneCountInString(r.Description) > maxDescription || !utf8.ValidString(r.Description):
+		return invalid("description")
+	case len(r.Tags) > maxTags:
+		return invalid("tags")
 	case r.Category != domain.CategoryPII && r.Category != domain.CategorySecrets:
 		return invalid("category")
 	case r.Action.Validate() != nil:
@@ -90,6 +129,28 @@ func (r Rule) Validate() error {
 		for i, entry := range list.entries {
 			if strings.TrimSpace(entry) == "" || !utf8.ValidString(entry) {
 				return invalid(fmt.Sprintf("%s[%d]", list.name, i))
+			}
+		}
+	}
+	seenTags := map[string]bool{}
+	for i, tag := range r.Tags {
+		if !validTag(tag) || seenTags[tag] {
+			return invalid(fmt.Sprintf("tags[%d]", i))
+		}
+		seenTags[tag] = true
+	}
+	if e := r.Examples; e != nil {
+		if len(e.Match)+len(e.Skip) > maxExamples {
+			return invalid("examples")
+		}
+		for _, list := range []struct {
+			name  string
+			texts []string
+		}{{"match", e.Match}, {"skip", e.Skip}} {
+			for i, text := range list.texts {
+				if text == "" || len(text) > maxExample || !utf8.ValidString(text) {
+					return invalid(fmt.Sprintf("examples.%s[%d]", list.name, i))
+				}
 			}
 		}
 	}
@@ -158,4 +219,24 @@ func (c Check) MarshalYAML() (any, error) {
 		return assignmentCheck{Value: *c.AssignmentValue}, nil
 	}
 	return c.ID, nil
+}
+
+// EntityTypes lists the types the rule can mask, sorted and without repeats.
+func (r Rule) EntityTypes() []domain.EntityType {
+	seen := map[domain.EntityType]bool{}
+	add := func(t domain.EntityType) {
+		if t != "" {
+			seen[t] = true
+		}
+	}
+	for _, p := range r.Layout.Parts {
+		if p.Hide != nil {
+			add(p.Hide.Type)
+		}
+	}
+	for _, f := range r.Layout.Fields {
+		add(f.Type)
+	}
+	add(r.Layout.FallbackType)
+	return slices.Sorted(maps.Keys(seen))
 }
