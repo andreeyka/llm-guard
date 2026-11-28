@@ -7,6 +7,7 @@ import { RuleList, RuleHits, RuleVersion } from './rules.js'
 import { Stats } from './stats.js'
 import { RuleEditor } from './rule-editor.js'
 import { RuleHistory } from './history.js'
+import { RulePage, RuleReport } from './analytics.js'
 
 function days(seconds) {
   const d = seconds / 86400
@@ -54,9 +55,11 @@ function App() {
   } else if (section === 'rules') {
     main = !id ? html`<${RuleList} query=${query} control=${!!status.data?.rule_control}/>`
       : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail} control=${!!status.data?.rule_control}/>`
-      : html`<div class="split"><section class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></section></div>`
+      : html`<${RulePage} key=${id} id=${id} tab=${tab} query=${query} control=${!!status.data?.rule_control}/>`
   } else if (section === 'rule-editor') {
     main = status.data ? html`<${RuleEditor} key=${id || 'new'} id=${id} query=${query} status=${status.data}/>` : null
+  } else if (section === 'rule-report') {
+    main = html`<${RuleReport}/>`
   } else if (section === 'rule-history') {
     main = html`<${RuleHistory} key=${query.get('rule') || ''} query=${query} control=${!!status.data?.rule_control}/>`
   } else if (section === 'stats') {
@@ -64,7 +67,7 @@ function App() {
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${section === 'rule-editor' || section === 'rule-history' ? 'rules' : section || 'flows'} status=${status}/><main>${main}</main>`
+  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report'].includes(section) ? 'rules' : section || 'flows'} status=${status}/><main>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

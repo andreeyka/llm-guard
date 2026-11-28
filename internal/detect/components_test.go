@@ -103,3 +103,28 @@ rules:
 		t.Fatal("observer nests")
 	}
 }
+
+func TestEngineSamplesRuleCosts(t *testing.T) {
+	c, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 * CostSample {
+		if _, err = e.Detect(context.Background(), "write to ada.lovelace@lab-mail.ru today"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, costs := e.Costs()
+	if calls != 2*CostSample || len(costs) == 0 {
+		t.Fatal(calls, costs)
+	}
+	for _, c := range costs {
+		if c.Scans != 2 || c.NS <= 0 {
+			t.Fatalf("%+v", c)
+		}
+	}
+}

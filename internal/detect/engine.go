@@ -6,7 +6,24 @@ import (
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
 	"sync"
+	"sync/atomic"
+	"time"
 )
+
+// CostSample is the share of Detect calls timed per rule: one in CostSample.
+// Timing every call would add a clock read per rule and field.
+const CostSample = 32
+
+type ruleCost struct{ scans, ns, candidates atomic.Int64 }
+
+// RuleCost is what one rule cost over the timed Detect calls.
+type RuleCost struct {
+	Rule domain.RuleID
+	// Scans counts timed calls in which the rule ran its expression.
+	Scans int64
+	// NS is the time those scans took; Candidates the matches they produced.
+	NS, Candidates int64
+}
 
 // Engine is a compiled catalog safe for concurrent Detect calls.
 type Engine struct {
@@ -20,6 +37,8 @@ type Engine struct {
 	// observer runs the rules in observe mode on their own, so they never
 	// change what the enforced rules find.
 	observer *Engine
+	costs    []ruleCost
+	calls    atomic.Int64
 }
 
 func New(source catalog.Catalog) (*Engine, error) {
@@ -51,6 +70,7 @@ func New(source catalog.Catalog) (*Engine, error) {
 		engine.hasRuneLimit = engine.hasRuneLimit || rule.MaxInputRunes > 0
 	}
 	engine.compilePrepass()
+	engine.costs = make([]ruleCost, len(engine.rules))
 	if len(observed) > 0 {
 		var err error
 		if engine.observer, err = New(catalog.Catalog{Rules: observed}); err != nil {
@@ -134,13 +154,26 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 	}
 	boundaries := textBoundaries{text: text, protected: protected}
 	var candidates []candidate
+	// The first call is timed too, so a quiet server shows costs early.
+	timed := (e.calls.Add(1)-1)%CostSample == 0
 	for _, i := range s.selected {
 		if err := ctx.Err(); err != nil {
 			return domain.ScanResult{}, err
 		}
+		var start time.Time
+		found := len(candidates)
+		if timed {
+			start = time.Now()
+		}
 		candidates, err = e.rules[i].scan(ctx, &boundaries, budget, candidates, s)
 		if err != nil {
 			return domain.ScanResult{}, err
+		}
+		if timed {
+			c := &e.costs[i]
+			c.scans.Add(1)
+			c.ns.Add(int64(time.Since(start)))
+			c.candidates.Add(int64(len(candidates) - found))
 		}
 	}
 	findings, err := resolveCandidates(candidates, budget)
@@ -151,4 +184,19 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 		return domain.ScanResult{}, err
 	}
 	return domain.ScanResult{Findings: findings}, nil
+}
+
+// Costs reports the Detect calls made and, per rule that ran in a timed
+// call, its sampled cost. Multiply by CostSample for an estimate of the total.
+func (e *Engine) Costs() (calls int64, costs []RuleCost) {
+	if e == nil {
+		return 0, nil
+	}
+	for i := range e.rules {
+		c := &e.costs[i]
+		if n := c.scans.Load(); n > 0 {
+			costs = append(costs, RuleCost{Rule: e.rules[i].rule.ID, Scans: n, NS: c.ns.Load(), Candidates: c.candidates.Load()})
+		}
+	}
+	return e.calls.Load(), costs
 }

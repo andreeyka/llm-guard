@@ -96,6 +96,16 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	if api.history != nil {
 		mux.HandleFunc("GET /api/v1/rule-history", api.ruleHistory)
 	}
+	if api.analytics.Analytics != nil {
+		mux.HandleFunc("GET /api/v1/rules/{rule}/analytics", api.ruleAnalytics)
+		mux.HandleFunc("GET /api/v1/rule-report", api.ruleReport)
+		if api.control != nil {
+			mux.HandleFunc("PUT /api/v1/rules/{rule}/verdicts", api.setVerdict)
+		}
+	}
+	if api.costs != nil {
+		mux.HandleFunc("GET /api/v1/rule-costs", api.ruleCosts)
+	}
 	if api.control != nil {
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
 		mux.HandleFunc("PUT /api/v1/rule-actions", api.setActions)

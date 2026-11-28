@@ -1,0 +1,301 @@
+package journal
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// analysisTables are kept across journal resets and retention: the salt
+// that keys value fingerprints and the verdicts people give to values.
+const analysisSchema = `
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS verdicts(rule_id TEXT NOT NULL, value TEXT NOT NULL, verdict TEXT NOT NULL,
+  at INTEGER NOT NULL, flow_id TEXT NOT NULL, hit_id TEXT NOT NULL, PRIMARY KEY(rule_id, value));`
+
+func (s *Store) analysisTables() error {
+	if _, err := s.db.Exec(analysisSchema); err != nil {
+		return err
+	}
+	err := s.db.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&s.salt)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.salt = make([]byte, 32)
+		if _, err = rand.Read(s.salt); err != nil {
+			return err
+		}
+		_, err = s.db.Exec("INSERT INTO meta(key, value) VALUES('value_salt', ?)", s.salt)
+	}
+	return err
+}
+
+// Fingerprint identifies a value without revealing it: a keyed hash whose
+// key never leaves the journal database. Equal values share a fingerprint,
+// so distinct values can be counted even when originals are not kept.
+func (s *Store) Fingerprint(value string) string {
+	m := hmac.New(sha256.New, s.salt)
+	m.Write([]byte(value))
+	return hex.EncodeToString(m.Sum(nil)[:8])
+}
+
+// Verdicts people give to a value a rule found.
+const (
+	VerdictFalsePositive = "false_positive"
+	VerdictConfirmed     = "confirmed"
+)
+
+type Verdict struct {
+	Rule    string    `json:"rule"`
+	Value   string    `json:"value"`
+	Verdict string    `json:"verdict"`
+	At      time.Time `json:"at"`
+	FlowID  string    `json:"flow_id"`
+	HitID   string    `json:"hit_id"`
+}
+
+// SetVerdict records a verdict for a value of a rule; an empty verdict clears it.
+func (s *Store) SetVerdict(ctx context.Context, v Verdict) error {
+	if v.Rule == "" || v.Value == "" {
+		return errors.New("verdict needs a rule and a value")
+	}
+	if v.Verdict == "" {
+		_, err := s.db.ExecContext(ctx, "DELETE FROM verdicts WHERE rule_id=? AND value=?", v.Rule, v.Value)
+		return err
+	}
+	if v.Verdict != VerdictFalsePositive && v.Verdict != VerdictConfirmed {
+		return errors.New("unknown verdict")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO verdicts(rule_id, value, verdict, at, flow_id, hit_id) VALUES(?,?,?,?,?,?)
+ ON CONFLICT(rule_id, value) DO UPDATE SET verdict=excluded.verdict, at=excluded.at, flow_id=excluded.flow_id, hit_id=excluded.hit_id`,
+		v.Rule, v.Value, v.Verdict, s.now().UnixNano(), v.FlowID, v.HitID)
+	return err
+}
+
+// Verdicts lists the verdicts of one rule, or of all rules for an empty rule.
+func (s *Store) Verdicts(ctx context.Context, rule string) ([]Verdict, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT rule_id, value, verdict, at, flow_id, hit_id FROM verdicts WHERE ?='' OR rule_id=? ORDER BY at DESC", rule, rule)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Verdict{}
+	for rows.Next() {
+		var v Verdict
+		var at int64
+		if err = rows.Scan(&v.Rule, &v.Value, &v.Verdict, &at, &v.FlowID, &v.HitID); err != nil {
+			return nil, err
+		}
+		v.At = time.Unix(0, at).UTC()
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Count is one bucket of a breakdown.
+type Count struct {
+	Key   string `json:"key"`
+	Count int    `json:"count"`
+}
+
+type DayCount struct {
+	Day      string `json:"day"`
+	Masked   int    `json:"masked"`
+	Observed int    `json:"observed"`
+	Restored int    `json:"restored"`
+}
+
+// ValueCount is one frequent value of a rule, known by its fingerprint.
+type ValueCount struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+	Flows int    `json:"flows"`
+	// Example is the latest original text, when the journal keeps originals.
+	Example  string    `json:"example,omitempty"`
+	LastFlow string    `json:"last_flow"`
+	LastHit  string    `json:"last_hit"`
+	LastSeen time.Time `json:"last_seen"`
+	Verdict  string    `json:"verdict,omitempty"`
+}
+
+// RuleAnalytics describes what one rule found over the retention window.
+type RuleAnalytics struct {
+	Rule  string    `json:"rule"`
+	Since time.Time `json:"since"`
+	// Total counts every hit: masked and observed in requests, restored in responses.
+	Total    int `json:"total"`
+	Masked   int `json:"masked"`
+	Observed int `json:"observed"`
+	// Covered are observed values another rule masked anyway.
+	Covered  int `json:"covered"`
+	Restored int `json:"restored"`
+	Flows    int `json:"flows"`
+	// Values counts distinct fingerprinted request values; Fingerprinted the hits that have one.
+	Values        int          `json:"values"`
+	Fingerprinted int          `json:"fingerprinted"`
+	Days          []DayCount   `json:"days"`
+	Endpoints     []Count      `json:"endpoints"`
+	Types         []Count      `json:"types"`
+	Paths         []Count      `json:"paths"`
+	CoveredBy     []Count      `json:"covered_by"`
+	Top           []ValueCount `json:"top"`
+	Verdicts      struct {
+		FalsePositive int `json:"false_positive"`
+		Confirmed     int `json:"confirmed"`
+		// FalseHits are request hits whose value is marked false positive.
+		FalseHits int `json:"false_hits"`
+	} `json:"verdicts"`
+}
+
+// ruleHits selects the hits of the retention window with the fields analytics reads.
+const ruleHits = `WITH x AS (SELECT h.rule_id rule, h.id hit, f.id flow, f.finished finished, f.endpoint endpoint,
+  json_extract(h.data,'$.direction') dir, COALESCE(json_extract(h.data,'$.observed'),0) obs,
+  COALESCE(json_extract(h.data,'$.covered_by'),'') cov, COALESCE(json_extract(h.data,'$.value'),'') val,
+  COALESCE(json_extract(h.data,'$.type'),'') typ, COALESCE(json_extract(h.data,'$.path'),'') path,
+  COALESCE(json_extract(h.data,'$.original'),'') orig
+  FROM hits h JOIN flows f ON f.id=h.flow_id WHERE f.finished>? %s)`
+
+func (s *Store) counts(ctx context.Context, query string, args ...any) ([]Count, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Count{}
+	for rows.Next() {
+		var c Count
+		if err = rows.Scan(&c.Key, &c.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RuleAnalytics aggregates the hits of one rule.
+func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAnalytics, error) {
+	cut := s.cutoff()
+	a := RuleAnalytics{Rule: rule, Since: time.Unix(0, cut).UTC(), Days: []DayCount{}, Top: []ValueCount{}}
+	with := sprintf(ruleHits, "AND h.rule_id=?")
+	args := []any{cut, rule}
+	err := s.db.QueryRowContext(ctx, with+`SELECT COUNT(*),
+  COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0), COALESCE(SUM(obs<>0 AND cov<>''),0),
+  COALESCE(SUM(dir='response'),0), COUNT(DISTINCT flow),
+  COUNT(DISTINCT CASE WHEN dir='request' AND val<>'' THEN val END), COALESCE(SUM(dir='request' AND val<>''),0) FROM x`, args...).
+		Scan(&a.Total, &a.Masked, &a.Observed, &a.Covered, &a.Restored, &a.Flows, &a.Values, &a.Fingerprinted)
+	if err != nil {
+		return a, err
+	}
+	rows, err := s.db.QueryContext(ctx, with+`SELECT date(finished/1000000000,'unixepoch') d,
+  COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0), COALESCE(SUM(dir='response'),0)
+  FROM x GROUP BY d ORDER BY d`, args...)
+	if err != nil {
+		return a, err
+	}
+	for rows.Next() {
+		var d DayCount
+		if err = rows.Scan(&d.Day, &d.Masked, &d.Observed, &d.Restored); err != nil {
+			rows.Close()
+			return a, err
+		}
+		a.Days = append(a.Days, d)
+	}
+	rows.Close()
+	for _, b := range []struct {
+		out   *[]Count
+		query string
+	}{
+		{&a.Endpoints, "SELECT endpoint, COUNT(*) FROM x WHERE dir='request' GROUP BY endpoint ORDER BY 2 DESC, 1 LIMIT 15"},
+		{&a.Types, "SELECT typ, COUNT(*) FROM x WHERE dir='request' GROUP BY typ ORDER BY 2 DESC, 1 LIMIT 15"},
+		{&a.Paths, "SELECT path, COUNT(*) FROM x WHERE dir='request' AND path<>'' GROUP BY path ORDER BY 2 DESC, 1 LIMIT 15"},
+		{&a.CoveredBy, "SELECT cov, COUNT(*) FROM x WHERE obs<>0 AND cov<>'' GROUP BY cov ORDER BY 2 DESC, 1 LIMIT 15"},
+	} {
+		if *b.out, err = s.counts(ctx, with+b.query, args...); err != nil {
+			return a, err
+		}
+	}
+	vals, err := s.db.QueryContext(ctx, with+`, v AS (SELECT val, COUNT(*) n, COUNT(DISTINCT flow) flows, MAX(finished) last FROM x
+  WHERE dir='request' AND val<>'' GROUP BY val ORDER BY n DESC, last DESC LIMIT ?)
+ SELECT v.val, v.n, v.flows, v.last,
+  (SELECT orig FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
+  (SELECT flow FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
+  (SELECT hit FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
+  COALESCE((SELECT verdict FROM verdicts WHERE rule_id=? AND value=v.val),'')
+ FROM v ORDER BY v.n DESC, v.last DESC`, append(args, top, rule)...)
+	if err != nil {
+		return a, err
+	}
+	for vals.Next() {
+		var v ValueCount
+		var last int64
+		if err = vals.Scan(&v.Value, &v.Count, &v.Flows, &last, &v.Example, &v.LastFlow, &v.LastHit, &v.Verdict); err != nil {
+			vals.Close()
+			return a, err
+		}
+		v.LastSeen = time.Unix(0, last).UTC()
+		a.Top = append(a.Top, v)
+	}
+	vals.Close()
+	err = s.db.QueryRowContext(ctx, with+`SELECT
+  (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='false_positive'),
+  (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='confirmed'),
+  (SELECT COUNT(*) FROM x JOIN verdicts v ON v.rule_id=x.rule AND v.value=x.val WHERE x.dir='request' AND v.verdict='false_positive')`,
+		append(args, rule, rule)...).Scan(&a.Verdicts.FalsePositive, &a.Verdicts.Confirmed, &a.Verdicts.FalseHits)
+	return a, err
+}
+
+// RuleStats is one rule's line in the report over all rules.
+type RuleStats struct {
+	Rule     string    `json:"rule"`
+	Total    int       `json:"total"`
+	Masked   int       `json:"masked"`
+	Observed int       `json:"observed"`
+	Covered  int       `json:"covered"`
+	Restored int       `json:"restored"`
+	Flows    int       `json:"flows"`
+	Values   int       `json:"values"`
+	TopValue int       `json:"top_value"`
+	LastSeen time.Time `json:"last_seen"`
+	// FalseValues are values marked false positive; FalseHits their request hits.
+	FalseValues int `json:"false_values"`
+	FalseHits   int `json:"false_hits"`
+}
+
+// Report sums the hits of every rule seen in the retention window, and the
+// number of flows the window holds.
+func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
+	cut := s.cutoff()
+	var flows int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM flows WHERE finished>?", cut).Scan(&flows); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, sprintf(ruleHits, "")+`,
+ v AS (SELECT rule, val, COUNT(*) n FROM x WHERE dir='request' AND val<>'' GROUP BY rule, val),
+ t AS (SELECT rule, MAX(n) top, COUNT(*) vals FROM v GROUP BY rule),
+ fp AS (SELECT x.rule, COUNT(*) hits FROM x JOIN verdicts d ON d.rule_id=x.rule AND d.value=x.val WHERE x.dir='request' AND d.verdict='false_positive' GROUP BY x.rule)
+ SELECT x.rule, COUNT(*), COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0),
+  COALESCE(SUM(obs<>0 AND cov<>''),0), COALESCE(SUM(dir='response'),0), COUNT(DISTINCT flow), COALESCE(t.vals,0), COALESCE(t.top,0), MAX(finished),
+  (SELECT COUNT(*) FROM verdicts d WHERE d.rule_id=x.rule AND d.verdict='false_positive'), COALESCE(fp.hits,0)
+ FROM x LEFT JOIN t ON t.rule=x.rule LEFT JOIN fp ON fp.rule=x.rule GROUP BY x.rule ORDER BY x.rule`, cut)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []RuleStats{}
+	for rows.Next() {
+		var r RuleStats
+		var last int64
+		if err = rows.Scan(&r.Rule, &r.Total, &r.Masked, &r.Observed, &r.Covered, &r.Restored, &r.Flows, &r.Values, &r.TopValue, &last, &r.FalseValues, &r.FalseHits); err != nil {
+			return nil, 0, err
+		}
+		r.LastSeen = time.Unix(0, last).UTC()
+		out = append(out, r)
+	}
+	return out, flows, rows.Err()
+}
+
+func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }

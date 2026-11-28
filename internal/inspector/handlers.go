@@ -22,6 +22,8 @@ type handlers struct {
 	control    RuleControl
 	ruleStatus func() rulesmgr.Status
 	history    RuleHistory
+	analytics  analyticsView
+	costs      func() rulesmgr.Costs
 }
 
 func send(w http.ResponseWriter, data any, err error) {

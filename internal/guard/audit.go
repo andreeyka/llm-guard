@@ -229,7 +229,8 @@ func (a *Audited) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	}
 	return r
 }
-func addHits(r *journal.Record, hits []domain.Occurrence, originals bool) {
+func (a *Audited) addHits(r *journal.Record, hits []domain.Occurrence) {
+	originals := a.originals
 	for _, o := range hits {
 		if len(r.Hits) >= journal.HitLimit {
 			r.Partial = true
@@ -242,6 +243,9 @@ func addHits(r *journal.Record, hits []domain.Occurrence, originals bool) {
 		if o.Observed {
 			h.Observed, h.CoveredBy = true, string(o.CoveredBy)
 			h.OutputStart, h.OutputEnd = 0, 0
+		}
+		if v := o.Original.Reveal(); v != "" {
+			h.Value = a.writer.Fingerprint(v)
 		}
 		if originals {
 			h.Original = o.Original.Reveal()
@@ -303,8 +307,8 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	if !c.upstream {
 		r.SentRequest = journal.Body{}
 	} else {
-		addHits(&r, x.turn.Occurrences, a.originals)
-		addHits(&r, x.turn.Observed, a.originals)
+		a.addHits(&r, x.turn.Occurrences)
+		a.addHits(&r, x.turn.Observed)
 		if x.policy.Engine.Observer() != nil {
 			r.ObservedFindings = new(int64(len(x.turn.Observed)))
 			r.ObserveSkipped = x.observeFailed
@@ -326,12 +330,12 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 		}
 	}
 	if c.wire != nil {
-		addHits(&r, c.wire.ConfirmedThrough(int(written)), a.originals)
+		a.addHits(&r, c.wire.ConfirmedThrough(int(written)))
 		r.Partial = r.Partial || c.wire.Incomplete()
 	} else {
 		for _, hit := range c.responseHits {
 			if complete || !c.clientEncoded && int64(hit.Result.End) <= written {
-				addHits(&r, []domain.Occurrence{hit}, a.originals)
+				a.addHits(&r, []domain.Occurrence{hit})
 			}
 		}
 	}

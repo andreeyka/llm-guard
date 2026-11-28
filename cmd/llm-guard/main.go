@@ -132,7 +132,8 @@ func run(file string) (result error) {
 		// Changes made while the server was down show up as a startup change.
 		record(rulesmgr.TriggerStartup, rules.Snapshot())
 		rules.OnChange(func(c rulesmgr.Change) { record(c.Trigger, c.Next) })
-		opts := []inspector.Option{inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history)}
+		opts := []inspector.Option{inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history), inspector.WithRuleCosts(rules.Costs),
+			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules))
 		}
