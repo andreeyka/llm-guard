@@ -9,14 +9,21 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+// ConsoleFile names the final, console-managed overlay.
+const ConsoleFile = "console-rules.yaml"
 
 type Catalog struct {
 	Rules []Rule
 	// Sources tells where each rule comes from. LoadLayers fills it.
 	Sources map[domain.RuleID]Source
+	// Expires holds temporary console actions, including orphaned overrides.
+	Expires map[domain.RuleID]time.Time
+	Orphans []domain.RuleID
 }
 
 // Source is the provenance of one rule after layering.
@@ -78,7 +85,7 @@ func load(data fs.FS) (Catalog, error) {
 // Clone copies the rule list and provenance so a layer can be applied to the
 // copy. Rule values are never modified in place, so their slices are shared.
 func (c Catalog) Clone() Catalog {
-	return Catalog{Rules: slices.Clone(c.Rules), Sources: maps.Clone(c.Sources)}
+	return Catalog{Rules: slices.Clone(c.Rules), Sources: maps.Clone(c.Sources), Expires: maps.Clone(c.Expires), Orphans: slices.Clone(c.Orphans)}
 }
 
 // Index finds a rule by ID.
@@ -105,6 +112,7 @@ func ReadLayers(extra fs.FS) ([]LayerFile, error) {
 		return nil, err
 	}
 	var files []LayerFile
+	var console LayerFile
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -113,7 +121,15 @@ func ReadLayers(extra fs.FS) ([]LayerFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, LayerFile{Name: entry.Name(), Data: data})
+		file := LayerFile{Name: entry.Name(), Data: data}
+		if file.Name == ConsoleFile {
+			console = file
+		} else {
+			files = append(files, file)
+		}
+	}
+	if console.Name != "" {
+		files = append(files, console)
 	}
 	return files, nil
 }
@@ -137,7 +153,8 @@ func LoadLayerFiles(builtin fs.FS, files []LayerFile) (Catalog, error) {
 // stay. On error the catalog may be partly changed, so callers apply layers
 // to a Clone.
 func (c *Catalog) Apply(file LayerFile) error {
-	entries, err := overlayEntries(file.Data)
+	console := file.Name == ConsoleFile
+	entries, err := overlayEntries(file.Data, console)
 	if err != nil {
 		return &LayerError{File: file.Name, Err: err}
 	}
@@ -150,9 +167,21 @@ func (c *Catalog) Apply(file LayerFile) error {
 			return &LayerError{File: file.Name, Err: &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: e.ID}}
 		}
 		seen[e.ID] = true
+		if e.Expires != nil {
+			if c.Expires == nil {
+				c.Expires = map[domain.RuleID]time.Time{}
+			}
+			c.Expires[e.ID] = *e.Expires
+		}
 		at := c.Index(e.ID)
 		var rule Rule
 		switch {
+		case console && e.Override && at < 0:
+			if err := validateFields(e.Fields); err != nil {
+				return &LayerError{File: file.Name, Err: err}
+			}
+			c.Orphans = append(c.Orphans, e.ID)
+			continue
 		case e.Override && at < 0:
 			return &LayerError{File: file.Name, Err: &ConfigError{Kind: ConfigErrorMissingRule, RuleID: e.ID, Field: "override"}}
 		case !e.Override && at >= 0:

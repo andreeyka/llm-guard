@@ -47,18 +47,11 @@ export async function getJSON(url, signal) {
   return res.json()
 }
 
-// putJSON sends a change. Its errors carry the HTTP status for the caller to word.
-export async function putJSON(url, body) {
-  const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) })
-  if (res.status === 401) dispatchEvent(new Event(LOCKED))
-  if (!res.ok) throw new HTTPError(res.status)
-  return res.json()
-}
-
 // sendJSON makes a change and resolves with the parsed reply. A failed reply
 // rejects with an HTTPError whose .data holds the server's JSON, if any.
 export async function sendJSON(method, url, body, signal) {
   const init = { method, signal, headers: { Accept: 'application/json' } }
+  if (method !== 'GET') Object.assign(init.headers, actorHeaders())
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(body)
@@ -95,6 +88,49 @@ export function stored(name, fallback) {
 }
 export function store(name, value) {
   try { localStorage.setItem(name, value) } catch { /* private mode */ }
+}
+
+const actorKey = 'llm-guard:actor'
+let unsavedActor = null
+export function getActor() {
+  return unsavedActor ?? stored(actorKey, null)
+}
+export function cleanActor(value) {
+  // Go's unicode.IsPrint accepts letters, marks, numbers, punctuation, symbols and ASCII space.
+  return [...value.trim().replace(/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu, '')].slice(0, 64).join('').trim()
+}
+export function setActor(value) {
+  const actor = cleanActor(value)
+  try {
+    localStorage.setItem(actorKey, actor)
+    unsavedActor = null
+  } catch {
+    unsavedActor = actor
+  }
+}
+export function actorHeaders() {
+  const actor = cleanActor(getActor() || '')
+  if (!actor) return {}
+  // Fetch headers use ByteString. Encode non-ASCII names, distinguishing literal percent signs.
+  if (/[^\x20-\x7E]/.test(actor)) return { 'X-LLM-Guard-Actor': encodeURIComponent(actor), 'X-LLM-Guard-Actor-Encoding': 'percent' }
+  return { 'X-LLM-Guard-Actor': actor }
+}
+
+export function ReasonField({ value, onChange, label = 'Причина' }) {
+  return html`<label class="field audit-field"><span class="field-label">${label}</span>
+    <input type="text" placeholder="Необязательно" value=${value} onInput=${e => {
+      const input = e.currentTarget
+      input.value = [...input.value].slice(0, 500).join('')
+      onChange(input.value)
+    }}/></label>`
+}
+
+const expiryFmt = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+const clockFmt = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
+export function formatExpiry(iso, short = false) {
+  const d = new Date(iso)
+  if (!short) return expiryFmt.format(d)
+  return d.toDateString() === new Date().toDateString() ? clockFmt.format(d) : dateFmt.format(d)
 }
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })

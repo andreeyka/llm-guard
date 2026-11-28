@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -22,28 +23,50 @@ import (
 // MaxEvents bounds the history; the oldest events go first.
 const MaxEvents = 20000
 
-const schemaVersion = 1
+const schemaVersion = 2
 
-const schema = `
+const schemaV1 = `
 CREATE TABLE IF NOT EXISTS state(rule_id TEXT PRIMARY KEY, yaml TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, trigger TEXT NOT NULL,
   rule_id TEXT NOT NULL, change TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS events_rule ON events(rule_id, seq DESC);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);`
 
+const migrateV1ToV2 = `
+ALTER TABLE events ADD COLUMN actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN remote TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN before_expires DATETIME;
+ALTER TABLE events ADD COLUMN after_expires DATETIME;
+ALTER TABLE state ADD COLUMN expires DATETIME;`
+
+// Attribution describes the source of a catalog change.
+type Attribution struct {
+	Actor  string
+	Reason string
+	Remote string
+	// Expires holds the active console override deadlines for the entire catalog.
+	Expires map[string]time.Time
+}
+
 type Store struct{ db *sql.DB }
 
 // Event is one rule change. Before is empty for an added rule, After for a removed one.
 type Event struct {
-	Seq           int64     `json:"seq"`
-	At            time.Time `json:"at"`
-	Trigger       string    `json:"trigger"`
-	Rule          string    `json:"rule"`
-	Change        string    `json:"change"`
-	Before        string    `json:"before"`
-	After         string    `json:"after"`
-	BeforeVersion string    `json:"before_version,omitempty"`
-	AfterVersion  string    `json:"after_version,omitempty"`
+	Seq           int64      `json:"seq"`
+	At            time.Time  `json:"at"`
+	Trigger       string     `json:"trigger"`
+	Actor         string     `json:"actor"`
+	Reason        string     `json:"reason"`
+	Remote        string     `json:"remote"`
+	Rule          string     `json:"rule"`
+	Change        string     `json:"change"`
+	Before        string     `json:"before"`
+	After         string     `json:"after"`
+	BeforeExpires *time.Time `json:"before_expires,omitempty"`
+	AfterExpires  *time.Time `json:"after_expires,omitempty"`
+	BeforeVersion string     `json:"before_version,omitempty"`
+	AfterVersion  string     `json:"after_version,omitempty"`
 }
 
 func Open(path string) (*Store, error) {
@@ -59,31 +82,62 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	f.Close()
-	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "_journal_mode=WAL&_busy_timeout=2500"}
+	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "_journal_mode=WAL&_busy_timeout=2500&_txlock=immediate"}
 	db, err := sql.Open("sqlite3", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err == nil && version > schemaVersion {
-		err = errors.New("rule history was written by a newer version")
-	}
-	if err == nil {
-		_, err = db.Exec(schema + "PRAGMA user_version = 1;")
-	}
-	if err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db}, nil
 }
 
+func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	switch version {
+	case 0:
+		if _, err := tx.Exec(schemaV1); err != nil {
+			return err
+		}
+		fallthrough
+	case 1:
+		if _, err := tx.Exec(migrateV1ToV2); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("PRAGMA user_version = " + strconv.Itoa(schemaVersion)); err != nil {
+			return err
+		}
+	case schemaVersion:
+	default:
+		return errors.New("rule history was written by a newer version")
+	}
+	return tx.Commit()
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
 // Record compares rules with the last recorded state and stores one event per
 // added, changed or removed rule. The first call only records the baseline.
-func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules map[string]string) (int, error) {
+func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules map[string]string, details ...Attribution) (int, error) {
+	var source Attribution
+	switch len(details) {
+	case 0:
+	case 1:
+		source = details[0]
+	default:
+		return 0, errors.New("rule history expects at most one attribution per catalog change")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -93,41 +147,53 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM meta WHERE key='baseline'").Scan(&started); err != nil {
 		return 0, err
 	}
-	state := map[string]string{}
-	rows, err := tx.QueryContext(ctx, "SELECT rule_id, yaml FROM state")
+	type ruleState struct {
+		yaml    string
+		expires sql.NullTime
+	}
+	state := map[string]ruleState{}
+	rows, err := tx.QueryContext(ctx, "SELECT rule_id, yaml, expires FROM state")
 	if err != nil {
 		return 0, err
 	}
 	for rows.Next() {
-		var id, y string
-		if err = rows.Scan(&id, &y); err != nil {
+		var id string
+		var rule ruleState
+		if err = rows.Scan(&id, &rule.yaml, &rule.expires); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		state[id] = y
+		state[id] = rule
 	}
 	rows.Close()
 	if err = rows.Err(); err != nil {
 		return 0, err
 	}
-	type change struct{ id, kind, before, after string }
+	type change struct {
+		id, kind      string
+		before, after ruleState
+	}
 	var changes []change
 	for _, id := range slices.Sorted(maps.Keys(rules)) {
+		deadline := source.Expires[id]
+		current := ruleState{yaml: rules[id], expires: sql.NullTime{Time: deadline.UTC(), Valid: !deadline.IsZero()}}
 		if was, ok := state[id]; !ok {
-			changes = append(changes, change{id, "added", "", rules[id]})
-		} else if was != rules[id] {
-			changes = append(changes, change{id, "changed", was, rules[id]})
+			changes = append(changes, change{id, "added", ruleState{}, current})
+		} else if was.yaml != current.yaml || !was.expires.Time.Equal(current.expires.Time) {
+			changes = append(changes, change{id, "changed", was, current})
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(state)) {
 		if _, ok := rules[id]; !ok {
-			changes = append(changes, change{id, "removed", state[id], ""})
+			changes = append(changes, change{id, "removed", state[id], ruleState{}})
 		}
 	}
 	if started > 0 {
 		for _, c := range changes {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO events(at,trigger,rule_id,change,before,after) VALUES(?,?,?,?,?,?)",
-				at.UnixNano(), trigger, c.id, c.kind, c.before, c.after); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO events
+				(at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at.UnixNano(), trigger, c.id, c.kind, c.before.yaml, c.after.yaml,
+				source.Actor, source.Reason, source.Remote, c.before.expires, c.after.expires); err != nil {
 				return 0, err
 			}
 		}
@@ -141,7 +207,8 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 		if c.kind == "removed" {
 			_, err = tx.ExecContext(ctx, "DELETE FROM state WHERE rule_id=?", c.id)
 		} else {
-			_, err = tx.ExecContext(ctx, "INSERT INTO state(rule_id,yaml) VALUES(?,?) ON CONFLICT(rule_id) DO UPDATE SET yaml=excluded.yaml", c.id, c.after)
+			_, err = tx.ExecContext(ctx, `INSERT INTO state(rule_id,yaml,expires) VALUES(?,?,?)
+				ON CONFLICT(rule_id) DO UPDATE SET yaml=excluded.yaml, expires=excluded.expires`, c.id, c.after.yaml, c.after.expires)
 		}
 		if err != nil {
 			return 0, err
@@ -181,7 +248,7 @@ func (s *Store) List(ctx context.Context, rule string, limit int, before int64) 
 	if before <= 0 {
 		before = 1<<63 - 1
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,at,trigger,rule_id,change,before,after FROM events
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires FROM events
  WHERE seq < ? AND (? = '' OR rule_id = ?) ORDER BY seq DESC LIMIT ?`, before, rule, rule, limit+1)
 	if err != nil {
 		return Page{}, err
@@ -191,7 +258,8 @@ func (s *Store) List(ctx context.Context, rule string, limit int, before int64) 
 	for rows.Next() {
 		var e Event
 		var at int64
-		if err = rows.Scan(&e.Seq, &at, &e.Trigger, &e.Rule, &e.Change, &e.Before, &e.After); err != nil {
+		if err = rows.Scan(&e.Seq, &at, &e.Trigger, &e.Rule, &e.Change, &e.Before, &e.After,
+			&e.Actor, &e.Reason, &e.Remote, &e.BeforeExpires, &e.AfterExpires); err != nil {
 			return Page{}, err
 		}
 		e.At = time.Unix(0, at).UTC()

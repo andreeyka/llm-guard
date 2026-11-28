@@ -1,7 +1,7 @@
 // Rule analytics: what one rule finds over the journal window, and a report
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, Notice, Loading } from './lib.js'
+import { html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
 import { RuleHits } from './rules.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
@@ -114,6 +114,8 @@ const verdictLabels = { false_positive: ['Ложное', 'danger'], confirmed: [
 function ValueRow({ v, rule, total, control, onChanged, canBan }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [editingBan, setEditingBan] = useState(false)
+  const [reason, setReason] = useState('')
   const mark = verdict => {
     setBusy(true)
     setError(null)
@@ -126,9 +128,9 @@ function ValueRow({ v, rule, total, control, onChanged, canBan }) {
     setError(null)
     sendJSON('GET', `/api/v1/rules/${encodeURIComponent(rule.id)}/source`).then(src => {
       const model = { ...src.model, banlist: [...new Set([...(src.model.banlist || []), v.example])] }
-      return sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}`, { source: JSON.stringify(model), create: false })
+      return sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}`, { source: JSON.stringify(model), create: false, reason: reason.trim() || undefined })
     }).then(() => sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: 'false_positive', flow: v.last_flow, hit: v.last_hit }))
-      .then(() => { setBusy(false); onChanged(true) }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
+      .then(() => { setBusy(false); setEditingBan(false); setReason(''); onChanged(true) }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
   }
   const t = formatTime(v.last_seen)
   const [label, tone] = verdictLabels[v.verdict] || []
@@ -144,8 +146,12 @@ function ValueRow({ v, rule, total, control, onChanged, canBan }) {
         title="Это не секрет и не персональные данные">Ложное</button>
       <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
         title="Правило нашло то, что нужно">Верное</button>
-      ${canBan && v.example && html`<button type="button" class="btn small" disabled=${busy} onClick=${ban}
-        title="Добавить значение в banlist правила: оно перестанет находиться">Не маскировать</button>`}
+      ${canBan && v.example && html`<button type="button" class="btn small" disabled=${busy || editingBan} onClick=${() => setEditingBan(true)}
+        title="Добавить значение в banlist правила: оно перестанет находиться">Не маскировать</button>
+        ${editingBan && html`<div class="row-actions">
+          <${ReasonField} value=${reason} onChange=${setReason}/>
+          <button type="button" class="btn small" disabled=${busy} onClick=${ban}>Добавить исключение</button>
+          <button type="button" class="btn small" disabled=${busy} onClick=${() => { setReason(''); setEditingBan(false) }}>Отмена</button></div>`}`}
       ${error && html`<span class="small danger-text">${error}</span>`}
     </td>`}
   </tr>`

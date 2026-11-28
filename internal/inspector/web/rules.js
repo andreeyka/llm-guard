@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, putJSON, sendJSON, formatCount, formatTime, Notice, Loading } from './lib.js'
+import { html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
 import { Replacement } from './findings.js'
 
@@ -25,8 +25,7 @@ export const typeLabels = {
 const state = r => !r.active ? 'removed' : r.action === 'disabled' || r.action === 'observe' ? r.action : 'enforce'
 const states = { enforce: ['Включено', 'ok'], observe: ['Наблюдение', 'info'], disabled: ['Отключено', 'muted'], removed: ['Нет в каталоге', 'warn'] }
 const actionLabel = a => states[a]?.[0] || a
-// matchState also accepts "console": rules switched from the console.
-const matchState = (r, wanted) => wanted === 'console' ? !!r.configured : state(r) === wanted
+const matchState = (r, wanted) => wanted === 'console' ? !!r.configured : wanted === 'temporary' ? !!r.expires : state(r) === wanted
 const stateTitles = { enforce: 'Найденные значения защищаются', observe: 'Найденные значения записываются в журнал, но не маскируются',
   disabled: 'Правило не применяется', removed: 'Правило есть в журнале, но удалено из текущего каталога' }
 
@@ -108,6 +107,7 @@ function RuleFilters({ query, rules, search }) {
         <option value="">Все</option>
         ${Object.entries(states).filter(([k]) => rules.some(r => state(r) === k)).map(([k, [label]]) => html`<option value=${k}>${label}</option>`)}
         ${rules.some(r => r.configured) && html`<option value="console">Переключены в консоли</option>`}
+        <option value="temporary">Временно переключены</option>
       </select></label>
     ${select('source', 'Источник', present(source), sourceLabel)}
     ${select('type', 'Что скрывает', present(r => r.types), t => typeLabels[t] || t)}
@@ -135,6 +135,7 @@ function Summary({ rules }) {
     <div><dt>Отключено</dt><dd>${formatCount(n('disabled'))}</dd></div>
     ${n('removed') > 0 && html`<div><dt>Нет в каталоге</dt><dd>${formatCount(n('removed'))}</dd></div>`}
     ${rules.some(r => r.configured) && html`<div class="changed"><dt>Переключено в консоли</dt><dd>${formatCount(rules.filter(r => r.configured).length)}</dd></div>`}
+    <div><dt>Временно переключены</dt><dd>${formatCount(rules.filter(r => r.expires).length)}</dd></div>
     <div><dt>Сработало</dt><dd>${formatCount(fired.length)}</dd></div>
     <div><dt>Срабатываний</dt><dd>${formatCount(fired.reduce((s, r) => s + r.count, 0))}</dd></div>
   </dl>`
@@ -161,10 +162,11 @@ function RuleMode({ rule, busy, locked, onSwitch }) {
     <span class=${'modes' + (locked ? ' locked' : '')} role="radiogroup" aria-label=${'Режим правила ' + rule.id}>
       ${modes.map(([id, label, title]) => html`<button type="button" role="radio" aria-checked=${current === id ? 'true' : 'false'}
         class=${'mode-' + id} title=${note + (locked ? lockedTitle : title)} disabled=${locked || !!busy}
-        onClick=${() => current !== id && onSwitch(rule, id)}>${label}</button>`)}
+        onClick=${() => (current !== id || id !== 'enforce') && onSwitch(rule, id)}>${label}</button>`)}
     </span>
     ${changed && html`<span class="changed-dot" title=${note} aria-label="изменено в консоли"></span>`}
-  </span>`
+  </span>${rule.expires && html`<span class="block muted small" title=${`Временное переключение действует до ${formatExpiry(rule.expires)}`}>
+    <span aria-hidden="true">◷</span> до <time datetime=${rule.expires}>${formatExpiry(rule.expires, true)}</time></span>`}`
 }
 
 // leaving says what changes when protection is taken off, for the confirmation.
@@ -174,28 +176,36 @@ const leaving = {
 }
 
 // ConfirmBar floats over the page so the table does not move under the pointer.
-function ConfirmBar({ rule, title, action = 'disabled', onYes, onNo }) {
+function ConfirmBar({ rule, title, action, onYes, onNo }) {
   const yes = useRef(null)
+  const [reason, setReason] = useState('')
+  const [duration, setDuration] = useState('')
   useEffect(() => {
     yes.current?.focus()
     const esc = e => { if (e.key === 'Escape') onNo() }
     addEventListener('keydown', esc)
     return () => removeEventListener('keydown', esc)
-  }, [rule.id])
-  return html`<div class="confirm-bar" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+  }, [])
+  return html`<form class="confirm-bar audit-dialog" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text"
+    onSubmit=${e => { e.preventDefault(); onYes({ reason: reason.trim() || undefined, for: duration || undefined }) }}>
     <div><strong id="confirm-title">${title || html`${leaving[action][0]} правило <code>${rule.id}</code>?`}</strong>
       <span id="confirm-text" class="block muted small">${title ? 'Найденные ими' : 'Найденные им'} значения ${leaving[action][1]}</span></div>
-    <button type="button" class="btn danger" ref=${yes} onClick=${onYes}>${leaving[action][0]}</button>
-    <button type="button" class="btn" onClick=${onNo}>Отмена</button>
-  </div>`
+    <label class="field"><span class="field-label">Срок переключения</span>
+      <select value=${duration} onChange=${e => setDuration(e.currentTarget.value)}>
+        <option value="">Навсегда</option><option value="1h">1 час</option><option value="8h">8 часов</option>
+        <option value="24h">1 день</option><option value="168h">7 дней</option></select></label>
+    <${ReasonField} value=${reason} onChange=${setReason}/>
+    <div class="row-actions"><button type="submit" class="btn danger" ref=${yes}>${leaving[action][0]}</button>
+      <button type="button" class="btn" onClick=${onNo}>Отмена</button></div>
+  </form>`
 }
 
-const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли' }
+const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли', expiry: 'по истечении срока переключения' }
 const changeLabels = { added: 'новый', modified: 'изменён', removed: 'удалён' }
 const fileName = f => f.replace(/^rules\//, '').replace(/^endpoints\//, 'эндпоинты: ')
 
 // LoadStatus tells whether the rule files on disk are what runs, and why not.
-export function LoadStatus({ control, onLoaded }) {
+export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
   const [tick, setTick] = useState(0)
   const status = useFetch('/api/v1/rule-status', tick)
   const [reloading, setReloading] = useState(false)
@@ -206,9 +216,16 @@ export function LoadStatus({ control, onLoaded }) {
   const s = status.data
   useEffect(() => {
     if (!s) return
-    if (seen.current && seen.current !== s.revision) onLoaded?.()
-    seen.current = s.revision
-  }, [s?.revision])
+    const now = Date.now()
+    const last = seen.current
+    // A deadline can change without changing the effective rule YAML. Also
+    // refresh temporary rows periodically using this same poll of the server.
+    if (!last || last.revision !== s.revision || last.loadedAt !== s.loaded_at ||
+        (hasTemporary && now - last.checkedAt >= 30000)) {
+      seen.current = { revision: s.revision, loadedAt: s.loaded_at, checkedAt: now }
+      if (last) onLoaded?.()
+    }
+  }, [s, hasTemporary])
   if (!s) return null
   const reload = () => {
     setReloading(true)
@@ -223,9 +240,15 @@ export function LoadStatus({ control, onLoaded }) {
   const reloadButton = control && html`<button type="button" class="btn" disabled=${reloading} onClick=${reload}
     title="Перечитать файлы правил и эндпоинтов, как по SIGHUP">${reloading ? 'Перечитываю…' : 'Перечитать'}</button>`
   return html`<div class="load-status">
+    ${s.expiry && html`<div class="notice danger" role="alert">
+      <strong>Временное переключение не снято:</strong>${' '}
+      ${s.expiry.rule && html`<code>${s.expiry.rule}</code> `}${s.expiry.kind === 'console_changed'
+        ? 'файл консоли изменён на диске. Перечитайте правила.' : s.expiry.message}
+      ${s.expiry.detail && html`<code>${s.expiry.detail}</code>`}
+      <span class="block small">Сервер повторит попытку через 30 секунд.</span>
+    </div>`}
     ${s.error && html`<div class="notice danger" role="alert">
-      <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>
-      Работает предыдущая версия каталога.
+      <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>${' '}Работает предыдущая версия каталога.
       <span class="block">${s.error.file && html`Файл <code>${s.error.file}</code>`}${s.error.rule && html`, правило <code>${s.error.rule}</code>`}${s.error.field && html`, поле <code>${s.error.field}</code>`}${(s.error.file || s.error.rule) ? ': ' : ''}${s.error.message}${s.error.detail && html` — <code>${s.error.detail}</code>`}</span>
       ${!watching && html`<span class="block small">Исправьте файл и перечитайте правила${control ? '' : ' (SIGHUP)'}.</span>`}
     </div>`}
@@ -274,28 +297,29 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   const [asking, setAsking] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
   const [bulkBusy, setBulkBusy] = useState(false)
-  const [bulkAsk, setBulkAsk] = useState(null)
-  const applyBulk = action => {
-    setBulkAsk(null)
+  const applyBulk = (ids, action, options) => {
+    setAsking(null)
     setFailure(null)
     setBulkBusy(true)
-    const ids = [...selected]
-    sendJSON('PUT', '/api/v1/rule-actions', { ids, action }).then(
+    sendJSON('PUT', '/api/v1/rule-actions', { ids, action, ...options }).then(
       () => { setBulkBusy(false); setSelected(new Set()); setTick(t => t + 1) },
       e => { setBulkBusy(false); setFailure(`Правила не переключены: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
-  const onBulk = action => action !== 'enforce' && all.some(r => selected.has(r.id) && r.action === 'enforce') ? setBulkAsk(action) : applyBulk(action)
+  const onBulk = action => {
+    const ids = [...selected]
+    if (action === 'enforce') applyBulk(ids, action)
+    else setAsking({ ids, action })
+  }
   const toggle = id => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
-  const apply = (rule, action) => {
+  const apply = (rule, action, options) => {
     setAsking(null)
     setFailure(null)
     setBusy(b => ({ ...b, [rule.id]: action }))
-    putJSON(`/api/v1/rules/${encodeURIComponent(rule.id)}/action`, { action }).then(
+    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/action`, { action, ...options }).then(
       () => setTick(t => t + 1),
-      e => { setBusy(b => { const n = { ...b }; delete n[rule.id]; return n }); setFailure(`${rule.id}: ${switchErrors[e.status] || e.message}`) })
+      e => { setBusy(b => { const n = { ...b }; delete n[rule.id]; return n }); setFailure(`${rule.id}: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
-  // Taking protection off asks first; turning it on, or observe to off, does not.
-  const onSwitch = (rule, action) => rule.action === 'enforce' && action !== 'enforce' ? setAsking({ rule, action }) : apply(rule, action)
+  const onSwitch = (rule, action) => action === 'enforce' ? apply(rule, action) : setAsking({ rule, action })
   const search = useRef(null)
   useEffect(() => {
     const focus = e => {
@@ -339,12 +363,14 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       <button type="button" class="btn" onClick=${() => setTick(t => t + 1)} disabled=${rules.loading} title="Загрузить свежие счётчики">Обновить</button>
       ${control && html`<a class="btn primary" href="#/rule-editor">Новое правило</a>`}
     </div>
-    <${LoadStatus} control=${control} onLoaded=${() => setTick(t => t + 1)}/>
+    <${LoadStatus} control=${control} hasTemporary=${all.some(r => r.expires)} onLoaded=${() => setTick(t => t + 1)}/>
     ${query.get('saved') && html`<div class="notice ok switch-error" role="status"><span>Правило <code>${query.get('saved')}</code> сохранено и применено.</span>
       <button type="button" class="link" onClick=${() => setRuleQuery(query, { saved: '' })}>Скрыть</button></div>`}
     ${rules.data && html`<${RuleFilters} query=${query} rules=${all} search=${search}/>`}
-    ${asking && html`<${ConfirmBar} rule=${asking.rule} action=${asking.action} onYes=${() => apply(asking.rule, asking.action)} onNo=${() => setAsking(null)}/>`}
-    ${bulkAsk && html`<${ConfirmBar} rule=${{ id: 'bulk' }} action=${bulkAsk} title=${`${leaving[bulkAsk][0]} выбранные правила (${formatCount(selected.size)})?`} onYes=${() => applyBulk(bulkAsk)} onNo=${() => setBulkAsk(null)}/>`}
+    ${asking && html`<${ConfirmBar} key=${asking} rule=${asking.rule} action=${asking.action}
+      title=${asking.ids && `${leaving[asking.action][0]} выбранные правила (${formatCount(asking.ids.length)})?`}
+      onYes=${options => asking.ids ? applyBulk(asking.ids, asking.action, options) : apply(asking.rule, asking.action, options)}
+      onNo=${() => setAsking(null)}/>`}
     ${control && html`<${BulkBar} selected=${selected} rows=${rows} onSelect=${setSelected} onApply=${onBulk} busy=${bulkBusy}/>`}
     ${failure && html`<div class="notice danger switch-error" role="alert">${failure}<button type="button" class="link" onClick=${() => setFailure(null)}>Скрыть</button></div>`}
     ${rules.error ? html`<${Notice} tone="danger">${rules.error}<//>` : !rules.data ? html`<${Loading}/>` : html`

@@ -50,13 +50,12 @@ type Status struct {
 // RuleControl switches and edits rules at runtime. *rulesmgr.Manager implements it.
 type RuleControl interface {
 	Snapshot() *rulesmgr.Snapshot
-	SetAction(domain.RuleID, domain.RuleAction) error
-	SetActions([]domain.RuleID, domain.RuleAction) error
+	SetActionsFor([]domain.RuleID, domain.RuleAction, time.Duration, rulesmgr.Audit) error
 	ReloadBy(rulesmgr.Trigger) error
 	Source(domain.RuleID) (rulesmgr.RuleSource, error)
 	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
-	SaveRule(source []byte, replaces domain.RuleID) (domain.RuleID, error)
-	DeleteRule(domain.RuleID) error
+	SaveRule(source []byte, replaces domain.RuleID, audit ...rulesmgr.Audit) (domain.RuleID, error)
+	DeleteRule(domain.RuleID, ...rulesmgr.Audit) error
 }
 
 // RuleHistory lists recorded rule changes. *rulehistory.Store implements it.
