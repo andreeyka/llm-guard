@@ -5,6 +5,8 @@ import (
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,7 +23,7 @@ func TestCurrentRuleBeforeFirstExchange(t *testing.T) {
 	}
 	for _, r := range rules {
 		if r.ID == "email" && r.Revision == manager.Snapshot().Revision {
-			if r.Category != "PII" || r.Action != "enforce" || r.Origin == "" || !r.Active {
+			if r.Category != "PII" || r.Action != "enforce" || r.Set != "pii" || r.Version == "" || len(r.Types) == 0 || !r.Active {
 				t.Fatalf("catalog attributes missing: %+v", r)
 			}
 			yaml, e := view.RuleVersion(context.Background(), r.ID, r.Revision)
@@ -67,7 +69,7 @@ func (removedRule) Rules(context.Context) ([]journal.Rule, error) {
 	return []journal.Rule{{ID: "legacy_token", Revision: "old", Count: 3}}, nil
 }
 func (removedRule) RuleVersion(_ context.Context, rule, revision string) (string, error) {
-	return "id: legacy_token\ncategory: SECRETS\naction: disabled\norigin: custom\n", nil
+	return "id: legacy_token\ncategory: SECRETS\naction: disabled\ntitle: Old token\norigin: custom\n", nil
 }
 
 func TestRemovedRuleKeepsLastAttributes(t *testing.T) {
@@ -81,7 +83,7 @@ func TestRemovedRuleKeepsLastAttributes(t *testing.T) {
 	}
 	for _, r := range rules {
 		if r.ID == "legacy_token" {
-			if r.Active || r.Revision != "old" || r.Category != "SECRETS" || r.Action != "disabled" || r.Origin != "custom" {
+			if r.Active || r.Revision != "old" || r.Category != "SECRETS" || r.Action != "disabled" || r.Title != "Old token" {
 				t.Fatalf("%+v", r)
 			}
 			return
@@ -147,5 +149,43 @@ func TestConsoleSwitchesRule(t *testing.T) {
 	plain.ServeHTTP(w, r)
 	if w.Code < 400 || !strings.Contains(manager.Snapshot().RuleYAML["email"], "action: disabled") {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestConsoleBulkReloadAndStatus(t *testing.T) {
+	dir := t.TempDir()
+	manager, err := rulesmgr.New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager), WithRuleStatus(manager.Status))
+	call := func(method, path, body string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := call("PUT", "/api/v1/rule-actions", `{"ids":["email","absent"],"action":"disabled"}`); code != 404 || !strings.Contains(body, `"unknown"`) {
+		t.Fatal(code, body)
+	}
+	if code, _ := call("PUT", "/api/v1/rule-actions", `{"ids":[],"action":"disabled"}`); code != 400 {
+		t.Fatal(code)
+	}
+	if code, body := call("PUT", "/api/v1/rule-actions", `{"ids":["email","phone_international"],"action":"disabled"}`); code != 200 {
+		t.Fatal(code, body)
+	}
+	if len(manager.Snapshot().Configured) != 2 {
+		t.Fatal(manager.Snapshot().Configured)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "local.yaml"), []byte("version: 2\nrules:\n  - {id: email, override: true, colour: red}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call("GET", "/api/v1/rule-status", ""); code != 200 || !strings.Contains(body, `"rules/local.yaml"`) {
+		t.Fatal(code, body)
+	}
+	code, body := call("POST", "/api/v1/rule-reload", `{}`)
+	if code != 200 || !strings.Contains(body, `"file":"local.yaml"`) || !strings.Contains(body, `"field":"colour"`) {
+		t.Fatal(code, body)
 	}
 }

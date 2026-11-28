@@ -45,7 +45,6 @@ func TestPortPolicyFromFile(t *testing.T) {
 rules:
 - id: explicit_host_port
   override: true
-  origin: custom
   category: PII
   action: enforce
   pattern: '[a-z]+:[0-9]+'

@@ -12,13 +12,16 @@ import (
 
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
+	"llm-guard/internal/rulehistory"
 	"llm-guard/internal/rulesmgr"
 )
 
 type handlers struct {
-	reader  Reader
-	info    func() Status
-	control RuleControl
+	reader     Reader
+	info       func() Status
+	control    RuleControl
+	ruleStatus func() rulesmgr.Status
+	history    RuleHistory
 }
 
 func send(w http.ResponseWriter, data any, err error) {
@@ -276,4 +279,77 @@ func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("rule switched from console", "rule", id, "action", body.Action, "remote", r.RemoteAddr)
 	send(w, body, nil)
+}
+
+// setActions switches several rules at once: PUT {"ids": [...], "action": "..."}.
+// Either every rule changes or none does.
+func (h handlers) setActions(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs    []domain.RuleID   `json:"ids"`
+		Action domain.RuleAction `json:"action"`
+	}
+	if !readChange(w, r, 1<<20, &body) {
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 5000 || body.Action.Validate() != nil {
+		http.Error(w, "invalid ids or action", http.StatusBadRequest)
+		return
+	}
+	if err := h.control.SetActions(body.IDs, body.Action); err != nil {
+		slog.Warn("console bulk switch rejected", "rules", len(body.IDs), "action", body.Action, "error", err)
+		sendProblem(w, err)
+		return
+	}
+	slog.Info("rules switched from console", "rules", len(body.IDs), "action", body.Action, "remote", r.RemoteAddr)
+	send(w, struct {
+		Count int `json:"count"`
+	}{len(body.IDs)}, nil)
+}
+
+func (h handlers) loadStatus(w http.ResponseWriter, r *http.Request) {
+	send(w, h.ruleStatus(), nil)
+}
+
+// reloadRules rereads the rule files, as SIGHUP does: POST {}.
+func (h handlers) reloadRules(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if !readChange(w, r, 1<<10, &body) {
+		return
+	}
+	err := h.control.ReloadBy(rulesmgr.TriggerManual)
+	slog.Info("rules reload requested from console", "ok", err == nil, "remote", r.RemoteAddr)
+	if h.ruleStatus == nil {
+		send(w, struct {
+			Error *rulesmgr.Problem `json:"error,omitempty"`
+		}{rulesmgr.Describe(err)}, nil)
+		return
+	}
+	send(w, h.ruleStatus(), nil)
+}
+
+func (h handlers) ruleHistory(w http.ResponseWriter, r *http.Request) {
+	limit, ok := number(r, "limit", 50, 1, journal.MaxPage)
+	if !ok {
+		http.Error(w, "invalid limit", http.StatusBadRequest)
+		return
+	}
+	var before int64
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			http.Error(w, "invalid cursor", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	page, err := h.history.List(r.Context(), r.URL.Query().Get("rule"), limit, before)
+	if err != nil {
+		send(w, nil, err)
+		return
+	}
+	since, err := h.history.Since(r.Context())
+	send(w, struct {
+		rulehistory.Page
+		Since time.Time `json:"since"`
+	}{page, since}, err)
 }

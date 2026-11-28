@@ -44,10 +44,16 @@ type Rule struct {
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	Count    int        `json:"count"`
 	// Catalog attributes are filled by the inspector from the rule source.
-	Category string `json:"category,omitempty"`
-	Action   string `json:"action,omitempty"`
-	Origin   string `json:"origin,omitempty"`
-	Active   bool   `json:"active"`
+	Category string   `json:"category,omitempty"`
+	Action   string   `json:"action,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Types    []string `json:"types,omitempty"`
+	// Set names the built-in file of a built-in rule; File the topmost project layer.
+	Set     string `json:"set,omitempty"`
+	File    string `json:"file,omitempty"`
+	Version string `json:"version,omitempty"`
+	Active  bool   `json:"active"`
 	// Configured is the file-defined action when the console switched the rule.
 	Configured string `json:"configured,omitempty"`
 }

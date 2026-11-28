@@ -18,6 +18,8 @@ const (
 	ConfigErrorInvalidGroup     ConfigErrorKind = "invalid_mask_group"
 	ConfigErrorInvalidLayout    ConfigErrorKind = "invalid_layout"
 	ConfigErrorDuplicateRule    ConfigErrorKind = "duplicate_rule"
+	ConfigErrorMissingRule      ConfigErrorKind = "missing_rule"
+	ConfigErrorExample          ConfigErrorKind = "example_failed"
 )
 
 func (k ConfigErrorKind) Description() string {
@@ -40,6 +42,10 @@ func (k ConfigErrorKind) Description() string {
 		return "Invalid masking layout"
 	case ConfigErrorDuplicateRule:
 		return "Duplicate rule identifier"
+	case ConfigErrorMissingRule:
+		return "Override of a rule that is not in the catalog"
+	case ConfigErrorExample:
+		return "Rule example does not behave as declared"
 	default:
 		return "Invalid configuration"
 	}
@@ -73,3 +79,12 @@ func (e *ConfigError) at(field string) *ConfigError {
 	e.Field = field
 	return e
 }
+
+// LayerError names the rules file a failure comes from.
+type LayerError struct {
+	File string
+	Err  error
+}
+
+func (e *LayerError) Error() string { return e.File + ": " + e.Err.Error() }
+func (e *LayerError) Unwrap() error { return e.Err }

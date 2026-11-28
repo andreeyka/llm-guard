@@ -23,7 +23,7 @@ const Version = 2
 func Decode(name string, data []byte) ([]Rule, error) {
 	rules, err := decode(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		return nil, &LayerError{File: name, Err: err}
 	}
 	return rules, nil
 }
@@ -148,15 +148,28 @@ func joinField(path, key string) string {
 	return path + "." + key
 }
 
-func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, changed map[domain.RuleID]string, file string) error {
+// legacyKeys are accepted in project files for compatibility and ignored.
+var legacyKeys = map[string]bool{"origin": true}
+
+type overlayEntry struct {
+	ID       domain.RuleID
+	Override bool
+	// Fields is the rule mapping without the overlay key and legacy keys.
+	Fields *yaml.Node
+}
+
+func overlayEntries(data []byte) ([]overlayEntry, error) {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
-	if err := d.Decode(&doc); err != nil || len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
-		return &ConfigError{Kind: ConfigErrorInvalidYAML}
+	if err := d.Decode(&doc); err != nil {
+		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
+	}
+	if len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
+		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode || len(root.Content) != 4 {
-		return &ConfigError{Kind: ConfigErrorInvalidYAML}
+		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected the keys version and rules"}
 	}
 	var rules *yaml.Node
 	versionOK := false
@@ -169,51 +182,165 @@ func applyOverlay(data []byte, base *Catalog, index map[domain.RuleID]int, chang
 			rules = v
 		}
 	}
-	if !versionOK || rules == nil || rules.ShortTag() != "!!seq" {
-		return &ConfigError{Kind: ConfigErrorInvalidYAML}
+	if !versionOK {
+		return nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
 	}
-	for _, node := range rules.Content {
+	if rules == nil || rules.ShortTag() != "!!seq" {
+		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
+	}
+	out := make([]overlayEntry, 0, len(rules.Content))
+	for i, node := range rules.Content {
 		if node.Kind != yaml.MappingNode {
-			return &ConfigError{Kind: ConfigErrorInvalidRule}
+			return nil, &ConfigError{Kind: ConfigErrorInvalidRule, Field: fmt.Sprintf("rules[%d]", i)}
 		}
-		clean := *node
-		clean.Content = nil
-		override := false
-		for i := 0; i < len(node.Content); i += 2 {
-			key, val := node.Content[i], node.Content[i+1]
-			if key.Value == "override" {
-				if override || val.ShortTag() != "!!bool" || val.Value != "true" {
-					return &ConfigError{Kind: ConfigErrorInvalidRule}
+		e := overlayEntry{Fields: &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}}
+		for j := 0; j+1 < len(node.Content); j += 2 {
+			key, val := node.Content[j], node.Content[j+1]
+			switch {
+			case key.Value == "override":
+				if e.Override || val.ShortTag() != "!!bool" || val.Value != "true" {
+					return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: "override"}
 				}
-				override = true
-			} else {
-				clean.Content = append(clean.Content, key, val)
+				e.Override = true
+			case legacyKeys[key.Value]:
+			default:
+				if key.Value == "id" {
+					e.ID = domain.RuleID(val.Value)
+				}
+				e.Fields.Content = append(e.Fields.Content, key, val)
 			}
 		}
-		var rule Rule
-		if !matchYAMLShape(&clean, reflect.TypeFor[Rule]()) || clean.Decode(&rule) != nil || rule.ID == "" {
-			return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: rule.ID}
+		if e.ID == "" {
+			return nil, &ConfigError{Kind: ConfigErrorInvalidRule, Field: fmt.Sprintf("rules[%d].id", i)}
 		}
-		at, exists := index[rule.ID]
-		if changed[rule.ID] != "" || override != exists {
-			return &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: rule.ID}
-		}
-		changed[rule.ID] = file
-		if override && rule.Action == domain.Disabled && len(clean.Content) == 4 {
-			base.Rules[at].Action = domain.Disabled
-			continue
-		}
-		if err := rule.Validate(); err != nil {
-			return err
-		}
-		if override {
-			base.Rules[at] = rule
-		} else {
-			index[rule.ID] = len(base.Rules)
-			base.Rules = append(base.Rules, rule)
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func entryID(n *yaml.Node) domain.RuleID {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "id" {
+			return domain.RuleID(n.Content[i+1].Value)
 		}
 	}
-	return nil
+	return ""
+}
+
+// decodeRuleNode decodes a complete rule mapping strictly and validates it.
+func decodeRuleNode(node *yaml.Node) (Rule, error) {
+	id := entryID(node)
+	if path, ok := shapeMismatch(node, reflect.TypeFor[Rule](), ""); !ok {
+		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: id, Field: path, Detail: "unknown field or wrong value type"}
+	}
+	var rule Rule
+	if err := node.Decode(&rule); err != nil {
+		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: id}
+	}
+	if e := rule.Examples; e != nil && len(e.Match) == 0 && len(e.Skip) == 0 {
+		rule.Examples = nil
+	}
+	if err := rule.Validate(); err != nil {
+		return Rule{}, err
+	}
+	return rule, nil
+}
+
+// ruleNode encodes a rule as a YAML mapping.
+func ruleNode(r Rule) (*yaml.Node, error) {
+	var n yaml.Node
+	if err := n.Encode(r); err != nil {
+		return nil, err
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil, errors.New("rule did not encode as a mapping")
+	}
+	return &n, nil
+}
+
+// Patch replaces the top-level fields of base listed in fields. A field set
+// to an empty value, such as flags: [], clears it.
+func Patch(base Rule, fields *yaml.Node) (Rule, error) {
+	merged, err := ruleNode(base)
+	if err != nil {
+		return Rule{}, err
+	}
+	for i := 0; i+1 < len(fields.Content); i += 2 {
+		key, val := fields.Content[i], fields.Content[i+1]
+		if key.Value == "id" {
+			if val.Value != string(base.ID) {
+				return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: base.ID, Field: "id"}
+			}
+			continue
+		}
+		replaced := false
+		for j := 0; j+1 < len(merged.Content); j += 2 {
+			if merged.Content[j].Value == key.Value {
+				merged.Content[j+1], replaced = val, true
+			}
+		}
+		if !replaced {
+			merged.Content = append(merged.Content, key, val)
+		}
+	}
+	return decodeRuleNode(merged)
+}
+
+// Diff lists the top-level fields in which next differs from base, as the
+// patch Patch(base, patch) == next. A field base has and next lacks is
+// written with an empty value. Diff returns an empty mapping for equal rules.
+func Diff(base, next Rule) (*yaml.Node, error) {
+	b, err := ruleNode(base)
+	if err != nil {
+		return nil, err
+	}
+	n, err := ruleNode(next)
+	if err != nil {
+		return nil, err
+	}
+	value := func(m *yaml.Node, key string) *yaml.Node {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if m.Content[i].Value == key {
+				return m.Content[i+1]
+			}
+		}
+		return nil
+	}
+	same := func(x, y *yaml.Node) bool {
+		bx, ex := yaml.Marshal(x)
+		by, ey := yaml.Marshal(y)
+		return ex == nil && ey == nil && bytes.Equal(bx, by)
+	}
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key := n.Content[i]
+		if key.Value == "id" {
+			continue
+		}
+		if old := value(b, key.Value); old == nil || !same(old, n.Content[i+1]) {
+			out.Content = append(out.Content, key, n.Content[i+1])
+		}
+	}
+	for i := 0; i+1 < len(b.Content); i += 2 {
+		key, old := b.Content[i], b.Content[i+1]
+		if value(n, key.Value) != nil {
+			continue
+		}
+		var empty *yaml.Node
+		switch {
+		case old.Kind == yaml.SequenceNode:
+			empty = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+		case old.Kind == yaml.ScalarNode && old.ShortTag() == "!!str":
+			empty = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "", Style: yaml.DoubleQuotedStyle}
+		case old.Kind == yaml.ScalarNode && (old.ShortTag() == "!!int" || old.ShortTag() == "!!float"):
+			empty = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0"}
+		default:
+			// Mappings such as examples clear to an empty mapping.
+			empty = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle}
+		}
+		out.Content = append(out.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key.Value}, empty)
+	}
+	return out, nil
 }
 
 // DecodeRule reads one rule written as a YAML (or JSON) mapping, the way the
@@ -234,21 +361,11 @@ func DecodeRule(data []byte) (Rule, error) {
 		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a single rule mapping"}
 	}
 	node := doc.Content[0]
-	var id string
+	clean := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == "id" {
-			id = node.Content[i+1].Value
+		if !legacyKeys[node.Content[i].Value] {
+			clean.Content = append(clean.Content, node.Content[i], node.Content[i+1])
 		}
 	}
-	if path, ok := shapeMismatch(node, reflect.TypeFor[Rule](), ""); !ok {
-		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: domain.RuleID(id), Field: path, Detail: "unknown field or wrong value type"}
-	}
-	var rule Rule
-	if err := node.Decode(&rule); err != nil {
-		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: domain.RuleID(id)}
-	}
-	if err := rule.Validate(); err != nil {
-		return Rule{}, err
-	}
-	return rule, nil
+	return decodeRuleNode(clean)
 }

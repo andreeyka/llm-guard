@@ -1,3 +1,7 @@
+// Package rulesmgr owns the running rule catalog. It reads the rule layers
+// from disk, compiles them into an immutable snapshot and swaps it in
+// atomically: on any error the running snapshot stays. The console edits the
+// top layer, console-rules.yaml, through the same path.
 package rulesmgr
 
 import (
@@ -7,15 +11,22 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
 	"llm-guard/rules"
-	"os"
-	"path/filepath"
-	"sync"
-	"sync/atomic"
 )
 
 // Snapshot is immutable after publication. Consumers retain it for a whole flow.
@@ -24,20 +35,68 @@ type Snapshot struct {
 	Endpoints *endpoints.Catalog
 	Revision  string
 	RuleYAML  map[domain.RuleID]string
-	// Configured holds the file-defined action of each rule switched from the console.
+	// Versions is a short hash of each rule's YAML: it changes only when that rule does.
+	Versions map[domain.RuleID]string
+	// Configured holds the action defined below the console layer for each
+	// rule whose action the console changed.
 	Configured map[domain.RuleID]domain.RuleAction
-	// Sources tells which layer defines each rule.
+	// Sources tells which layers define each rule.
 	Sources map[domain.RuleID]catalog.Source
+	// Orphans are console overrides of rules no longer in the catalog. They
+	// stay in the console file and apply again once the rule returns.
+	Orphans []domain.RuleID
+
+	in      inputs
+	catalog catalog.Catalog
+	// below is the catalog without the console layer: console patches are relative to it.
+	below catalog.Catalog
 }
+
+// inputs is everything a snapshot is built from, as read from disk.
+type inputs struct {
+	// layers are the hand-written project layers in directory order.
+	layers []catalog.LayerFile
+	// console is the console rules file, nil when there is none.
+	console []byte
+	routes  *endpoints.Catalog
+	// files maps each input file to a hash of its content.
+	files map[string]string
+}
+
+// Trigger names what started a catalog change.
+type Trigger string
+
+const (
+	TriggerStartup Trigger = "startup"
+	TriggerSignal  Trigger = "signal"
+	TriggerWatch   Trigger = "watch"
+	TriggerManual  Trigger = "manual"
+	TriggerConsole Trigger = "console"
+)
+
+// Change is passed to listeners after a new snapshot is published.
+type Change struct {
+	Trigger  Trigger
+	Previous *Snapshot // nil at startup
+	Next     *Snapshot
+}
+
 type Manager struct {
 	ruleDir, endpointDir             string
 	optionalRules, optionalEndpoints bool
 	mu                               sync.Mutex
 	current                          atomic.Pointer[Snapshot]
+	listeners                        []func(Change)
+	now                              func() time.Time
+	// readOnly keeps every change in memory, for checks.
+	readOnly bool
+
+	statusMu sync.Mutex
+	status   loadState
 }
 
-// ActionsFile keeps console switches next to the project rules. Its extension
-// keeps it out of the YAML overlay layers, so it applies after all of them.
+// ActionsFile is where earlier versions kept console switches. A reload
+// folds it into the console rules file and removes it.
 const ActionsFile = "console-actions.json"
 
 type actionsDoc struct {
@@ -45,21 +104,45 @@ type actionsDoc struct {
 	Actions map[domain.RuleID]domain.RuleAction `json:"actions"`
 }
 
-// ErrUnknownRule reports a switch for a rule absent from the catalog.
+// ErrUnknownRule reports a rule absent from the catalog.
 var ErrUnknownRule = errors.New("rule is not in the catalog")
 
 func New(dir string, optionalDir bool) (*Manager, error) {
 	return NewWithEndpoints(dir, optionalDir, "./endpoints.d", true)
 }
+
 func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool) (*Manager, error) {
-	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints}
-	if err := m.Reload(); err != nil {
+	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now}
+	if err := m.ReloadBy(TriggerStartup); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
+
+// Check loads the rule and endpoint files the way the server does, without
+// writing anything, and reports what it loaded.
+func Check(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool) (Status, error) {
+	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, readOnly: true}
+	if err := m.ReloadBy(TriggerManual); err != nil {
+		return m.Status(), err
+	}
+	return m.Status(), nil
+}
+
 func (m *Manager) Snapshot() *Snapshot    { return m.current.Load() }
 func (m *Manager) Engine() *detect.Engine { return m.Snapshot().Engine }
+
+// Dir is the project rules directory.
+func (m *Manager) Dir() string { return m.ruleDir }
+
+// OnChange registers a listener called, in order, after every published
+// change. It runs under the manager lock and must not call back into it.
+func (m *Manager) OnChange(f func(Change)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listeners = append(m.listeners, f)
+}
+
 func directory(path string, optional bool) (fs.FS, error) {
 	_, err := os.Stat(path)
 	if optional && errors.Is(err, os.ErrNotExist) {
@@ -68,137 +151,471 @@ func directory(path string, optional bool) (fs.FS, error) {
 	return os.DirFS(path), err
 }
 
-func (m *Manager) actionsPath() string { return filepath.Join(m.ruleDir, ActionsFile) }
+func digest(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
 
-func (m *Manager) readActions() (map[domain.RuleID]domain.RuleAction, error) {
-	raw, err := os.ReadFile(m.actionsPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return map[domain.RuleID]domain.RuleAction{}, nil
+// fingerprint folds the file hashes into one value.
+func fingerprint(files map[string]string) string {
+	h := sha256.New()
+	for _, k := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(h, "%s\x00%s\x00", k, files[k])
 	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+const (
+	rulesPrefix     = "rules/"
+	endpointsPrefix = "endpoints/"
+)
+
+// scanDir hashes the YAML files of dir, and the files named in extra.
+func scanDir(dir string, optional bool, prefix string, files map[string]string, extra ...string) error {
+	fsys, err := directory(dir, optional)
+	if err != nil || fsys == nil {
+		return err
+	}
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".yaml") && !slices.Contains(extra, name) {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		files[prefix+name] = digest(raw)
+	}
+	return nil
+}
+
+// scan hashes every input file on disk without parsing anything.
+func (m *Manager) scan() (map[string]string, error) {
+	files := map[string]string{}
+	if err := scanDir(m.ruleDir, m.optionalRules, rulesPrefix, files, ActionsFile); err != nil {
+		return nil, err
+	}
+	if err := scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, files); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// readInputs reads all layers. Endpoint files are hashed before they are
+// parsed, so a change racing the read is seen as pending, never as loaded.
+func (m *Manager) readInputs() (in inputs, legacy []byte, err error) {
+	in.files = map[string]string{}
+	if err = scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, in.files); err != nil {
+		return in, nil, err
+	}
+	dir, err := directory(m.ruleDir, m.optionalRules)
+	if err != nil {
+		return in, nil, err
+	}
+	if dir != nil {
+		layers, err := catalog.ReadLayers(dir)
+		if err != nil {
+			return in, nil, err
+		}
+		for _, l := range layers {
+			in.files[rulesPrefix+l.Name] = digest(l.Data)
+			if l.Name == RulesFile {
+				in.console = l.Data
+			} else {
+				in.layers = append(in.layers, l)
+			}
+		}
+		legacy, err = fs.ReadFile(dir, ActionsFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			legacy, err = nil, nil
+		}
+		if err != nil {
+			return in, nil, err
+		}
+		if legacy != nil {
+			in.files[rulesPrefix+ActionsFile] = digest(legacy)
+		}
+	}
+	ed, err := directory(m.endpointDir, m.optionalEndpoints)
+	if err != nil {
+		return in, nil, err
+	}
+	if in.routes, err = endpoints.Load(endpoints.Builtin, ed); err != nil {
+		return in, nil, &catalog.LayerError{File: "endpoints", Err: err}
+	}
+	return in, legacy, nil
+}
+
+// Reload rereads every layer, as SIGHUP does.
+func (m *Manager) Reload() error { return m.ReloadBy(TriggerSignal) }
+
+// ReloadBy rereads every layer from disk and publishes the result. On error
+// the running snapshot stays and Status reports the failure.
+func (m *Manager) ReloadBy(trigger Trigger) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	in, legacy, err := m.readInputs()
+	var next *Snapshot
+	if err == nil {
+		next, err = m.build(in)
+	}
+	if err == nil && legacy != nil {
+		next, err = m.migrateActions(next, legacy)
+	}
+	if err != nil {
+		m.failed(trigger, in.files, err)
+		slog.Warn("rules not reloaded, the running catalog stays", "trigger", trigger, "error", err)
+		return err
+	}
+	previous := m.Snapshot()
+	m.publish(trigger, previous, next)
+	if previous == nil || previous.Revision != next.Revision {
+		slog.Info("rules loaded", "trigger", trigger, "rules", len(next.catalog.Rules), "revision", next.Revision[:12])
+	}
+	return nil
+}
+
+// migrateActions moves switches from the legacy actions file into the console
+// rules file, then removes the legacy file.
+func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, error) {
+	var doc actionsDoc
+	if err := json.Unmarshal(legacy, &doc); err != nil || doc.Version != 1 {
+		return nil, &catalog.LayerError{File: ActionsFile, Err: errors.New("invalid console actions")}
+	}
+	console, err := parseConsole(next.in.console)
 	if err != nil {
 		return nil, err
 	}
-	var doc actionsDoc
-	if err = json.Unmarshal(raw, &doc); err != nil || doc.Version != 1 {
-		return nil, fmt.Errorf("%s: invalid console actions", m.actionsPath())
-	}
-	for id, a := range doc.Actions {
+	for _, id := range slices.Sorted(maps.Keys(doc.Actions)) {
+		a := doc.Actions[id]
 		if a.Validate() != nil {
-			return nil, fmt.Errorf("%s: invalid action for %s", m.actionsPath(), id)
+			return nil, &catalog.LayerError{File: ActionsFile, Err: fmt.Errorf("invalid action for %s", id)}
+		}
+		if err = console.setAction(next, id, a); errors.Is(err, ErrUnknownRule) {
+			// A switch for a rule absent now waits, as it did in the old file.
+			err = console.keepAction(id, a)
+		}
+		if err != nil {
+			return nil, err
 		}
 	}
-	if doc.Actions == nil {
-		doc.Actions = map[domain.RuleID]domain.RuleAction{}
+	file, err := console.encode()
+	if err != nil {
+		return nil, err
 	}
-	return doc.Actions, nil
+	in := next.in
+	in.console = file
+	if next, err = m.build(in); err != nil {
+		return nil, err
+	}
+	if m.readOnly {
+		return next, nil
+	}
+	if err = m.writeConsole(next); err != nil {
+		return nil, err
+	}
+	if err = os.Remove(filepath.Join(m.ruleDir, ActionsFile)); err != nil {
+		return nil, err
+	}
+	delete(next.in.files, rulesPrefix+ActionsFile)
+	slog.Info("console switches moved into the console rules file", "from", ActionsFile, "to", RulesFile, "rules", len(doc.Actions))
+	return next, nil
 }
 
-// writeActions replaces the file atomically so a crash never leaves half a document.
-func (m *Manager) writeActions(actions map[domain.RuleID]domain.RuleAction) error {
-	raw, err := json.MarshalIndent(actionsDoc{Version: 1, Actions: actions}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(m.ruleDir, ActionsFile, append(raw, '\n'))
-}
-
-func (m *Manager) Reload() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	actions, err := m.readActions()
-	if err != nil {
-		return err
-	}
-	next, _, err := m.build(actions)
-	if err != nil {
-		return err
-	}
+func (m *Manager) publish(trigger Trigger, previous, next *Snapshot) {
 	m.current.Store(next)
-	return nil
+	m.loaded(trigger, next)
+	for _, f := range m.listeners {
+		f(Change{Trigger: trigger, Previous: previous, Next: next})
+	}
 }
 
-// SetAction switches one rule at runtime and keeps the switch across restarts.
-// Choosing the file-defined action drops the switch. Nothing changes on error.
-func (m *Manager) SetAction(id domain.RuleID, action domain.RuleAction) error {
-	if err := action.Validate(); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	actions, err := m.readActions()
+// build compiles a snapshot: the hand-written layers, then the console layer.
+func (m *Manager) build(in inputs) (*Snapshot, error) {
+	below, err := catalog.LoadLayerFiles(rules.FS, in.layers)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	actions[id] = action
-	next, configured, err := m.build(actions)
-	if err != nil {
-		return err
-	}
-	base, ok := configured[id]
-	if !ok {
-		return ErrUnknownRule
-	}
-	if base == action {
-		delete(actions, id)
-	}
-	if err = m.writeActions(actions); err != nil {
-		return err
-	}
-	m.current.Store(next)
-	return nil
-}
-
-// build compiles a snapshot and reports the file-defined action of every rule.
-func (m *Manager) build(actions map[domain.RuleID]domain.RuleAction) (*Snapshot, map[domain.RuleID]domain.RuleAction, error) {
-	layers, err := m.layers()
-	if err != nil {
-		return nil, nil, err
-	}
-	return m.compile(actions, layers)
-}
-
-// compile builds a snapshot from project layers already read.
-func (m *Manager) compile(actions map[domain.RuleID]domain.RuleAction, layers []catalog.LayerFile) (*Snapshot, map[domain.RuleID]domain.RuleAction, error) {
-	ed, err := directory(m.endpointDir, m.optionalEndpoints)
-	if err != nil {
-		return nil, nil, err
-	}
-	c, err := catalog.LoadLayerFiles(rules.FS, layers)
-	if err != nil {
-		return nil, nil, err
-	}
-	configured := make(map[domain.RuleID]domain.RuleAction, len(c.Rules))
-	switched := map[domain.RuleID]domain.RuleAction{}
-	for i, r := range c.Rules {
-		configured[r.ID] = r.Action
-		// Switches for rules no longer in the catalog wait in the file until they return.
-		if a, ok := actions[r.ID]; ok && a != r.Action {
-			switched[r.ID] = r.Action
-			c.Rules[i].Action = a
+	full := below.Clone()
+	var orphans []domain.RuleID
+	configured := map[domain.RuleID]domain.RuleAction{}
+	if in.console != nil {
+		console, err := parseConsole(in.console)
+		if err != nil {
+			return nil, err
+		}
+		applied := &consoleDoc{}
+		for _, e := range console.entries {
+			id, override := entryInfo(e)
+			if override && below.Index(id) < 0 {
+				orphans = append(orphans, id)
+				continue
+			}
+			applied.entries = append(applied.entries, e)
+		}
+		data, err := applied.encode()
+		if err != nil {
+			return nil, err
+		}
+		if data != nil {
+			if err = full.Apply(catalog.LayerFile{Name: RulesFile, Data: data}); err != nil {
+				return nil, err
+			}
+		}
+		for _, e := range applied.entries {
+			if id, override := entryInfo(e); override {
+				if was := below.Rules[below.Index(id)].Action; was != full.Rules[full.Index(id)].Action {
+					configured[id] = was
+				}
+			}
 		}
 	}
-	routes, err := endpoints.Load(endpoints.Builtin, ed)
-	if err != nil {
-		return nil, nil, err
+	if err = checkExamples(full); err != nil {
+		return nil, err
 	}
-	engine, err := detect.New(c)
+	engine, err := detect.New(full)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	source, err := c.EffectiveYAML()
+	source, err := full.EffectiveYAML()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	versions := make(map[domain.RuleID]string, len(source))
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	// Rule order participates in detection precedence.
-	for _, r := range c.Rules {
+	for _, r := range full.Rules {
+		versions[r.ID] = catalog.RuleVersion(source[r.ID])
 		if err = enc.Encode(source[r.ID]); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	if err = enc.Encode(routes.Entries()); err != nil {
-		return nil, nil, err
+	if err = enc.Encode(in.routes.Entries()); err != nil {
+		return nil, err
 	}
-	return &Snapshot{Engine: engine, Endpoints: routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, Configured: switched, Sources: c.Sources}, configured, nil
+	return &Snapshot{Engine: engine, Endpoints: in.routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source,
+		Versions: versions, Configured: configured, Sources: full.Sources, Orphans: orphans,
+		in: in, catalog: full, below: below}, nil
+}
+
+// Rule returns the rule as running, or false.
+func (s *Snapshot) Rule(id domain.RuleID) (catalog.Rule, bool) {
+	if i := s.catalog.Index(id); i >= 0 {
+		return s.catalog.Rules[i], true
+	}
+	return catalog.Rule{}, false
+}
+
+// Base returns the rule as the layers below the console define it.
+func (s *Snapshot) Base(id domain.RuleID) (catalog.Rule, bool) {
+	if i := s.below.Index(id); i >= 0 {
+		return s.below.Rules[i], true
+	}
+	return catalog.Rule{}, false
+}
+
+// Watch reloads the rules when their files change on disk, checking every
+// interval. A change is applied once the files stay the same for one more
+// interval, so a save in progress is not read half-written. A failed set of
+// files is not retried until it changes again.
+func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
+	m.statusMu.Lock()
+	m.status.watch = every
+	m.statusMu.Unlock()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	var seen string
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		files, err := m.scan()
+		if err != nil {
+			continue
+		}
+		sum := fingerprint(files)
+		m.statusMu.Lock()
+		failed := m.status.failedFiles
+		m.statusMu.Unlock()
+		if sum == fingerprint(m.Snapshot().in.files) || sum == failed {
+			seen = ""
+			continue
+		}
+		if sum != seen {
+			seen = sum
+			continue
+		}
+		seen = ""
+		_ = m.ReloadBy(TriggerWatch)
+	}
+}
+
+// --- Load status -------------------------------------------------------------
+
+type loadState struct {
+	loadedAt    time.Time
+	loadedBy    Trigger
+	attemptAt   time.Time
+	attemptBy   Trigger
+	err         error
+	failedFiles string
+	watch       time.Duration
+}
+
+func (m *Manager) loaded(trigger Trigger, s *Snapshot) {
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
+	now := m.now()
+	m.status.loadedAt, m.status.loadedBy = now, trigger
+	m.status.attemptAt, m.status.attemptBy = now, trigger
+	m.status.err, m.status.failedFiles = nil, ""
+}
+
+func (m *Manager) failed(trigger Trigger, files map[string]string, err error) {
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
+	m.status.attemptAt, m.status.attemptBy, m.status.err = m.now(), trigger, err
+	if files != nil {
+		m.status.failedFiles = fingerprint(files)
+	}
+}
+
+// Status is the state of the rule files and of the last load, for the console.
+type Status struct {
+	Dir       string    `json:"dir"`
+	Revision  string    `json:"revision"`
+	LoadedAt  time.Time `json:"loaded_at"`
+	LoadedBy  Trigger   `json:"loaded_by"`
+	AttemptAt time.Time `json:"attempt_at"`
+	AttemptBy Trigger   `json:"attempt_by"`
+	// Error is the failure of the last attempt; nil when it succeeded.
+	Error *Problem `json:"error,omitempty"`
+	// Changed lists files on disk that differ from the loaded ones.
+	Changed []FileChange `json:"changed"`
+	Files   []FileInfo   `json:"files"`
+	Orphans []string     `json:"orphans"`
+	// WatchSeconds is the polling interval; 0 when files are not watched.
+	WatchSeconds float64 `json:"watch_seconds"`
+}
+
+type FileChange struct {
+	File string `json:"file"`
+	// Change is added, removed or modified.
+	Change string `json:"change"`
+}
+
+type FileInfo struct {
+	Name string `json:"name"`
+	// Kind is builtin, project, console or endpoints.
+	Kind  string `json:"kind"`
+	Rules int    `json:"rules"`
+}
+
+// Problem is a load failure in terms of files, rules and fields.
+type Problem struct {
+	File    string `json:"file,omitempty"`
+	Rule    string `json:"rule,omitempty"`
+	Field   string `json:"field,omitempty"`
+	Kind    string `json:"kind"`
+	Detail  string `json:"detail,omitempty"`
+	Message string `json:"message"`
+}
+
+// Describe turns a load or edit error into a Problem.
+func Describe(err error) *Problem {
+	if err == nil {
+		return nil
+	}
+	p := &Problem{Kind: "io", Message: err.Error()}
+	var le *catalog.LayerError
+	if errors.As(err, &le) {
+		p.File = le.File
+	}
+	var ce *catalog.ConfigError
+	if errors.As(err, &ce) {
+		p.Kind, p.Rule, p.Field, p.Detail, p.Message = string(ce.Kind), string(ce.RuleID), ce.Field, ce.Detail, ce.Kind.Description()
+	} else if le != nil {
+		p.Kind, p.Message = "invalid_file", le.Err.Error()
+	}
+	return p
+}
+
+func (m *Manager) Status() Status {
+	snap := m.Snapshot()
+	if snap == nil {
+		snap = &Snapshot{}
+	}
+	m.statusMu.Lock()
+	st := m.status
+	m.statusMu.Unlock()
+	out := Status{Dir: m.ruleDir, Revision: snap.Revision, LoadedAt: st.loadedAt, LoadedBy: st.loadedBy,
+		AttemptAt: st.attemptAt, AttemptBy: st.attemptBy, Error: Describe(st.err),
+		WatchSeconds: st.watch.Seconds(), Changed: []FileChange{}, Orphans: []string{}}
+	if disk, err := m.scan(); err == nil {
+		for _, name := range slices.Sorted(maps.Keys(disk)) {
+			if was, ok := snap.in.files[name]; !ok {
+				out.Changed = append(out.Changed, FileChange{name, "added"})
+			} else if was != disk[name] {
+				out.Changed = append(out.Changed, FileChange{name, "modified"})
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(snap.in.files)) {
+			if _, ok := disk[name]; !ok {
+				out.Changed = append(out.Changed, FileChange{name, "removed"})
+			}
+		}
+	}
+	sets, layers := map[string]int{}, map[string]int{}
+	for _, s := range snap.Sources {
+		if s.Builtin {
+			sets[s.Set]++
+		}
+		for _, l := range s.Layers {
+			layers[l]++
+		}
+	}
+	for _, set := range slices.Sorted(maps.Keys(sets)) {
+		out.Files = append(out.Files, FileInfo{Name: set + ".yaml", Kind: "builtin", Rules: sets[set]})
+	}
+	for _, l := range snap.in.layers {
+		out.Files = append(out.Files, FileInfo{Name: l.Name, Kind: "project", Rules: layers[l.Name]})
+	}
+	if snap.in.console != nil {
+		out.Files = append(out.Files, FileInfo{Name: RulesFile, Kind: "console", Rules: layers[RulesFile] + len(snap.Orphans)})
+	}
+	for _, name := range slices.Sorted(maps.Keys(snap.in.files)) {
+		if n, ok := strings.CutPrefix(name, endpointsPrefix); ok {
+			out.Files = append(out.Files, FileInfo{Name: n, Kind: "endpoints"})
+		}
+	}
+	for _, id := range snap.Orphans {
+		out.Orphans = append(out.Orphans, string(id))
+	}
+	sort.Strings(out.Orphans)
+	return out
+}
+
+// checkExamples runs each rule that declares examples on its own.
+func checkExamples(c catalog.Catalog) error {
+	for _, r := range c.Rules {
+		if r.Examples == nil {
+			continue
+		}
+		file := c.Sources[r.ID].File
+		if file == "" {
+			file = c.Sources[r.ID].Set + ".yaml"
+		}
+		if err := RunExamples(r); err != nil {
+			return &catalog.LayerError{File: file, Err: err}
+		}
+	}
+	return nil
 }

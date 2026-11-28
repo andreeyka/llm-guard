@@ -1,30 +1,5 @@
 package catalog
 
-// Origin identifies the policy source without changing per-rule identity.
-type Origin string
-
-const (
-	OriginCustom         Origin = "custom"
-	OriginPythonBaseline Origin = "python-baseline"
-	OriginGoBaseline     Origin = "go-baseline"
-	OriginMergedPolicy   Origin = "merged-policy"
-)
-
-func (o Origin) Description() string {
-	switch o {
-	case OriginCustom:
-		return "Project-defined rule"
-	case OriginPythonBaseline:
-		return "Rule ported from the pinned Python policy"
-	case OriginGoBaseline:
-		return "Rule added from the pinned Go baseline"
-	case OriginMergedPolicy:
-		return "Rule reconciled from multiple pinned policies"
-	default:
-		return ""
-	}
-}
-
 // CheckID names a check or value normalizer.
 type CheckID string
 
