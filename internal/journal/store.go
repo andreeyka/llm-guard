@@ -167,6 +167,9 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 		return err
 	}
 	r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = Body{}, Body{}, Body{}, Body{}
+	if len(r.Shadowed) > ShadowedLimit {
+		r.Shadowed = r.Shadowed[:ShadowedLimit]
+	}
 	summary, err := json.Marshal(r)
 	if err != nil {
 		return err

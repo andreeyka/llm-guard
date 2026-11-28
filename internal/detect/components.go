@@ -16,7 +16,7 @@ type componentGroup struct {
 	open  []domain.Span
 }
 
-func resolveCandidates(all []candidate, budget *domain.WorkBudget) ([]domain.Finding, error) {
+func resolveCandidates(all []candidate, budget *domain.WorkBudget, trackLost bool) (domain.ScanResult, error) {
 	seen := map[*componentGroup]bool{}
 	var groups []*componentGroup
 	for _, c := range all {
@@ -26,7 +26,11 @@ func resolveCandidates(all []candidate, budget *domain.WorkBudget) ([]domain.Fin
 		}
 	}
 	if len(groups) == 0 {
-		return unionCandidates(all), nil
+		result := domain.ScanResult{Findings: unionCandidates(all)}
+		if trackLost && len(result.Findings) < len(all) {
+			result.Lost = shadowedCandidates(all, result.Findings)
+		}
+		return result, nil
 	}
 	slices.SortFunc(groups, func(a, b *componentGroup) int {
 		if n := cmp.Compare(a.span.Start, b.span.Start); n != 0 {
@@ -57,7 +61,7 @@ func resolveCandidates(all []candidate, budget *domain.WorkBudget) ([]domain.Fin
 				continue
 			}
 			if err := budget.ChargeCandidates(1); err != nil {
-				return nil, err
+				return domain.ScanResult{}, err
 			}
 			if cursor < g.span.Start {
 				left := c
@@ -71,5 +75,10 @@ func resolveCandidates(all []candidate, budget *domain.WorkBudget) ([]domain.Fin
 			out = append(out, c)
 		}
 	}
-	return unionCandidates(out), nil
+	result := domain.ScanResult{Findings: unionCandidates(out)}
+	if trackLost {
+		// Compare the original candidates: clipping can leave only part of a match.
+		result.Lost = shadowedCandidates(all, result.Findings)
+	}
+	return result, nil
 }

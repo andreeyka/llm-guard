@@ -7,6 +7,7 @@ import { RuleHits } from './rules.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
 const share = (n, d) => d > 0 ? `${pct(n, d)}%` : '—'
+const requestMatches = s => s.masked + s.observed + s.lost
 
 // --- Daily chart --------------------------------------------------------------
 
@@ -192,8 +193,10 @@ function Analytics({ rule, control, onRuleChanged }) {
     ${saved && html`<${Notice} tone="ok">Значение добавлено в banlist правила и отмечено как ложное. Каталог применён.<//>`}
     <p class="muted small">За срок хранения журнала, с ${since.time} ${since.date}.</p>
     <dl class="metrics">
-      <${Tile} label="Срабатываний" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} обменах`}/>
+      <${Tile} label="Находок в журнале" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} обменах`}/>
       <${Tile} label="Замаскировано в запросах" value=${formatCount(d.masked)}/>
+      <${Tile} label="Перехвачено другими" value=${formatCount(d.lost)}
+        note=${requestMatches(d) ? `${share(d.lost, requestMatches(d))} всех совпадений в запросах` : ''}/>
       ${(d.observed > 0 || rule.action === 'observe') && html`<${Tile} label="Наблюдение" value=${formatCount(d.observed)} tone="info"
         note=${`ушло как есть: ${formatCount(leaked)}, скрыто другими: ${formatCount(d.covered)}`}/>`}
       <${Tile} label="Восстановлено в ответах" value=${formatCount(d.restored)}/>
@@ -205,7 +208,9 @@ function Analytics({ rule, control, onRuleChanged }) {
     </dl>
     ${topShare >= 0.5 && requests >= 10 && html`<${Notice} tone="warn">На одно значение приходится ${pct(topShare, 1)}% срабатываний. Если это тестовое или служебное значение, отметьте его ложным
       ${control ? ' или уберите кнопкой «Не маскировать»' : ''}.<//>`}
-    ${d.total === 0 ? html`<${Notice}>За срок хранения журнала правило ничего не нашло.<//>` : html`
+    ${d.lost > 0 && html`<div class="breakdowns"><${Breakdown} title="Уступает правилам" items=${d.lost_to} render=${ruleLink}/></div>`}
+    ${d.total === 0 && d.lost === 0 && html`<${Notice}>За срок хранения журнала правило ничего не нашло.<//>`}
+    ${d.total > 0 && html`
       <${DailyChart} days=${d.days}/>
       <div class="breakdowns">
         <${Breakdown} title="Эндпоинты" items=${d.endpoints}/>
@@ -276,6 +281,14 @@ export function estimate(c, costs) {
 
 const ruleLink = id => html`<a class="mono" href=${href(['rules', id])}>${id}</a>`
 
+function LostRules({ title, hint, rows }) {
+  return html`<${Section} title=${title} hint=${hint} rows=${rows.length}>
+    <table class="grid compact"><thead><tr><th>Правило</th><th class="num">Перехвачено</th><th class="num">Доля</th><th>Чаще всего уступает</th></tr></thead>
+      <tbody>${rows.map(s => html`<tr key=${s.rule}><td>${ruleLink(s.rule)}</td><td class="num">${formatCount(s.lost)}</td>
+        <td class="num">${share(s.lost, requestMatches(s))}</td><td>${ruleLink(s.top_by)}</td></tr>`)}</tbody></table>
+  <//>`
+}
+
 export function RuleReport() {
   const report = useFetch('/api/v1/rule-report')
   const catalog = useFetch('/api/v1/rules')
@@ -288,6 +301,9 @@ export function RuleReport() {
   const noisy = stats.filter(s => requests(s) >= 10 && s.top_value / requests(s) >= 0.5).sort((a, b) => b.top_value / requests(b) - a.top_value / requests(a))
   const ready = stats.filter(s => rules[s.rule].action === 'observe' && s.observed > s.covered && !s.false_values).sort((a, b) => (b.observed - b.covered) - (a.observed - a.covered))
   const redundant = stats.filter(s => rules[s.rule].action === 'observe' && s.observed > 0 && s.covered === s.observed)
+  const losing = stats.filter(s => rules[s.rule].action === 'enforce' && s.lost > 0).sort((a, b) => b.lost - a.lost)
+  const fully = losing.filter(s => s.masked === 0)
+  const often = losing.filter(s => 2 * s.lost >= requestMatches(s))
   const fired = new Set(stats.map(s => s.rule))
   const silent = Object.values(rules).filter(r => r.action !== 'disabled' && !fired.has(r.id)).map(r => r.id).sort()
   const costs = report.data.costs
@@ -324,6 +340,10 @@ export function RuleReport() {
       <table class="grid compact"><thead><tr><th>Правило</th><th class="num">Срабатываний</th></tr></thead>
         <tbody>${redundant.map(s => html`<tr><td>${ruleLink(s.rule)}</td><td class="num">${formatCount(s.observed)}</td></tr>`)}</tbody></table>
     <//>
+    <${LostRules} title="Полностью перекрыты" rows=${fully}
+      hint="Правило срабатывает, но все совпадения при маскировании забирают другие правила. Это кандидат на удаление или переработку."/>
+    <${LostRules} title="Часто уступают" rows=${often}
+      hint="Другие правила перехватили не меньше половины всех совпадений правила в запросах."/>
     <${Section} title="Молчащие" rows=${silent.length} hint=${report.data.flows < 50 ? 'В журнале мало обменов, чтобы делать выводы.' : 'Включены или в наблюдении, но за срок хранения ни разу не сработали.'}>
       <details><summary class="muted small">Показать</summary><p class="chip-list">${silent.map(id => html`<a class="tag mono" href=${href(['rules', id])}>${id}</a>`)}</p></details>
     <//>

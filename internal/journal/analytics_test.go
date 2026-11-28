@@ -3,8 +3,11 @@ package journal
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"llm-guard/internal/domain"
 )
 
 func TestRuleAnalytics(t *testing.T) {
@@ -89,5 +92,34 @@ func TestRuleAnalytics(t *testing.T) {
 	}
 	if v, _ := s.Verdicts(ctx, ""); len(v) != 0 {
 		t.Fatal(v)
+	}
+}
+
+func TestShadowedAnalytics(t *testing.T) {
+	now := time.Now()
+	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, r := range []Record{
+		{ID: "first", Shadowed: []domain.Shadowed{{Rule: "a", By: "x", Count: 2}, {Rule: "b", By: "y", Count: 4}}},
+		{ID: "second", Shadowed: []domain.Shadowed{{Rule: "a", By: "x", Count: 1}, {Rule: "a", By: "y", Count: 3}},
+			Hits: []Hit{{ID: "q1", RuleID: "b", Direction: "request"}}},
+		{ID: "legacy"},
+		{ID: "expired", Finished: now.Add(-time.Hour), Shadowed: []domain.Shadowed{{Rule: "a", By: "old", Count: 20}}},
+	} {
+		if err := s.Put(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := s.RuleAnalytics(t.Context(), "a", 10)
+	if err != nil || a.Lost != 6 || a.Masked != 0 || !slices.Equal(a.LostTo, []Count{{"x", 3}, {"y", 3}}) {
+		t.Fatalf("analytics: %+v, %v", a, err)
+	}
+	rows, flows, err := s.Report(t.Context())
+	if err != nil || flows != 3 || len(rows) != 2 || rows[0].Rule != "a" || rows[0].Masked != 0 || rows[0].Lost != 6 || rows[0].TopBy != "x" ||
+		rows[1].Rule != "b" || rows[1].Masked != 1 || rows[1].Lost != 4 || rows[1].TopBy != "y" {
+		t.Fatalf("report: %+v, %d, %v", rows, flows, err)
 	}
 }

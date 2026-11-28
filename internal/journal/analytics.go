@@ -141,6 +141,8 @@ type RuleAnalytics struct {
 	Endpoints     []Count      `json:"endpoints"`
 	Types         []Count      `json:"types"`
 	Paths         []Count      `json:"paths"`
+	Lost          int          `json:"lost"`
+	LostTo        []Count      `json:"lost_to"`
 	CoveredBy     []Count      `json:"covered_by"`
 	Top           []ValueCount `json:"top"`
 	Verdicts      struct {
@@ -158,6 +160,10 @@ const ruleHits = `WITH x AS (SELECT h.rule_id rule, h.id hit, f.id flow, f.finis
   COALESCE(json_extract(h.data,'$.type'),'') typ, COALESCE(json_extract(h.data,'$.path'),'') path,
   COALESCE(json_extract(h.data,'$.original'),'') orig
   FROM hits h JOIN flows f ON f.id=h.flow_id WHERE f.finished>? %s)`
+
+// Older flow summaries have no shadowed array and contribute no rows.
+const shadowedEntries = `SELECT p.value->>'$.rule' rule, p.value->>'$.by' winner,
+  p.value->>'$.count' n, f.finished FROM flows f, json_each(f.summary,'$.shadowed') p WHERE f.finished>?`
 
 func (s *Store) counts(ctx context.Context, query string, args ...any) ([]Count, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -218,6 +224,14 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 			return a, err
 		}
 	}
+	a.LostTo, err = s.counts(ctx, `WITH losses AS (`+shadowedEntries+`)
+ SELECT winner, SUM(n) FROM losses WHERE rule=? GROUP BY winner ORDER BY 2 DESC, winner`, cut, rule)
+	if err != nil {
+		return a, err
+	}
+	for _, c := range a.LostTo {
+		a.Lost += c.Count
+	}
 	vals, err := s.db.QueryContext(ctx, with+`, v AS (SELECT val, COUNT(*) n, COUNT(DISTINCT flow) flows, MAX(finished) last FROM x
   WHERE dir='request' AND val<>'' GROUP BY val ORDER BY n DESC, last DESC LIMIT ?)
  SELECT v.val, v.n, v.flows, v.last,
@@ -255,6 +269,8 @@ type RuleStats struct {
 	Masked   int       `json:"masked"`
 	Observed int       `json:"observed"`
 	Covered  int       `json:"covered"`
+	Lost     int       `json:"lost"`
+	TopBy    string    `json:"top_by,omitempty"`
 	Restored int       `json:"restored"`
 	Flows    int       `json:"flows"`
 	Values   int       `json:"values"`
@@ -276,11 +292,19 @@ func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
 	rows, err := s.db.QueryContext(ctx, sprintf(ruleHits, "")+`,
  v AS (SELECT rule, val, COUNT(*) n FROM x WHERE dir='request' AND val<>'' GROUP BY rule, val),
  t AS (SELECT rule, MAX(n) top, COUNT(*) vals FROM v GROUP BY rule),
- fp AS (SELECT x.rule, COUNT(*) hits FROM x JOIN verdicts d ON d.rule_id=x.rule AND d.value=x.val WHERE x.dir='request' AND d.verdict='false_positive' GROUP BY x.rule)
- SELECT x.rule, COUNT(*), COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0),
-  COALESCE(SUM(obs<>0 AND cov<>''),0), COALESCE(SUM(dir='response'),0), COUNT(DISTINCT flow), COALESCE(t.vals,0), COALESCE(t.top,0), MAX(finished),
-  (SELECT COUNT(*) FROM verdicts d WHERE d.rule_id=x.rule AND d.verdict='false_positive'), COALESCE(fp.hits,0)
- FROM x LEFT JOIN t ON t.rule=x.rule LEFT JOIN fp ON fp.rule=x.rule GROUP BY x.rule ORDER BY x.rule`, cut)
+ fp AS (SELECT x.rule, COUNT(*) hits FROM x JOIN verdicts d ON d.rule_id=x.rule AND d.value=x.val WHERE x.dir='request' AND d.verdict='false_positive' GROUP BY x.rule),
+ losses AS (`+shadowedEntries+`),
+ buckets AS (SELECT rule, winner, SUM(n) lost, MAX(finished) last FROM losses GROUP BY rule, winner),
+ activity AS (
+   SELECT rule, flow, finished, dir, obs, cov, 0 lost, '' top_by FROM x
+   UNION ALL
+   SELECT rule, NULL, last, 'lost', 0, '', lost,
+     CASE WHEN ROW_NUMBER() OVER (PARTITION BY rule ORDER BY lost DESC, winner)=1 THEN winner ELSE '' END FROM buckets)
+ SELECT a.rule, COUNT(flow), SUM(dir='request' AND obs=0), SUM(dir='request' AND obs<>0),
+  SUM(obs<>0 AND cov<>''), SUM(dir='response'), COUNT(DISTINCT flow), COALESCE(t.vals,0), COALESCE(t.top,0), MAX(finished),
+  (SELECT COUNT(*) FROM verdicts d WHERE d.rule_id=a.rule AND d.verdict='false_positive'), COALESCE(fp.hits,0),
+  SUM(lost), MAX(top_by)
+ FROM activity a LEFT JOIN t ON t.rule=a.rule LEFT JOIN fp ON fp.rule=a.rule GROUP BY a.rule ORDER BY a.rule`, cut, cut)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -289,7 +313,7 @@ func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
 	for rows.Next() {
 		var r RuleStats
 		var last int64
-		if err = rows.Scan(&r.Rule, &r.Total, &r.Masked, &r.Observed, &r.Covered, &r.Restored, &r.Flows, &r.Values, &r.TopValue, &last, &r.FalseValues, &r.FalseHits); err != nil {
+		if err = rows.Scan(&r.Rule, &r.Total, &r.Masked, &r.Observed, &r.Covered, &r.Restored, &r.Flows, &r.Values, &r.TopValue, &last, &r.FalseValues, &r.FalseHits, &r.Lost, &r.TopBy); err != nil {
 			return nil, 0, err
 		}
 		r.LastSeen = time.Unix(0, last).UTC()

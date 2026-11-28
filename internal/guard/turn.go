@@ -16,6 +16,7 @@ import (
 type Turn struct {
 	ExchangeID, RuleVersion string
 	Occurrences             []domain.Occurrence
+	Shadowed                []domain.Shadowed
 	// Observed are matches of rules in observe mode: recorded, never applied.
 	Observed    []domain.Occurrence
 	Key         domain.SessionKey
@@ -50,6 +51,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 	}
 	stage := *t
 	stage.Snapshot.Pairs = t.Snapshot.Pairs.Clone()
+	stage.Shadowed = nil
 	var hits []domain.Occurrence
 	var out []byte
 	var err error
@@ -69,6 +71,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 		return nil, err
 	}
 	t.finishOccurrences(&stage, mode, hits)
+	mergeShadowed(&t.Shadowed, stage.Shadowed)
 	t.Snapshot = stage.Snapshot
 	return out, nil
 }
@@ -80,7 +83,7 @@ func (t *Turn) maskDocument(ctx context.Context, engine *detect.Engine, mode dom
 	}
 	var hits []domain.Occurrence
 	result, err := doc.RedactFields(format, func(path, text string) ([]domain.BodyEdit, error) {
-		edits, found, err := t.transformField(ctx, engine, mode, stage, path, text, budget)
+		edits, found, err := t.transformField(ctx, engine, mode, stage, path, text, budget, &stage.Shadowed)
 		hits = append(hits, found...)
 		return edits, err
 	})
@@ -141,12 +144,12 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 
 // Observe scans a private turn. Returned matches describe the proposed mask,
 // and leave the caller's pair ownership and applied occurrences untouched.
-func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain.WireFormat, body []byte) ([]domain.Occurrence, error) {
+func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain.WireFormat, body []byte) ([]domain.Occurrence, []domain.Shadowed, error) {
 	stage := *t
-	stage.Occurrences = nil
+	stage.Occurrences, stage.Shadowed = nil, nil
 	stage.cache, stage.pending = nil, nil
 	_, err := stage.Mask(ctx, engine, domain.Mask, format, body)
-	return stage.Occurrences, err
+	return stage.Occurrences, stage.Shadowed, err
 }
 
 // ObserveRules runs the rules in observe mode over the original request. It
@@ -158,7 +161,7 @@ func (t *Turn) ObserveRules(ctx context.Context, observer *detect.Engine, format
 		return nil, err
 	}
 	stage := *t
-	stage.Occurrences, stage.Observed = nil, nil
+	stage.Occurrences, stage.Observed, stage.Shadowed = nil, nil, nil
 	stage.cache, stage.pending = nil, nil
 	stage.budget = budget
 	// Redaction mints nothing, so no pair is created even in the staged copy.

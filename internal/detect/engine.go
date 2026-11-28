@@ -37,9 +37,10 @@ type Engine struct {
 	pool         sync.Pool
 	// observer runs the rules in observe mode on their own, so they never
 	// change what the enforced rules find.
-	observer *Engine
-	costs    []ruleCost
-	calls    atomic.Int64
+	observer    *Engine
+	observeOnly bool
+	costs       []ruleCost
+	calls       atomic.Int64
 }
 
 func New(source catalog.Catalog) (*Engine, error) {
@@ -78,6 +79,7 @@ func New(source catalog.Catalog) (*Engine, error) {
 		if engine.observer, err = New(catalog.Catalog{Rules: observed}); err != nil {
 			return nil, err
 		}
+		engine.observer.observeOnly = true
 	}
 	return engine, nil
 }
@@ -204,14 +206,14 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 			c.candidates.Add(int64(len(candidates) - found))
 		}
 	}
-	findings, err := resolveCandidates(candidates, budget)
+	result, err := resolveCandidates(candidates, budget, !e.observeOnly && len(s.selected) > 1)
 	if err != nil {
 		return domain.ScanResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.ScanResult{}, err
 	}
-	return domain.ScanResult{Findings: findings}, nil
+	return result, nil
 }
 
 // Costs reports the Detect calls made and, per rule that ran in a timed

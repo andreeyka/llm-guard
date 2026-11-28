@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"fmt"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/rulesmgr"
@@ -27,7 +28,7 @@ func TestFieldCacheReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 		turn := Turn{Key: domain.NewSessionKey([32]byte{project}), cache: c, revision: rev}
-		_, findings, e := turn.transformField(context.Background(), a.rules.Engine(), domain.Mask, &turn, "/p", "ada@lab.test", b)
+		_, findings, e := turn.transformField(context.Background(), a.rules.Engine(), domain.Mask, &turn, "/p", "ada@lab.test", b, &turn.Shadowed)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -215,5 +216,53 @@ func TestCacheCatalogReload(t *testing.T) {
 	a.RequestError(f, nil)
 	if string(f.Request.Body) != first || send() != body {
 		t.Fatal("cache did not respect the request policy snapshot")
+	}
+}
+
+func TestShadowedCacheReplay(t *testing.T) {
+	r, err := catalog.DecodeRule([]byte(`id: inventory
+category: PII
+action: enforce
+pattern: INV-[0-9]+
+layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := r
+	other.ID = "other"
+	engine, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{r, other}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"field", `{"input":"INV-42","instructions":"INV-42"}`},
+		{"fragment", `{"input":[{"content":"INV-42"},{"content":"INV-42"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := cacheForFragments(t)
+			before, _ := engine.Costs()
+			for run := range 2 {
+				tr := Turn{cache: cache, budget: &domain.WorkBudget{}}
+				_, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, []byte(tc.body))
+				if err != nil || len(tr.Occurrences) != 2 || len(tr.Shadowed) != 1 || tr.Shadowed[0] != (domain.Shadowed{Rule: "other", By: "inventory", Count: 2}) {
+					t.Fatalf("run %d: %v, %v", run, tr.Shadowed, err)
+				}
+				if calls, _ := engine.Costs(); calls != before+1 {
+					t.Fatal("repeated text was rescanned")
+				}
+				tr.publishCache()
+			}
+		})
+	}
+}
+
+func TestShadowedPairLimit(t *testing.T) {
+	var pairs []domain.Shadowed
+	for i := 70; i >= 0; i-- {
+		mergeShadowed(&pairs, []domain.Shadowed{{Rule: "a", By: domain.RuleID(fmt.Sprintf("r%02d", i)), Count: 1}})
+	}
+	mergeShadowed(&pairs, []domain.Shadowed{{Rule: "a", By: "r00", Count: 4}, {Rule: "z", By: "last", Count: 10}})
+	if len(pairs) != 64 || pairs[0].Count != 5 || pairs[63].By != "r63" {
+		t.Fatal(pairs)
 	}
 }

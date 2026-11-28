@@ -205,7 +205,7 @@ func TestObserveAndUninspectableField(t *testing.T) {
 	if ok, _ := doc.MaskedStreamSupport(domain.WireFormatOpenAIResponses); !ok {
 		t.Fatal("web_search blocked")
 	}
-	hits, err := tr.Observe(t.Context(), eng, domain.WireFormatOpenAIResponses, raw)
+	hits, _, err := tr.Observe(t.Context(), eng, domain.WireFormatOpenAIResponses, raw)
 	if err != nil || len(hits) != 2 || len(tr.Occurrences) != 0 {
 		t.Fatalf("observe %v %v", hits, err)
 	}

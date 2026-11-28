@@ -160,3 +160,32 @@ test.describe('console behind a key', () => {
     errors.splice(0, errors.length, ...errors.filter(e => !/status of 401/.test(e)))
   })
 })
+
+test('shadowed rules link from the report to their winners', async ({ page }) => {
+  const stats = [
+    { rule: 'full', masked: 0, lost: 4 },
+    { rule: 'half', masked: 2, lost: 2 },
+    { rule: 'below', masked: 3, lost: 2 },
+    { rule: 'trial', masked: 0, lost: 4 },
+  ].map(s => ({ ...s, observed: 0, top_by: 'winner' }))
+  await page.route('**/api/v1/alerts', r => r.fulfill({ json: { active: 0 } }))
+  await page.route('**/api/v1/rule-report', r => r.fulfill({ json: { flows: 3, rules: stats } }))
+  await page.route('**/api/v1/rules', r => r.fulfill({ json: [...stats.map(s => s.rule), 'winner'].map(id =>
+    ({ id, active: true, action: id === 'trial' ? 'observe' : 'enforce' })) }))
+  await page.route('**/api/v1/rules/*/analytics?*', r => r.fulfill({ json: {
+    since: '2026-01-01T00:00:00Z', total: 0, flows: 0, masked: 0, observed: 0, restored: 0,
+    values: 0, fingerprinted: 0, top: [], verdicts: {}, lost: 4, lost_to: [{ key: 'winner', count: 4 }],
+  } }))
+  await page.route('**/api/v1/rule-costs', r => r.fulfill({ json: { rules: [] } }))
+
+  await page.goto('/#/rule-report')
+  const section = (title: string) => page.locator('.report-section').filter({ has: page.getByRole('heading', { name: new RegExp(title) }) })
+  await expect(section('Полностью перекрыты').locator('tbody tr td:first-child')).toHaveText(['full'])
+  await expect(section('Часто уступают').locator('tbody tr td:first-child')).toHaveText(['full', 'half'])
+  await section('Полностью перекрыты').getByRole('link', { name: 'full', exact: true }).click()
+  await expect(page.locator('.metrics')).toContainText('Перехвачено другими')
+  await expect(page.locator('.metrics')).toContainText('100% всех совпадений')
+  await expect(page.getByText('За срок хранения журнала правило ничего не нашло.')).toHaveCount(0)
+  await page.locator('.breakdown').filter({ hasText: 'Уступает правилам' }).getByRole('link', { name: 'winner' }).click()
+  await expect(page).toHaveURL(/#\/rules\/winner$/)
+})
