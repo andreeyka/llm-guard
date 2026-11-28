@@ -23,6 +23,7 @@ type Turn struct {
 	budget      *domain.WorkBudget
 	cache       *maskCache
 	revision    string
+	endpoint    string
 	cacheFormat domain.WireFormat
 	pending     *cacheBatch
 }
@@ -53,7 +54,8 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 	var out []byte
 	var err error
 	var handled bool
-	if t.cache != nil && mode == domain.Mask {
+	// Fragment paths are relative until replay; scoped rules need the absolute path.
+	if t.cache != nil && mode == domain.Mask && !engine.HasScope() {
 		out, hits, handled, err = t.maskFragments(ctx, engine, &stage, format, body, budget)
 	}
 	if !handled {

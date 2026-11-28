@@ -31,6 +31,7 @@ type Engine struct {
 	tokenPlans   [2][]anchorDispatch
 	rules        []compiledRule
 	disabled     int
+	hasScope     bool
 	hasRuneLimit bool
 	prefilter    prefilter
 	pool         sync.Pool
@@ -66,6 +67,7 @@ func New(source catalog.Catalog) (*Engine, error) {
 		if err != nil {
 			return nil, err
 		}
+		engine.hasScope = engine.hasScope || compiled.scope != nil
 		engine.rules = append(engine.rules, compiled)
 		engine.hasRuneLimit = engine.hasRuneLimit || rule.MaxInputRunes > 0
 	}
@@ -93,12 +95,26 @@ func (e *Engine) Observer() *Engine {
 	return e.observer
 }
 
+// HasScope reports whether scans in this engine depend on the request field.
+// The observer has its own scope and cache policy.
+func (e *Engine) HasScope() bool { return e != nil && e.hasScope }
+
 func (e *Engine) Detect(ctx context.Context, text string) (domain.ScanResult, error) {
 	var budget domain.WorkBudget
 	return e.DetectWithBudget(ctx, text, &budget)
 }
 
 func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *domain.WorkBudget) (domain.ScanResult, error) {
+	return e.detect(ctx, text, budget, nil)
+}
+
+// DetectField applies rule scopes for a request field. Context-free scans
+// (examples and sandbox text) evaluate every rule.
+func (e *Engine) DetectField(ctx context.Context, text string, budget *domain.WorkBudget, field FieldContext) (domain.ScanResult, error) {
+	return e.detect(ctx, text, budget, &field)
+}
+
+func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBudget, field *FieldContext) (domain.ScanResult, error) {
 	if e == nil || ctx == nil {
 		return domain.ScanResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
@@ -141,6 +157,18 @@ func (e *Engine) DetectWithBudget(ctx context.Context, text string, budget *doma
 			s.selected = append(s.selected, i)
 			needsURIContext = needsURIContext || rule.rule.Boundary == catalog.BoundaryUserHost
 		}
+	}
+	if e.hasScope && field != nil {
+		selected := s.selected[:0]
+		needsURIContext = false
+		for _, i := range s.selected {
+			rule := &e.rules[i]
+			if rule.scope == nil || rule.scope.matches(*field) {
+				selected = append(selected, i)
+				needsURIContext = needsURIContext || rule.rule.Boundary == catalog.BoundaryUserHost
+			}
+		}
+		s.selected = selected
 	}
 	ruleScans := len(s.selected)
 	if needsURIContext {

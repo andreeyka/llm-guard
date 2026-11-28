@@ -49,10 +49,12 @@ const problemLabels = {
   console_changed: 'Файл консоли изменён на диске: сначала перечитайте правила', invalid_file: 'Файл не разобран',
   exists: 'Правило с таким ID уже есть', rename: 'ID существующего правила менять нельзя',
   unknown: 'Правила нет в текущем каталоге', not_console: 'В консоли это правило не менялось', catalog: 'Каталог не собирается',
+  invalid_scope: 'Неверный шаблон области действия',
   scan: 'Образец не уложился в бюджет проверки',
 }
 const fieldLabels = {
   id: 'ID', title: 'Название', description: 'Описание', tags: 'Теги', examples: 'Примеры', category: 'Категория', action: 'Состояние', pattern: 'Шаблон', flags: 'Флаги', boundary: 'Граница',
+  scope: 'Где действует', 'scope.endpoints': 'Эндпоинты', 'scope.paths': 'Проверять поля', 'scope.exclude_paths': 'Пропускать поля',
   layout: 'Маскирование', context: 'Группа контекста', specificity: 'Приоритет', keywords: 'Ключевые слова', negative_keywords: 'Стоп-слова в тексте',
   min_length: 'Мин. длина', min_entropy: 'Мин. энтропия', max_input_runes: 'Макс. длина поля', banlist: 'Запрещённые значения',
   stopwords: 'Стоп-слова в значении', allowlist: 'Разрешённые значения', context_dampeners: 'Гасящие слова рядом', checks: 'Проверки',
@@ -111,6 +113,8 @@ const idPattern = /^[A-Za-z0-9_.-]+$/
 const errAt = (err, prefix) => !!err?.field && (err.field === prefix || err.field.startsWith(prefix + '.') || err.field.startsWith(prefix + '['))
 const fieldName = path => {
   if (!path) return ''
+  const scoped = path.split('[')[0]
+  if (scoped.startsWith('scope.') && fieldLabels[scoped]) return `${fieldLabels[scoped]} (${path})`
   const top = path.split(/[.[]/)[0]
   return fieldLabels[top] ? `${fieldLabels[top]}${path !== top ? ` (${path})` : ''}` : path
 }
@@ -291,6 +295,17 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
       <${Field} label="Описание" wide hint="Зачем правило и что оно намеренно пропускает" err=${errAt(err, 'description')}>
         <textarea rows="2" value=${model.description || ''} onInput=${e => set(['description'], e.target.value || undefined)}></textarea>
       <//>
+    <//>
+    <${Section} title="Где действует" hint="Эндпоинты и поля запроса" open=${!!model.scope} err=${errAt(err, 'scope')}>
+      <p class="field wide muted small">По одному шаблону на строку. Пустые списки разрешают все эндпоинты и поля. Песочница и примеры проверяют текст без учёта этих ограничений.</p>
+      <${Field} label=${fieldLabels['scope.endpoints']} wide hint="Укажите ID из журнала. * заменяет любое число символов." err=${errAt(err, 'scope.endpoints')}>
+        <${Lines} value=${Array.isArray(model.scope?.endpoints) ? model.scope.endpoints : []} onChange=${v => set(['scope', 'endpoints'], v)} placeholder="openai-*" rows=${2}/><//>
+      <details class="field wide muted small"><summary>Известные ID эндпоинтов</summary>
+        <p class="mono">${schema.endpoints.join(', ')}</p></details>
+      <${Field} label=${fieldLabels['scope.paths']} hint="Например, /messages/*/content включает /messages/0/content. ** заменяет любое число сегментов пути." err=${errAt(err, 'scope.paths')}>
+        <${Lines} value=${Array.isArray(model.scope?.paths) ? model.scope.paths : []} onChange=${v => set(['scope', 'paths'], v)} placeholder=${'/input/**\n/messages/*/content'}/><//>
+      <${Field} label=${fieldLabels['scope.exclude_paths']} hint="Исключения имеют приоритет над списком проверяемых полей." err=${errAt(err, 'scope.exclude_paths')}>
+        <${Lines} value=${Array.isArray(model.scope?.exclude_paths) ? model.scope.exclude_paths : []} onChange=${v => set(['scope', 'exclude_paths'], v)} placeholder=${'/tools/**\n/input/*/output/**'}/><//>
     <//>
     <${Section} title="Шаблон" hint="Регулярное выражение Go (RE2)" err=${['pattern', 'flags', 'boundary'].some(k => errAt(err, k))}>
       <${Field} label="Регулярное выражение" wide err=${errAt(err, 'pattern')}

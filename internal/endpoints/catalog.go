@@ -18,6 +18,9 @@ import (
 //go:embed builtin.yaml
 var Builtin embed.FS
 
+// CompatibleID identifies accepted requests without a catalog endpoint.
+const CompatibleID = "compatible"
+
 type Entry struct {
 	ID      string            `yaml:"id"`
 	URL     string            `yaml:"url"`

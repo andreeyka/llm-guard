@@ -11,6 +11,9 @@ const source = r => r.file ? (r.file === consoleFile ? 'console' : 'file:' + r.f
 export const sourceLabel = key => !key ? '—' : key === 'console' ? 'Консоль' : key.startsWith('set:') ? (sets[key.slice(4)] || key.slice(4)) : key.slice(5)
 const sourceTitle = r => r.file === consoleFile ? (r.set ? `Встроенное (${r.set}.yaml), изменено в консоли` : 'Создано в консоли')
   : r.file ? (r.set ? `Встроенное (${r.set}.yaml), переопределено в ${r.file}` : `Задано в ${r.file}`) : r.set ? `Встроенный набор ${r.set}.yaml` : ''
+const scopeTitle = scope => [
+  ['Эндпоинты', scope.endpoints], ['Проверять поля', scope.paths], ['Пропускать поля', scope.exclude_paths],
+].filter(([, patterns]) => patterns?.length).map(([label, patterns]) => `${label}: ${patterns.join(', ')}`).join('\n')
 export const typeLabels = {
   email: 'Email', email_local_part: 'Имя ящика email', phone: 'Телефон', person_name: 'ФИО', address: 'Адрес',
   date_of_birth: 'Дата рождения', national_id: 'Личный номер', tax_id: 'Налоговый номер', business_registration_id: 'Рег. номер организации',
@@ -361,6 +364,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
           return html`<tr key=${r.id} class=${'rule' + (r.count > 0 ? '' : ' idle') + (selected.has(r.id) ? ' picked' : '')} data-rule=${r.id}>
           ${control && html`<td class="pick">${r.active && html`<input type="checkbox" aria-label=${'Выбрать ' + r.id} checked=${selected.has(r.id)} onChange=${() => toggle(r.id)}/>`}</td>`}
           <th scope="row" class="truncate" title=${r.title ? `${r.id} — ${r.title}` : r.id}>
+            ${r.scope && html`<span class="badge" title=${scopeTitle(r.scope)} aria-label=${scopeTitle(r.scope)}>огр.</span>`}
             <span class="mono"><a href=${href(['rules', r.id])} title="Аналитика правила"><${Highlight} text=${r.id} term=${term}/></a></span>
             ${(r.title || r.tags?.length > 0) && html`<span class="rule-meta">${r.title && html`<span class="muted"><${Highlight} text=${r.title} term=${term}/></span>`}${(r.tags || []).map(t => html`<button type="button" class="tag" title="Показать правила с этим тегом" onClick=${() => setRuleQuery(query, { tag: t })}>${t}</button>`)}</span>`}
           </th>

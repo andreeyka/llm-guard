@@ -57,6 +57,7 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 // fill copies the attributes the console shows and filters by from a running rule.
 func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
 	r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
+	r.Scope = rule.Scope
 	r.Types = nil
 	for _, t := range rule.EntityTypes() {
 		r.Types = append(r.Types, string(t))
@@ -70,6 +71,7 @@ func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
 func describe(r *journal.Rule, source string) {
 	if rule, err := catalog.DecodeRule([]byte(source)); err == nil {
 		r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
+		r.Scope = rule.Scope
 		for _, t := range rule.EntityTypes() {
 			r.Types = append(r.Types, string(t))
 		}
