@@ -65,6 +65,9 @@ func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
 	src := snap.Sources[rule.ID]
 	r.Set, r.File, r.Version = src.Set, src.File, snap.Versions[rule.ID]
 	r.Configured = string(snap.Configured[rule.ID])
+	if deadline, ok := snap.Expires[rule.ID]; ok {
+		r.Expires = &deadline
+	}
 }
 
 // describe copies the attributes of a rule known only by its stored source.

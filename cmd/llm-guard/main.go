@@ -53,7 +53,24 @@ func run(file string) (result error) {
 	if !optionalEndpoints {
 		endpointDir = *cfg.Endpoints.ExtraDir
 	}
-	rules, err := rulesmgr.NewWithEndpoints(dir, optional, endpointDir, optionalEndpoints)
+	var store *journal.Store
+	var ruleLog *rulehistory.Store
+	var listeners []func(rulesmgr.Change)
+	if cfg.Journal.Enabled {
+		store, err = journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
+		if err != nil {
+			return fmt.Errorf("open journal: %w", err)
+		}
+		defer func() { result = errors.Join(result, store.Close()) }()
+		ruleLog, err = rulehistory.Open(filepath.Join(cfg.Journal.Dir, "rules-history.db"))
+		if err != nil {
+			return fmt.Errorf("open rule history: %w", err)
+		}
+		defer func() { result = errors.Join(result, ruleLog.Close()) }()
+		// Subscribe before loading so switches that expired while offline get their own events.
+		listeners = append(listeners, recordRuleChange(ruleLog))
+	}
+	rules, err := rulesmgr.NewWithEndpoints(dir, optional, endpointDir, optionalEndpoints, listeners...)
 	if err != nil {
 		return err
 	}
@@ -90,11 +107,6 @@ func run(file string) (result error) {
 	var viewer *http.Server
 	var listener net.Listener
 	if cfg.Journal.Enabled {
-		store, err := journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
-		if err != nil {
-			return fmt.Errorf("open journal: %w", err)
-		}
-		defer func() { result = errors.Join(result, store.Close()) }()
 		alertJournal = store
 		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
 		defer func() { result = errors.Join(result, writer.Close()) }()
@@ -118,26 +130,7 @@ func run(file string) (result error) {
 			base := status
 			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
 		}
-		history, err := rulehistory.Open(filepath.Join(cfg.Journal.Dir, "rules-history.db"))
-		if err != nil {
-			return fmt.Errorf("open rule history: %w", err)
-		}
-		defer func() { result = errors.Join(result, history.Close()) }()
-		record := func(trigger rulesmgr.Trigger, snap *rulesmgr.Snapshot) {
-			state := make(map[string]string, len(snap.RuleYAML))
-			for id, y := range snap.RuleYAML {
-				state[string(id)] = y
-			}
-			if n, err := history.Record(context.Background(), time.Now(), string(trigger), state); err != nil {
-				slog.Warn("rule history not recorded", "error", err)
-			} else if n > 0 {
-				slog.Info("rule changes recorded", "trigger", trigger, "rules", n)
-			}
-		}
-		// Changes made while the server was down show up as a startup change.
-		record(rulesmgr.TriggerStartup, rules.Snapshot())
-		rules.OnChange(func(c rulesmgr.Change) { record(c.Trigger, c.Next) })
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(history), inspector.WithRuleCosts(rules.Costs),
+		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
 			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules))
@@ -165,6 +158,7 @@ func run(file string) (result error) {
 		defer func() { stop(); <-done }()
 	}
 	go history.Run(ctx)
+	go rules.RunExpiry(ctx.Done())
 	if pub != nil && pub.acme != nil {
 		go pub.acme.Run(ctx)
 	}
@@ -207,6 +201,25 @@ func run(file string) (result error) {
 		return nil
 	}
 	return err
+}
+
+func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
+	return func(c rulesmgr.Change) {
+		state := make(map[string]string, len(c.Next.RuleYAML))
+		for id, y := range c.Next.RuleYAML {
+			state[string(id)] = y
+		}
+		deadlines := make(map[string]time.Time, len(c.Next.Expires))
+		for id, deadline := range c.Next.Expires {
+			deadlines[string(id)] = deadline
+		}
+		details := rulehistory.Attribution{Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines}
+		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
+			slog.Warn("rule history not recorded", "error", err)
+		} else if n > 0 {
+			slog.Info("rule changes recorded", "trigger", c.Trigger, "rules", n)
+		}
+	}
 }
 
 // withCADownload serves the public MITM CA certificate at /ca.pem without a

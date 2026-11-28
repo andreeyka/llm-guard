@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"llm-guard/internal/alerts"
 	"llm-guard/internal/domain"
@@ -252,65 +255,104 @@ func (h handlers) version(w http.ResponseWriter, r *http.Request) {
 	}{source}, err)
 }
 
-// setAction switches one rule: PUT {"action":"enforce"|"observe"|"disabled"}. The JSON
-// body forces a CORS preflight the console never answers, and sameOrigin
-// covers browsers that skip it.
-func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		http.Error(w, "cross-site request", http.StatusForbidden)
-		return
-	}
-	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
-		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
-		return
-	}
-	var body struct {
-		Action domain.RuleAction `json:"action"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || body.Action.Validate() != nil {
-		http.Error(w, "invalid action", http.StatusBadRequest)
-		return
-	}
-	id := domain.RuleID(r.PathValue("rule"))
-	err := h.control.SetAction(id, body.Action)
-	switch {
-	case errors.Is(err, rulesmgr.ErrUnknownRule):
-		http.Error(w, "unknown rule", http.StatusNotFound)
-		return
-	case err != nil:
-		slog.Error("console rule switch failed", "rule", id, "action", body.Action, "error", err)
-		http.Error(w, "rule could not be applied", http.StatusUnprocessableEntity)
-		return
-	}
-	slog.Info("rule switched from console", "rule", id, "action", body.Action, "remote", r.RemoteAddr)
-	send(w, body, nil)
+// A JSON string may use two six-byte Unicode escapes per rune.
+const maxAuditBody = 8 << 10
+
+type changeNote struct {
+	Reason string `json:"reason"`
 }
 
-// setActions switches several rules at once: PUT {"ids": [...], "action": "..."}.
-// Either every rule changes or none does.
-func (h handlers) setActions(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		IDs    []domain.RuleID   `json:"ids"`
-		Action domain.RuleAction `json:"action"`
+func (n changeNote) audit(w http.ResponseWriter, r *http.Request) (rulesmgr.Audit, bool) {
+	actor := r.Header.Get("X-LLM-Guard-Actor")
+	switch r.Header.Get("X-LLM-Guard-Actor-Encoding") {
+	case "":
+	case "percent":
+		// Fetch requires byte-valued headers; the console escapes UTF-8 names.
+		var err error
+		actor, err = url.PathUnescape(actor)
+		if err != nil {
+			http.Error(w, "invalid actor encoding", http.StatusBadRequest)
+			return rulesmgr.Audit{}, false
+		}
+	default:
+		http.Error(w, "invalid actor encoding", http.StatusBadRequest)
+		return rulesmgr.Audit{}, false
 	}
-	if !readChange(w, r, 1<<20, &body) {
-		return
+	actor = strings.TrimSpace(actor)
+	if !utf8.ValidString(actor) || utf8.RuneCountInString(actor) > 64 || strings.IndexFunc(actor, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		http.Error(w, "invalid actor", http.StatusBadRequest)
+		return rulesmgr.Audit{}, false
 	}
-	if len(body.IDs) == 0 || len(body.IDs) > 5000 || body.Action.Validate() != nil {
+	if utf8.RuneCountInString(n.Reason) > 500 {
+		http.Error(w, "reason too long", http.StatusBadRequest)
+		return rulesmgr.Audit{}, false
+	}
+	return rulesmgr.Audit{Actor: actor, Reason: strings.TrimSpace(n.Reason), Remote: r.RemoteAddr}, true
+}
+
+// Zero means the client omitted "for". Every supplied value must be a positive duration.
+type switchDuration time.Duration
+
+func (d *switchDuration) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration < time.Minute || duration > 30*24*time.Hour {
+		return errors.New("switch duration must be between one minute and thirty days")
+	}
+	*d = switchDuration(duration)
+	return nil
+}
+
+type switchRequest struct {
+	changeNote
+	Action domain.RuleAction `json:"action"`
+	For    switchDuration    `json:"for,omitempty"`
+}
+
+func (h handlers) switchRules(w http.ResponseWriter, r *http.Request, ids []domain.RuleID, req switchRequest) bool {
+	if len(ids) == 0 || len(ids) > 5000 || req.Action.Validate() != nil {
 		http.Error(w, "invalid ids or action", http.StatusBadRequest)
-		return
+		return false
 	}
-	if err := h.control.SetActions(body.IDs, body.Action); err != nil {
-		slog.Warn("console bulk switch rejected", "rules", len(body.IDs), "action", body.Action, "error", err)
+	if req.For != 0 && req.Action == domain.Enforce {
+		http.Error(w, "invalid switch duration", http.StatusBadRequest)
+		return false
+	}
+	audit, ok := req.audit(w, r)
+	if !ok {
+		return false
+	}
+	if err := h.control.SetActionsFor(ids, req.Action, time.Duration(req.For), audit); err != nil {
+		slog.Warn("console rule switch rejected", "rules", len(ids), "action", req.Action, "error", err)
 		sendProblem(w, err)
-		return
+		return false
 	}
-	slog.Info("rules switched from console", "rules", len(body.IDs), "action", body.Action, "remote", r.RemoteAddr)
-	send(w, struct {
-		Count int `json:"count"`
-	}{len(body.IDs)}, nil)
+	slog.Info("rules switched from console", "rules", len(ids), "action", req.Action, "remote", audit.Remote)
+	return true
+}
+
+func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {
+	var req switchRequest
+	if readChange(w, r, maxAuditBody, &req) && h.switchRules(w, r, []domain.RuleID{domain.RuleID(r.PathValue("rule"))}, req) {
+		send(w, struct {
+			Action domain.RuleAction `json:"action"`
+		}{req.Action}, nil)
+	}
+}
+
+func (h handlers) setActions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		switchRequest
+		IDs []domain.RuleID `json:"ids"`
+	}
+	if readChange(w, r, 1<<20, &req) && h.switchRules(w, r, req.IDs, req.switchRequest) {
+		send(w, struct {
+			Count int `json:"count"`
+		}{len(req.IDs)}, nil)
+	}
 }
 
 func (h handlers) loadStatus(w http.ResponseWriter, r *http.Request) {
@@ -319,8 +361,11 @@ func (h handlers) loadStatus(w http.ResponseWriter, r *http.Request) {
 
 // reloadRules rereads the rule files, as SIGHUP does: POST {}.
 func (h handlers) reloadRules(w http.ResponseWriter, r *http.Request) {
-	var body struct{}
-	if !readChange(w, r, 1<<10, &body) {
+	var body changeNote
+	if !readChange(w, r, maxAuditBody, &body) {
+		return
+	}
+	if _, ok := body.audit(w, r); !ok {
 		return
 	}
 	err := h.control.ReloadBy(rulesmgr.TriggerManual)

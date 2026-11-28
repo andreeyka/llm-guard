@@ -1,5 +1,5 @@
 import { render, useEffect, useState } from './vendor/preact-htm.js'
-import { html, href, useRoute, useFetch, formatBytes, formatCount, LOCKED } from './lib.js'
+import { html, href, useRoute, useFetch, getActor, setActor, cleanActor, formatBytes, formatCount, LOCKED } from './lib.js'
 import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
@@ -13,6 +13,35 @@ import { RulePage, RuleReport } from './analytics.js'
 function days(seconds) {
   const d = seconds / 86400
   return d >= 1 ? formatCount(Math.round(d * 10) / 10) + ' дн.' : formatCount(Math.round(seconds / 3600)) + ' ч'
+}
+
+function ActorSignature() {
+  const [actor, setSaved] = useState(getActor)
+  const [editing, setEditing] = useState(actor === null)
+  const [draft, setDraft] = useState(actor || '')
+  useEffect(() => {
+    if (getActor() === null) setActor('') // Remember that this browser has seen the optional prompt.
+    const sync = () => setSaved(getActor())
+    addEventListener('storage', sync)
+    return () => removeEventListener('storage', sync)
+  }, [])
+  const finish = value => {
+    setActor(value)
+    setSaved(getActor())
+    setEditing(false)
+  }
+  const close = () => { setSaved(getActor()); setEditing(false) }
+  return html`<button type="button" class="chip actor-signature" title="Изменить подпись в истории изменений"
+    onClick=${() => { setDraft(getActor() || ''); setEditing(true) }}>${actor ? 'Подпись: ' + actor : 'Добавить подпись'}</button>
+    ${editing && html`<form class="confirm-bar audit-dialog signature-dialog" role="dialog" aria-labelledby="signature-title"
+      onKeyDown=${e => { if (e.key === 'Escape') close() }}
+      onSubmit=${e => { e.preventDefault(); finish(draft) }}>
+      <label class="field audit-field"><strong id="signature-title">Как вас подписать в истории изменений?</strong>
+        <input type="text" value=${draft} placeholder="Имя или псевдоним" autofocus onInput=${e => setDraft(e.currentTarget.value)}/></label>
+      <span class="muted small">Необязательно. До 64 печатных символов.</span>
+      <div class="row-actions"><button type="submit" class="btn primary" disabled=${draft.trim() !== cleanActor(draft)}>Сохранить</button>
+        <button type="button" class="btn" onClick=${close}>${actor === null ? 'Пропустить' : 'Отмена'}</button></div>
+    </form>`}`
 }
 
 function Header({ section, status, alerts }) {
@@ -29,6 +58,7 @@ function Header({ section, status, alerts }) {
       <span class="chip" title="Размер базы журнала на диске">БД: ${formatBytes(s.disk_bytes)}</span>
       <span class=${'chip' + (s.dropped ? ' warn' : '')} title="Записи, не попавшие в журнал из-за переполнения очереди">Потеряно: ${formatCount(s.dropped)}</span>
       <a class=${'chip' + (alerts.data?.active ? ' warn' : '')} href="#/alerts" aria-current=${section === 'alerts' ? 'page' : null}>Оповещения: ${formatCount(alerts.data?.active)}</a>
+      ${s.rule_control && html`<${ActorSignature}/>`}
       ${s.console_auth && html`<button class="chip" type="button" onClick=${signOut} title="Забыть ключ на этом устройстве">Выйти</button>`}
     </div>`}
   </header>`

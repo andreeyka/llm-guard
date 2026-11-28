@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"context"
+	"encoding/json"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 	"net/http/httptest"
@@ -187,5 +188,80 @@ func TestConsoleBulkReloadAndStatus(t *testing.T) {
 	code, body := call("POST", "/api/v1/rule-reload", `{}`)
 	if code != 200 || !strings.Contains(body, `"file":"local.yaml"`) || !strings.Contains(body, `"field":"colour"`) {
 		t.Fatal(code, body)
+	}
+}
+
+func TestSwitchOptions(t *testing.T) {
+	do, manager := editorHandler(t, journal.Record{})
+	original := manager.Snapshot()
+	for _, route := range []string{"/api/v1/rule-actions", "/api/v1/rules/email/action"} {
+		for _, duration := range []any{nil, "", "hour", "59s", "721h"} {
+			req := map[string]any{"action": "disabled", "for": duration}
+			if route == "/api/v1/rule-actions" {
+				req["ids"] = []string{"email"}
+			}
+			if code, _ := do("PUT", route, req); code != 400 {
+				t.Fatalf("%s duration %v: %d", route, duration, code)
+			}
+		}
+	}
+	for _, tc := range []struct{ actor, reason, action, duration string }{
+		{strings.Repeat("я", 65), "", "observe", "1h"},
+		{"Иван\tИванов", "", "observe", "1h"},
+		{"", strings.Repeat("я", 501), "observe", "1h"},
+		{"", "", "enforce", "1h"},
+	} {
+		if code, _ := do("PUT", "/api/v1/rules/email/action", map[string]string{"action": tc.action, "reason": tc.reason, "for": tc.duration}, "X-LLM-Guard-Actor", tc.actor); code != 400 {
+			t.Fatal(tc, code)
+		}
+	}
+	if manager.Snapshot() != original {
+		t.Fatal("invalid options changed catalog")
+	}
+	if code, _ := do("PUT", "/api/v1/rule-actions", map[string]any{"action": "observe", "ids": []string{"email"}, "for": "1m", "reason": strings.Repeat("я", 500)}, "X-LLM-Guard-Actor", strings.Repeat("я", 64)); code != 200 {
+		t.Fatal(code)
+	}
+}
+
+func TestRuleListExposesActiveDeadlines(t *testing.T) {
+	manager, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w
+	}
+	for _, temporary := range []bool{true, false} {
+		body := `{"action":"observe","for":"720h"}`
+		if !temporary {
+			body = `{"action":"observe"}`
+		}
+		call("PUT", "/api/v1/rules/email/action", body)
+		var rows []journal.Rule
+		if err := json.Unmarshal(call("GET", "/api/v1/rules", "").Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range rows {
+			if row.ID == "email" {
+				found = true
+				if (row.Expires != nil) != temporary {
+					t.Fatalf("temporary %v: %+v", temporary, row)
+				}
+			} else if row.Expires != nil {
+				t.Fatalf("unexpected deadline for %s", row.ID)
+			}
+		}
+		if !found {
+			t.Fatal("email absent")
+		}
 	}
 }

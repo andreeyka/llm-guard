@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"llm-guard/internal/domain"
 	catalogdata "llm-guard/rules"
@@ -187,6 +188,47 @@ func TestScopeLayers(t *testing.T) {
 		var le *LayerError
 		if !errors.As(err, &le) || le.File != "local.yaml" || !errors.As(err, &ce) || ce.RuleID != "email" || ce.Field != field {
 			t.Errorf("%s: %v", field, err)
+		}
+	}
+}
+
+func TestConsoleDeadlineIsLayerMetadata(t *testing.T) {
+	patch := "  - {id: email, override: true, action: observe, expires: 2026-12-01T18:00:00Z}\n"
+	c, err := LoadLayerFiles(catalogdata.FS, []LayerFile{layer("console-rules.yaml", patch)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := c.EffectiveYAML()
+	if err != nil || strings.Contains(source["email"], "expires") || rule(t, c, "email").Action != domain.Observe {
+		t.Fatal(source["email"], err)
+	}
+	for _, bad := range []LayerFile{
+		layer("project.yaml", patch),
+		layer("console-rules.yaml", strings.Replace(patch, "id: email", "id: missing, aciton: observe", 1)),
+		layer("console-rules.yaml", strings.Replace(patch, "18:00:00Z", "18:00:00", 1)),
+		layer("console-rules.yaml", strings.Replace(patch, "observe", "enforce", 1)),
+		layer("console-rules.yaml", strings.Replace(patch, "expires:", "expire:", 1)),
+		layer("console-rules.yaml", strings.Replace(patch, "18:00:00Z", "18:00:00+24:60", 1)),
+	} {
+		if _, err := LoadLayerFiles(catalogdata.FS, []LayerFile{bad}); err == nil {
+			t.Fatal("accepted invalid layer", bad.Name, string(bad.Data))
+		}
+	}
+}
+
+func TestConsoleDeadlineUsesLastLayer(t *testing.T) {
+	project := layer("project.yaml", "  - {id: inventory, category: PII, action: enforce, pattern: 'INV-[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n")
+	console := layer(ConsoleFile, "  - {id: inventory, override: true, action: disabled, expires: 2026-12-01T18:00:00Z}\n")
+	c, err := LoadLayers(catalogdata.FS, fstest.MapFS{project.Name: {Data: project.Data}, console.Name: {Data: console.Data}})
+	if err != nil || len(c.Orphans) != 0 || rule(t, c, "inventory").Action != domain.Disabled {
+		t.Fatal(c.Orphans, err)
+	}
+}
+
+func TestEmptyConsoleLayer(t *testing.T) {
+	for _, data := range []string{"", "# no entries\n"} {
+		if _, err := LoadLayerFiles(catalogdata.FS, []LayerFile{{Name: ConsoleFile, Data: []byte(data)}}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

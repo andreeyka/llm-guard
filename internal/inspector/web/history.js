@@ -1,12 +1,12 @@
 // Rule history: every change of the running catalog, with a diff and a way
 // to bring an earlier version back through the console editor's save.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, formatTime, formatCount, Notice, Loading } from './lib.js'
+import { html, href, useFetch, sendJSON, formatTime, formatCount, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 
 const triggers = {
   startup: ['Запуск', 'Изменилось, пока сервер был остановлен'], signal: ['SIGHUP', 'Перечитано по сигналу'],
   watch: ['Файл', 'Файл изменён на диске и подхвачен автоматически'], manual: ['Перечитано', 'Кнопка «Перечитать» в консоли'],
-  console: ['Консоль', 'Изменено в консоли'],
+  console: ['Консоль', 'Изменено в консоли'], expiry: ['Срок истёк', 'Время временного переключения закончилось'],
 }
 const changes = { added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }
 
@@ -35,13 +35,14 @@ function Diff({ before, after }) {
 function Event({ e, control, active }) {
   const [open, setOpen] = useState(false)
   const [state, setState] = useState({})
+  const [reason, setReason] = useState('')
   const [label, tone] = changes[e.change] || [e.change, 'muted']
   const [trigger, why] = triggers[e.trigger] || [e.trigger, '']
   const t = formatTime(e.at)
   // Restoring writes the old version as the console layer, as a save in the editor does.
   const restore = () => {
     setState({ busy: true })
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(e.rule)}`, { source: e.before, create: !active }).then(
+    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(e.rule)}`, { source: e.before, create: !active, reason: reason.trim() || undefined }).then(
       () => setState({ done: true }),
       err => setState({ error: err.data?.error ? `${err.data.error.message}${err.data.error.field ? ` (${err.data.error.field})` : ''}` : err.message }))
   }
@@ -52,14 +53,18 @@ function Event({ e, control, active }) {
       <code class="rule-id">${e.rule}</code>
       <span class="chip" title=${why}>${trigger}</span>
       <span class="muted small mono">${e.before_version || '∅'} → ${e.after_version || '∅'}</span>
+      ${e.actor && html`<span class="audit-text small">Автор: ${e.actor}</span>`}
+      ${e.reason && html`<span class="audit-text muted small">Причина: ${e.reason}</span>`}
     </button>
     ${open && html`<div class="history-body">
+      ${e.before_expires !== e.after_expires && html`<p class="small">Срок переключения: ${e.before_expires ? 'до ' + formatExpiry(e.before_expires) : 'без срока'} → ${e.after_expires ? 'до ' + formatExpiry(e.after_expires) : 'без срока'}</p>`}
       <${Diff} before=${e.before} after=${e.after}/>
       <div class="history-actions">
         <a href=${href(['rule-history'], { rule: e.rule })}>Вся история правила</a>
         ${active && html`<a href=${href(['rule-editor', e.rule])}>Открыть в редакторе</a>`}
         <span class="spacer"></span>
-        ${control && e.before && !state.done && html`<button type="button" class="btn" disabled=${state.busy} onClick=${restore}
+        ${control && e.before && !state.done && html`<${ReasonField} label="Комментарий к восстановлению" value=${reason} onChange=${setReason}/>
+          <button type="button" class="btn" disabled=${state.busy} onClick=${restore}
           title="Сохранить версию до этого изменения в консоли">${active ? 'Вернуть версию до изменения' : 'Восстановить правило'}</button>`}
         ${state.done && html`<span class="badge ok">Восстановлено</span>`}
       </div>
