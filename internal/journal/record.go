@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"llm-guard/internal/catalog"
+	"llm-guard/internal/domain"
 )
 
 type Body struct {
@@ -81,6 +82,8 @@ type RequestSizeStats struct {
 	TotalFindings     int64  `json:"total_findings"`
 }
 
+const ShadowedLimit = 64
+
 type Record struct {
 	OriginalsOmitted    bool      `json:"originals_omitted"`
 	BodiesOmitted       bool      `json:"bodies_omitted"`
@@ -104,7 +107,8 @@ type Record struct {
 	ClientResponse      Body      `json:"client_response"`
 	Partial             bool      `json:"partial"`
 	// ObservedFindings counts matches of rules in observe mode; nil when none ran.
-	ObservedFindings *int64 `json:"observed_findings,omitempty"`
+	ObservedFindings *int64            `json:"observed_findings,omitempty"`
+	Shadowed         []domain.Shadowed `json:"shadowed,omitempty"`
 	// ObserveSkipped tells that the observe-mode rules could not run on this request.
 	ObserveSkipped bool              `json:"observe_skipped,omitempty"`
 	Hits           []Hit             `json:"hits"`

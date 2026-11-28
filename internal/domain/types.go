@@ -258,9 +258,17 @@ type Finding struct {
 	Action   RuleAction
 }
 
+// Shadowed counts candidates fully covered by a finding of another rule.
+type Shadowed struct {
+	Rule  RuleID `json:"rule"`
+	By    RuleID `json:"by"`
+	Count int    `json:"count"`
+}
+
 type ScanResult struct {
 	// Findings are sorted by span start and have disjoint spans.
 	Findings []Finding
+	Lost     []Shadowed
 }
 
 type Value struct {
