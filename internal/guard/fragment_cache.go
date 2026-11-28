@@ -15,14 +15,15 @@ import (
 // Entries are immutable. Positions and paths refer only to the fragment. The
 // Result.End of a stored occurrence is the encoded width of its replacement.
 type fragmentRecord struct {
-	masked []byte // nil means the original bytes are copied unchanged
-	hits   []domain.Occurrence
-	cost   domain.WorkLimits
+	masked   []byte // nil means the original bytes are copied unchanged
+	hits     []domain.Occurrence
+	shadowed []domain.Shadowed
+	cost     domain.WorkLimits
 }
 
 func (r *fragmentRecord) retainedBytes() int {
 	// Charge the slice capacity as well as the detached variable-sized payload.
-	n := int64(256) + int64(cap(r.masked)) + int64(cap(r.hits))*384
+	n := int64(280) + shadowedBytes(r.shadowed) + int64(cap(r.masked)) + int64(cap(r.hits))*384
 	for _, o := range r.hits {
 		n += int64(len(o.Path)) + int64(len(o.Original.Reveal())) + int64(len(o.Replacement)) + int64(len(o.RuleID))
 	}
@@ -85,6 +86,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 				}
 			}
 		}
+		mergeShadowed(&stage.Shadowed, r.shadowed)
 		n := len(raw)
 		if r.masked != nil {
 			n = len(r.masked)
@@ -139,8 +141,9 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, f protocol.RequestFragment, raw []byte, prior int, budget *domain.WorkBudget) (*fragmentRecord, error) {
 	before := budget.Used()
 	var hits []domain.Occurrence
+	r := &fragmentRecord{}
 	edits, err := f.RedactFields(format, raw, func(path, text string) ([]domain.BodyEdit, error) {
-		edits, found, err := t.transformField(ctx, engine, domain.Mask, stage, path, text, budget)
+		edits, found, err := t.transformField(ctx, engine, domain.Mask, stage, path, text, budget, &r.shadowed)
 		hits = append(hits, found...)
 		return edits, err
 	})
@@ -151,7 +154,7 @@ func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *T
 	if err != nil {
 		return nil, err
 	}
-	r := &fragmentRecord{cost: budget.Used().Delta(before)}
+	r.cost = budget.Used().Delta(before)
 	if len(hits) == 0 {
 		return r, nil
 	}

@@ -13,7 +13,7 @@ type candidate struct {
 	specificity catalog.Specificity
 }
 
-// resolveCandidates unions connected overlaps. Adjacent spans stay separate.
+// unionCandidates unions connected overlaps. Adjacent spans stay separate.
 func unionCandidates(candidates []candidate) []domain.Finding {
 	ordered := make([]candidate, 0, len(candidates))
 	for _, current := range candidates {
@@ -97,4 +97,35 @@ func categoryRank(category domain.Category) int {
 	default:
 		return 2
 	}
+}
+
+// The disjoint final findings can cover a candidate at most once.
+func shadowedCandidates(all []candidate, findings []domain.Finding) []domain.Shadowed {
+	var lost []domain.Shadowed
+	var index map[[2]domain.RuleID]int
+	for i := range all {
+		c := &all[i].finding
+		if c.Action != domain.Enforce {
+			continue
+		}
+		j := sort.Search(len(findings), func(j int) bool { return findings[j].Span.End > c.Span.Start })
+		if j == len(findings) {
+			continue
+		}
+		f := &findings[j]
+		if f.RuleID == c.RuleID || f.Span.Start > c.Span.Start || f.Span.End < c.Span.End {
+			continue
+		}
+		pair := [2]domain.RuleID{c.RuleID, f.RuleID}
+		if k, ok := index[pair]; ok {
+			lost[k].Count++
+		} else {
+			if index == nil {
+				index = make(map[[2]domain.RuleID]int)
+			}
+			index[pair] = len(lost)
+			lost = append(lost, domain.Shadowed{Rule: c.RuleID, By: f.RuleID, Count: 1})
+		}
+	}
+	return lost
 }

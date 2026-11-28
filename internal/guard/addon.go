@@ -214,7 +214,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		}
 	}
 	if a.cfg.Mode == "observe" {
-		hits, err := active.turn.Observe(ctx, active.policy.Engine, format, body)
+		hits, shadowed, err := active.turn.Observe(ctx, active.policy.Engine, format, body)
 		if err != nil {
 			a.unsupported(f, "unsupported_or_observe_failed")
 			return
@@ -226,7 +226,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		if len(hits) > 0 {
 			active.status = "observed"
 		}
-		active.turn.Occurrences = hits
+		active.turn.Occurrences, active.turn.Shadowed = hits, shadowed
 		a.observeRules(ctx, active, format, body, limits)
 		return
 	}

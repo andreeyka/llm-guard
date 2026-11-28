@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
+	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"net/http"
 	"path/filepath"
@@ -270,6 +271,14 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 
 func TestJournalMetadataOnly(t *testing.T) {
 	a, _ := fixtureAddon(t)
+	const rule = `id: local_part
+category: PII
+action: enforce
+pattern: ada
+layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}}]}`
+	if _, err := a.rules.SaveRule([]byte(rule), ""); err != nil {
+		t.Fatal(err)
+	}
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -298,6 +307,9 @@ func TestJournalMetadataOnly(t *testing.T) {
 	rec, err := store.Flow(context.Background(), f.Id.String())
 	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 {
 		t.Fatalf("record %+v err=%v", rec, err)
+	}
+	if len(rec.Shadowed) != 1 || rec.Shadowed[0] != (domain.Shadowed{Rule: "local_part", By: "email", Count: 1}) {
+		t.Fatalf("metadata-only shadow counts: %+v", rec.Shadowed)
 	}
 	for _, h := range rec.Hits {
 		if h.Original != "" || !strings.HasPrefix(h.Replacement, "[dlp:") {

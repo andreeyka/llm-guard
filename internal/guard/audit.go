@@ -304,6 +304,7 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	if !c.upstream {
 		r.SentRequest = journal.Body{}
 	} else {
+		r.Shadowed = x.turn.Shadowed
 		a.addHits(&r, x.turn.Occurrences)
 		a.addHits(&r, x.turn.Observed)
 		if x.policy.Engine.Observer() != nil {
