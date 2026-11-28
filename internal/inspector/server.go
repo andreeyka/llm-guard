@@ -48,6 +48,7 @@ type Status struct {
 
 // RuleControl switches and edits rules at runtime. *rulesmgr.Manager implements it.
 type RuleControl interface {
+	Snapshot() *rulesmgr.Snapshot
 	SetAction(domain.RuleID, domain.RuleAction) error
 	SetActions([]domain.RuleID, domain.RuleAction) error
 	ReloadBy(rulesmgr.Trigger) error

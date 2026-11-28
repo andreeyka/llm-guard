@@ -12,6 +12,7 @@ const (
 	ConfigErrorInvalidYAML      ConfigErrorKind = "invalid_yaml"
 	ConfigErrorInvalidVersion   ConfigErrorKind = "invalid_version"
 	ConfigErrorInvalidRule      ConfigErrorKind = "invalid_rule"
+	ConfigErrorInvalidScope     ConfigErrorKind = "invalid_scope"
 	ConfigErrorInvalidRegex     ConfigErrorKind = "invalid_regex"
 	ConfigErrorUnknownFlag      ConfigErrorKind = "unknown_regex_flag"
 	ConfigErrorUnknownValidator ConfigErrorKind = "unknown_validator"
@@ -30,6 +31,8 @@ func (k ConfigErrorKind) Description() string {
 		return "Unsupported policy or catalog version"
 	case ConfigErrorInvalidRule:
 		return "Missing or unknown typed rule field"
+	case ConfigErrorInvalidScope:
+		return "Invalid rule scope pattern"
 	case ConfigErrorInvalidRegex:
 		return "Invalid or unsupported regular expression"
 	case ConfigErrorUnknownFlag:

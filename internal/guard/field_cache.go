@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"encoding/binary"
 	"slices"
 
 	"llm-guard/internal/detect"
@@ -19,15 +20,31 @@ func (t *Turn) transformField(ctx context.Context, engine *detect.Engine, mode d
 		var id [32]byte
 		useCache := t.cache != nil && mode == domain.Mask
 		if useCache {
-			if err := b.ChargeFieldHash(len(text)); err != nil {
+			size := len(text)
+			scoped := engine.HasScope()
+			if scoped {
+				size += 8 + len(path)
+			}
+			if err := b.ChargeFieldHash(size); err != nil {
 				return domain.ScanResult{}, err
 			}
 			batch := t.batch()
 			if batch.fieldHasher == nil {
-				batch.fieldHasher = t.cache.hasher(t.Key, t.revision, t.cacheFormat, "field")
+				selector := "field"
+				if scoped {
+					selector = "scoped-field:" + t.endpoint
+				}
+				batch.fieldHasher = t.cache.hasher(t.Key, t.revision, t.cacheFormat, selector)
 			}
 			h := batch.fieldHasher
 			h.Reset()
+			if scoped {
+				// JSON keys and field values can contain arbitrary delimiters.
+				var length [8]byte
+				binary.BigEndian.PutUint64(length[:], uint64(len(path)))
+				h.Write(length[:])
+				h.Write([]byte(path))
+			}
 			h.Write([]byte(text))
 			h.Sum(id[:0])
 			if record, ok := t.cached(id).(*fieldRecord); ok {
@@ -35,7 +52,7 @@ func (t *Turn) transformField(ctx context.Context, engine *detect.Engine, mode d
 			}
 		}
 		before := b.Used()
-		result, err := engine.DetectWithBudget(ctx, text, b)
+		result, err := engine.DetectField(ctx, text, b, detect.FieldContext{Endpoint: t.endpoint, Path: path})
 		if err == nil && useCache {
 			// Findings only refer to catalog-owned identifiers and offsets. Cloning
 			// detaches their backing array from detector scratch and excess capacity.

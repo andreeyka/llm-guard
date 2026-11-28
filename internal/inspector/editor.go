@@ -1,6 +1,7 @@
 package inspector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/endpoints"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
@@ -41,6 +43,7 @@ type option struct {
 }
 
 type ruleSchema struct {
+	Endpoints   []string            `json:"endpoints"`
 	Categories  []option            `json:"categories"`
 	Actions     []option            `json:"actions"`
 	Types       []option            `json:"types"`
@@ -106,6 +109,12 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 		Formats:   catalog.LayoutFormatFields,
 		RulesFile: rulesmgr.RulesFile,
 	}
+	s.Endpoints = []string{endpoints.CompatibleID}
+	for _, e := range h.control.Snapshot().Endpoints.Entries() {
+		s.Endpoints = append(s.Endpoints, e.ID)
+	}
+	slices.Sort(s.Endpoints)
+	s.Endpoints = slices.Compact(s.Endpoints)
 	for _, t := range domain.EntityTypes() {
 		s.Types = append(s.Types, option{ID: string(t), Description: t.Description(), Category: string(t.Category())})
 	}
@@ -464,8 +473,9 @@ scan:
 			out.Flows++
 			_, _ = doc.RedactFields(domain.WireFormat(rec.Format), func(path, text string) ([]domain.BodyEdit, error) {
 				out.Fields++
-				old, e1 := d.Current.Detect(ctx, text)
-				now, e2 := d.Engine.Detect(ctx, text)
+				field := detect.FieldContext{Endpoint: cmp.Or(rec.Endpoint, endpoints.CompatibleID), Path: path}
+				old, e1 := d.Current.DetectField(ctx, text, &domain.WorkBudget{}, field)
+				now, e2 := d.Engine.DetectField(ctx, text, &domain.WorkBudget{}, field)
 				if e1 != nil || e2 != nil {
 					return nil, nil
 				}
@@ -476,7 +486,7 @@ scan:
 					}
 				}
 				if obs := d.Engine.Observer(); obs != nil && d.Rule.Action == domain.Observe {
-					if seen, err := obs.Detect(ctx, text); err == nil {
+					if seen, err := obs.DetectField(ctx, text, &domain.WorkBudget{}, field); err == nil {
 						for _, f := range seen.Findings {
 							if f.RuleID == d.Rule.ID {
 								out.Rule.Observed++

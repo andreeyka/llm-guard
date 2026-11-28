@@ -11,6 +11,7 @@ import (
 )
 
 type compiledRule struct {
+	scope                    *compiledScope
 	anchorPlan, opaqueAnchor *anchorPlan
 	rule                     catalog.Rule
 	pattern                  *regexp.Regexp
@@ -75,6 +76,11 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		return compiledRule{}, e
 	}
 	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, order: order}
+	c.scope, err = compileScope(rule)
+	if err != nil {
+		return compiledRule{}, err
+	}
+	c.rule.Scope = catalog.Scope{}
 	if rule.Context != "" {
 		index, ok := regexpCaptures(pattern)[rule.Context]
 		if !ok || index == ambiguousName {

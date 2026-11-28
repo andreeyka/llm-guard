@@ -23,6 +23,7 @@ type Rule struct {
 	Tags             []string          `yaml:"tags,omitempty"`
 	Category         domain.Category   `yaml:"category"`
 	Action           domain.RuleAction `yaml:"action"`
+	Scope            Scope             `yaml:"scope,omitempty"`
 	Pattern          string            `yaml:"pattern"`
 	Flags            []RegexFlag       `yaml:"flags,omitempty"`
 	Boundary         Boundary          `yaml:"boundary,omitempty"`
@@ -42,6 +43,17 @@ type Rule struct {
 	// Examples are texts the rule must find or must leave alone. The catalog
 	// does not load while one of them fails.
 	Examples *Examples `yaml:"examples,omitempty"`
+}
+
+// Scope limits a rule to selected request endpoints and field paths.
+type Scope struct {
+	Endpoints    []string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	Paths        []string `yaml:"paths,omitempty" json:"paths,omitempty"`
+	ExcludePaths []string `yaml:"exclude_paths,omitempty" json:"exclude_paths,omitempty"`
+}
+
+func (s Scope) IsZero() bool {
+	return len(s.Endpoints) == 0 && len(s.Paths) == 0 && len(s.ExcludePaths) == 0
 }
 
 // Examples pin the behaviour of a rule on its own, without the rest of the catalog.
@@ -101,6 +113,16 @@ func (r Rule) Validate() error {
 		return invalid("max_input_runes")
 	case r.MinEntropy < 0 || math.IsNaN(r.MinEntropy) || math.IsInf(r.MinEntropy, 0):
 		return invalid("min_entropy")
+	}
+	for _, list := range []struct {
+		name     string
+		patterns []string
+	}{{"endpoints", r.Scope.Endpoints}, {"paths", r.Scope.Paths}, {"exclude_paths", r.Scope.ExcludePaths}} {
+		for i, pattern := range list.patterns {
+			if strings.TrimSpace(pattern) == "" || !utf8.ValidString(pattern) || list.name != "endpoints" && !strings.HasPrefix(pattern, "/") {
+				return (&ConfigError{Kind: ConfigErrorInvalidScope, RuleID: r.ID}).at(fmt.Sprintf("scope.%s[%d]", list.name, i))
+			}
+		}
 	}
 	if field := r.Layout.problem(r.Category); field != "" {
 		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at(field)

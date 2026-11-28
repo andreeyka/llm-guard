@@ -129,7 +129,7 @@ func (a *Audited) Requestheaders(f *proxy.Flow) {
 	id := f.Id.String()
 	x.turn.ExchangeID = id
 	x.turn.RuleVersion = x.policy.Revision
-	r := journal.Record{ID: id, Started: f.StartTime, Mode: a.cfg.Mode, Method: f.Request.Method, Revision: x.policy.Revision, Endpoint: x.endpoint.ID}
+	r := journal.Record{ID: id, Started: f.StartTime, Mode: a.cfg.Mode, Method: f.Request.Method, Revision: x.policy.Revision, Endpoint: x.turn.endpoint}
 	if a.originals {
 		r.Path = f.Request.URL.EscapedPath()
 	}
@@ -285,9 +285,6 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	r.Status = x.status
 	r.Reason = x.reason
 	r.Partial = r.Partial || !complete
-	if r.Endpoint == "" {
-		r.Endpoint = "compatible"
-	}
 	if r.Status == "" {
 		r.Status = "passed"
 		r.Reason = "request_interrupted"

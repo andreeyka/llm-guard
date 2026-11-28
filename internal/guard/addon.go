@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,7 +91,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: Turn{Key: a.key}, ctx: ctx, cancel: cancel})
+	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: Turn{Key: a.key, endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID)}, ctx: ctx, cancel: cancel})
 	if done := f.Done(); done != nil {
 		go func() {
 			select {

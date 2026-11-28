@@ -136,3 +136,57 @@ func TestMetadataValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeLayers(t *testing.T) {
+	base, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(scope string) (Catalog, error) {
+		c := base.Clone()
+		err := c.Apply(layer("local.yaml", "  - {id: email, override: true, scope: "+scope+"}"))
+		return c, err
+	}
+	scoped, err := apply("{endpoints: [team], paths: ['/input/**'], exclude_paths: ['/input/*/output']}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, s := rule(t, base, "email"), rule(t, scoped, "email")
+	if s.Scope.Endpoints[0] != "team" || s.Scope.Paths[0] != "/input/**" || s.Scope.ExcludePaths[0] != "/input/*/output" {
+		t.Fatalf("scope = %+v", s.Scope)
+	}
+	for _, pair := range [][2]Rule{{b, s}, {s, b}} {
+		patch, err := Diff(pair[0], pair[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Patch(pair[0], patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff, err := Diff(got, pair[1]); err != nil || len(diff.Content) != 0 {
+			t.Fatal("failed scope round trip", err)
+		}
+	}
+	empty, err := apply("{paths: [], endpoints: []}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := Diff(b, rule(t, empty, "email")); err != nil || len(diff.Content) != 0 {
+		t.Fatal("empty scope differs from absent", err)
+	}
+	for field, scope := range map[string]string{
+		"scope.paths[1]":         "{paths: ['/input', 'input/**']}",
+		"scope.exclude_paths[0]": "{exclude_paths: ['']}",
+		"scope.endpoints[0]":     "{endpoints: ['']}",
+		"scope.paths[0]":         "{paths: [42]}",
+		"scope.typo":             "{typo: []}",
+	} {
+		_, err := apply(scope)
+		var ce *ConfigError
+		var le *LayerError
+		if !errors.As(err, &le) || le.File != "local.yaml" || !errors.As(err, &ce) || ce.RuleID != "email" || ce.Field != field {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+}

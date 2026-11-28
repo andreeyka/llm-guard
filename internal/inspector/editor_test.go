@@ -159,3 +159,34 @@ func TestEditorDraftInObserveMode(t *testing.T) {
 		t.Fatal(manager.Snapshot().RuleYAML["email"])
 	}
 }
+
+func TestEditorBacktestScope(t *testing.T) {
+	const body = `{"messages":[{"content":"INV-12345"},{"content":"INV-12345"}]}`
+	record := journal.Record{ID: "flow1", Endpoint: "team", Format: "openai-chat", OriginalRequest: journal.Body{Text: body, Available: true}}
+	do, manager := editorHandler(t, record)
+	source := strings.Replace(inventoryRule, `"layout":`, `"scope":{"endpoints":["team"],"paths":["/messages/1/content"]},"layout":`, 1)
+	if _, err := manager.SaveRule([]byte(source), ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		source          string
+		after, observed float64
+	}{
+		{source, 1, 0}, {strings.Replace(source, `"team"`, `"other"`, 1), 0, 0},
+		{strings.Replace(source, `"enforce"`, `"observe"`, 1), 0, 1},
+	} {
+		code, out := do("POST", "/api/v1/rule-drafts/backtest", map[string]any{"source": tc.source, "replaces": "inventory"})
+		delta, _ := out["rule"].(map[string]any)
+		obs, _ := delta["observed"].(float64)
+		if code != 200 || delta["before"] != float64(1) || delta["after"] != tc.after || obs != tc.observed {
+			t.Fatalf("%d: %v", code, out)
+		}
+		if tc.after == 0 && out["gone"].([]any)[0].(map[string]any)["path"] != "/messages/1/content" {
+			t.Fatal(out)
+		}
+	}
+	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": source, "replaces": "inventory", "sample": "INV-12345"})
+	if code != 200 || out["segments"].([]any)[0].(map[string]any)["rule"] != "inventory" {
+		t.Fatal(code, out)
+	}
+}

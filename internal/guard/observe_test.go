@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 
+	"llm-guard/internal/config"
 	"llm-guard/internal/journal"
 )
 
@@ -69,5 +70,56 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	}
 	if got := rec.OriginalRequest.Text[inv.Start:inv.End]; !strings.Contains(got, "INV-1234") {
 		t.Fatalf("observed span %q", got)
+	}
+}
+
+func TestRuleScopeWithMaskCache(t *testing.T) {
+	base, history := fixtureAddon(t)
+	cfg := base.cfg
+	cfg.Cache = &config.CacheConfig{MaxBytes: 65536, MaxEntries: 20, TTL: time.Hour}
+	a := New(cfg, base.rules, history, base.key)
+	defer a.Close()
+	const definition = `
+category: PII
+pattern: INV-[0-9]+
+examples: {match: [INV-42]}
+layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+`
+	for _, rule := range []string{
+		`id: inventory
+action: enforce
+scope: {endpoints: [openai-responses], paths: ['/input/1/content']}`,
+		`id: inventory_trial
+action: observe
+scope: {endpoints: [compatible], paths: ['/input/0/content']}`,
+	} {
+		if _, err := a.rules.SaveRule([]byte(rule+definition), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const body = `{"input":[{"content":"INV-42"},{"content":"INV-42"}]}`
+	engine := a.rules.Engine()
+	for _, host := range []string{"api.openai.com", "team.example", "api.openai.com", "team.example"} {
+		f := flowFor("/v1/responses", body)
+		f.Request.URL.Host = host
+		a.Requestheaders(f)
+		a.Request(f)
+		active := a.flow(f)
+		if active == nil || !active.admitted {
+			t.Fatal("request failed", host)
+		}
+		masked, seen := active.turn.Occurrences, active.turn.Observed
+		if host == "api.openai.com" {
+			if len(masked) != 1 || masked[0].Path != "/input/1/content" || len(seen) != 0 ||
+				string(f.Request.Body) != `{"input":[{"content":"INV-42"},{"content":"`+string(masked[0].Replacement)+`"}]}` {
+				t.Fatalf("%s: %s, %+v, %+v", host, f.Request.Body, masked, seen)
+			}
+		} else if len(masked) != 0 || len(seen) != 1 || seen[0].Path != "/input/0/content" || string(f.Request.Body) != body {
+			t.Fatalf("%s: %s, %+v, %+v", host, f.Request.Body, masked, seen)
+		}
+		a.RequestError(f, nil)
+	}
+	if calls, _ := engine.Costs(); calls != 4 {
+		t.Fatalf("four distinct cached fields, detector calls = %d", calls)
 	}
 }

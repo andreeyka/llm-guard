@@ -1,6 +1,10 @@
 package journal
 
-import "time"
+import (
+	"time"
+
+	"llm-guard/internal/catalog"
+)
 
 type Body struct {
 	Text      string `json:"text"`
@@ -50,11 +54,12 @@ type Rule struct {
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	Count    int        `json:"count"`
 	// Catalog attributes are filled by the inspector from the rule source.
-	Category string   `json:"category,omitempty"`
-	Action   string   `json:"action,omitempty"`
-	Title    string   `json:"title,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Types    []string `json:"types,omitempty"`
+	Category string        `json:"category,omitempty"`
+	Action   string        `json:"action,omitempty"`
+	Title    string        `json:"title,omitempty"`
+	Scope    catalog.Scope `json:"scope,omitzero"`
+	Tags     []string      `json:"tags,omitempty"`
+	Types    []string      `json:"types,omitempty"`
 	// Set names the built-in file of a built-in rule; File the topmost project layer.
 	Set     string `json:"set,omitempty"`
 	File    string `json:"file,omitempty"`
