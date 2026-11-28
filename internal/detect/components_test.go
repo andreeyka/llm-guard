@@ -65,3 +65,41 @@ rules:
 `)
 	checkParts(t, g, "AAA   BBB", "person_name=AAA", "person_name=BBB")
 }
+
+func TestObserveRulesRunApart(t *testing.T) {
+	rules, err := catalog.Decode("fixture", []byte(`version: 2
+rules:
+  - id: inv
+    category: PII
+    action: observe
+    pattern: 'INV-[0-9]+'
+    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+  - id: ticket
+    category: PII
+    action: enforce
+    pattern: 'T-[0-9]+'
+    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(catalog.Catalog{Rules: rules})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "INV-42 and T-7"
+	res, err := e.Detect(context.Background(), text)
+	if err != nil || len(res.Findings) != 1 || res.Findings[0].RuleID != "ticket" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	obs, err := e.Observer().Detect(context.Background(), text)
+	if err != nil || len(obs.Findings) != 1 || obs.Findings[0].RuleID != "inv" {
+		t.Fatalf("%+v %v", obs, err)
+	}
+	if enforce, _ := e.RuleCount(); enforce != 1 {
+		t.Fatal(enforce)
+	}
+	if e.Observer().Observer() != nil {
+		t.Fatal("observer nests")
+	}
+}

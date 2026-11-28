@@ -16,13 +16,15 @@ import (
 type Turn struct {
 	ExchangeID, RuleVersion string
 	Occurrences             []domain.Occurrence
-	Key                     domain.SessionKey
-	Snapshot                state.Snapshot
-	budget                  *domain.WorkBudget
-	cache                   *maskCache
-	revision                string
-	cacheFormat             domain.WireFormat
-	pending                 *cacheBatch
+	// Observed are matches of rules in observe mode: recorded, never applied.
+	Observed    []domain.Occurrence
+	Key         domain.SessionKey
+	Snapshot    state.Snapshot
+	budget      *domain.WorkBudget
+	cache       *maskCache
+	revision    string
+	cacheFormat domain.WireFormat
+	pending     *cacheBatch
 }
 
 func (t *Turn) Mint(ctx context.Context, v domain.Value) (domain.Placeholder, error) {
@@ -143,6 +145,39 @@ func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain
 	stage.cache, stage.pending = nil, nil
 	_, err := stage.Mask(ctx, engine, domain.Mask, format, body)
 	return stage.Occurrences, err
+}
+
+// ObserveRules runs the rules in observe mode over the original request. It
+// changes neither the request, nor the pairs, nor the applied occurrences, and
+// spends its own budget: a rule on trial can never reject or delay-fail traffic.
+func (t *Turn) ObserveRules(ctx context.Context, observer *detect.Engine, format domain.WireFormat, body []byte, limits domain.WorkLimits) ([]domain.Occurrence, error) {
+	budget, err := domain.NewWorkBudget(limits)
+	if err != nil {
+		return nil, err
+	}
+	stage := *t
+	stage.Occurrences, stage.Observed = nil, nil
+	stage.cache, stage.pending = nil, nil
+	stage.budget = budget
+	// Redaction mints nothing, so no pair is created even in the staged copy.
+	if _, err = stage.Mask(ctx, observer, domain.Redact, format, body); err != nil {
+		return nil, err
+	}
+	hits := stage.Occurrences
+	for i := range hits {
+		o := &hits[i]
+		o.ID = "o" + strconv.Itoa(i+1)
+		o.Observed = true
+		o.Replacement = ""
+		o.Result = domain.Span{}
+		for _, m := range t.Occurrences {
+			if m.Direction == o.Direction && m.Source.Start < o.Source.End && o.Source.Start < m.Source.End {
+				o.CoveredBy = m.RuleID
+				break
+			}
+		}
+	}
+	return hits, nil
 }
 
 func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityType, *domain.Origin) {

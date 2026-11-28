@@ -118,7 +118,7 @@ td.links, nav.links { display: flex; gap: 1rem; flex-wrap: wrap }
 input[type=search] { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .35rem .7rem; min-height: 34px; width: 100% }
 /* Fixed columns keep widths steady across pages, sorts and filters. */
 .grid.rules { table-layout: fixed; min-width: 860px }
-.rules .c-pick { width: 2.5rem } .rules .c-id { width: auto } .rules .c-cat { width: 7.5rem } .rules .c-state { width: 9.5rem } .rules .c-source { width: 11rem }
+.rules .c-pick { width: 2.5rem } .rules .c-id { width: auto } .rules .c-cat { width: 7.5rem } .rules .c-state { width: 12rem } .rules .c-source { width: 11rem }
 .rules .c-count { width: 10rem } .rules .c-last { width: 9rem } .rules .c-links { width: 21rem }
 .rules .pick { text-align: center; padding-left: .5rem; padding-right: 0 }
 .rules thead th.pick { padding: .5rem 0 .5rem .5rem }
@@ -291,6 +291,7 @@ details.body > summary { cursor: pointer; padding: .5rem 0; display: flex; justi
 .side-list h3 { margin: 0 0 .15rem; font-size: .82rem }
 .side-list.warn { border-color: var(--warn) }
 .side-list.danger { border-color: var(--danger) }
+.side-list.info { border-color: var(--info) }
 .sandbox-bar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; font-size: .85rem }
 label.inline { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted) }
 pre.code.sample { max-height: 40vh }
@@ -366,3 +367,17 @@ textarea.yaml { min-height: 60vh; resize: vertical; line-height: 1.5; tab-size: 
 .diff .same { color: var(--muted) }
 form.inline { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap }
 form.inline input[type=search] { width: 14rem }
+
+/* Rule mode: mask, observe or off */
+.modes { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--surface) }
+.modes button { all: unset; box-sizing: border-box; padding: .12rem .5rem; font-size: .78rem; color: var(--muted); cursor: pointer; line-height: 1.4 }
+.modes button + button { border-left: 1px solid var(--border) }
+.modes button:hover:not(:disabled) { color: var(--text) }
+.modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.modes button:disabled { cursor: not-allowed }
+.modes:not(.locked) button:disabled { cursor: progress }
+.modes .mode-enforce[aria-checked=true] { background: var(--ok-soft); color: var(--ok); font-weight: 650 }
+.modes .mode-observe[aria-checked=true] { background: var(--info-soft); color: var(--info); font-weight: 650 }
+.modes .mode-disabled[aria-checked=true] { background: var(--surface-2); color: var(--text); font-weight: 650 }
+.modes.locked { opacity: .7 }
+.summary .observing dt { color: var(--info) }

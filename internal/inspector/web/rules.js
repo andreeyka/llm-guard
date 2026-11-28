@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, putJSON, sendJSON, formatCount, formatTime, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
+import { Replacement } from './findings.js'
 
 const categories = { PII: 'PII', SECRETS: 'Секреты' }
 // source is where a rule comes from: a built-in set or the project file on top.
@@ -18,12 +19,13 @@ export const typeLabels = {
   path_segment: 'Часть пути', asset_id: 'Идентификатор объекта', equipment_name: 'Имя оборудования', domain_name: 'Домен', secret: 'Секрет',
 }
 // state is what the console filters by: removed rules are no longer in the catalog.
-const state = r => !r.active ? 'removed' : r.action === 'disabled' ? 'disabled' : 'enforce'
-const states = { enforce: ['Включено', 'ok'], disabled: ['Отключено', 'muted'], removed: ['Нет в каталоге', 'warn'] }
+const state = r => !r.active ? 'removed' : r.action === 'disabled' || r.action === 'observe' ? r.action : 'enforce'
+const states = { enforce: ['Включено', 'ok'], observe: ['Наблюдение', 'info'], disabled: ['Отключено', 'muted'], removed: ['Нет в каталоге', 'warn'] }
 const actionLabel = a => states[a]?.[0] || a
 // matchState also accepts "console": rules switched from the console.
 const matchState = (r, wanted) => wanted === 'console' ? !!r.configured : state(r) === wanted
-const stateTitles = { enforce: 'Найденные значения защищаются', disabled: 'Правило не применяется', removed: 'Правило есть в журнале, но удалено из текущего каталога' }
+const stateTitles = { enforce: 'Найденные значения защищаются', observe: 'Найденные значения записываются в журнал, но не маскируются',
+  disabled: 'Правило не применяется', removed: 'Правило есть в журнале, но удалено из текущего каталога' }
 
 const ruleSizes = [25, 50, 100]
 const defaults = { sort: 'count', dir: 'desc', size: '50' }
@@ -126,6 +128,7 @@ function Summary({ rules }) {
   return html`<dl class="summary">
     <div><dt>Правил</dt><dd>${formatCount(rules.length)}</dd></div>
     <div><dt>Включено</dt><dd>${formatCount(n('enforce'))}</dd></div>
+    ${n('observe') > 0 && html`<div class="observing"><dt>Наблюдение</dt><dd>${formatCount(n('observe'))}</dd></div>`}
     <div><dt>Отключено</dt><dd>${formatCount(n('disabled'))}</dd></div>
     ${n('removed') > 0 && html`<div><dt>Нет в каталоге</dt><dd>${formatCount(n('removed'))}</dd></div>`}
     ${rules.some(r => r.configured) && html`<div class="changed"><dt>Переключено в консоли</dt><dd>${formatCount(rules.filter(r => r.configured).length)}</dd></div>`}
@@ -137,26 +140,38 @@ function Summary({ rules }) {
 const switchErrors = { 400: 'Неверное действие.', 401: 'Нужен ключ консоли.', 403: 'Запрос отклонён как межсайтовый.', 404: 'Правила нет в текущем каталоге.',
   422: 'Правило не удалось применить, каталог не изменён. Подробности в журнале сервера.' }
 
-// RuleSwitch turns a rule on or off at runtime; the server keeps the choice
-// in console-actions.json across reloads and restarts.
 const lockedTitle = 'Только просмотр. Чтобы переключать правила из консоли, задайте rules: {console: write} в конфиге и перезапустите сервер.'
 
-function RuleSwitch({ rule, busy, locked, onSwitch }) {
-  const on = (busy || rule.action) === 'enforce'
+const modes = [
+  ['enforce', 'Вкл', 'Маскировать найденные значения'],
+  ['observe', 'Набл.', 'Наблюдение: находить и писать в журнал, но не маскировать'],
+  ['disabled', 'Выкл', 'Не применять правило'],
+]
+
+// RuleMode switches a rule between masking, observing and off at runtime;
+// the server keeps the choice in the console rules file.
+function RuleMode({ rule, busy, locked, onSwitch }) {
+  const current = busy || rule.action
   const changed = !!rule.configured
-  const title = (changed ? `Изменено в консоли. В файлах правил: ${actionLabel(rule.configured)}. ` : '') +
-    (locked ? lockedTitle : on ? 'Нажмите, чтобы выключить' : 'Нажмите, чтобы включить')
+  const note = changed ? `Изменено в консоли. В файлах правил: ${actionLabel(rule.configured)}. ` : ''
   return html`<span class="switch-cell">
-    <button type="button" role="switch" class=${'switch' + (on ? ' on' : '') + (locked ? ' locked' : '')} aria-checked=${on ? 'true' : 'false'}
-      aria-label=${'Правило ' + rule.id} title=${title} disabled=${locked || !!busy} onClick=${() => onSwitch(rule, on ? 'disabled' : 'enforce')}>
-      <span class="knob"></span></button>
-    <span class=${'switch-label' + (on ? ' on' : '')}>${on ? 'Включено' : 'Отключено'}</span>
-    ${changed && html`<span class="changed-dot" title=${'Изменено в консоли. В файлах правил: ' + actionLabel(rule.configured)} aria-label="изменено в консоли"></span>`}
+    <span class=${'modes' + (locked ? ' locked' : '')} role="radiogroup" aria-label=${'Режим правила ' + rule.id}>
+      ${modes.map(([id, label, title]) => html`<button type="button" role="radio" aria-checked=${current === id ? 'true' : 'false'}
+        class=${'mode-' + id} title=${note + (locked ? lockedTitle : title)} disabled=${locked || !!busy}
+        onClick=${() => current !== id && onSwitch(rule, id)}>${label}</button>`)}
+    </span>
+    ${changed && html`<span class="changed-dot" title=${note} aria-label="изменено в консоли"></span>`}
   </span>`
 }
 
+// leaving says what changes when protection is taken off, for the confirmation.
+const leaving = {
+  disabled: ['Выключить', 'перестанут маскироваться в запросах к моделям.'],
+  observe: ['Перевести в наблюдение', 'перестанут маскироваться и уйдут провайдеру как есть, но будут записываться в журнал.'],
+}
+
 // ConfirmBar floats over the page so the table does not move under the pointer.
-function ConfirmBar({ rule, title, onYes, onNo }) {
+function ConfirmBar({ rule, title, action = 'disabled', onYes, onNo }) {
   const yes = useRef(null)
   useEffect(() => {
     yes.current?.focus()
@@ -165,9 +180,9 @@ function ConfirmBar({ rule, title, onYes, onNo }) {
     return () => removeEventListener('keydown', esc)
   }, [rule.id])
   return html`<div class="confirm-bar" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-    <div><strong id="confirm-title">${title || html`Выключить правило <code>${rule.id}</code>?`}</strong>
-      <span id="confirm-text" class="block muted small">${title ? 'Найденные ими' : 'Найденные им'} значения перестанут маскироваться в запросах к моделям.</span></div>
-    <button type="button" class="btn danger" ref=${yes} onClick=${onYes}>Выключить</button>
+    <div><strong id="confirm-title">${title || html`${leaving[action][0]} правило <code>${rule.id}</code>?`}</strong>
+      <span id="confirm-text" class="block muted small">${title ? 'Найденные ими' : 'Найденные им'} значения ${leaving[action][1]}</span></div>
+    <button type="button" class="btn danger" ref=${yes} onClick=${onYes}>${leaving[action][0]}</button>
     <button type="button" class="btn" onClick=${onNo}>Отмена</button>
   </div>`
 }
@@ -239,6 +254,7 @@ function BulkBar({ selected, rows, onSelect, onApply, busy }) {
     <strong>Выбрано: ${formatCount(n)}</strong>${visible < n && html`<span class="muted small">(под фильтром ${formatCount(visible)})</span>`}
     <span class="spacer"></span>
     <button type="button" class="btn" disabled=${busy} onClick=${() => onApply('enforce')}>Включить</button>
+    <button type="button" class="btn" disabled=${busy} onClick=${() => onApply('observe')} title="Находить и писать в журнал, но не маскировать">Наблюдать</button>
     <button type="button" class="btn danger" disabled=${busy} onClick=${() => onApply('disabled')}>Выключить</button>
     <button type="button" class="btn" disabled=${busy} onClick=${() => onSelect(new Set())}>Снять выделение</button>
   </div>`
@@ -264,7 +280,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       () => { setBulkBusy(false); setSelected(new Set()); setTick(t => t + 1) },
       e => { setBulkBusy(false); setFailure(`Правила не переключены: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
-  const onBulk = action => action === 'disabled' ? setBulkAsk(action) : applyBulk(action)
+  const onBulk = action => action !== 'enforce' && all.some(r => selected.has(r.id) && r.action === 'enforce') ? setBulkAsk(action) : applyBulk(action)
   const toggle = id => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   const apply = (rule, action) => {
     setAsking(null)
@@ -274,8 +290,8 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       () => setTick(t => t + 1),
       e => { setBusy(b => { const n = { ...b }; delete n[rule.id]; return n }); setFailure(`${rule.id}: ${switchErrors[e.status] || e.message}`) })
   }
-  // Turning protection off asks first; turning it on does not.
-  const onSwitch = (rule, action) => action === 'disabled' ? setAsking(rule) : apply(rule, action)
+  // Taking protection off asks first; turning it on, or observe to off, does not.
+  const onSwitch = (rule, action) => rule.action === 'enforce' && action !== 'enforce' ? setAsking({ rule, action }) : apply(rule, action)
   const search = useRef(null)
   useEffect(() => {
     const focus = e => {
@@ -323,8 +339,8 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
     ${query.get('saved') && html`<div class="notice ok switch-error" role="status"><span>Правило <code>${query.get('saved')}</code> сохранено и применено.</span>
       <button type="button" class="link" onClick=${() => setRuleQuery(query, { saved: '' })}>Скрыть</button></div>`}
     ${rules.data && html`<${RuleFilters} query=${query} rules=${all} search=${search}/>`}
-    ${asking && html`<${ConfirmBar} rule=${asking} onYes=${() => apply(asking, 'disabled')} onNo=${() => setAsking(null)}/>`}
-    ${bulkAsk && html`<${ConfirmBar} rule=${{ id: 'bulk' }} title=${`Выключить выбранные правила (${formatCount(selected.size)})?`} onYes=${() => applyBulk('disabled')} onNo=${() => setBulkAsk(null)}/>`}
+    ${asking && html`<${ConfirmBar} rule=${asking.rule} action=${asking.action} onYes=${() => apply(asking.rule, asking.action)} onNo=${() => setAsking(null)}/>`}
+    ${bulkAsk && html`<${ConfirmBar} rule=${{ id: 'bulk' }} action=${bulkAsk} title=${`${leaving[bulkAsk][0]} выбранные правила (${formatCount(selected.size)})?`} onYes=${() => applyBulk(bulkAsk)} onNo=${() => setBulkAsk(null)}/>`}
     ${control && html`<${BulkBar} selected=${selected} rows=${rows} onSelect=${setSelected} onApply=${onBulk} busy=${bulkBusy}/>`}
     ${failure && html`<div class="notice danger switch-error" role="alert">${failure}<button type="button" class="link" onClick=${() => setFailure(null)}>Скрыть</button></div>`}
     ${rules.error ? html`<${Notice} tone="danger">${rules.error}<//>` : !rules.data ? html`<${Loading}/>` : html`
@@ -348,7 +364,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
             ${(r.title || r.tags?.length > 0) && html`<span class="rule-meta">${r.title && html`<span class="muted"><${Highlight} text=${r.title} term=${term}/></span>`}${(r.tags || []).map(t => html`<button type="button" class="tag" title="Показать правила с этим тегом" onClick=${() => setRuleQuery(query, { tag: t })}>${t}</button>`)}</span>`}
           </th>
           <td>${r.category ? html`<span class=${'badge ' + (r.category === 'SECRETS' ? 'danger' : 'info')}>${categories[r.category] || r.category}</span>` : '—'}</td>
-          <td>${r.active ? html`<${RuleSwitch} rule=${r} busy=${busy[r.id]} locked=${!control} onSwitch=${onSwitch}/>`
+          <td>${r.active ? html`<${RuleMode} rule=${r} busy=${busy[r.id]} locked=${!control} onSwitch=${onSwitch}/>`
             : html`<span class=${'badge ' + tone} title=${stateTitles[state(r)]}>${label}</span>`}</td>
           <td class="muted truncate col-source" title=${sourceTitle(r)}>${sourceLabel(source(r))}</td>
           <td class="num">${r.count > 0 ? html`<span class="bar" aria-hidden="true"><span style=${{ width: Math.max(4, Math.round(r.count / peak * 100)) + '%' }}></span></span><span class="count">${formatCount(r.count)}</span>` : html`<span class="muted">0</span>`}</td>
@@ -386,7 +402,7 @@ export function RuleHits({ rule, query, selected }) {
           return html`<tr key=${h.flow_id + h.id} class=${h.flow_id === selected ? 'selected' : ''} onClick=${() => { location.hash = link }}>
             <td><a class="mono" href=${link} onClick=${e => e.stopPropagation()}>${h.flow_id.slice(0, 8)}</a></td>
             <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
-            <td><span class="ph">${h.replacement || '—'}</span></td><td class="mono truncate">${h.path || '—'}</td></tr>`
+            <td><${Replacement} hit=${h}/></td><td class="mono truncate">${h.path || '—'}</td></tr>`
         })}</tbody>
       </table>
       ${list.loading && !list.items.length && html`<${Loading}/>`}

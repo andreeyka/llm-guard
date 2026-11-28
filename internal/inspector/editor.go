@@ -94,7 +94,7 @@ func checkOptions() []option {
 func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 	s := ruleSchema{
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
-		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Disabled}, domain.RuleAction.Description),
+		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
 		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
 			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryUserHost},
 			catalog.Boundary.Description),
@@ -254,6 +254,9 @@ type draftResponse struct {
 	Shadowed []match `json:"shadowed"`
 	// Lost are findings of the catalog in service that the draft removes.
 	Lost []match `json:"lost"`
+	// Observed are matches of rules in observe mode: found, not masked. By
+	// names the masked finding that already covers the value.
+	Observed []match `json:"observed"`
 }
 
 func overlaps(a, b domain.Span) bool { return a.Start < b.End && b.Start < a.End }
@@ -280,7 +283,7 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "draft too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	out := draftResponse{Segments: []segment{}, Shadowed: []match{}, Lost: []match{}}
+	out := draftResponse{Segments: []segment{}, Shadowed: []match{}, Lost: []match{}, Observed: []match{}}
 	out.Model, _ = ruleModel(req.Source)
 	d, err := h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	if err != nil {
@@ -341,6 +344,18 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if obs := d.Engine.Observer(); obs != nil {
+		res, err := obs.Detect(ctx, req.Sample)
+		if err == nil {
+			for _, f := range res.Findings {
+				m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}
+				if g := findingAt(drafted, f.Span); g != nil {
+					m.By = string(g.RuleID)
+				}
+				out.Observed = append(out.Observed, m)
+			}
+		}
+	}
 	for _, f := range current {
 		if !sameFinding(drafted, f) {
 			m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}
@@ -366,6 +381,8 @@ type ruleDelta struct {
 	Rule   string `json:"rule"`
 	Before int    `json:"before"`
 	After  int    `json:"after"`
+	// Observed counts matches of a draft in observe mode, which mask nothing.
+	Observed int `json:"observed,omitempty"`
 }
 
 type backtestResponse struct {
@@ -456,6 +473,15 @@ scan:
 					before[f.RuleID]++
 					if !sameFinding(now.Findings, f) && len(out.Gone) < maxExamples {
 						out.Gone = append(out.Gone, snippet(text, f.Span, rec.ID, path, f.RuleID))
+					}
+				}
+				if obs := d.Engine.Observer(); obs != nil && d.Rule.Action == domain.Observe {
+					if seen, err := obs.Detect(ctx, text); err == nil {
+						for _, f := range seen.Findings {
+							if f.RuleID == d.Rule.ID {
+								out.Rule.Observed++
+							}
+						}
 					}
 				}
 				for _, f := range now.Findings {

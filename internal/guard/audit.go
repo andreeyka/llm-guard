@@ -239,6 +239,10 @@ func addHits(r *journal.Record, hits []domain.Occurrence, originals bool) {
 		if r.Status == "observed" && o.Direction == "request" {
 			h.OutputStart, h.OutputEnd = h.Start, h.End
 		}
+		if o.Observed {
+			h.Observed, h.CoveredBy = true, string(o.CoveredBy)
+			h.OutputStart, h.OutputEnd = 0, 0
+		}
 		if originals {
 			h.Original = o.Original.Reveal()
 			h.Path = o.Path
@@ -300,6 +304,11 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 		r.SentRequest = journal.Body{}
 	} else {
 		addHits(&r, x.turn.Occurrences, a.originals)
+		addHits(&r, x.turn.Observed, a.originals)
+		if x.policy.Engine.Observer() != nil {
+			r.ObservedFindings = new(int64(len(x.turn.Observed)))
+			r.ObserveSkipped = x.observeFailed
+		}
 	}
 	if x.status == "blocked" && a.keepOriginals() && f.Response != nil {
 		r.ClientResponse = bufferedBody(f.Response.Body, "")

@@ -84,7 +84,8 @@ export function FlowList({ query, selected }) {
             <td class="mono truncate" title=${row.path}>${row.method} ${row.path}</td>
             <td class="num">${formatBytes(row.request_body_bytes)}</td>
             <td class="num">${formatDuration(row.request_processing_ns)}</td>
-            <td class="num">${row.request_findings > 0 ? html`<span class="count">${formatCount(row.request_findings)}</span>` : formatCount(row.request_findings)}</td>
+            <td class="num">${row.request_findings > 0 ? html`<span class="count">${formatCount(row.request_findings)}</span>` : formatCount(row.request_findings)}${row.observed_findings > 0 &&
+              html`<span class="muted small block" title="Нашли правила в режиме наблюдения; не маскировалось">+${formatCount(row.observed_findings)} набл.</span>`}</td>
             <td><${Status} status=${row.status} partial=${row.partial}/></td>
             <td class="num">${elapsedMs(row)}</td>
           </tr>`

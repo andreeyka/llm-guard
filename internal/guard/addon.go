@@ -49,6 +49,7 @@ type activeFlow struct {
 	id             string
 	stream         bool
 	responsesJSON  bool
+	observeFailed  bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
@@ -225,6 +226,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 			active.status = "observed"
 		}
 		active.turn.Occurrences = hits
+		a.observeRules(ctx, active, format, body, limits)
 		return
 	}
 	stage := active.turn
@@ -268,6 +270,23 @@ func (a *Addon) Request(f *proxy.Flow) {
 	stage.publishCache()
 	active.turn = stage
 	active.admitted = true
+	a.observeRules(ctx, active, format, body, limits)
+}
+
+// observeRules records what the rules in observe mode find in the original
+// request. A failure only loses the observation; the request goes on as is.
+func (a *Addon) observeRules(ctx context.Context, active *activeFlow, format domain.WireFormat, body []byte, limits domain.WorkLimits) {
+	observer := active.policy.Engine.Observer()
+	if observer == nil {
+		return
+	}
+	hits, err := active.turn.ObserveRules(ctx, observer, format, body, limits)
+	if err != nil {
+		slog.Debug("observe-mode rules skipped", "error", err)
+		active.observeFailed = true
+		return
+	}
+	active.turn.Observed = hits
 }
 func (a *Addon) Response(f *proxy.Flow) {
 	x := a.flow(f)

@@ -135,3 +135,27 @@ func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestEditorDraftInObserveMode(t *testing.T) {
+	do, manager := editorHandler(t, journal.Record{})
+	source := strings.Replace(inventoryRule, `"action":"enforce"`, `"action":"observe"`, 1)
+	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": source, "sample": "ticket INV-12345"})
+	if code != 200 || out["error"] != nil {
+		t.Fatal(code, out)
+	}
+	observed := out["observed"].([]any)
+	if len(observed) != 1 || observed[0].(map[string]any)["rule"] != "inventory" {
+		t.Fatal(out)
+	}
+	for _, s := range out["segments"].([]any) {
+		if s.(map[string]any)["rule"] != nil {
+			t.Fatal("an observed match is shown as masked", out)
+		}
+	}
+	if code, _ = do("PUT", "/api/v1/rules/email/action", map[string]any{"action": "observe"}); code != 200 {
+		t.Fatal(code)
+	}
+	if !strings.Contains(manager.Snapshot().RuleYAML["email"], "action: observe") {
+		t.Fatal(manager.Snapshot().RuleYAML["email"])
+	}
+}

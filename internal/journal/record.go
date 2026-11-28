@@ -28,7 +28,11 @@ type Hit struct {
 	DecodedEnd   int    `json:"decoded_end"`
 	Frame        int    `json:"frame"`
 	Frames       []int  `json:"frames"`
-	SourceParts  []Span `json:"source_parts"`
+	// Observed marks a match of a rule in observe mode: the value was not replaced.
+	Observed bool `json:"observed,omitempty"`
+	// CoveredBy is the rule whose masking already hid an observed value.
+	CoveredBy   string `json:"covered_by,omitempty"`
+	SourceParts []Span `json:"source_parts"`
 }
 
 type Span struct {
@@ -71,27 +75,31 @@ type RequestSizeStats struct {
 }
 
 type Record struct {
-	OriginalsOmitted    bool              `json:"originals_omitted"`
-	BodiesOmitted       bool              `json:"bodies_omitted"`
-	ID                  string            `json:"id"`
-	Endpoint            string            `json:"endpoint"`
-	Format              string            `json:"format"`
-	Method              string            `json:"method"`
-	Path                string            `json:"path"`
-	Status              string            `json:"status"`
-	Reason              string            `json:"reason"`
-	Revision            string            `json:"revision"`
-	Mode                string            `json:"mode"`
-	Started             time.Time         `json:"started"`
-	Finished            time.Time         `json:"finished"`
-	RequestBodyBytes    *int64            `json:"request_body_bytes"`    // Full decoded input before masking, when known.
-	RequestProcessingNS *int64            `json:"request_processing_ns"` // Local guard time for the incoming request body.
-	RequestFindings     *int64            `json:"request_findings"`      // Request occurrences before journal truncation.
-	OriginalRequest     Body              `json:"original_request"`
-	SentRequest         Body              `json:"sent_request"`
-	ReceivedResponse    Body              `json:"received_response"`
-	ClientResponse      Body              `json:"client_response"`
-	Partial             bool              `json:"partial"`
-	Hits                []Hit             `json:"hits"`
-	RuleYAML            map[string]string `json:"-"`
+	OriginalsOmitted    bool      `json:"originals_omitted"`
+	BodiesOmitted       bool      `json:"bodies_omitted"`
+	ID                  string    `json:"id"`
+	Endpoint            string    `json:"endpoint"`
+	Format              string    `json:"format"`
+	Method              string    `json:"method"`
+	Path                string    `json:"path"`
+	Status              string    `json:"status"`
+	Reason              string    `json:"reason"`
+	Revision            string    `json:"revision"`
+	Mode                string    `json:"mode"`
+	Started             time.Time `json:"started"`
+	Finished            time.Time `json:"finished"`
+	RequestBodyBytes    *int64    `json:"request_body_bytes"`    // Full decoded input before masking, when known.
+	RequestProcessingNS *int64    `json:"request_processing_ns"` // Local guard time for the incoming request body.
+	RequestFindings     *int64    `json:"request_findings"`      // Request occurrences before journal truncation.
+	OriginalRequest     Body      `json:"original_request"`
+	SentRequest         Body      `json:"sent_request"`
+	ReceivedResponse    Body      `json:"received_response"`
+	ClientResponse      Body      `json:"client_response"`
+	Partial             bool      `json:"partial"`
+	// ObservedFindings counts matches of rules in observe mode; nil when none ran.
+	ObservedFindings *int64 `json:"observed_findings,omitempty"`
+	// ObserveSkipped tells that the observe-mode rules could not run on this request.
+	ObserveSkipped bool              `json:"observe_skipped,omitempty"`
+	Hits           []Hit             `json:"hits"`
+	RuleYAML       map[string]string `json:"-"`
 }
