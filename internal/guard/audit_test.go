@@ -171,8 +171,8 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 
 func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
 	a, _ := fixtureAddon(t)
-	for _, text := range []string{`{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
-		if b := privateCopy(context.Background(), a.rules.Engine(), journal.LimitedBody(text)); b.Available {
+	for _, text := range []string{`{"metadata":{"geohash":"u4pruydqqvj"}}`, `{"metadata":{"coords":"55, 37"}}`, `{"metadata":{"lat":55.7,"lon":37.61}}`, `{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
+		if b := privateCopy(context.Background(), a.rules.Engine(), journal.LimitedBody(text), nil); b.Available {
 			t.Fatalf("unsafe copy retained: %s", b.Text)
 		}
 	}

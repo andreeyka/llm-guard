@@ -23,6 +23,8 @@
 #   ACME_EMAIL    контакт для аккаунта ACME
 #   BYPASS        хосты через запятую, которые прокси пропускает без расшифровки,
 #                 например 'github.com,*.github.com,registry.npmjs.org'
+#   MASK_STYLE    classic (по умолчанию) или enhanced; выбор сохраняется при перезапуске
+#   MASK_DOMAIN   собственная DNS-зона для доменных псевдонимов (по умолчанию example.invalid)
 #   RULES_CONSOLE read — правила в консоли только для просмотра (по умолчанию);
 #                 write — их можно включать, выключать и редактировать в консоли.
 #                 Выбор запоминается: следующие start и restart без переменной его сохраняют.
@@ -118,6 +120,16 @@ prepare() {
     rules_console=${rules_console:-read}
     [[ $rules_console == read || $rules_console == write ]] || fail "RULES_CONSOLE должен быть read или write, а не '$rules_console'."
 
+    local mask_style=${MASK_STYLE:-} mask_domain=${MASK_DOMAIN:-}
+    if [[ -f $run_dir/config.yaml ]]; then
+        [[ -n $mask_style ]] || mask_style=$(conf mask_style)
+        [[ -n $mask_domain ]] || mask_domain=$(conf mask_domain)
+    fi
+    mask_style=${mask_style:-classic}
+    mask_domain=${mask_domain:-example.invalid}
+    [[ $mask_style == classic || $mask_style == enhanced ]] || fail "MASK_STYLE должен быть classic или enhanced."
+    [[ ${#mask_domain} -le 200 && $mask_domain =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]] || fail "Укажите DNS-зону в MASK_DOMAIN."
+
     local directory=https://acme-v02.api.letsencrypt.org/directory
     [[ ${STAGING:-} == 1 ]] && directory=https://acme-staging-v02.api.letsencrypt.org/directory
     cat >"$run_dir/config.yaml" <<EOF
@@ -130,6 +142,8 @@ tls:
     email: '${ACME_EMAIL:-}'
 intercept: {bypass: [$bypass], sniff_body: true}
 mode: mask
+mask_style: $mask_style
+mask_domain: '$mask_domain'
 ca_dir: .llm-guard-ca
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
 rules:

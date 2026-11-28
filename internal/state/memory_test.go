@@ -176,3 +176,28 @@ func TestPairOriginCloneAndCollision(t *testing.T) {
 		t.Fatal("first provenance lost", got)
 	}
 }
+
+func TestAliasFormsCollisionIsAtomicAndCloned(t *testing.T) {
+	var p Pairs
+	if err := p.RememberAlias(domain.EntityTypeCity, map[string]string{"Веларск": "Минск", "Веларске": "Минске"}); err != nil {
+		t.Fatal(err)
+	}
+	metadata := PairSource{Type: domain.EntityTypeCity, RuleID: "city"}
+	p.Attribute("Веларске", metadata)
+	if s, ok := p.Source("Веларск"); !ok || s != metadata {
+		t.Fatal("missing origin for nominative")
+	}
+	if err := p.RememberAlias(domain.EntityTypeCity, map[string]string{"Свежийск": "Пермь", "Веларске": "Перми"}); err != ErrCollision {
+		t.Fatal(err)
+	}
+	if _, ok := p.Lookup("Свежийск"); ok {
+		t.Fatal("partial registration")
+	}
+	clone := p.Clone()
+	if err := clone.RememberAlias(domain.EntityTypeTimezone, map[string]string{"ВЛТ": "МСК"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.AliasForms()["ВЛТ"]; ok {
+		t.Fatal("shared snapshot")
+	}
+}

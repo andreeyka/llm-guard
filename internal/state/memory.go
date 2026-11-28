@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"maps"
 	"sync"
 	"time"
 )
@@ -66,7 +65,7 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 		if !now.Before(h.chains[group].expires) {
 			h.remove(group)
 		} else {
-			if (s.ChainID == "" || s.ChainID == old.ChainID) && maps.Equal(old.Pairs.values, s.Pairs.values) {
+			if (s.ChainID == "" || s.ChainID == old.ChainID) && old.Pairs.sameMappings(s.Pairs) {
 				return nil
 			}
 			return errors.New("response id conflicts with published snapshot")
@@ -102,7 +101,7 @@ func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, comple
 		group := responseKey{scope, old.ChainID}
 		if !now.Before(h.chains[group].expires) {
 			h.remove(group)
-		} else if old.ChainID != parent.ChainID || !maps.Equal(old.Pairs.values, parent.Pairs.values) {
+		} else if old.ChainID != parent.ChainID || !old.Pairs.sameMappings(parent.Pairs) {
 			return errors.New("parent conflicts with published snapshot")
 		}
 	}

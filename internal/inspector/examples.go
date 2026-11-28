@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"regexp"
 	"slices"
 	"unicode"
 	"unicode/utf8"
@@ -213,14 +212,7 @@ func fallbackExample(field string, hit journal.Hit, hits []journal.Hit) string {
 // compoundExample starts with the historical regex match containing this
 // specific hidden part. Expand only when a context-sensitive rule needs it.
 func compoundExample(ctx context.Context, field string, hit journal.Hit, hits []journal.Hit, rule catalog.Rule) string {
-	pattern := rule.Pattern
-	if slices.Contains(rule.Flags, catalog.RegexFlagIgnoreCase) {
-		pattern = "(?i)" + pattern
-	}
-	if slices.Contains(rule.Flags, catalog.RegexFlagMultiline) {
-		pattern = "(?m)" + pattern
-	}
-	re, err := regexp.Compile(pattern)
+	re, err := detect.CompilePattern(rule)
 	if err != nil {
 		return ""
 	}

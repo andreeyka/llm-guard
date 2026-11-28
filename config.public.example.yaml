@@ -23,5 +23,6 @@ tls:
     # retry_max: 1h
 # egress: {ports: [443], allow_cidrs: []}
 mode: mask
+mask_style: classic  # classic | enhanced
 ca_dir: .llm-guard-ca
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}

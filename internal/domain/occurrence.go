@@ -15,9 +15,11 @@ type Occurrence struct {
 	Decoded, Source, Result Span
 	Original                SecretText
 	Replacement             Placeholder
-	SourceParts             []Span
-	Frames                  []int
-	Origin                  *Origin
+	// PairKey identifies a composite alias when this edit covers just one component.
+	PairKey     Placeholder `json:"-"`
+	SourceParts []Span
+	Frames      []int
+	Origin      *Origin
 	// Observed marks a match of a rule in observe mode: nothing was replaced.
 	Observed bool
 	// CoveredBy names the rule whose masking already covers an observed match.

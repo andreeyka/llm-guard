@@ -18,10 +18,14 @@ type fieldRecord struct {
 func (t *Turn) transformField(ctx context.Context, engine *detect.Engine, mode domain.Mode, stage *Turn, path, text string, budget *domain.WorkBudget, shadowed *[]domain.Shadowed) ([]domain.BodyEdit, []domain.Occurrence, error) {
 	scan := func(ctx context.Context, text string, b *domain.WorkBudget) (domain.ScanResult, error) {
 		result, err := t.scanField(ctx, engine, mode, path, text, b)
-		if err == nil {
-			mergeShadowed(shadowed, result.Lost)
+		if err != nil {
+			return result, err
 		}
-		return result, err
+		mergeShadowed(shadowed, result.Lost)
+		if t.inputAliases != nil && len(result.Findings) != 0 && (mode == domain.Mask || engine.IsObserver()) {
+			return protectAliasSpans(text, t.inputAliases, result, b)
+		}
+		return result, nil
 	}
 	return payload.TransformFieldWithDetector(ctx, scan, mode, stage, path, text, budget)
 }
@@ -80,4 +84,49 @@ func (t *Turn) scanField(ctx context.Context, engine *detect.Engine, mode domain
 		}
 	}
 	return result, err
+}
+
+// Subtract inherited aliases after source detection, before minting. Preserve
+// both sides of a fresh sensitive capture that partially overlaps an alias.
+func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.ScanResult, b *domain.WorkBudget) (domain.ScanResult, error) {
+	if err := b.ChargeScans(len(text), 1); err != nil {
+		return domain.ScanResult{}, err
+	}
+	if err := b.ChargeVerification(len(text), 1); err != nil {
+		return domain.ScanResult{}, err
+	}
+	remaining, err := b.RemainingTokens()
+	if err != nil {
+		return domain.ScanResult{}, err
+	}
+	opaque, err := matcher.Spans(text, "", remaining)
+	if err != nil {
+		return domain.ScanResult{}, b.Reject()
+	}
+	if len(opaque) == 0 {
+		return found, nil
+	}
+	if err := b.ChargeTokens(len(opaque)); err != nil {
+		return domain.ScanResult{}, err
+	}
+	var open []domain.Finding
+	i := 0
+	for _, f := range found.Findings {
+		for i < len(opaque) && opaque[i].End <= f.Span.Start {
+			i++
+		}
+		for j := i; j < len(opaque) && opaque[j].Start < f.Span.End; j++ {
+			if f.Span.Start < opaque[j].Start {
+				left := f
+				left.Span.End = opaque[j].Start
+				open = append(open, left)
+			}
+			f.Span.Start = max(f.Span.Start, opaque[j].End)
+		}
+		if f.Span.Start < f.Span.End {
+			open = append(open, f)
+		}
+	}
+	found.Findings = open
+	return found, nil
 }

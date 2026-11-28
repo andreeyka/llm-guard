@@ -14,9 +14,16 @@ type RedactResult struct {
 	Edits []domain.BodyEdit
 	Hits  []string
 }
+type ArgumentTransform func(path, key, text string) ([]domain.BodyEdit, error)
+
 type RequestDocument struct {
-	Body   []byte
-	object *jsonObject
+	CoordinateAxis CoordinateAxis
+	BoundingBox    BoundingBox
+	// ArgumentString receives only selected tool argument leaves and their actual
+	// JSON member name. Protocol metadata is never passed to this callback.
+	ArgumentString ArgumentTransform
+	Body           []byte
+	object         *jsonObject
 }
 
 func PrepareRequestDocument(body []byte) (RequestDocument, error) {
@@ -37,7 +44,7 @@ func (d RequestDocument) Redact(format domain.WireFormat, transform func(string)
 }
 
 func (d RequestDocument) RedactFields(format domain.WireFormat, transform func(path, text string) ([]domain.BodyEdit, error)) (RedactResult, error) {
-	r := &redaction{transform: transform, format: format}
+	r := &redaction{transform: transform, format: format, coordinate: d.CoordinateAxis, box: d.BoundingBox, argumentString: d.ArgumentString}
 	r.payload(d.object.fields, "")
 	if r.err != nil {
 		return RedactResult{}, r.err
@@ -74,11 +81,14 @@ func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 
 // redaction selects protocol-defined content and records localized edits.
 type redaction struct {
-	format    domain.WireFormat
-	transform func(string, string) ([]domain.BodyEdit, error)
-	hits      []string
-	edits     []domain.BodyEdit
-	err       error
+	coordinate     CoordinateAxis
+	box            BoundingBox
+	argumentString ArgumentTransform
+	format         domain.WireFormat
+	transform      func(string, string) ([]domain.BodyEdit, error)
+	hits           []string
+	edits          []domain.BodyEdit
+	err            error
 }
 
 // stringValue returns the decoded text of a JSON string node.
@@ -329,6 +339,22 @@ func (r *redaction) argumentValues(v any, path string) bool {
 		return false
 	}
 	before := len(r.edits)
-	r.err = walkStrings(v, path, func(n *jsonString, p string) error { r.text(n, p); return r.err })
+	visit := func(n *jsonString, path string) error {
+		if r.argumentString == nil || n.location == nil {
+			r.text(n, path)
+		} else {
+			edits, err := r.argumentString(path, n.location.key, n.value)
+			if err != nil {
+				return err
+			}
+			r.record(n, path, edits)
+		}
+		return r.err
+	}
+	if r.coordinate == nil {
+		r.err = walkStrings(v, path, visit)
+	} else {
+		r.err = visitPointArguments(v, path, pointGroup{}, visit, r.numericAxis, r.numericBox)
+	}
 	return len(r.edits) > before
 }

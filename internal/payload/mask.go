@@ -11,6 +11,11 @@ type Minter interface {
 	Mint(context.Context, domain.Value) (domain.Placeholder, error)
 }
 
+// ContextMinter can use the preceding text to choose a grammatical form.
+type ContextMinter interface {
+	MintInContext(context.Context, domain.Value, string) (domain.Placeholder, error)
+}
+
 func TransformTextWithBudget(ctx context.Context, engine *detect.Engine, mode domain.Mode, minter Minter, text string, budget *domain.WorkBudget) ([]domain.BodyEdit, error) {
 	edits, _, err := TransformField(ctx, engine, mode, minter, "", text, budget)
 	return edits, err
@@ -44,7 +49,13 @@ func TransformFieldWithDetector(ctx context.Context, detectField func(context.Co
 			return nil, nil, err
 		}
 		if mode == domain.Mask {
-			token, err := minter.Mint(ctx, domain.Value{Type: f.Type, Category: f.Category, Original: original})
+			value := domain.Value{Type: f.Type, Category: f.Category, Original: original}
+			var token domain.Placeholder
+			if contextual, ok := minter.(ContextMinter); ok {
+				token, err = contextual.MintInContext(ctx, value, text[:start])
+			} else {
+				token, err = minter.Mint(ctx, value)
+			}
 			if err != nil {
 				return nil, nil, err
 			}

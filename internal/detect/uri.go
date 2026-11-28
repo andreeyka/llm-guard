@@ -125,7 +125,21 @@ func (f *fields) pathQuery(raw string, start int, role string) {
 	if i := strings.IndexByte(raw[start:end], '?'); i >= 0 {
 		pathEnd = start + i
 	}
-	f.segments(role, raw[start:pathEnd], start, func(r rune) bool { return r == '/' })
+	for segment := range strings.SplitSeq(raw[start:pathEnd], "/") {
+		end := start + len(segment)
+		first := start
+		// Keep the rest of a Google Maps data segment under the same URI
+		// policy even if an embedded !3dLAT!4dLON pair has its own type.
+		if role == "path_segment" && strings.HasPrefix(segment, "data=") {
+			if m := googlePointRE.FindStringIndex(segment); m != nil && (m[1] == len(segment) || segment[m[1]] == '!') && coordinatePair(segment[m[0]:m[1]]) {
+				f.add(role, start, start+m[0])
+				f.add(role, start+m[0], start+m[1])
+				first = start + m[1]
+			}
+		}
+		f.add(role, first, end)
+		start = end + 1
+	}
 	if pathEnd < end {
 		base := pathEnd + 1
 		for _, q := range strings.Split(raw[base:end], "&") {

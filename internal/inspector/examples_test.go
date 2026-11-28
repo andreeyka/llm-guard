@@ -250,3 +250,24 @@ func TestCompoundSnippetAddsRequiredContextAndExcludesAdjacentSecret(t *testing.
 		t.Fatal("context was lost or disclosed an adjacent finding")
 	}
 }
+
+func TestCompoundSnippetWithCatalogPattern(t *testing.T) {
+	rule, err := catalog.DecodeRule([]byte(`
+id: city_route
+category: PII
+action: enforce
+pattern: '(?P<from>{{known_city}})/(?P<to>{{known_city}})'
+flags: [IGNORECASE]
+layout:
+  value: $match
+  parts: [{hide: {capture: from, type: city}}, {literal: /}, {hide: {capture: to, type: city}}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const field = "москва/Москва"
+	hit := journal.Hit{ID: "q1", RuleID: "city_route", Direction: "request", Path: "/input", DecodedStart: len("москва/"), DecodedEnd: len(field)}
+	if got := compoundExample(t.Context(), field, hit, []journal.Hit{hit}, rule); got != field {
+		t.Fatalf("got %q, want %q", got, field)
+	}
+}

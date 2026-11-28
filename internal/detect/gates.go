@@ -106,6 +106,19 @@ func (b *textBoundaries) valid(start, end, matchEnd int, boundary catalog.Bounda
 		return !ipExtendedRune(runeBefore(text, start)) && !ipExtendedRune(runeAt(text, end))
 	case catalog.BoundaryIdentifier:
 		return !identifierExtendedRune(runeBefore(text, start)) && !identifierExtendedRune(runeAt(text, end))
+	case catalog.BoundaryCoordinate:
+		before, after := runeBefore(text, start), runeAt(text, end)
+		if isWordRune(before) && !strings.HasPrefix(text[start:end], "!3d") || isWordRune(after) || before == '+' || before == '-' || before == '−' {
+			return false
+		}
+		// An unlabelled whitespace pair must not be a slice of a longer
+		// numeric row. GPS labels can still identify a point in a record.
+		if precisePairRE.MatchString(text[start:end]) && numericRowContinues(text[:start], text[end:]) {
+			return false
+		}
+		// A match inside a version number or IPv4 suffix starts or ends
+		// next to a digit and a decimal point.
+		return !(before == '.' && asciiDigit(runeBefore(text, start-1))) && !(after == '.' && asciiDigit(runeAt(text, end+1)))
 	case catalog.BoundaryDNS:
 		if dnsExtendedRune(runeBefore(text, start)) || identifierExtendedRune(runeAt(text, end)) {
 			return false
@@ -354,4 +367,21 @@ func dampenerLeadingRune(r rune) bool {
 
 func dampenerTrailingRune(r rune) bool {
 	return asciiAlnum(r) || r == '_' || r == '.' || r == '-'
+}
+
+func numericRowContinues(left, right string) bool {
+	horizontal := func(r rune) bool { return r == '\t' || unicode.Is(unicode.Zs, r) }
+	prefix := strings.TrimRightFunc(left, horizontal)
+	if len(prefix) != len(left) && asciiDigit(runeBefore(prefix, len(prefix))) {
+		return true
+	}
+	tail := strings.TrimLeftFunc(right, horizontal)
+	if len(tail) == len(right) {
+		return false
+	}
+	r, width := utf8.DecodeRuneInString(tail)
+	if r == '-' || r == '+' || r == '−' {
+		r = runeAt(tail, width)
+	}
+	return asciiDigit(r)
 }

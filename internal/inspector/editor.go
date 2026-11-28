@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +61,7 @@ var allChecks = []catalog.CheckID{
 	catalog.ValidatorIPv6, catalog.ValidatorUserHostDNS, catalog.ValidatorUserHostIPv4, catalog.ValidatorUserHostIPv6,
 	catalog.ValidatorEmailPersonal, catalog.ValidatorNameWithPatronymic, catalog.ValidatorFIOInitials, catalog.ValidatorDNI,
 	catalog.ValidatorSSN, catalog.ValidatorSocialSecurity, catalog.ValidatorPhoneFormattedTenDigit, catalog.ValidatorPhoneE164,
-	catalog.ValidatorMixedChars, catalog.ValidatorNotFQCN,
+	catalog.ValidatorMixedChars, catalog.ValidatorNotFQCN, catalog.ValidatorDomainName, catalog.ValidatorTimezone, catalog.ValidatorISOOffsetTimestamp, catalog.ValidatorCoordinates, catalog.ValidatorGridCoordinates,
 	catalog.SecretExcludeAnthropic, catalog.SecretExcludeNumericURLPassword, catalog.SecretExcludeReference,
 	catalog.SecretASCIILetterLead, catalog.SecretExcludeFunctionCall, catalog.SecretEntropyTokenBoundaries,
 	catalog.SecretUnicodeWordLead, catalog.SecretUnicodeWordEnd, catalog.SecretUnicodeValueEnd, catalog.SecretCurlWordPrefix,
@@ -98,7 +97,7 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
 		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
 		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
-			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryUserHost},
+			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryCoordinate, catalog.BoundaryUserHost},
 			catalog.Boundary.Description),
 		Specificity: options([]catalog.Specificity{catalog.SpecificityDefault, catalog.SpecificityExplicitContext}, catalog.Specificity.Description),
 		Flags:       options([]catalog.RegexFlag{catalog.RegexFlagIgnoreCase, catalog.RegexFlagMultiline}, catalog.RegexFlag.Description),
@@ -253,7 +252,7 @@ func ruleModel(source string) (any, error) {
 func captureNames(model any) []string {
 	m, _ := model.(map[string]any)
 	pattern, _ := m["pattern"].(string)
-	re, err := regexp.Compile(pattern)
+	re, err := detect.CompilePattern(catalog.Rule{Pattern: pattern})
 	if err != nil {
 		return nil
 	}

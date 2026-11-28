@@ -4,6 +4,11 @@ package catalog
 type CheckID string
 
 const (
+	ValidatorDomainName             CheckID = "public_dns_name"
+	ValidatorISOOffsetTimestamp     CheckID = "iso_offset_timestamp"
+	ValidatorTimezone               CheckID = "iana_timezone"
+	ValidatorCoordinates            CheckID = "coordinates"
+	ValidatorGridCoordinates        CheckID = "grid_coordinates"
 	ValidatorLuhn                   CheckID = "luhn"
 	ValidatorSNILS                  CheckID = "snils"
 	ValidatorINNPerson              CheckID = "inn_person"
@@ -32,6 +37,16 @@ const (
 
 func (v CheckID) Description() string {
 	switch v {
+	case ValidatorDomainName:
+		return "Complete DNS name with an ICANN public suffix"
+	case ValidatorISOOffsetTimestamp:
+		return "Valid local date and time with a numeric UTC offset"
+	case ValidatorTimezone:
+		return "Registered IANA time zone identifier"
+	case ValidatorGridCoordinates:
+		return "Valid projected grid reference or Plus Code"
+	case ValidatorCoordinates:
+		return "Latitude and longitude within geographic bounds"
 	case ValidatorLuhn:
 		return "Luhn checksum"
 	case ValidatorSNILS:
@@ -149,6 +164,7 @@ const (
 	BoundaryIP         Boundary = "ip"
 	BoundaryIdentifier Boundary = "identifier"
 	BoundaryDNS        Boundary = "dns"
+	BoundaryCoordinate Boundary = "coordinate"
 	BoundaryUserHost   Boundary = "user_host"
 )
 
@@ -170,6 +186,8 @@ func (b Boundary) Description() string {
 		return "No word character or dot extends the IP candidate"
 	case BoundaryIdentifier:
 		return "No adjacent Unicode letter, number, mark, underscore or hyphen"
+	case BoundaryCoordinate:
+		return "Complete coordinate outside identifiers or longer decimal numbers"
 	case BoundaryDNS:
 		return "Complete DNS token up to 253 ASCII bytes, excluding a final root or punctuation dot"
 	case BoundaryUserHost:

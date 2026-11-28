@@ -4,6 +4,8 @@
 # Configure the client to trust the public .llm-guard-ca/mitmproxy-ca-cert.pem.
 listen: 127.0.0.1:8080
 mode: mask
+mask_style: classic  # classic | enhanced
+# mask_domain: aliases.example.am  # optional domain you control for enhanced aliases
 max_body_bytes: 33554432
 on_unsupported: pass
 # Optional. Override just one legacy limit, e.g. work: {max_candidates: 16384}.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
+	"sort"
 	"strings"
 )
 
@@ -12,6 +13,10 @@ type Resolver interface {
 }
 
 func RestoreEdits(ctx context.Context, resolver Resolver, text string) ([]domain.BodyEdit, error) {
+	return RestoreEditsWithAliases(ctx, resolver, text, "", ResolverAliases(resolver))
+}
+
+func RestoreEditsWithAliases(ctx context.Context, resolver Resolver, text, before string, aliases *AliasMatcher) ([]domain.BodyEdit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -19,12 +24,29 @@ func RestoreEdits(ctx context.Context, resolver Resolver, text string) ([]domain
 	if err != nil {
 		return nil, err
 	}
-	var edits []domain.BodyEdit
+	aliasSpans, err := aliases.Spans(text, before, domain.DefaultMaxTokens-len(tokens))
+	if err != nil {
+		return nil, err
+	}
+	var spans []domain.Span
+	for _, a := range aliasSpans {
+		i := sort.Search(len(tokens), func(i int) bool { return tokens[i].Span.End > a.Start })
+		if i == len(tokens) || tokens[i].Span.Start >= a.End {
+			spans = append(spans, a)
+		}
+	}
 	for _, token := range tokens {
 		if token.Namespace != domain.NamespaceGo {
 			continue
 		}
-		start, end := int(token.Span.Start), int(token.Span.End)
+		spans = append(spans, token.Span)
+	}
+	if len(aliasSpans) > 0 && len(tokens) > 0 {
+		sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
+	}
+	var edits []domain.BodyEdit
+	for _, span := range spans {
+		start, end := int(span.Start), int(span.End)
 		value, ok, e := resolver.Resolve(ctx, domain.Placeholder(text[start:end]))
 		if e != nil {
 			return nil, e

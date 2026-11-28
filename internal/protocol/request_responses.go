@@ -157,11 +157,9 @@ func (r *redaction) toolArguments(value any, path string) bool {
 		r.err = err
 		return false
 	}
-	inner := redaction{transform: r.transform}
-	r.err = walkStrings(object, path, func(leaf *jsonString, p string) error {
-		inner.text(leaf, p)
-		return inner.err
-	})
+	inner := redaction{transform: r.transform, coordinate: r.coordinate, box: r.box, argumentString: r.argumentString}
+	inner.argumentValues(object, path)
+	r.err = inner.err
 	if r.err != nil || len(inner.edits) == 0 {
 		return false
 	}

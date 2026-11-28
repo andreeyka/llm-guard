@@ -80,6 +80,11 @@ func WithAlerts(f func() alerts.Status) Option { return func(h *handlers) { h.al
 // WithRuleStatus shows the state of the rule files and of the last load.
 func WithRuleStatus(f func() rulesmgr.Status) Option { return func(h *handlers) { h.ruleStatus = f } }
 
+// WithMaskStyle selects the same tool argument and coordinate detection used by the proxy.
+func WithMaskStyle(style string) Option {
+	return func(h *handlers) { h.enhanced = style == "enhanced" }
+}
+
 // WithPackPreview exposes the effective catalog diff and journal counts in read mode too.
 func WithPackPreview(f func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error)) Option {
 	return func(h *handlers) { h.previewPack = f }

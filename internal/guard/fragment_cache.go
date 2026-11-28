@@ -142,11 +142,8 @@ func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *T
 	before := budget.Used()
 	var hits []domain.Occurrence
 	r := &fragmentRecord{}
-	edits, err := f.RedactFields(format, raw, func(path, text string) ([]domain.BodyEdit, error) {
-		edits, found, err := t.transformField(ctx, engine, domain.Mask, stage, path, text, budget, &r.shadowed)
-		hits = append(hits, found...)
-		return edits, err
-	})
+	transform, argument := t.fieldTransforms(ctx, engine, domain.Mask, stage, budget, &hits, &r.shadowed)
+	edits, err := f.RedactFields(format, raw, transform, argument)
 	if err != nil {
 		return nil, err
 	}

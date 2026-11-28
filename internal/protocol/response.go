@@ -37,7 +37,7 @@ func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, 
 	if !ok {
 		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
-	r := responseRestorer{ctx: ctx, resolver: resolver}
+	r := responseRestorer{ctx: ctx, resolver: resolver, aliases: payload.ResolverAliases(resolver)}
 	switch format {
 	case domain.WireFormatOpenAIChat:
 		err = r.chat(object)
@@ -71,6 +71,7 @@ func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, 
 type responseRestorer struct {
 	ctx        context.Context
 	resolver   payload.Resolver
+	aliases    *payload.AliasMatcher
 	jsonOutput bool
 
 	edits []domain.BodyEdit
@@ -262,7 +263,7 @@ func (r *responseRestorer) text(value any) error {
 	if !ok {
 		return nil
 	}
-	edits, err := payload.RestoreEdits(r.ctx, r.resolver, node.value)
+	edits, err := payload.RestoreEditsWithAliases(r.ctx, r.resolver, node.value, "", r.aliases)
 	if err != nil {
 		return err
 	}
@@ -294,7 +295,7 @@ func (r *responseRestorer) jsonObjectText(value any) error {
 	if err != nil {
 		return err
 	}
-	inner := responseRestorer{ctx: r.ctx, resolver: r.resolver}
+	inner := responseRestorer{ctx: r.ctx, resolver: r.resolver, aliases: r.aliases}
 	if err := inner.argumentValues(object); err != nil {
 		return err
 	}
@@ -326,6 +327,9 @@ func parseJSONObjectText(text string) (*jsonObject, error) {
 func (r *responseRestorer) argumentValues(value any) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
+	}
+	if coordinateRestorationEnabled(r.resolver) {
+		return visitPointArguments(value, "", pointGroup{}, func(node *jsonString, _ string) error { return r.text(node) }, r.restoreAxis, r.restoreBox)
 	}
 	return visitArgumentStrings(value, func(node *jsonString) error { return r.text(node) })
 }

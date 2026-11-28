@@ -1,20 +1,61 @@
 package guard
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
+	"index/suffixarray"
+	"llm-guard/internal/alias"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/payload"
 	"llm-guard/internal/placeholder"
 	"llm-guard/internal/protocol"
 	"llm-guard/internal/state"
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 )
 
+// literalIndex belongs to the private staging turn. Large input is indexed
+// once, on the first alias lookup; short fields are cheaper to scan directly.
+type literalIndex struct {
+	text     []byte
+	suffixes *suffixarray.Index
+}
+
+func (r *literalIndex) add(text string) {
+	r.text = append(r.text, 0)
+	r.text = append(r.text, strings.ToLower(text)...)
+}
+
+func (r *literalIndex) contains(forms map[string]string) bool {
+	if r == nil || len(r.text) == 0 {
+		return false
+	}
+	if len(r.text) > 2048 && r.suffixes == nil {
+		r.suffixes = suffixarray.New(r.text)
+	}
+	for form := range forms {
+		word := []byte(strings.ToLower(form))
+		if r.suffixes != nil {
+			if len(r.suffixes.Lookup(word, 1)) > 0 {
+				return true
+			}
+		} else if bytes.Contains(r.text, word) {
+			return true
+		}
+	}
+	return false
+}
+
 type Turn struct {
+	literals                *literalIndex
 	ExchangeID, RuleVersion string
+	MaskStyle, AliasDomain  string
+	inputAliases            *payload.AliasMatcher
 	Occurrences             []domain.Occurrence
 	Shadowed                []domain.Shadowed
 	// Observed are matches of rules in observe mode: recorded, never applied.
@@ -30,8 +71,38 @@ type Turn struct {
 }
 
 func (t *Turn) Mint(ctx context.Context, v domain.Value) (domain.Placeholder, error) {
+	return t.MintInContext(ctx, v, "")
+}
+
+func (t *Turn) AliasForms() map[domain.Placeholder]domain.EntityType {
+	return t.Snapshot.Pairs.AliasForms()
+}
+
+func (t *Turn) MintInContext(ctx context.Context, v domain.Value, before string) (domain.Placeholder, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if t.MaskStyle == "enhanced" {
+		if t.Snapshot.ChainID == "" {
+			t.Snapshot.ChainID = rand.Text()
+		}
+		for n := 0; n < alias.Attempts; n++ {
+			c, ok := alias.Generate(t.Key, t.Snapshot.ChainID, v, before, t.AliasDomain, n)
+			if !ok {
+				break
+			}
+			if strings.EqualFold(c.Display, v.Original.Reveal()) {
+				continue
+			}
+			if _, issued := t.Snapshot.Pairs.Lookup(domain.Placeholder(c.Display)); !issued && t.literals.contains(c.Forms) {
+				continue
+			}
+			if err := t.Snapshot.Pairs.RememberAlias(v.Type, c.Forms); err == nil {
+				return domain.Placeholder(c.Display), nil
+			} else if !errors.Is(err, state.ErrCollision) {
+				return "", err
+			}
+		}
 	}
 	token, e := placeholder.ForValue(t.Key, v)
 	if e != nil {
@@ -49,6 +120,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 	if budget == nil {
 		budget = &domain.WorkBudget{}
 	}
+	t.inputAliases = payload.NewAliasMatcher(t.AliasForms())
 	stage := *t
 	stage.Snapshot.Pairs = t.Snapshot.Pairs.Clone()
 	stage.Shadowed = nil
@@ -56,8 +128,9 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 	var out []byte
 	var err error
 	var handled bool
-	// Fragment paths are relative until replay; scoped rules need the absolute path.
-	if t.cache != nil && mode == domain.Mask && !engine.HasScope() {
+	// Fragment paths are relative until replay. Scoped rules need the absolute
+	// path, and enhanced aliases need the literals and ownership of the full turn.
+	if t.cache != nil && mode == domain.Mask && !engine.HasScope() && t.MaskStyle != "enhanced" && len(t.AliasForms()) == 0 {
 		out, hits, handled, err = t.maskFragments(ctx, engine, &stage, format, body, budget)
 	}
 	if !handled {
@@ -81,12 +154,39 @@ func (t *Turn) maskDocument(ctx context.Context, engine *detect.Engine, mode dom
 	if err != nil {
 		return nil, nil, err
 	}
+	if t.MaskStyle == "enhanced" && mode == domain.Mask {
+		stage.literals = &literalIndex{}
+		doc.BoundingBox = func(_ string, values []string) ([]string, error) {
+			stage.literals.add(string(protocol.BBoxKey(values)))
+			return nil, nil
+		}
+		doc.CoordinateAxis = func(_ protocol.CoordinatePaths, point [2]string, axis int) (string, error) {
+			if axis == 0 {
+				stage.literals.add(point[0] + ", " + point[1])
+				stage.literals.add(alias.CanonicalPoint(point[0], point[1]))
+			}
+			return "", nil
+		}
+		if _, err := doc.RedactFields(format, func(_, text string) ([]domain.BodyEdit, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := budget.ChargeVerification(len(text), 1); err != nil {
+				return nil, err
+			}
+			stage.literals.add(text)
+			return nil, nil
+		}); err != nil {
+			return nil, nil, err
+		}
+		doc.CoordinateAxis = nil
+		doc.BoundingBox = nil
+	}
 	var hits []domain.Occurrence
-	result, err := doc.RedactFields(format, func(path, text string) ([]domain.BodyEdit, error) {
-		edits, found, err := t.transformField(ctx, engine, mode, stage, path, text, budget, &stage.Shadowed)
-		hits = append(hits, found...)
-		return edits, err
-	})
+	stage.configureCoordinates(ctx, &doc, engine, mode, budget, &hits)
+	transform, argument := t.fieldTransforms(ctx, engine, mode, stage, budget, &hits, &stage.Shadowed)
+	doc.ArgumentString = argument
+	result, err := doc.RedactFields(format, transform)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -136,7 +236,11 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 		o.Result.End += o.Result.Start
 		shift = o.Result.End - o.Source.End
 		if mode == domain.Mask {
-			stage.Snapshot.Pairs.Attribute(o.Replacement, state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
+			key := o.Replacement
+			if o.PairKey != "" {
+				key = o.PairKey
+			}
+			stage.Snapshot.Pairs.Attribute(key, state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
 		}
 	}
 	t.Occurrences = append(t.Occurrences, hits...)

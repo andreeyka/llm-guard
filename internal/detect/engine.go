@@ -239,3 +239,6 @@ func (e *Engine) Costs() (calls int64, costs []RuleCost) {
 	}
 	return e.calls.Load(), costs
 }
+
+// IsObserver reports whether this engine runs the catalog's trial rules.
+func (e *Engine) IsObserver() bool { return e != nil && e.observeOnly }

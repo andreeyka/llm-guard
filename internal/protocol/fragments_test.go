@@ -46,7 +46,7 @@ func TestFragmentUsesEnclosingJSONDepth(t *testing.T) {
 		for _, extra := range []int{0, 1} {
 			levels := maxJSONDepth - depth - 1 + extra
 			raw := []byte(`{"unused":` + strings.Repeat("[", levels) + "null" + strings.Repeat("]", levels) + "}")
-			_, err := unit.RedactFields(domain.WireFormatOpenAIResponses, raw, nil)
+			_, err := unit.RedactFields(domain.WireFormatOpenAIResponses, raw, nil, nil)
 			if (err != nil) != (extra != 0) {
 				t.Fatalf("field %s, extra %d, err %v", unit.Field, extra, err)
 			}

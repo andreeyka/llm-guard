@@ -13,7 +13,7 @@ func str(v any) string         { s, _ := stringValue(v); return s }
 func (s *WireStream) inspect(f *heldFrame) error {
 	ev := f.event
 	o := ev.object
-	r := responseRestorer{ctx: s.ctx, resolver: s.resolver, jsonOutput: s.jsonOutput}
+	r := responseRestorer{ctx: s.ctx, resolver: s.resolver, aliases: s.aliases, jsonOutput: s.jsonOutput}
 	if ev.kind == "error" || o.field("error") != nil {
 		return errors.New("provider stream error")
 	}
