@@ -44,7 +44,7 @@ func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit i
 	return r.matcher.find(text, s, limit), nil
 }
 
-func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch) ([]candidate, error) {
+func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch, exceptions *exceptions) ([]candidate, error) {
 	remaining, err := budget.RemainingCandidates()
 	if err != nil {
 		return nil, err
@@ -82,44 +82,56 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 		if value == (domain.Span{}) {
 			continue
 		}
-		if r.layout.structured.Format != "" {
-			candidates, err = r.addStructured(text, value, candidates, protected, budget)
-			if err != nil {
-				return nil, err
-			}
-			continue
-		}
-		open, err := r.layout.cover(text, match, value, opaque)
+		first := len(candidates)
+		candidates, err = r.addCandidates(text, match, value, opaque, protected, candidates, budget)
 		if err != nil {
 			return nil, err
 		}
-		if open == 0 {
-			continue
-		}
-		if r.layout.targetCount > 1 {
-			if err := budget.ChargeCandidates(open); err != nil {
-				return nil, err
-			}
-		}
-		var group *componentGroup
-		if len(r.layout.parts) > 1 {
-			group = &componentGroup{span: value, order: r.order}
-		}
-		for _, part := range r.layout.parts {
-			if part.literal != "" || part.keep != "" {
-				continue
-			}
-			candidates, err = appendUnprotected(candidates, candidate{
-				finding: domain.Finding{
-					RuleID: r.rule.ID, Category: r.rule.Category, Type: part.entity, Action: domain.Enforce,
-					Span: part.hiddenSpan(match, value),
-				},
-				group: group, order: r.order,
-				specificity: r.rule.Specificity,
-			}, protected, budget)
+		if exceptions != nil && len(candidates) > first {
+			kept, err := exceptions.filter(text[value.Start:value.End], r.rule.ID, candidates[first:], budget)
 			if err != nil {
 				return nil, err
 			}
+			candidates = candidates[:first+len(kept)]
+		}
+	}
+	return candidates, nil
+}
+
+func (r *compiledRule) addCandidates(text string, match []int, value domain.Span, opaque, protected []placeholder.Token, candidates []candidate, budget *domain.WorkBudget) ([]candidate, error) {
+	if r.layout.structured.Format != "" {
+		return r.addStructured(text, value, candidates, protected, budget)
+	}
+	open, err := r.layout.cover(text, match, value, opaque)
+	if err != nil {
+		return nil, err
+	}
+	if open == 0 {
+		return candidates, nil
+	}
+	if r.layout.targetCount > 1 {
+		if err := budget.ChargeCandidates(open); err != nil {
+			return nil, err
+		}
+	}
+	var group *componentGroup
+	if len(r.layout.parts) > 1 {
+		group = &componentGroup{span: value, order: r.order}
+	}
+	for _, part := range r.layout.parts {
+		if part.literal != "" || part.keep != "" {
+			continue
+		}
+		candidates, err = appendUnprotected(candidates, candidate{
+			finding: domain.Finding{
+				RuleID: r.rule.ID, Category: r.rule.Category, Type: part.entity, Action: domain.Enforce,
+				Span: part.hiddenSpan(match, value),
+			},
+			group: group, order: r.order,
+			specificity: r.rule.Specificity,
+		}, protected, budget)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return candidates, nil

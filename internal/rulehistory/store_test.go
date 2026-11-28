@@ -146,3 +146,47 @@ func TestSameModeDeadlineChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestExceptionHistorySharesTransactionWithoutRuleCollision(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "history.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rules := map[string]string{"exceptions": "id: exceptions"}
+	at := time.Now()
+	if n, err := s.Record(ctx, at, "startup", rules); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	first := "- value: first\n"
+	second := first + "- value: second\n"
+	for _, step := range []struct {
+		yaml string
+		want int
+	}{{first, 1}, {first, 0}, {second, 1}, {"", 1}} {
+		n, err := s.Record(ctx, at, "console", rules, Attribution{Actor: "Alice", ExceptionsYAML: step.yaml})
+		if err != nil || n != step.want {
+			t.Fatal(n, err)
+		}
+	}
+	if len(rules) != 1 {
+		t.Fatal("record modified the caller's rules")
+	}
+	page, err := s.List(ctx, "", 10, 0)
+	if err != nil || len(page.Items) != 3 {
+		t.Fatal(page, err)
+	}
+	if page.Items[0].Before != second || page.Items[0].After != "" || page.Items[1].Before != first || page.Items[1].After != second || page.Items[2].After != first {
+		t.Fatal(page)
+	}
+	for _, ev := range page.Items {
+		if ev.Target != "exceptions" || ev.Actor != "Alice" || ev.Rule == "exceptions" {
+			t.Fatal(ev)
+		}
+	}
+	if page, err := s.List(ctx, "exceptions", 10, 0); err != nil || len(page.Items) != 0 {
+		t.Fatal(page, err)
+	}
+}

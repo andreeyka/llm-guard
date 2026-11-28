@@ -130,7 +130,7 @@ func run(file string) (result error) {
 			base := status
 			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
 		}
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
+		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
 			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules))
@@ -213,7 +213,7 @@ func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
 		for id, deadline := range c.Next.Expires {
 			deadlines[string(id)] = deadline
 		}
-		details := rulehistory.Attribution{Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines}
+		details := rulehistory.Attribution{Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 			slog.Warn("rule history not recorded", "error", err)
 		} else if n > 0 {

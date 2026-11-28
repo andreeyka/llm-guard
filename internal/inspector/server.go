@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"llm-guard/internal/alerts"
+	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulehistory"
@@ -55,7 +56,11 @@ type RuleControl interface {
 	Source(domain.RuleID) (rulesmgr.RuleSource, error)
 	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
 	SaveRule(source []byte, replaces domain.RuleID, audit ...rulesmgr.Audit) (domain.RuleID, error)
+	SaveRuleAtVersion(source []byte, replaces domain.RuleID, version string, audit rulesmgr.Audit) (domain.RuleID, error)
 	DeleteRule(domain.RuleID, ...rulesmgr.Audit) error
+	Exceptions() []rulesmgr.ExceptionEntry
+	AddException(catalog.Exception, rulesmgr.Audit) error
+	RemoveException(catalog.Exception, rulesmgr.Audit) error
 }
 
 // RuleHistory lists recorded rule changes. *rulehistory.Store implements it.
@@ -75,7 +80,17 @@ func WithRuleStatus(f func() rulesmgr.Status) Option { return func(h *handlers) 
 func WithRuleHistory(s RuleHistory) Option { return func(h *handlers) { h.history = s } }
 
 // WithRuleControl lets the console switch rules on and off and edit them.
-func WithRuleControl(c RuleControl) Option { return func(h *handlers) { h.control = c } }
+func WithRuleControl(c RuleControl) Option {
+	return func(h *handlers) {
+		h.control = c
+		h.exceptions = c.Exceptions
+	}
+}
+
+// WithExceptions exposes the effective list in a read-only console.
+func WithExceptions(f func() []rulesmgr.ExceptionEntry) Option {
+	return func(h *handlers) { h.exceptions = f }
+}
 
 func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
 	api := handlers{reader: reader, info: status}
@@ -96,6 +111,9 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	mux.HandleFunc("GET /api/v1/rules", api.rules)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/hits", api.hits)
 	mux.HandleFunc("GET /api/v1/rules/{rule}/versions/{revision}", api.version)
+	if api.exceptions != nil {
+		mux.HandleFunc("GET /api/v1/exceptions", func(w http.ResponseWriter, r *http.Request) { send(w, api.exceptions(), nil) })
+	}
 	if api.ruleStatus != nil {
 		mux.HandleFunc("GET /api/v1/rule-status", api.loadStatus)
 	}
@@ -107,12 +125,16 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 		mux.HandleFunc("GET /api/v1/rule-report", api.ruleReport)
 		if api.control != nil {
 			mux.HandleFunc("PUT /api/v1/rules/{rule}/verdicts", api.setVerdict)
+			mux.HandleFunc("GET /api/v1/rules/{rule}/verdicts", api.markedValues)
+			mux.HandleFunc("GET /api/v1/flows/{flow}/hits/{hit}/snippet", api.hitSnippet)
 		}
 	}
 	if api.costs != nil {
 		mux.HandleFunc("GET /api/v1/rule-costs", api.ruleCosts)
 	}
 	if api.control != nil {
+		mux.HandleFunc("POST /api/v1/exceptions", api.changeException)
+		mux.HandleFunc("DELETE /api/v1/exceptions", api.changeException)
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
 		mux.HandleFunc("PUT /api/v1/rule-actions", api.setActions)
 		mux.HandleFunc("POST /api/v1/rule-reload", api.reloadRules)

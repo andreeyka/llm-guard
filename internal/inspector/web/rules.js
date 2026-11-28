@@ -265,6 +265,7 @@ export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
       <span title=${s.files.map(f => `${f.name}: ${f.kind === 'endpoints' ? 'эндпоинты' : formatCount(f.rules) + ' правил'}`).join('\n')}>
         файлов: ${formatCount(s.files.length)}</span>
       <span>${watching ? `файлы проверяются каждые ${formatCount(s.watch_seconds)} с` : 'автоподхват выключен (rules.watch)'}</span>
+      <a href="#/exceptions">Исключения</a>
       <a href="#/rule-report">Анализ правил</a>
       <a href="#/rule-history">История изменений</a>
       ${!s.changed.length && !s.error && reloadButton}

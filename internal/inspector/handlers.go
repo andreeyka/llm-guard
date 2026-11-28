@@ -24,6 +24,7 @@ type handlers struct {
 	alerts     func() alerts.Status
 	reader     Reader
 	info       func() Status
+	exceptions func() []rulesmgr.ExceptionEntry
 	control    RuleControl
 	ruleStatus func() rulesmgr.Status
 	history    RuleHistory

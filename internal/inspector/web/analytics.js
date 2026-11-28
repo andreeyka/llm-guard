@@ -2,6 +2,8 @@
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
+import { VerdictExamples } from './verdict-examples.js'
+import { changeException, changeError } from './exceptions.js'
 import { RuleHits } from './rules.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
@@ -112,15 +114,15 @@ function Breakdown({ title, items, empty, render = k => k }) {
 
 const verdictLabels = { false_positive: ['Ложное', 'danger'], confirmed: ['Верное', 'ok'] }
 
-function ValueRow({ v, rule, total, control, onChanged, canBan }) {
+function ValueRow({ v, rule, total, control, onChanged, canBan, canPromote, whole, version }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const [editingBan, setEditingBan] = useState(false)
+  const [action, setAction] = useState('')
   const [reason, setReason] = useState('')
   const mark = verdict => {
     setBusy(true)
     setError(null)
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.last_flow, hit: v.last_hit })
+    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
       .then(() => { setBusy(false); onChanged() }, e => { setBusy(false); setError(e.message) })
   }
   // The value goes to the rule's banlist through the console, like a save in the editor.
@@ -129,9 +131,20 @@ function ValueRow({ v, rule, total, control, onChanged, canBan }) {
     setError(null)
     sendJSON('GET', `/api/v1/rules/${encodeURIComponent(rule.id)}/source`).then(src => {
       const model = { ...src.model, banlist: [...new Set([...(src.model.banlist || []), v.example])] }
-      return sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}`, { source: JSON.stringify(model), create: false, reason: reason.trim() || undefined })
-    }).then(() => sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: 'false_positive', flow: v.last_flow, hit: v.last_hit }))
-      .then(() => { setBusy(false); setEditingBan(false); setReason(''); onChanged(true) }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
+      return sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}`, { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
+    }).then(() => sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
+      .then(() => { setBusy(false); setAction(''); setReason(''); onChanged('Значение добавлено в banlist правила и отмечено как ложное.') }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
+  }
+  const exclude = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await changeException('POST', { value: v.example }, reason)
+      setAction('')
+      setReason('')
+      onChanged('Значение добавлено в общие исключения.')
+    } catch (e) { setError(changeError(e)) }
+    finally { setBusy(false) }
   }
   const t = formatTime(v.last_seen)
   const [label, tone] = verdictLabels[v.verdict] || []
@@ -147,12 +160,15 @@ function ValueRow({ v, rule, total, control, onChanged, canBan }) {
         title="Это не секрет и не персональные данные">Ложное</button>
       <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
         title="Правило нашло то, что нужно">Верное</button>
-      ${canBan && v.example && html`<button type="button" class="btn small" disabled=${busy || editingBan} onClick=${() => setEditingBan(true)}
-        title="Добавить значение в banlist правила: оно перестанет находиться">Не маскировать</button>
-        ${editingBan && html`<div class="row-actions">
-          <${ReasonField} value=${reason} onChange=${setReason}/>
-          <button type="button" class="btn small" disabled=${busy} onClick=${ban}>Добавить исключение</button>
-          <button type="button" class="btn small" disabled=${busy} onClick=${() => { setReason(''); setEditingBan(false) }}>Отмена</button></div>`}`}
+      ${canPromote && v.verdict && v.example && html`<${VerdictExamples} key=${v.verdict + version} rule=${rule.id} canBan=${canBan} onSaved=${onChanged}
+        mark=${{ ...v, flow_id: v.example_flow || v.last_flow, hit_id: v.example_hit || v.last_hit }}/>`}
+      ${canBan && html`<button type="button" class="btn small" disabled=${busy || !!action} onClick=${() => setAction('ban')}
+        title="Добавить значение в banlist правила">Не маскировать</button>`}
+      ${whole && v.example && html`<button type="button" class="btn small" disabled=${busy || !!action} onClick=${() => setAction('exclude')}>Исключить для всех правил</button>`}
+      ${action && html`<div class="row-actions">
+        <${ReasonField} value=${reason} onChange=${setReason}/>
+        <button type="button" class="btn small" disabled=${busy} onClick=${action === 'ban' ? ban : exclude}>${action === 'ban' ? 'Добавить в banlist' : 'Добавить в общие исключения'}</button>
+        <button type="button" class="btn small" disabled=${busy} onClick=${() => { setReason(''); setAction('') }}>Отмена</button></div>`}
       ${error && html`<span class="small danger-text">${error}</span>`}
     </td>`}
   </tr>`
@@ -175,13 +191,16 @@ const wholeValue = model => {
 
 function Analytics({ rule, control }) {
   const [tick, setTick] = useState(0)
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState('')
   const a = useFetch(`/api/v1/rules/${encodeURIComponent(rule.id)}/analytics?top=20`, tick)
   const costs = useFetch('/api/v1/rule-costs')
   const source = useFetch(control && rule.active ? `/api/v1/rules/${encodeURIComponent(rule.id)}/source` : null, tick)
   if (a.error) return html`<${Notice} tone="danger">${a.error}<//>`
   if (!a.data) return html`<${Loading}/>`
   const d = a.data
+  const canPromote = control && rule.active && d.examples_kept && !!source.data
+  const whole = canPromote && wholeValue(source.data.model)
+  const changed = message => { setSaved(message || ''); setTick(t => t + 1) }
   const requests = d.masked + d.observed
   const cost = costs.data?.rules.find(c => c.rule === rule.id)
   const costTotal = (costs.data?.rules || []).reduce((s, c) => s + c.ns, 0)
@@ -189,7 +208,7 @@ function Analytics({ rule, control }) {
   const leaked = d.observed - d.covered
   const since = formatTime(d.since)
   return html`
-    ${saved && html`<${Notice} tone="ok">Значение добавлено в banlist правила и отмечено как ложное. Каталог применён.<//>`}
+    ${saved && html`<${Notice} tone="ok">${saved}<//>`}
     <p class="muted small">За срок хранения журнала, с ${since.time} ${since.date}.</p>
     <dl class="metrics">
       <${Tile} label="Находок в журнале" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} обменах`}/>
@@ -218,13 +237,14 @@ function Analytics({ rule, control }) {
         ${d.covered_by.length > 0 && html`<${Breakdown} title="Уже скрыто правилами" items=${d.covered_by} render=${k => html`<a href=${href(['rules', k])}>${k}</a>`}/>`}
       </div>
       <h2>Частые значения</h2>
+      ${canPromote && d.verdicts.confirmed + d.verdicts.false_positive > 0 && html`<${VerdictExamples} key=${tick} rule=${rule.id} onSaved=${changed}/>`}
       <p class="muted small">Значения узнаются по отпечатку: ключевому хешу, ключ которого не покидает базу журнала.
         ${!d.examples_kept && ' Сами значения не показываются: журнал не хранит оригиналы.'}</p>
       ${!d.top.length ? html`<${Notice}>Нет значений с отпечатком: они появляются у новых срабатываний.<//>` : html`
       <div class="table-scroll"><table class="grid compact values">
         <thead><tr><th>Значение</th><th class="num">Срабатываний</th><th class="num">Доля</th><th class="num">Обменов</th><th>Последнее</th>${control && html`<th>Оценка</th>`}</tr></thead>
         <tbody>${d.top.map(v => html`<${ValueRow} key=${v.value} v=${v} rule=${rule} total=${requests} control=${control}
-          canBan=${rule.active && d.examples_kept && wholeValue(source.data?.model) && !(source.data.model.banlist || []).includes(v.example)} onChanged=${ban => { if (ban) setSaved(true); setTick(t => t + 1) }}/>`)}</tbody>
+          canPromote=${canPromote} whole=${whole} version=${source.data?.version} canBan=${whole && v.example && !(source.data.model.banlist || []).includes(v.example)} onChanged=${changed}/>`)}</tbody>
       </table></div>`}`}`
 }
 
