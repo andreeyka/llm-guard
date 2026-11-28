@@ -51,6 +51,7 @@ h3 { font-size: .95rem; margin: .75rem 0 .4rem; font-weight: 600 }
 .chip.warn { background: var(--warn-soft); color: var(--warn); font-weight: 600 }
 button.chip { border: 0; font: inherit; font-size: .8rem; cursor: pointer }
 button.chip:hover { color: var(--text) }
+.actor-signature { max-width: 16rem; overflow: hidden; text-overflow: ellipsis }
 
 /* Sign-in */
 .login { align-items: center; justify-content: center; padding: 1rem }
@@ -166,6 +167,9 @@ input[type=search] { font: inherit; color: var(--text); background: var(--surfac
 .confirm-bar { position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 10; width: min(calc(100% - 2rem), 560px);
   display: flex; align-items: center; gap: .6rem; padding: .75rem .9rem; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: var(--radius); box-shadow: var(--shadow), 0 8px 32px #0002 }
 .confirm-bar > div { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.audit-dialog { display: grid; max-width: 28rem; max-height: calc(100% - 2rem); overflow: auto }
+.audit-dialog .row-actions { justify-content: flex-end }
+.signature-dialog { z-index: 11; border-left-color: var(--accent) }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: var(--surface) }
 .btn.danger:hover:not(:disabled) { background: var(--danger); filter: brightness(1.08) }
 .switch-error { display: flex; justify-content: space-between; gap: 1rem; margin: .5rem 1rem }
@@ -320,10 +324,11 @@ mark.hit.other { background: var(--info-soft); color: var(--info) }
 .field small { font-size: .76rem }
 .field.invalid > .field-label { color: var(--danger) }
 .field.invalid > input, .field.invalid > select, .field.invalid > textarea { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger) }
-.rule-form input:not([type=checkbox]), .rule-form textarea, .yaml-pane textarea, .side-card textarea {
+.rule-form input:not([type=checkbox]), .rule-form textarea, .yaml-pane textarea, .side-card textarea, .audit-field input {
   font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .4rem .6rem; min-height: 34px; width: 100%; min-width: 0 }
 textarea.mono, input.mono { font-family: var(--mono); font-size: 12.5px }
 .rule-form textarea { resize: vertical }
+.editor-main > .audit-field { margin-bottom: .75rem }
 .rule-form input:disabled { background: var(--surface-2); color: var(--muted) }
 input.short { max-width: 6rem }
 .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .1rem 1rem }
@@ -362,6 +367,7 @@ textarea.yaml { min-height: 60vh; resize: vertical; line-height: 1.5; tab-size: 
 .history-row:hover { background: var(--surface-2) }
 .history-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .history-row .rule-id { font-weight: 600; overflow-wrap: anywhere }
+.history-row .audit-text { white-space: pre-wrap; overflow-wrap: anywhere }
 .history-body { padding: 0 .8rem .8rem }
 .history-actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-top: .5rem }
 .diff span { display: block; white-space: pre-wrap }

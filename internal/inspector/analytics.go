@@ -80,12 +80,16 @@ func (h handlers) ruleCosts(w http.ResponseWriter, r *http.Request) { send(w, h.
 // "verdict": "false_positive"|"confirmed"|"", "flow": id, "hit": id}.
 func (h handlers) setVerdict(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		changeNote
 		Value   string `json:"value"`
 		Verdict string `json:"verdict"`
 		Flow    string `json:"flow"`
 		Hit     string `json:"hit"`
 	}
-	if !readChange(w, r, 1<<10, &body) {
+	if !readChange(w, r, maxAuditBody, &body) {
+		return
+	}
+	if _, ok := body.audit(w, r); !ok {
 		return
 	}
 	if len(body.Value) != 16 || len(body.Flow) > 64 || len(body.Hit) > 16 {

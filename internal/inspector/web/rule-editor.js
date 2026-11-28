@@ -2,7 +2,7 @@
 // sandbox and a replay of recent journal requests. The server compiles every
 // draft against the whole catalog; nothing is applied until "Save".
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, stored, store, formatCount, Notice, Loading } from './lib.js'
+import { html, href, useFetch, sendJSON, stored, store, formatCount, ReasonField, Notice, Loading } from './lib.js'
 
 // --- Labels -----------------------------------------------------------------
 
@@ -461,6 +461,7 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState(null)
   const [asking, setAsking] = useState(false)
+  const [reason, setReason] = useState('')
   const set = (path, value) => setModel(m => assoc(m, path, value))
   const source = mode === 'yaml' ? yamlText : JSON.stringify(clean(model))
   const replaces = isNew ? '' : id
@@ -505,14 +506,14 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
     const target = isNew ? ruleId : id
     setSaving(true)
     setFailure(null)
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(target)}`, { source, create: isNew }).then(
+    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(target)}`, { source, create: isNew, reason: reason.trim() || undefined }).then(
       () => { location.hash = href(['rules'], { q: target, saved: target }) },
       e => { setSaving(false); setFailure(e.data?.error ? `${label(problemLabels, e.data.error.kind, e.data.error.message)}${e.data.error.field ? ` (${fieldName(e.data.error.field)})` : ''}` : e.message) })
   }
   const remove = () => {
     setAsking(false)
     setSaving(true)
-    sendJSON('DELETE', `/api/v1/rules/${encodeURIComponent(id)}`).then(
+    sendJSON('DELETE', `/api/v1/rules/${encodeURIComponent(id)}`, reason.trim() ? { reason: reason.trim() } : undefined).then(
       () => { location.hash = href(['rules'], { q: id }) },
       e => { setSaving(false); setFailure(e.data?.error ? label(problemLabels, e.data.error.kind) : e.message) })
   }
@@ -542,13 +543,15 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
       <button type="button" class="btn primary" disabled=${!canSave} onClick=${save} title=${err ? 'Сначала исправьте ошибку' : ''}>${saving ? 'Сохраняю…' : 'Сохранить и применить'}</button>
     </header>
     <${ProblemBanner} error=${err} local=${localError || failure}/>
-    ${asking && html`<div class="confirm-bar" role="alertdialog" aria-labelledby="reset-title">
+    ${asking && html`<div class="confirm-bar audit-dialog" role="alertdialog" aria-labelledby="reset-title">
       <div><strong id="reset-title">${info.base_yaml ? html`Сбросить изменения консоли в <code>${id}</code>?` : html`Удалить правило <code>${id}</code>?`}</strong>
         <span class="block muted small">${info.base_yaml ? `Правило вернётся к версии из ${info.layers?.filter(l => l !== schema.rules_file).pop() || 'встроенного набора'}.` : 'Найденные им значения перестанут маскироваться.'}</span></div>
-      <button type="button" class="btn danger" onClick=${remove}>${info.base_yaml ? 'Сбросить' : 'Удалить'}</button>
-      <button type="button" class="btn" onClick=${() => setAsking(false)}>Отмена</button></div>`}
+      <${ReasonField} value=${reason} onChange=${setReason}/>
+      <div class="row-actions"><button type="button" class="btn danger" onClick=${remove}>${info.base_yaml ? 'Сбросить' : 'Удалить'}</button>
+        <button type="button" class="btn" onClick=${() => setAsking(false)}>Отмена</button></div></div>`}
     <div class="editor-grid">
       <div class="editor-main">
+        <${ReasonField} value=${reason} onChange=${setReason} label="Комментарий к изменению"/>
         ${mode === 'form' ? html`<${RuleForm} model=${model} set=${set} schema=${schema} captures=${draft?.captures || []} err=${err} isNew=${isNew}/>`
           : html`<div class="yaml-pane">
               <textarea class="mono yaml" spellcheck="false" value=${yamlText} onInput=${e => setYamlText(e.target.value)} aria-label="YAML правила"></textarea>

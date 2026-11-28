@@ -40,6 +40,8 @@ type Snapshot struct {
 	// Configured holds the action defined below the console layer for each
 	// rule whose action the console changed.
 	Configured map[domain.RuleID]domain.RuleAction
+	// Expires holds active deadlines, including those on orphaned patches.
+	Expires map[domain.RuleID]time.Time
 	// Sources tells which layers define each rule.
 	Sources map[domain.RuleID]catalog.Source
 	// Orphans are console overrides of rules no longer in the catalog. They
@@ -72,10 +74,19 @@ const (
 	TriggerWatch   Trigger = "watch"
 	TriggerManual  Trigger = "manual"
 	TriggerConsole Trigger = "console"
+	TriggerExpiry  Trigger = "expiry"
 )
+
+// Audit describes the origin and purpose of an administrative change.
+type Audit struct {
+	Actor  string
+	Reason string
+	Remote string
+}
 
 // Change is passed to listeners after a new snapshot is published.
 type Change struct {
+	Audit
 	Trigger  Trigger
 	Previous *Snapshot // nil at startup
 	Next     *Snapshot
@@ -91,6 +102,8 @@ type Manager struct {
 	now                              func() time.Time
 	// readOnly keeps every change in memory, for checks.
 	readOnly bool
+	// A reload blocked only by expiry must be retried even when file watching is off.
+	retryExpiryReload Trigger
 
 	statusMu sync.Mutex
 	status   loadState
@@ -112,8 +125,8 @@ func New(dir string, optionalDir bool) (*Manager, error) {
 	return NewWithEndpoints(dir, optionalDir, "./endpoints.d", true)
 }
 
-func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool) (*Manager, error) {
-	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now}
+func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, listeners ...func(Change)) (*Manager, error) {
+	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, listeners: listeners}
 	if err := m.ReloadBy(TriggerStartup); err != nil {
 		return nil, err
 	}
@@ -296,6 +309,11 @@ func (m *Manager) Reload() error { return m.ReloadBy(TriggerSignal) }
 func (m *Manager) ReloadBy(trigger Trigger) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.reloadLocked(trigger)
+}
+
+func (m *Manager) reloadLocked(trigger Trigger) error {
+	m.retryExpiryReload = ""
 	in, legacy, err := m.readInputs()
 	var next *Snapshot
 	if err == nil {
@@ -304,22 +322,56 @@ func (m *Manager) ReloadBy(trigger Trigger) error {
 	if err == nil && legacy != nil {
 		next, err = m.migrateActions(next, legacy)
 	}
+	loaded := next
+	if err == nil {
+		next, err = m.expiredSnapshot(loaded)
+		if err == nil && next != loaded && !m.readOnly {
+			err = m.writeConsole(next)
+		}
+		if err != nil {
+			m.retryExpiryReload = trigger
+			m.setExpiryError(err, in.files)
+			return err
+		}
+	}
+	if err == nil && legacy != nil && !m.readOnly {
+		if next == loaded {
+			err = m.writeConsole(next)
+		}
+		if err == nil {
+			err = os.Remove(filepath.Join(m.ruleDir, ActionsFile))
+			if err == nil {
+				delete(next.in.files, rulesPrefix+ActionsFile)
+				slog.Info("console switches moved into the console rules file", "from", ActionsFile, "to", RulesFile)
+			}
+		}
+	}
 	if err != nil {
 		m.failed(trigger, in.files, err)
 		m.reportProblem(Describe(err))
 		slog.Warn("rules not reloaded, the running catalog stays", "trigger", trigger, "error", err)
 		return err
 	}
+	m.setExpiryError(nil, nil)
 	previous := m.Snapshot()
-	m.publish(trigger, previous, next)
+	change := Change{Trigger: trigger, Previous: previous, Next: loaded}
+	if next == loaded {
+		m.publish(change)
+	} else {
+		// Only the cleaned snapshot enters service. History still records the
+		// loaded files followed by the expiry that changed them.
+		expiry := expiryChange(loaded, next)
+		m.current.Store(next)
+		m.recordChange(change)
+		m.recordChange(expiry)
+	}
 	if previous == nil || previous.Revision != next.Revision {
 		slog.Info("rules loaded", "trigger", trigger, "rules", len(next.catalog.Rules), "revision", next.Revision[:12])
 	}
 	return nil
 }
 
-// migrateActions moves switches from the legacy actions file into the console
-// rules file, then removes the legacy file.
+// migrateActions folds legacy switches into the candidate console layer.
 func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, error) {
 	var doc actionsDoc
 	if err := json.Unmarshal(legacy, &doc); err != nil || doc.Version != 1 {
@@ -342,36 +394,20 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 			return nil, err
 		}
 	}
-	file, err := console.encode()
-	if err != nil {
-		return nil, err
-	}
-	in := next.in
-	in.console = file
-	if next, err = m.build(in); err != nil {
-		return nil, err
-	}
-	if m.readOnly {
-		return next, nil
-	}
-	if err = m.writeConsole(next); err != nil {
-		return nil, err
-	}
-	if err = os.Remove(filepath.Join(m.ruleDir, ActionsFile)); err != nil {
-		return nil, err
-	}
-	delete(next.in.files, rulesPrefix+ActionsFile)
-	slog.Info("console switches moved into the console rules file", "from", ActionsFile, "to", RulesFile, "rules", len(doc.Actions))
-	return next, nil
+	return m.rebuild(next, console)
 }
 
-func (m *Manager) publish(trigger Trigger, previous, next *Snapshot) {
-	m.current.Store(next)
-	if m.loaded(trigger, previous, next) {
+func (m *Manager) publish(c Change) {
+	m.current.Store(c.Next)
+	m.recordChange(c)
+}
+
+func (m *Manager) recordChange(c Change) {
+	if m.loaded(c.Trigger, c.Previous, c.Next) {
 		m.reportProblem(nil)
 	}
 	for _, f := range m.listeners {
-		f(Change{Trigger: trigger, Previous: previous, Next: next})
+		f(c)
 	}
 }
 
@@ -382,36 +418,15 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 		return nil, err
 	}
 	full := below.Clone()
-	var orphans []domain.RuleID
 	configured := map[domain.RuleID]domain.RuleAction{}
 	if in.console != nil {
-		console, err := parseConsole(in.console)
-		if err != nil {
+		if err = full.Apply(catalog.LayerFile{Name: RulesFile, Data: in.console}); err != nil {
 			return nil, err
 		}
-		applied := &consoleDoc{}
-		for _, e := range console.entries {
-			id, override := entryInfo(e)
-			if override && below.Index(id) < 0 {
-				orphans = append(orphans, id)
-				continue
-			}
-			applied.entries = append(applied.entries, e)
-		}
-		data, err := applied.encode()
-		if err != nil {
-			return nil, err
-		}
-		if data != nil {
-			if err = full.Apply(catalog.LayerFile{Name: RulesFile, Data: data}); err != nil {
-				return nil, err
-			}
-		}
-		for _, e := range applied.entries {
-			if id, override := entryInfo(e); override {
-				if was := below.Rules[below.Index(id)].Action; was != full.Rules[full.Index(id)].Action {
-					configured[id] = was
-				}
+		// Apply updates existing rules in place and appends new definitions.
+		for i, rule := range below.Rules {
+			if full.Rules[i].Action != rule.Action {
+				configured[rule.ID] = rule.Action
 			}
 		}
 	}
@@ -440,7 +455,7 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 		return nil, err
 	}
 	return &Snapshot{Engine: engine, Endpoints: in.routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source,
-		Versions: versions, Configured: configured, Sources: full.Sources, Orphans: orphans,
+		Versions: versions, Configured: configured, Expires: full.Expires, Sources: full.Sources, Orphans: full.Orphans,
 		in: in, catalog: full, below: below}, nil
 }
 
@@ -483,7 +498,7 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 		}
 		sum := fingerprint(files)
 		m.statusMu.Lock()
-		failed := m.status.failedFiles
+		failed, pendingExpiry := m.status.failedFiles, m.status.expiryFiles
 		m.statusMu.Unlock()
 		if sum == fingerprint(m.Snapshot().in.files) {
 			// The files are back to what runs: a failure of other files is moot.
@@ -493,7 +508,7 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 			seen = fileFingerprint{}
 			continue
 		}
-		if sum == failed {
+		if sum == failed || sum == pendingExpiry {
 			seen = fileFingerprint{}
 			continue
 		}
@@ -514,6 +529,8 @@ type loadState struct {
 	attemptAt   time.Time
 	attemptBy   Trigger
 	err         error
+	expiryErr   error
+	expiryFiles fileFingerprint // Unchanged expiry failures retry on the expiry timer.
 	failedFiles fileFingerprint
 	watch       time.Duration
 }
@@ -523,7 +540,7 @@ func (m *Manager) loaded(trigger Trigger, previous, next *Snapshot) (resolved bo
 	defer m.statusMu.Unlock()
 	now := m.now()
 	m.status.loadedAt, m.status.loadedBy = now, trigger
-	if trigger == TriggerConsole && m.status.err != nil {
+	if (trigger == TriggerConsole || trigger == TriggerExpiry) && m.status.err != nil {
 		key := rulesPrefix + RulesFile
 		if m.status.failedFiles.layers != "" && m.status.failedFiles.console == previous.in.files[key] {
 			m.status.failedFiles.console = next.in.files[key]
@@ -540,6 +557,7 @@ func (m *Manager) failed(trigger Trigger, files map[string]string, err error) {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	m.status.attemptAt, m.status.attemptBy, m.status.err = m.now(), trigger, err
+	m.status.expiryFiles = fileFingerprint{}
 	if files != nil {
 		m.status.failedFiles = fingerprint(files)
 	}
@@ -554,7 +572,8 @@ type Status struct {
 	AttemptAt time.Time `json:"attempt_at"`
 	AttemptBy Trigger   `json:"attempt_by"`
 	// Error is the failure of the last attempt; nil when it succeeded.
-	Error *Problem `json:"error,omitempty"`
+	Error  *Problem `json:"error,omitempty"`
+	Expiry *Problem `json:"expiry,omitempty"`
 	// Changed lists files on disk that differ from the loaded ones.
 	Changed []FileChange `json:"changed"`
 	Files   []FileInfo   `json:"files"`
@@ -591,6 +610,9 @@ func Describe(err error) *Problem {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, ErrConsoleChanged) {
+		return &Problem{File: RulesFile, Kind: "console_changed", Message: err.Error()}
+	}
 	p := &Problem{Kind: "io", Message: err.Error()}
 	var le *catalog.LayerError
 	if errors.As(err, &le) {
@@ -614,7 +636,7 @@ func (m *Manager) Status() Status {
 	st := m.status
 	m.statusMu.Unlock()
 	out := Status{Dir: m.ruleDir, Revision: snap.Revision, LoadedAt: st.loadedAt, LoadedBy: st.loadedBy,
-		AttemptAt: st.attemptAt, AttemptBy: st.attemptBy, Error: Describe(st.err),
+		AttemptAt: st.attemptAt, AttemptBy: st.attemptBy, Error: Describe(st.err), Expiry: Describe(st.expiryErr),
 		WatchSeconds: st.watch.Seconds(), Changed: []FileChange{}, Orphans: []string{}}
 	if disk, err := m.scan(); err == nil {
 		for _, name := range slices.Sorted(maps.Keys(disk)) {

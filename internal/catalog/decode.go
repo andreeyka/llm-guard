@@ -7,7 +7,9 @@ import (
 	"io"
 	"llm-guard/internal/domain"
 	"reflect"
+	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -154,14 +156,18 @@ var legacyKeys = map[string]bool{"origin": true}
 type overlayEntry struct {
 	ID       domain.RuleID
 	Override bool
+	Expires  *time.Time
 	// Fields is the rule mapping without the overlay key and legacy keys.
 	Fields *yaml.Node
 }
 
-func overlayEntries(data []byte) ([]overlayEntry, error) {
+func overlayEntries(data []byte, console bool) ([]overlayEntry, error) {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(&doc); err != nil {
+		if console && errors.Is(err, io.EOF) {
+			return nil, nil
+		}
 		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
 	}
 	if len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
@@ -194,9 +200,18 @@ func overlayEntries(data []byte) ([]overlayEntry, error) {
 			return nil, &ConfigError{Kind: ConfigErrorInvalidRule, Field: fmt.Sprintf("rules[%d]", i)}
 		}
 		e := overlayEntry{Fields: &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}}
+		values := make(map[string]*yaml.Node, len(node.Content)/2)
 		for j := 0; j+1 < len(node.Content); j += 2 {
 			key, val := node.Content[j], node.Content[j+1]
+			if key.ShortTag() != "!!str" || values[key.Value] != nil {
+				return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: key.Value, Detail: "expected a unique string key"}
+			}
+			values[key.Value] = val
 			switch {
+			case key.Value == "expires" || key.Value == "restore_action":
+				if !console {
+					return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: key.Value, Detail: "only allowed in the console rules file"}
+				}
 			case key.Value == "override":
 				if e.Override || val.ShortTag() != "!!bool" || val.Value != "true" {
 					return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: "override"}
@@ -213,9 +228,51 @@ func overlayEntries(data []byte) ([]overlayEntry, error) {
 		if e.ID == "" {
 			return nil, &ConfigError{Kind: ConfigErrorInvalidRule, Field: fmt.Sprintf("rules[%d].id", i)}
 		}
+		if console {
+			var err error
+			e.Expires, err = entryExpiry(e, values)
+			if err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// time.Parse also accepts single-digit hours, comma fractions, and zone
+// offsets outside the RFC3339 range. Check the wire format before parsing.
+var rfc3339Format = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func entryExpiry(e overlayEntry, values map[string]*yaml.Node) (*time.Time, error) {
+	invalid := func(field, detail string) error {
+		return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: e.ID, Field: field, Detail: detail}
+	}
+	expires, restore := values["expires"], values["restore_action"]
+	if restore != nil && expires == nil {
+		return nil, invalid("restore_action", "requires a temporary switch")
+	}
+	if expires == nil {
+		return nil, nil
+	}
+	if expires.Kind != yaml.ScalarNode || (expires.ShortTag() != "!!str" && expires.ShortTag() != "!!timestamp") || !rfc3339Format.MatchString(expires.Value) {
+		return nil, invalid("expires", "expected an RFC3339 timestamp")
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, expires.Value)
+	if err != nil {
+		return nil, invalid("expires", "expected an RFC3339 timestamp")
+	}
+	action := values["action"]
+	if action == nil || action.ShortTag() != "!!str" || (action.Value != string(domain.Disabled) && action.Value != string(domain.Observe)) {
+		return nil, invalid("action", "expires requires disabled or observe")
+	}
+	if !e.Override && restore == nil {
+		return nil, invalid("restore_action", "expected the saved action of the console-created rule")
+	}
+	if restore != nil && (restore.ShortTag() != "!!str" || domain.RuleAction(restore.Value).Validate() != nil) {
+		return nil, invalid("restore_action", "expected the saved console action")
+	}
+	return &deadline, nil
 }
 
 func entryID(n *yaml.Node) domain.RuleID {
@@ -227,11 +284,20 @@ func entryID(n *yaml.Node) domain.RuleID {
 	return ""
 }
 
+// validateFields checks the types and names of the fields present in either
+// a complete definition or a patch awaiting its lower-layer rule.
+func validateFields(node *yaml.Node) error {
+	if path, ok := shapeMismatch(node, reflect.TypeFor[Rule](), ""); !ok {
+		return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: path, Detail: "unknown field or wrong value type"}
+	}
+	return nil
+}
+
 // decodeRuleNode decodes a complete rule mapping strictly and validates it.
 func decodeRuleNode(node *yaml.Node) (Rule, error) {
 	id := entryID(node)
-	if path, ok := shapeMismatch(node, reflect.TypeFor[Rule](), ""); !ok {
-		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: id, Field: path, Detail: "unknown field or wrong value type"}
+	if err := validateFields(node); err != nil {
+		return Rule{}, err
 	}
 	var rule Rule
 	if err := node.Decode(&rule); err != nil {

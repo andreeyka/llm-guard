@@ -67,7 +67,8 @@ type Rule struct {
 	Version string `json:"version,omitempty"`
 	Active  bool   `json:"active"`
 	// Configured is the file-defined action when the console switched the rule.
-	Configured string `json:"configured,omitempty"`
+	Configured string     `json:"configured,omitempty"`
+	Expires    *time.Time `json:"expires,omitempty"`
 }
 
 type RequestSizeStats struct {

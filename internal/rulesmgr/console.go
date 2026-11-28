@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -21,7 +22,7 @@ import (
 // hand-written layer, so the console can change any rule. An entry for a rule
 // defined below it is a patch with override: true listing only the fields
 // the console changed; a rule created in the console is written in full.
-const RulesFile = "console-rules.yaml"
+const RulesFile = catalog.ConsoleFile
 
 const rulesHeader = "# Managed by the llm-guard console. Applied on top of the other rules files.\n# Hand edits are kept, but the console rewrites this file on every change.\n"
 
@@ -219,11 +220,15 @@ func (m *Manager) writeConsole(next *Snapshot) error {
 	return nil
 }
 
-func (m *Manager) commit(previous, next *Snapshot) error {
+func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
 	if err := m.writeConsole(next); err != nil {
 		return err
 	}
-	m.publish(TriggerConsole, previous, next)
+	change := Change{Trigger: TriggerConsole, Previous: previous, Next: next}
+	if len(audit) > 0 {
+		change.Audit = audit[0]
+	}
+	m.publish(change)
 	return nil
 }
 
@@ -235,6 +240,14 @@ func (m *Manager) SetAction(id domain.RuleID, action domain.RuleAction) error {
 // SetActions switches several rules at once: all of them change, or none.
 // Choosing the action the layers below define drops the console entry.
 func (m *Manager) SetActions(ids []domain.RuleID, action domain.RuleAction) error {
+	return m.SetActionsFor(ids, action, 0, Audit{})
+}
+
+// SetActionsFor applies an audited bulk switch. A zero duration makes it permanent.
+func (m *Manager) SetActionsFor(ids []domain.RuleID, action domain.RuleAction, duration time.Duration, audit Audit) error {
+	if duration != 0 && (duration < time.Minute || duration > 30*24*time.Hour || action == domain.Enforce) {
+		return errors.New("temporary switches require disabled or observe and a duration from 1 minute to 30 days")
+	}
 	if err := action.Validate(); err != nil {
 		return err
 	}
@@ -245,8 +258,14 @@ func (m *Manager) SetActions(ids []domain.RuleID, action domain.RuleAction) erro
 	if err != nil {
 		return err
 	}
+	deadline := m.now().Add(duration).UTC()
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
-		if err = doc.setAction(snap, id, action); err != nil {
+		if duration == 0 {
+			err = doc.setAction(snap, id, action)
+		} else {
+			err = doc.setTimedAction(snap, id, action, deadline)
+		}
+		if err != nil {
 			return fmt.Errorf("%s: %w", id, err)
 		}
 	}
@@ -254,7 +273,7 @@ func (m *Manager) SetActions(ids []domain.RuleID, action domain.RuleAction) erro
 	if err != nil {
 		return err
 	}
-	return m.commit(snap, next)
+	return m.commit(snap, next, audit)
 }
 
 // RuleSource describes one rule for the editor.
@@ -326,14 +345,14 @@ func (m *Manager) Draft(source []byte, replaces domain.RuleID) (*Draft, error) {
 }
 
 // SaveRule applies a draft and keeps it in the console rules file.
-func (m *Manager) SaveRule(source []byte, replaces domain.RuleID) (domain.RuleID, error) {
+func (m *Manager) SaveRule(source []byte, replaces domain.RuleID, audit ...Audit) (domain.RuleID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, err := m.draft(source, replaces)
 	if err != nil {
 		return "", err
 	}
-	if err = m.commit(d.previous, d.next); err != nil {
+	if err = m.commit(d.previous, d.next, audit...); err != nil {
 		return "", err
 	}
 	return d.Rule.ID, nil
@@ -342,7 +361,7 @@ func (m *Manager) SaveRule(source []byte, replaces domain.RuleID) (domain.RuleID
 // DeleteRule drops the console entry of a rule: a rule defined below the
 // console returns to that definition, a rule created in the console leaves
 // the catalog.
-func (m *Manager) DeleteRule(id domain.RuleID) error {
+func (m *Manager) DeleteRule(id domain.RuleID, audit ...Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
@@ -360,7 +379,7 @@ func (m *Manager) DeleteRule(id domain.RuleID) error {
 	if err != nil {
 		return err
 	}
-	return m.commit(snap, next)
+	return m.commit(snap, next, audit...)
 }
 
 func (m *Manager) draft(source []byte, replaces domain.RuleID) (*Draft, error) {

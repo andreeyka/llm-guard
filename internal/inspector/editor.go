@@ -526,10 +526,19 @@ scan:
 // saveRule creates or replaces a rule: PUT {"source": "...", "create": bool}.
 func (h handlers) saveRule(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		changeNote
 		Source string `json:"source"`
 		Create bool   `json:"create"`
 	}
-	if !readChange(w, r, maxRuleSource+1024, &req) {
+	if !readChange(w, r, maxRuleSource+maxAuditBody, &req) {
+		return
+	}
+	if len(req.Source) > maxRuleSource {
+		http.Error(w, "rule source too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	audit, ok := req.audit(w, r)
+	if !ok {
 		return
 	}
 	id := domain.RuleID(r.PathValue("rule"))
@@ -542,7 +551,7 @@ func (h handlers) saveRule(w http.ResponseWriter, r *http.Request) {
 		err = rulesmgr.ErrRename
 	}
 	if err == nil {
-		_, err = h.control.SaveRule([]byte(req.Source), replaces)
+		_, err = h.control.SaveRule([]byte(req.Source), replaces, audit)
 	}
 	if err != nil {
 		p, _ := problem(err)
@@ -563,7 +572,15 @@ func (h handlers) deleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := domain.RuleID(r.PathValue("rule"))
-	if err := h.control.DeleteRule(id); err != nil {
+	var note changeNote
+	if r.ContentLength != 0 && !readChange(w, r, maxAuditBody, &note) {
+		return
+	}
+	audit, ok := note.audit(w, r)
+	if !ok {
+		return
+	}
+	if err := h.control.DeleteRule(id, audit); err != nil {
 		sendProblem(w, err)
 		return
 	}
