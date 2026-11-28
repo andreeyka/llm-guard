@@ -16,6 +16,7 @@ import (
 )
 
 const historyLimit = 100
+const minBaselineHours = 6
 
 type Alert struct {
 	Kind     string    `json:"kind"`
@@ -166,10 +167,13 @@ func (d *Detector) evaluate(ctx context.Context, j Journal) {
 	}
 	current := map[key]string{}
 	for _, r := range s.Rules {
-		if s.BaselineHours > 0 {
+		if s.BaselineHours >= minBaselineHours && s.HasBaselineTraffic {
 			avg := float64(r.Previous) / s.BaselineHours
 			message := fmt.Sprintf("Правило %s: за час %d срабатываний при среднем %.1f", r.Rule, r.Hour, avg)
 			if r.Hour >= d.cfg.Spike.MinHits && float64(r.Hour) >= avg*d.cfg.Spike.Factor {
+				if r.Previous == 0 {
+					message = fmt.Sprintf("Правило %s: за час %d срабатываний, раньше не срабатывало", r.Rule, r.Hour)
+				}
 				current[key{"spike", r.Rule}] = message
 			}
 			if s.Flows > 0 && r.Hour == 0 && avg >= float64(d.cfg.Spike.MinHits) {

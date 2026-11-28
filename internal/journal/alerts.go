@@ -11,9 +11,10 @@ type AlertRule struct {
 }
 
 type AlertStats struct {
-	Flows, Skipped int
-	BaselineHours  float64
-	Rules          []AlertRule
+	Flows, Skipped     int
+	BaselineHours      float64
+	HasBaselineTraffic bool
+	Rules              []AlertRule
 }
 
 // AlertStats reads both aggregates from one snapshot. The baseline excludes
@@ -21,14 +22,26 @@ type AlertStats struct {
 func (s *Store) AlertStats(ctx context.Context, now time.Time) (AlertStats, error) {
 	hour := now.Add(-time.Hour).UnixNano()
 	day := now.Add(-24 * time.Hour).UnixNano()
-	start := max(s.cutoff(), now.Add(-25*time.Hour).UnixNano())
+	cutoff := s.cutoff()
+	start := max(cutoff, now.Add(-25*time.Hour).UnixNano())
 	var out AlertStats
-	out.BaselineHours = time.Duration(max(int64(0), hour-start)).Hours()
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return out, err
 	}
 	defer tx.Rollback()
+	// A retained flow before the window establishes its age, but only traffic
+	// inside the baseline makes a comparison meaningful.
+	var oldest int64
+	err = tx.QueryRowContext(ctx, `SELECT
+ COALESCE((SELECT MIN(finished) FROM flows WHERE finished>? AND finished<=?), ?),
+ EXISTS(SELECT 1 FROM flows WHERE finished>? AND finished<=?)`,
+		cutoff, now.UnixNano(), now.UnixNano(), start, hour).Scan(&oldest, &out.HasBaselineTraffic)
+	if err != nil {
+		return out, err
+	}
+	out.BaselineHours = time.Duration(max(int64(0), hour-max(start, oldest))).Hours()
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE json_extract(summary,'$.observe_skipped')=1)
  FROM flows WHERE finished>? AND finished<=?`, max(hour, start), now.UnixNano()).Scan(&out.Flows, &out.Skipped)
 	if err != nil {

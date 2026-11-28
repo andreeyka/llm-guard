@@ -235,6 +235,8 @@ func TestStatusReportsFailuresAndPendingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var problems []*Problem
+	m.OnReloadProblem(func(p *Problem) { problems = append(problems, p) })
 	if s := m.Status(); s.Error != nil || len(s.Changed) != 0 || s.LoadedBy != TriggerStartup {
 		t.Fatalf("%+v", s)
 	}
@@ -260,6 +262,10 @@ func TestStatusReportsFailuresAndPendingFiles(t *testing.T) {
 	if s = m.Status(); s.Error != nil || len(s.Changed) != 0 || len(s.Files) < 4 {
 		t.Fatalf("%+v", s)
 	}
+	if len(problems) != 2 || problems[0] == nil || problems[1] != nil {
+		t.Fatalf("unexpected reload transitions: %+v", problems)
+	}
+
 }
 
 func TestWatchPicksUpChanges(t *testing.T) {
@@ -298,6 +304,12 @@ func TestWatchPicksUpChanges(t *testing.T) {
 		t.Fatal("failure not reported")
 	}
 	first := m.Status().AttemptAt
+	if err := m.SetAction("email", "observe"); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Status(); s.Error == nil || s.AttemptAt != first || s.AttemptBy != TriggerWatch || s.LoadedBy != TriggerConsole {
+		t.Fatalf("console edit discarded disk failure: %+v", s)
+	}
 	time.Sleep(60 * time.Millisecond)
 	if m.Status().AttemptAt != first {
 		t.Fatal("broken files retried")

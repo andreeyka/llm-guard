@@ -86,7 +86,6 @@ func run(file string) (result error) {
 	defer addon.Close()
 	detector := alerts.New(cfg.Alerts, time.Now)
 	rules.OnReloadProblem(detector.Reload)
-	rules.OnChange(func(rulesmgr.Change) { detector.Reload(nil) })
 	var alertJournal alerts.Journal
 	var viewer *http.Server
 	var listener net.Listener
