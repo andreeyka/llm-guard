@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"llm-guard/internal/alerts"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulehistory"
@@ -66,6 +67,8 @@ type RuleHistory interface {
 
 type Option func(*handlers)
 
+func WithAlerts(f func() alerts.Status) Option { return func(h *handlers) { h.alerts = f } }
+
 // WithRuleStatus shows the state of the rule files and of the last load.
 func WithRuleStatus(f func() rulesmgr.Status) Option { return func(h *handlers) { h.ruleStatus = f } }
 
@@ -82,6 +85,9 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/status", api.status)
+	if api.alerts != nil {
+		mux.HandleFunc("GET /api/v1/alerts", func(w http.ResponseWriter, r *http.Request) { send(w, api.alerts(), nil) })
+	}
 	mux.HandleFunc("GET /api/v1/stats", api.stats)
 	mux.HandleFunc("GET /api/v1/facets", api.facets)
 	mux.HandleFunc("GET /api/v1/flows", api.flows)

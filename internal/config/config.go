@@ -37,6 +37,7 @@ type EgressConfig struct {
 }
 
 type Config struct {
+	Alerts        AlertsConfig      `yaml:"alerts"`
 	TLS           *TLSConfig        `yaml:"tls"`
 	Egress        *EgressConfig     `yaml:"egress"`
 	Work          domain.WorkLimits `yaml:"work"`
@@ -71,6 +72,7 @@ type Config struct {
 
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
+	c.Alerts = DefaultAlerts()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State.TTL = 24 * time.Hour
@@ -85,6 +87,9 @@ func Read(r io.Reader) (Config, error) {
 	var extra any
 	if !errors.Is(d.Decode(&extra), io.EOF) {
 		return c, errors.New("expected one config document")
+	}
+	if err := c.Alerts.validate(); err != nil {
+		return c, err
 	}
 	if err := c.Work.Validate(); err != nil {
 		return c, errors.New("invalid work limits or accounting mode")

@@ -47,6 +47,7 @@ state: {session_ttl: 24h}
 # Example endpoints.d/team.yaml (reload with SIGHUP):
 # endpoints:
 #   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
+# alerts: {interval: 5m, cooldown: 6h, spike: {factor: 3, min_hits: 20}, false_share: 0.2}
 admin: {listen: '127.0.0.1:9081'}
 # Public mode: tls switches both listeners to TLS and requires keys in the
 # environment: LLM_GUARD_PROXY_KEY, and LLM_GUARD_ADMIN_KEY when the journal is
