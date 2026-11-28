@@ -94,7 +94,7 @@ export function PromoteDialog({ ids, writable, onClose, onMoved }) {
   return html`<dialog ref=${dialog} class="promote-dialog" aria-labelledby="promote-title" aria-describedby="promote-scope"
     onCancel=${e => { e.preventDefault(); if (!busy) onClose() }}>
     <h2 id="promote-title">Перенести в файл проекта</h2>
-    <p class="small" id="promote-scope">${ids ? html`Правила из <code>${consoleFile}</code>: ${ids.join(', ')}` : html`Все записи из <code>${consoleFile}</code>`}</p>
+    <p class="small" id="promote-scope">${ids ? html`Правила из <code>${consoleFile}</code>: ${ids.join(', ')}` : html`Все правила из <code>${consoleFile}</code>`}</p>
     ${status.error && html`<${Notice} role="alert" tone="danger">${status.error}<//>`}
     ${!status.data && status.loading && html`<${Loading}/>`}
     ${status.data && html`<label class="field"><span class="field-label">Файл проекта</span>

@@ -11,13 +11,22 @@ const triggers = {
 }
 const changes = { added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }
 
-// diffLines is a line-level LCS diff: small inputs, so the quadratic table is fine.
+// Strip unchanged ends before allocating the LCS table for a catalog edit.
 export function diffLines(a, b) {
-  const x = a ? a.replace(/\n$/, '').split('\n') : [], y = b ? b.replace(/\n$/, '').split('\n') : []
+  const before = a ? a.replace(/\n$/, '').split('\n') : [], after = b ? b.replace(/\n$/, '').split('\n') : []
+  let start = 0, end = 0
+  const shared = Math.min(before.length, after.length)
+  while (start < shared && before[start] === after[start]) start++
+  while (end < shared - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++
+  const x = before.slice(start, before.length - end), y = after.slice(start, after.length - end)
+  const prefix = before.slice(0, start).map(line => [' ', line])
+  const suffix = before.slice(before.length - end).map(line => [' ', line])
   const n = x.length, m = y.length
+  // A wholesale replacement of a large list still gets a bounded diff.
+  if (n * m > 2_000_000) return prefix.concat(x.map(line => ['-', line]), y.map(line => ['+', line]), suffix)
   const t = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
   for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = x[i] === y[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1])
-  const out = []
+  const out = prefix
   let i = 0, j = 0
   while (i < n || j < m) {
     if (i < n && j < m && x[i] === y[j]) { out.push([' ', x[i]]); i++; j++ }
@@ -25,7 +34,7 @@ export function diffLines(a, b) {
     else if (i < n && (j >= m || t[i + 1][j] >= t[i][j + 1])) out.push(['-', x[i++]])
     else out.push(['+', y[j++]])
   }
-  return out
+  return out.concat(suffix)
 }
 
 function Diff({ before, after }) {
@@ -51,7 +60,7 @@ function Event({ e, control, active }) {
     <button type="button" class="history-row" aria-expanded=${open} onClick=${() => setOpen(!open)}>
       <span class="time">${t.time}</span><span class="muted small">${t.date}</span>
       <span class=${'badge ' + tone}>${label}</span>
-      <code class="rule-id">${e.rule}</code>
+      <code class="rule-id">${e.target === 'exceptions' ? 'Исключения' : e.rule}</code>
       <span class="chip" title=${why}>${trigger}</span>
       <span class="muted small mono">${e.before_version || '∅'} → ${e.after_version || '∅'}</span>
       ${e.actor && html`<span class="audit-text small">Автор: ${e.actor}</span>`}
@@ -61,10 +70,11 @@ function Event({ e, control, active }) {
       ${e.before_expires !== e.after_expires && html`<p class="small">Срок переключения: ${e.before_expires ? 'до ' + formatExpiry(e.before_expires) : 'без срока'} → ${e.after_expires ? 'до ' + formatExpiry(e.after_expires) : 'без срока'}</p>`}
       <${Diff} before=${e.before} after=${e.after}/>
       <div class="history-actions">
-        <a href=${href(['rule-history'], { rule: e.rule })}>Вся история правила</a>
+        ${e.target === 'exceptions' ? html`<a href="#/exceptions">Открыть исключения</a>`
+          : html`<a href=${href(['rule-history'], { rule: e.rule })}>Вся история правила</a>`}
         ${active && html`<a href=${href(['rule-editor', e.rule])}>Открыть в редакторе</a>`}
         <span class="spacer"></span>
-        ${control && e.before && !state.done && html`<${ReasonField} label="Комментарий к восстановлению" value=${reason} onChange=${setReason}/>
+        ${control && e.target !== 'exceptions' && e.before && !state.done && html`<${ReasonField} label="Комментарий к восстановлению" value=${reason} onChange=${setReason}/>
           <button type="button" class="btn" disabled=${state.busy} onClick=${restore}
           title="Сохранить версию до этого изменения в консоли">${active ? 'Вернуть версию до изменения' : 'Восстановить правило'}</button>`}
         ${state.done && html`<span class="badge ok">Восстановлено</span>`}

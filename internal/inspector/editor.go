@@ -27,7 +27,9 @@ import (
 
 // The editor endpoints exist only with rules.console: write, next to the switch.
 const (
-	maxRuleSource  = 64 << 10
+	// A rule may contain fifty 4 KiB examples. JSON can encode a control
+	// character in the editor's source string as a six-byte escape.
+	maxRuleSource  = (64 << 10) + 6*50*(4<<10)
 	maxSample      = 64 << 10
 	maxBacktest    = 500
 	backtestBudget = 20 * time.Second
@@ -191,7 +193,19 @@ func problem(err error) (ruleProblem, int) {
 		return ruleProblem{Kind: "promotion_read_only", File: rulesmgr.Describe(err).File, Message: err.Error()}, http.StatusForbidden
 	case errors.As(err, &ce):
 		p := rulesmgr.Describe(err)
+		switch {
+		case ce.Kind == catalog.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.skip["):
+			p.Message = "Правило всё ещё находит значение в " + ce.Field + ". Сначала добавьте исключение или исправьте правило."
+		case ce.Kind == catalog.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.match["):
+			p.Message = "Правило ничего не находит в " + ce.Field + ". Проверьте текст примера и условия правила."
+		case ce.Field == "examples" && ce.Kind == catalog.ConfigErrorInvalidRule:
+			p.Message = "В правиле может быть не больше 50 примеров match и skip суммарно. Удалите лишние примеры."
+		case ce.Kind == catalog.ConfigErrorInvalidRule && strings.HasPrefix(ce.Field, "examples."):
+			p.Message = "Укажите в " + ce.Field + " непустой текст UTF-8 длиной до 4096 байт."
+		}
 		return ruleProblem{Kind: p.Kind, File: p.File, Rule: p.Rule, Field: p.Field, Detail: p.Detail, Message: p.Message}, http.StatusUnprocessableEntity
+	case errors.Is(err, rulesmgr.ErrRuleChanged):
+		return ruleProblem{Kind: "rule_changed", Message: "Версия правила изменилась. Обновите страницу и повторите сохранение."}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrRuleExists):
 		return ruleProblem{Kind: "exists", Field: "id", Message: err.Error()}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrRename):
@@ -211,6 +225,10 @@ func problem(err error) (ruleProblem, int) {
 
 func sendProblem(w http.ResponseWriter, err error) {
 	p, code := problem(err)
+	writeProblem(w, code, p)
+}
+
+func writeProblem(w http.ResponseWriter, code int, p ruleProblem) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -295,7 +313,7 @@ func sameFinding(fs []domain.Finding, f domain.Finding) bool {
 
 func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 	var req draftRequest
-	if !readChange(w, r, maxRuleSource+maxSample+1024, &req) {
+	if !readChange(w, r, 6*(maxRuleSource+maxSample)+1024, &req) {
 		return
 	}
 	if len(req.Sample) > maxSample || len(req.Source) > maxRuleSource || !utf8.ValidString(req.Sample) {
@@ -436,7 +454,11 @@ func snippet(text string, span domain.Span, flow, path string, rule domain.RuleI
 // journal.store_originals: the private view leaves nothing to replay.
 func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 	var req draftRequest
-	if !readChange(w, r, maxRuleSource+1024, &req) {
+	if !readChange(w, r, 6*maxRuleSource+1024, &req) {
+		return
+	}
+	if len(req.Source) > maxRuleSource {
+		http.Error(w, "rule source too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if req.Flows <= 0 {
@@ -537,10 +559,11 @@ scan:
 func (h handlers) saveRule(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		changeNote
-		Source string `json:"source"`
-		Create bool   `json:"create"`
+		Source  string `json:"source"`
+		Create  bool   `json:"create"`
+		Version string `json:"version"`
 	}
-	if !readChange(w, r, maxRuleSource+maxAuditBody, &req) {
+	if !readChange(w, r, 6*maxRuleSource+maxAuditBody, &req) {
 		return
 	}
 	if len(req.Source) > maxRuleSource {
@@ -561,7 +584,7 @@ func (h handlers) saveRule(w http.ResponseWriter, r *http.Request) {
 		err = rulesmgr.ErrRename
 	}
 	if err == nil {
-		_, err = h.control.SaveRule([]byte(req.Source), replaces, audit)
+		_, err = h.control.SaveRuleAtVersion([]byte(req.Source), replaces, req.Version, audit)
 	}
 	if err != nil {
 		p, _ := problem(err)

@@ -29,6 +29,8 @@ const rulesHeader = "# Managed by the llm-guard console. Applied on top of the o
 var (
 	// ErrRuleExists reports a new rule whose ID is already in the catalog.
 	ErrRuleExists = errors.New("rule already exists")
+	// ErrRuleChanged reports a write based on a stale rule version.
+	ErrRuleChanged = errors.New("rule changed since it was read")
 	// ErrRename reports an attempt to change the ID of an existing rule.
 	ErrRename = errors.New("rule ID cannot change")
 	// ErrNotConsole reports a reset of a rule the console has not changed.
@@ -39,7 +41,10 @@ var (
 
 // consoleDoc is the console rules file as YAML nodes, so hand edits of other
 // entries survive a save unchanged.
-type consoleDoc struct{ entries []*yaml.Node }
+type consoleDoc struct {
+	entries    []*yaml.Node
+	exceptions []*yaml.Node
+}
 
 func parseConsole(raw []byte) (*consoleDoc, error) {
 	fail := func(err error) error { return &catalog.LayerError{File: RulesFile, Err: err} }
@@ -57,17 +62,15 @@ func parseConsole(raw []byte) (*consoleDoc, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, fail(&catalog.ConfigError{Kind: catalog.ConfigErrorInvalidYAML, Detail: "not a rules document"})
 	}
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == "rules" && root.Content[i+1].Kind == yaml.SequenceNode {
-			for _, e := range root.Content[i+1].Content {
-				if e.Kind != yaml.MappingNode {
-					return nil, fail(&catalog.ConfigError{Kind: catalog.ConfigErrorInvalidRule, Field: "rules"})
-				}
-			}
-			return &consoleDoc{entries: root.Content[i+1].Content}, nil
-		}
+	// The snapshot's catalog loader has validated the shape of both sequences.
+	out := &consoleDoc{}
+	if i := field(root, "rules"); i >= 0 {
+		out.entries = root.Content[i].Content
 	}
-	return nil, fail(&catalog.ConfigError{Kind: catalog.ConfigErrorInvalidYAML, Field: "rules", Detail: "rules list missing"})
+	if i := field(root, "exceptions"); i >= 0 {
+		out.exceptions = root.Content[i].Content
+	}
+	return out, nil
 }
 
 func entryInfo(n *yaml.Node) (id domain.RuleID, override bool) {
@@ -151,17 +154,23 @@ func (d *consoleDoc) keepAction(id domain.RuleID, action domain.RuleAction) erro
 
 // encode writes the file, or returns nil when no entry is left.
 func (d *consoleDoc) encode() ([]byte, error) {
-	if len(d.entries) == 0 {
+	if len(d.entries) == 0 && len(d.exceptions) == 0 {
 		return nil, nil
 	}
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 		scalar("!!str", "version"), scalar("!!int", "2"),
-		scalar("!!str", "rules"), {Kind: yaml.SequenceNode, Tag: "!!seq", Content: d.entries},
 	}}
+	if len(d.entries) > 0 {
+		root.Content = append(root.Content, scalar("!!str", "rules"), &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: d.entries})
+	}
+	if len(d.exceptions) > 0 {
+		root.Content = append(root.Content, scalar("!!str", "exceptions"), &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: d.exceptions})
+	}
 	var buf bytes.Buffer
 	buf.WriteString(rulesHeader)
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
+	catalog.PreserveMultilineText(root)
 	if err := enc.Encode(root); err != nil {
 		return nil, err
 	}
@@ -369,18 +378,28 @@ type Draft struct {
 func (m *Manager) Draft(source []byte, replaces domain.RuleID) (*Draft, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.draft(source, replaces)
+	return m.draft(source, replaces, "")
 }
 
 // SaveRule applies a draft and keeps it in the console rules file.
 func (m *Manager) SaveRule(source []byte, replaces domain.RuleID, audit ...Audit) (domain.RuleID, error) {
+	var detail Audit
+	if len(audit) > 0 {
+		detail = audit[0]
+	}
+	return m.SaveRuleAtVersion(source, replaces, "", detail)
+}
+
+// SaveRuleAtVersion checks the version and saves under the same lock. A versioned
+// edit that keeps the action also keeps its temporary override and restore target.
+func (m *Manager) SaveRuleAtVersion(source []byte, replaces domain.RuleID, version string, audit Audit) (domain.RuleID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d, err := m.draft(source, replaces)
+	d, err := m.draft(source, replaces, version)
 	if err != nil {
 		return "", err
 	}
-	if err = m.commit(d.previous, d.next, audit...); err != nil {
+	if err = m.commit(d.previous, d.next, audit); err != nil {
 		return "", err
 	}
 	return d.Rule.ID, nil
@@ -410,13 +429,16 @@ func (m *Manager) DeleteRule(id domain.RuleID, audit ...Audit) error {
 	return m.commit(snap, next, audit...)
 }
 
-func (m *Manager) draft(source []byte, replaces domain.RuleID) (*Draft, error) {
+func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (*Draft, error) {
 	rule, err := catalog.DecodeRule(source)
 	if err != nil {
 		return nil, err
 	}
 	snap := m.Snapshot()
-	_, exists := snap.Rule(rule.ID)
+	previous, exists := snap.Rule(rule.ID)
+	if version != "" && version != snap.Versions[replaces] {
+		return nil, ErrRuleChanged
+	}
 	switch {
 	case replaces != "" && rule.ID != replaces:
 		return nil, ErrRename
@@ -429,8 +451,25 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID) (*Draft, error) {
 	if err != nil {
 		return nil, err
 	}
+	var timed *yaml.Node
+	if version != "" && previous.Action == rule.Action && !snap.Expires[rule.ID].IsZero() {
+		timed = doc.entries[doc.find(rule.ID)]
+	}
 	if err = doc.put(snap, rule); err != nil {
 		return nil, err
+	}
+	if timed != nil {
+		if doc.find(rule.ID) < 0 {
+			if err := doc.keepAction(rule.ID, rule.Action); err != nil {
+				return nil, err
+			}
+		}
+		entry := doc.entries[doc.find(rule.ID)]
+		for _, k := range []string{"action", "expires", "restore_action"} {
+			if i := field(timed, k); i >= 0 {
+				setString(entry, k, timed.Content[i].Value)
+			}
+		}
 	}
 	next, err := m.rebuild(snap, doc)
 	if err != nil {
@@ -438,7 +477,7 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID) (*Draft, error) {
 	}
 	solo := rule
 	solo.Action = domain.Enforce
-	alone, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}})
+	alone, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: next.catalog.Exceptions})
 	if err != nil {
 		return nil, err
 	}
@@ -446,14 +485,14 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID) (*Draft, error) {
 }
 
 // RunExamples checks the examples of one rule, run on its own and enforced.
-func RunExamples(r catalog.Rule) error {
+func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
 	if r.Examples == nil {
 		return nil
 	}
 	solo := r
 	solo.Action = domain.Enforce
 	solo.Examples = nil
-	engine, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}})
+	engine, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: exceptions})
 	if err != nil {
 		return err
 	}

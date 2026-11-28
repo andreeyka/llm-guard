@@ -39,7 +39,7 @@ type PromotionPreview struct {
 }
 
 // PromotionPatch previews the same candidate Promote would publish. A nil
-// selection means every console entry, in its original precedence order.
+// selection means every console rule entry, in its original precedence order.
 func (m *Manager) PromotionPatch(target string, ids []domain.RuleID) (PromotionPreview, error) {
 	p, err := m.preparePromotion(m.Snapshot(), target, ids)
 	if err != nil {

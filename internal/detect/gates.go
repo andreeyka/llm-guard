@@ -218,10 +218,7 @@ func phoneExtended(text string, start, end int) bool {
 	return right < len(text) && text[right] >= '0' && text[right] <= '9'
 }
 
-func banned(value string, banlist []string) bool {
-	if len(banlist) == 0 {
-		return false
-	}
+func banlistKeys(value string) (string, string) {
 	lower := pythonLower(strings.TrimFunc(value, pythonWhitespace))
 	normalized := strings.Map(func(r rune) rune {
 		if pythonIsDigit(r) || r == '+' {
@@ -229,6 +226,14 @@ func banned(value string, banlist []string) bool {
 		}
 		return -1
 	}, lower)
+	return lower, normalized
+}
+
+func banned(value string, banlist []string) bool {
+	if len(banlist) == 0 {
+		return false
+	}
+	lower, normalized := banlistKeys(value)
 	for _, entry := range banlist {
 		entry = pythonLower(entry)
 		if lower == entry || normalized != lower && normalized == entry {

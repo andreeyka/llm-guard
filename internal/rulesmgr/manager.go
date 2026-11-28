@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
@@ -35,6 +37,8 @@ type Snapshot struct {
 	Endpoints *endpoints.Catalog
 	Revision  string
 	RuleYAML  map[domain.RuleID]string
+	// ExceptionsYAML is the effective exception list for revision history.
+	ExceptionsYAML string
 	// Versions is a short hash of each rule's YAML: it changes only when that rule does.
 	Versions map[domain.RuleID]string
 	// Configured holds the action defined below the console layer for each
@@ -455,10 +459,21 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 			return nil, err
 		}
 	}
+	var exceptionsYAML string
+	if len(full.Exceptions) > 0 {
+		data, err := yaml.Marshal(full.Exceptions)
+		if err != nil {
+			return nil, err
+		}
+		exceptionsYAML = string(data)
+		if err := enc.Encode(exceptionsYAML); err != nil {
+			return nil, err
+		}
+	}
 	if err = enc.Encode(in.routes.Entries()); err != nil {
 		return nil, err
 	}
-	return &Snapshot{Engine: engine, Endpoints: in.routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source,
+	return &Snapshot{Engine: engine, Endpoints: in.routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, ExceptionsYAML: exceptionsYAML,
 		Versions: versions, Configured: configured, Expires: full.Expires, Sources: full.Sources, Orphans: full.Orphans,
 		in: in, catalog: full, below: below}, nil
 }
@@ -696,7 +711,7 @@ func checkExamples(c catalog.Catalog) error {
 		if file == "" {
 			file = c.Sources[r.ID].Set + ".yaml"
 		}
-		if err := RunExamples(r); err != nil {
+		if err := RunExamples(r, c.Exceptions...); err != nil {
 			return &catalog.LayerError{File: file, Err: err}
 		}
 	}

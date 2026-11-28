@@ -23,6 +23,9 @@ import (
 // MaxEvents bounds the history; the oldest events go first.
 const MaxEvents = 20000
 
+// ExceptionsID is reserved for the catalog-wide list. Every rule has a nonempty ID.
+const ExceptionsID = ""
+
 const schemaVersion = 2
 
 const schemaV1 = `
@@ -47,6 +50,8 @@ type Attribution struct {
 	Remote string
 	// Expires holds the active console override deadlines for the entire catalog.
 	Expires map[string]time.Time
+	// ExceptionsYAML is the effective exception list, empty when none are configured.
+	ExceptionsYAML string
 }
 
 type Store struct{ db *sql.DB }
@@ -60,6 +65,7 @@ type Event struct {
 	Reason        string     `json:"reason"`
 	Remote        string     `json:"remote"`
 	Rule          string     `json:"rule"`
+	Target        string     `json:"target,omitempty"`
 	Change        string     `json:"change"`
 	Before        string     `json:"before"`
 	After         string     `json:"after"`
@@ -137,6 +143,12 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 		source = details[0]
 	default:
 		return 0, errors.New("rule history expects at most one attribution per catalog change")
+	}
+	if source.ExceptionsYAML != "" {
+		state := make(map[string]string, len(rules)+1)
+		maps.Copy(state, rules)
+		state[ExceptionsID] = source.ExceptionsYAML
+		rules = state
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -263,6 +275,9 @@ func (s *Store) List(ctx context.Context, rule string, limit int, before int64) 
 			return Page{}, err
 		}
 		e.At = time.Unix(0, at).UTC()
+		if e.Rule == ExceptionsID {
+			e.Target = "exceptions"
+		}
 		if e.Before != "" {
 			e.BeforeVersion = catalog.RuleVersion(e.Before)
 		}

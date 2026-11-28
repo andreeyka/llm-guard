@@ -27,6 +27,7 @@ type RuleCost struct {
 
 // Engine is a compiled catalog safe for concurrent Detect calls.
 type Engine struct {
+	exceptions   *exceptions
 	anchorCount  int
 	tokenPlans   [2][]anchorDispatch
 	rules        []compiledRule
@@ -44,10 +45,18 @@ type Engine struct {
 }
 
 func New(source catalog.Catalog) (*Engine, error) {
-	engine := &Engine{}
+	x, err := compileExceptions(source.Exceptions)
+	if err != nil {
+		return nil, err
+	}
+	return newEngine(source.Rules, x)
+}
+
+func newEngine(rules []catalog.Rule, x *exceptions) (*Engine, error) {
+	engine := &Engine{exceptions: x}
 	var observed []catalog.Rule
-	seen := make(map[domain.RuleID]struct{}, len(source.Rules))
-	for order, rule := range source.Rules {
+	seen := make(map[domain.RuleID]struct{}, len(rules))
+	for order, rule := range rules {
 		if _, duplicate := seen[rule.ID]; duplicate {
 			return nil, configError(catalog.ConfigErrorDuplicateRule, rule.ID)
 		}
@@ -76,7 +85,7 @@ func New(source catalog.Catalog) (*Engine, error) {
 	engine.costs = make([]ruleCost, len(engine.rules))
 	if len(observed) > 0 {
 		var err error
-		if engine.observer, err = New(catalog.Catalog{Rules: observed}); err != nil {
+		if engine.observer, err = newEngine(observed, x); err != nil {
 			return nil, err
 		}
 		engine.observer.observeOnly = true
@@ -195,7 +204,7 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 		if timed {
 			start = time.Now()
 		}
-		candidates, err = e.rules[i].scan(ctx, &boundaries, budget, candidates, s)
+		candidates, err = e.rules[i].scan(ctx, &boundaries, budget, candidates, s, e.exceptions)
 		if err != nil {
 			return domain.ScanResult{}, err
 		}

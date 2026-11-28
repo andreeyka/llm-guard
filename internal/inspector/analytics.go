@@ -15,6 +15,7 @@ type Analytics interface {
 	RuleAnalytics(ctx context.Context, rule string, top int) (journal.RuleAnalytics, error)
 	Report(context.Context) ([]journal.RuleStats, int, error)
 	SetVerdict(context.Context, journal.Verdict) error
+	MarkedValues(context.Context, string) ([]journal.Verdict, error)
 }
 
 // analyticsView mirrors the journal views: paths only with originals,
@@ -49,7 +50,7 @@ func (h handlers) ruleAnalytics(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range a.Top {
 			if !h.analytics.examples {
-				a.Top[i].Example = ""
+				a.Top[i].Example, a.Top[i].ExampleFlow, a.Top[i].ExampleHit = "", "", ""
 			}
 		}
 	}
@@ -58,6 +59,13 @@ func (h handlers) ruleAnalytics(w http.ResponseWriter, r *http.Request) {
 		Paths    bool `json:"paths_kept"`
 		Examples bool `json:"examples_kept"`
 	}{a, h.analytics.paths, h.analytics.examples}, err)
+}
+
+// markedValues includes verdicts outside the analytics top and those whose
+// last exchange has expired. It only returns references and fingerprints.
+func (h handlers) markedValues(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.analytics.MarkedValues(r.Context(), r.PathValue("rule"))
+	send(w, rows, err)
 }
 
 func (h handlers) ruleReport(w http.ResponseWriter, r *http.Request) {

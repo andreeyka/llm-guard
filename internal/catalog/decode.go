@@ -14,7 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Document is the versioned structure shared by all catalog files.
+// Document holds a versioned set of complete rule definitions.
 type Document struct {
 	Version int    `yaml:"version"`
 	Rules   []Rule `yaml:"rules"`
@@ -161,39 +161,52 @@ type overlayEntry struct {
 	Fields *yaml.Node
 }
 
-func overlayEntries(data []byte, console bool) ([]overlayEntry, error) {
+func decodeOverlay(data []byte, console bool) ([]overlayEntry, []Exception, error) {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(&doc); err != nil {
 		if console && errors.Is(err, io.EOF) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
+		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
 	}
 	if len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
+		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
 	}
 	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode || len(root.Content) != 4 {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected the keys version and rules"}
+	if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" {
+		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a project layer mapping"}
 	}
-	var rules *yaml.Node
-	versionOK := false
+	fields := map[string]*yaml.Node{}
 	for i := 0; i < len(root.Content); i += 2 {
-		v := root.Content[i+1]
-		switch root.Content[i].Value {
-		case "version":
-			versionOK = v.ShortTag() == "!!int" && v.Value == "2"
-		case "rules":
-			rules = v
+		k, v := root.Content[i], root.Content[i+1]
+		if k.ShortTag() != "!!str" || fields[k.Value] != nil || (k.Value != "version" && k.Value != "rules" && k.Value != "exceptions") {
+			return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: k.Value, Detail: "unknown or duplicate layer field"}
+		}
+		fields[k.Value] = v
+	}
+	if v := fields["version"]; v == nil || v.ShortTag() != "!!int" || v.Value != "2" {
+		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
+	}
+	var exceptions []Exception
+	var err error
+	if node := fields["exceptions"]; node != nil {
+		if exceptions, err = decodeExceptions(node); err != nil {
+			return nil, nil, err
 		}
 	}
-	if !versionOK {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
+	rules := fields["rules"]
+	if rules == nil && fields["exceptions"] != nil {
+		return nil, exceptions, nil
 	}
-	if rules == nil || rules.ShortTag() != "!!seq" {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
+	if rules == nil || rules.Kind != yaml.SequenceNode || rules.ShortTag() != "!!seq" {
+		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
 	}
+	entries, err := decodeOverlayRules(rules, console)
+	return entries, exceptions, err
+}
+
+func decodeOverlayRules(rules *yaml.Node, console bool) ([]overlayEntry, error) {
 	out := make([]overlayEntry, 0, len(rules.Content))
 	for i, node := range rules.Content {
 		if node.Kind != yaml.MappingNode {

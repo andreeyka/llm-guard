@@ -37,7 +37,7 @@ func TestRuleAnalytics(t *testing.T) {
 		Hit{ID: "q1", RuleID: "email", Direction: "request", Type: "email", Path: "/messages", Value: test, Original: "test@example.org"},
 		Hit{ID: "o1", RuleID: "inv", Direction: "request", Type: "asset_id", Observed: true, Value: s.Fingerprint("INV-1")},
 		Hit{ID: "o2", RuleID: "mail2", Direction: "request", Type: "email", Observed: true, CoveredBy: "email", Value: test})
-	put("f3", "openai", day2, Hit{ID: "q1", RuleID: "email", Direction: "request", Type: "email", Value: test})
+	put("f3", "openai", day2.Add(time.Minute), Hit{ID: "q1", RuleID: "email", Direction: "request", Type: "email", Value: test})
 	if err = s.SetVerdict(ctx, Verdict{Rule: "email", Value: test, Verdict: VerdictFalsePositive, FlowID: "f1", HitID: "q1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +58,7 @@ func TestRuleAnalytics(t *testing.T) {
 		t.Fatalf("breakdowns %+v %+v", a.Endpoints, a.Paths)
 	}
 	if len(a.Top) != 2 || a.Top[0].Value != test || a.Top[0].Count != 3 || a.Top[0].Flows != 3 || a.Top[0].Verdict != VerdictFalsePositive ||
+		a.Top[0].LastFlow != "f3" || a.Top[0].ExampleFlow != "f2" || a.Top[0].ExampleHit != "q1" ||
 		a.Top[0].Example != "test@example.org" || a.Top[1].Example != "ada@lab.test" {
 		t.Fatalf("top %+v", a.Top)
 	}
@@ -72,7 +73,7 @@ func TestRuleAnalytics(t *testing.T) {
 	if err != nil || flows != 3 || len(report) != 3 {
 		t.Fatal(report, flows, err)
 	}
-	if r := report[0]; r.Rule != "email" || r.TopValue != 3 || r.Values != 2 || r.FalseValues != 1 || r.FalseHits != 3 || !r.LastSeen.Equal(day2) {
+	if r := report[0]; r.Rule != "email" || r.TopValue != 3 || r.Values != 2 || r.FalseValues != 1 || r.FalseHits != 3 || !r.LastSeen.Equal(day2.Add(time.Minute)) {
 		t.Fatalf("%+v", r)
 	}
 	// Verdicts and the salt outlive the journal.

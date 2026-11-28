@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -187,7 +188,8 @@ func TestPromotionValidatesTargetAndSelection(t *testing.T) {
 }
 
 func TestInterruptedPromotionRecoversConsoleCreatedRule(t *testing.T) {
-	m := promotionManager(t, map[string][]byte{RulesFile: doc(added, "{id: email, override: true, action: observe}")})
+	console := append(doc(added, "{id: email, override: true, action: observe}"), []byte("exceptions: [{value: public-demo}]\n")...)
+	m := promotionManager(t, map[string][]byte{RulesFile: console})
 	before := m.Snapshot()
 	p, err := m.preparePromotion(before, "team.yaml", []domain.RuleID{"local-foo"})
 	if err != nil {
@@ -212,6 +214,9 @@ func TestInterruptedPromotionRecoversConsoleCreatedRule(t *testing.T) {
 	}
 	if restarted.Snapshot().Revision != before.Revision || restarted.Snapshot().Sources["local-foo"].File != "team.yaml" || restarted.Snapshot().Sources["email"].File != RulesFile {
 		t.Fatal("incomplete promotion after restart")
+	}
+	if got := restarted.Exceptions(); !reflect.DeepEqual(got, m.Exceptions()) {
+		t.Fatal("recovery changed console exceptions", got)
 	}
 	if _, err := os.Stat(filepath.Join(m.Dir(), promotionFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("transaction file left on disk", err)
@@ -333,5 +338,32 @@ func TestPromoteIntoProjectDefinition(t *testing.T) {
 	}
 	if err := m.Reload(); err != nil || m.Snapshot().Revision != before.Revision || m.Snapshot().Sources["local-foo"].File != "local.yaml" {
 		t.Fatal("full project definition lost", err)
+	}
+}
+
+func TestPromoteRulesPreservesProjectAndConsoleExceptions(t *testing.T) {
+	const target = "project.yaml"
+	// Exception-only files are valid promotion targets. Both layers keep their
+	// original exclusions, including whitespace in manually written notes.
+	project := []byte("version: 2\nexceptions:\n  - value: project-demo\n    note: |-\n\n      public\n")
+	console := append(doc(added), []byte("exceptions: [{pattern: '^CONSOLE', types: [asset_id]}]\n")...)
+	m := promotionManager(t, map[string][]byte{target: project, RulesFile: console})
+	entries, revision := m.Exceptions(), m.Snapshot().Revision
+	preview, err := m.PromotionPatch(target, nil)
+	if err != nil || !strings.Contains(preview.Patch, "local-foo") || strings.Contains(preview.Patch, "CONSOLE") {
+		t.Fatal(preview.Patch, err)
+	}
+	if err := m.Promote(target, nil, Audit{}, preview.ETag); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(m.Exceptions(), entries) || m.Snapshot().Revision != revision ||
+		m.Snapshot().Sources["local-foo"].File != target {
+		t.Fatal("promotion changed exceptions, ownership or effective rules")
+	}
+	if _, err := m.PromotionPatch(target, nil); !errors.Is(err, ErrNotConsole) {
+		t.Fatal("remaining exceptions were offered for rule promotion", err)
 	}
 }

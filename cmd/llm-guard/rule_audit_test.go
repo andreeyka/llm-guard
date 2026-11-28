@@ -57,4 +57,14 @@ func TestConsoleAuditHistory(t *testing.T) {
 	if last.Actor != "Борис" || last.Reason != "Проверка завершена" || last.BeforeExpires == nil || last.AfterExpires != nil {
 		t.Fatalf("reset: %+v", last)
 	}
+	call("POST", "/api/v1/exceptions", `{"exception":{"value":"public-demo"},"reason":"Демо"}`, true)
+	r = call("GET", "/api/v1/rule-history", "", false)
+	if err := json.Unmarshal(r.Body.Bytes(), &page); err != nil || len(page.Items) != 3 {
+		t.Fatal(err, r.Body.String())
+	}
+	event := page.Items[0]
+	if event.Target != "exceptions" || event.Actor != "Аня %" || event.Reason != "Демо" ||
+		event.Remote != "127.0.0.1:1042" || event.Before != "" || !strings.Contains(event.After, "public-demo") {
+		t.Fatalf("exception: %+v", event)
+	}
 }

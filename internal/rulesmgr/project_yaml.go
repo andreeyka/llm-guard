@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"llm-guard/internal/catalog"
 )
 
 func projectWithEntries(before []byte, moved []*yaml.Node) ([]byte, error) {
@@ -19,6 +21,11 @@ func projectWithEntries(before []byte, moved []*yaml.Node) ([]byte, error) {
 	}
 	root := document.Content[0] // Loaded project documents have been validated.
 	rulesIndex := field(root, "rules")
+	if rulesIndex < 0 {
+		// An exceptions-only project layer gains its first rule list.
+		root.Content = append(root.Content, scalar("!!str", "rules"), &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: moved})
+		return encodeProjectNode(&document)
+	}
 	rules := root.Content[rulesIndex]
 	orig := consoleDoc{entries: rules.Content}
 	edits := make(map[int]*yaml.Node)
@@ -227,6 +234,7 @@ func encodeProjectNode(n *yaml.Node) ([]byte, error) {
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
+	catalog.PreserveMultilineText(n)
 	if err := enc.Encode(n); err != nil {
 		return nil, err
 	}

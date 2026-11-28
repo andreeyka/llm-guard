@@ -96,6 +96,34 @@ func (s *Store) Verdicts(ctx context.Context, rule string) ([]Verdict, error) {
 	return out, rows.Err()
 }
 
+// MarkedValues gives every verdict a retained representative. Prefer the hit
+// that was marked if its original survives, then the newest available one.
+// Expired values remain visible with empty references.
+func (s *Store) MarkedValues(ctx context.Context, rule string) ([]Verdict, error) {
+	rows, err := s.db.QueryContext(ctx, sprintf(ruleHits, "AND h.rule_id=?")+`, ranked AS (
+  SELECT x.val, x.flow, x.hit, ROW_NUMBER() OVER (PARTITION BY x.val ORDER BY
+    x.orig='' ASC, (x.flow=d.flow_id AND x.hit=d.hit_id) DESC, x.finished DESC, x.flow, x.hit) pos
+  FROM x JOIN verdicts d ON d.value=x.val AND d.rule_id=x.rule WHERE x.dir='request')
+ SELECT d.value, d.verdict, d.at, COALESCE(x.flow,''), COALESCE(x.hit,'')
+ FROM verdicts d LEFT JOIN ranked x ON x.val=d.value AND x.pos=1
+ WHERE d.rule_id=? ORDER BY d.at DESC, d.value`, s.cutoff(), rule, rule)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Verdict{}
+	for rows.Next() {
+		v := Verdict{Rule: rule}
+		var at int64
+		if err := rows.Scan(&v.Value, &v.Verdict, &at, &v.FlowID, &v.HitID); err != nil {
+			return nil, err
+		}
+		v.At = time.Unix(0, at).UTC()
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // Count is one bucket of a breakdown.
 type Count struct {
 	Key   string `json:"key"`
@@ -114,12 +142,14 @@ type ValueCount struct {
 	Value string `json:"value"`
 	Count int    `json:"count"`
 	Flows int    `json:"flows"`
-	// Example is the latest original text, when the journal keeps originals.
-	Example  string    `json:"example,omitempty"`
-	LastFlow string    `json:"last_flow"`
-	LastHit  string    `json:"last_hit"`
-	LastSeen time.Time `json:"last_seen"`
-	Verdict  string    `json:"verdict,omitempty"`
+	// Example and its reference may come from an older retained original.
+	ExampleFlow string    `json:"example_flow,omitempty"`
+	ExampleHit  string    `json:"example_hit,omitempty"`
+	Example     string    `json:"example,omitempty"`
+	LastFlow    string    `json:"last_flow"`
+	LastHit     string    `json:"last_hit"`
+	LastSeen    time.Time `json:"last_seen"`
+	Verdict     string    `json:"verdict,omitempty"`
 }
 
 // RuleAnalytics describes what one rule found over the retention window.
@@ -232,21 +262,24 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 	for _, c := range a.LostTo {
 		a.Lost += c.Count
 	}
-	vals, err := s.db.QueryContext(ctx, with+`, v AS (SELECT val, COUNT(*) n, COUNT(DISTINCT flow) flows, MAX(finished) last FROM x
-  WHERE dir='request' AND val<>'' GROUP BY val ORDER BY n DESC, last DESC LIMIT ?)
- SELECT v.val, v.n, v.flows, v.last,
-  (SELECT orig FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
-  (SELECT flow FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
-  (SELECT hit FROM x WHERE x.val=v.val AND x.dir='request' ORDER BY finished DESC LIMIT 1),
-  COALESCE((SELECT verdict FROM verdicts WHERE rule_id=? AND value=v.val),'')
- FROM v ORDER BY v.n DESC, v.last DESC`, append(args, top, rule)...)
+	vals, err := s.db.QueryContext(ctx, with+`, ranked AS (
+  SELECT val, orig, flow, hit, finished,
+    ROW_NUMBER() OVER (PARTITION BY val ORDER BY finished DESC, flow, hit) pos,
+    ROW_NUMBER() OVER (PARTITION BY val ORDER BY orig='' ASC, finished DESC, flow, hit) sample
+  FROM x WHERE dir='request' AND val<>''),
+  counts AS (SELECT val, COUNT(*) n, COUNT(DISTINCT flow) flows FROM ranked GROUP BY val)
+ SELECT x.val, c.n, c.flows, x.finished, x.flow, x.hit,
+   COALESCE(s.orig,''), COALESCE(s.flow,''), COALESCE(s.hit,''), COALESCE(d.verdict,'')
+ FROM ranked x JOIN counts c USING(val) LEFT JOIN ranked s ON s.val=x.val AND s.sample=1 AND s.orig<>''
+ LEFT JOIN verdicts d ON d.rule_id=? AND d.value=x.val
+ WHERE x.pos=1 ORDER BY c.n DESC, x.finished DESC, x.val LIMIT ?`, append(args, rule, top)...)
 	if err != nil {
 		return a, err
 	}
 	for vals.Next() {
 		var v ValueCount
 		var last int64
-		if err = vals.Scan(&v.Value, &v.Count, &v.Flows, &last, &v.Example, &v.LastFlow, &v.LastHit, &v.Verdict); err != nil {
+		if err = vals.Scan(&v.Value, &v.Count, &v.Flows, &last, &v.LastFlow, &v.LastHit, &v.Example, &v.ExampleFlow, &v.ExampleHit, &v.Verdict); err != nil {
 			vals.Close()
 			return a, err
 		}

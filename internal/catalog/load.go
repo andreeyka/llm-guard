@@ -18,7 +18,8 @@ import (
 const ConsoleFile = "console-rules.yaml"
 
 type Catalog struct {
-	Rules []Rule
+	Rules      []Rule
+	Exceptions []Exception
 	// Sources tells where each rule comes from. LoadLayers fills it.
 	Sources map[domain.RuleID]Source
 	// Expires holds temporary console actions, including orphaned overrides.
@@ -82,10 +83,14 @@ func load(data fs.FS) (Catalog, error) {
 	return catalog, nil
 }
 
-// Clone copies the rule list and provenance so a layer can be applied to the
-// copy. Rule values are never modified in place, so their slices are shared.
+// Clone copies the layer state. Rule and exception entries are immutable.
 func (c Catalog) Clone() Catalog {
-	return Catalog{Rules: slices.Clone(c.Rules), Sources: maps.Clone(c.Sources), Expires: maps.Clone(c.Expires), Orphans: slices.Clone(c.Orphans)}
+	c.Rules = slices.Clone(c.Rules)
+	c.Exceptions = slices.Clone(c.Exceptions)
+	c.Sources = maps.Clone(c.Sources)
+	c.Expires = maps.Clone(c.Expires)
+	c.Orphans = slices.Clone(c.Orphans)
+	return c
 }
 
 // Index finds a rule by ID.
@@ -154,7 +159,7 @@ func LoadLayerFiles(builtin fs.FS, files []LayerFile) (Catalog, error) {
 // to a Clone.
 func (c *Catalog) Apply(file LayerFile) error {
 	console := file.Name == ConsoleFile
-	entries, err := overlayEntries(file.Data, console)
+	entries, exceptions, err := decodeOverlay(file.Data, console)
 	if err != nil {
 		return &LayerError{File: file.Name, Err: err}
 	}
@@ -205,6 +210,7 @@ func (c *Catalog) Apply(file LayerFile) error {
 		s.Layers = append(slices.Clone(s.Layers), file.Name)
 		c.Sources[e.ID] = s
 	}
+	c.Exceptions = append(c.Exceptions, exceptions...)
 	return nil
 }
 
