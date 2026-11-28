@@ -8,7 +8,6 @@ import { html, href, useFetch, sendJSON, stored, store, formatCount, Notice, Loa
 
 const categoryLabels = { PII: 'Персональные данные', SECRETS: 'Секреты' }
 const actionLabels = { enforce: 'Включено: маскировать', disabled: 'Отключено' }
-const originLabels = { custom: 'Проект', 'python-baseline': 'Python', 'go-baseline': 'Go', 'merged-policy': 'Объединённое' }
 const typeLabels = {
   email: 'Email', email_local_part: 'Имя ящика email', phone: 'Телефон', person_name: 'ФИО', address: 'Адрес',
   date_of_birth: 'Дата рождения', national_id: 'Личный номер (СНИЛС, SSN…)', tax_id: 'Налоговый номер (ИНН…)',
@@ -46,12 +45,14 @@ const problemLabels = {
   invalid_yaml: 'YAML не разобран', invalid_version: 'Неподдерживаемая версия', invalid_rule: 'Неизвестное поле или неверное значение',
   invalid_regex: 'Ошибка в регулярном выражении', unknown_regex_flag: 'Неизвестный флаг', unknown_validator: 'Неизвестная или неверно настроенная проверка',
   invalid_mask_group: 'Неверная группа захвата', invalid_layout: 'Неверная схема маскирования', duplicate_rule: 'Правило с таким ID уже есть',
-  exists: 'Правило с таким ID уже есть', rename: 'ID существующего правила менять нельзя', not_editable: 'Правило задано в другом файле правил',
+  missing_rule: 'Переопределено правило, которого нет в каталоге', example_failed: 'Пример не совпал с поведением правила',
+  console_changed: 'Файл консоли изменён на диске: сначала перечитайте правила', invalid_file: 'Файл не разобран',
+  exists: 'Правило с таким ID уже есть', rename: 'ID существующего правила менять нельзя',
   unknown: 'Правила нет в текущем каталоге', not_console: 'В консоли это правило не менялось', catalog: 'Каталог не собирается',
   scan: 'Образец не уложился в бюджет проверки',
 }
 const fieldLabels = {
-  id: 'ID', origin: 'Источник', category: 'Категория', action: 'Состояние', pattern: 'Шаблон', flags: 'Флаги', boundary: 'Граница',
+  id: 'ID', title: 'Название', description: 'Описание', tags: 'Теги', examples: 'Примеры', category: 'Категория', action: 'Состояние', pattern: 'Шаблон', flags: 'Флаги', boundary: 'Граница',
   layout: 'Маскирование', context: 'Группа контекста', specificity: 'Приоритет', keywords: 'Ключевые слова', negative_keywords: 'Стоп-слова в тексте',
   min_length: 'Мин. длина', min_entropy: 'Мин. энтропия', max_input_runes: 'Макс. длина поля', banlist: 'Запрещённые значения',
   stopwords: 'Стоп-слова в значении', allowlist: 'Разрешённые значения', context_dampeners: 'Гасящие слова рядом', checks: 'Проверки',
@@ -64,18 +65,18 @@ const label = (map, id, fallback) => map[id] ?? fallback ?? id
 const hideAll = type => ({ value: '$match', parts: [{ hide: { capture: '$value', type } }] })
 const templates = [
   { id: 'token', label: 'Токен с префиксом', sample: 'deploy with key acme_live_9fJ2kQ7xLm4Rt8Vb1Nc6Zp3Wy5Hd0Gs2 now',
-    rule: { id: 'acme_api_token', origin: 'custom', category: 'SECRETS', action: 'enforce', pattern: 'acme_live_[A-Za-z0-9]{32}', layout: hideAll('secret'), min_entropy: 3 } },
+    rule: { id: 'acme_api_token', category: 'SECRETS', action: 'enforce', pattern: 'acme_live_[A-Za-z0-9]{32}', layout: hideAll('secret'), min_entropy: 3 } },
   { id: 'assignment', label: 'Секрет после ключевого слова', sample: 'export ACME_TOKEN="Zr8sQ1vT6yUo3pLk9mNb"',
-    rule: { id: 'acme_token_assignment', origin: 'custom', category: 'SECRETS', action: 'enforce',
+    rule: { id: 'acme_token_assignment', category: 'SECRETS', action: 'enforce',
       pattern: '(?:acme_token|acme_secret)\\s*[:=]\\s*["\']?(?P<value>[A-Za-z0-9_\\-]{16,})', flags: ['IGNORECASE'],
       layout: { value: 'value', parts: [{ hide: { capture: '$value', type: 'secret' } }] }, min_entropy: 3,
       keywords: [{ value: 'acme_token', boundary: 'none' }, { value: 'acme_secret', boundary: 'none' }] } },
   { id: 'identifier', label: 'Идентификатор (PII)', sample: 'Заявка INV-004512 от клиента',
-    rule: { id: 'inventory_number', origin: 'custom', category: 'PII', action: 'enforce', pattern: 'INV-[0-9]{6}', boundary: 'word', layout: hideAll('asset_id') } },
+    rule: { id: 'inventory_number', category: 'PII', action: 'enforce', pattern: 'INV-[0-9]{6}', boundary: 'word', layout: hideAll('asset_id') } },
   { id: 'checksum', label: 'Номер с контрольной суммой', sample: 'card 4111 1111 1111 1111, order 1234 5678 9012 3456',
-    rule: { id: 'corporate_card', origin: 'custom', category: 'PII', action: 'enforce', pattern: '[0-9]{4}(?: ?[0-9]{4}){3}', boundary: 'digits', layout: hideAll('bank_card'), checks: ['luhn'] } },
+    rule: { id: 'corporate_card', category: 'PII', action: 'enforce', pattern: '[0-9]{4}(?: ?[0-9]{4}){3}', boundary: 'digits', layout: hideAll('bank_card'), checks: ['luhn'] } },
   { id: 'blank', label: 'Пустое правило', sample: '',
-    rule: { id: '', origin: 'custom', category: 'PII', action: 'enforce', pattern: '', layout: hideAll('asset_id') } },
+    rule: { id: '', category: 'PII', action: 'enforce', pattern: '', layout: hideAll('asset_id') } },
 ]
 
 // --- Model helpers ----------------------------------------------------------
@@ -139,6 +140,15 @@ function Lines({ value = [], onChange, placeholder, rows = 3 }) {
   useEffect(() => { if (parse(text).join('\n') !== joined) setText(joined) }, [joined])
   return html`<textarea class="mono" rows=${rows} placeholder=${placeholder} value=${text}
     onInput=${e => { setText(e.target.value); onChange(parse(e.target.value)) }}></textarea>`
+}
+
+// Tags edits a list of tags as one line of text, keeping what is being typed.
+function Tags({ value = [], onChange }) {
+  const parse = t => [...new Set(t.split(/[\s,]+/).map(x => x.trim().toLowerCase()).filter(Boolean))]
+  const joined = value.join(' ')
+  const [text, setText] = useState(joined)
+  useEffect(() => { if (parse(text).join(' ') !== joined) setText(joined) }, [joined])
+  return html`<input class="mono" value=${text} placeholder="cloud payments" onInput=${e => { setText(e.target.value); onChange(parse(e.target.value)) }}/>`
 }
 
 function Section({ title, hint, open = true, err, children }) {
@@ -262,7 +272,7 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
     ...Object.entries(model.layout?.fields || {}).filter(([k, f]) => k.startsWith('query.') || f.allow).map(([k]) => 'layout.fields.' + k)]
   return html`<div class="rule-form">
     ${yamlOnly.length > 0 && html`<${Notice}>Эти поля редактируются только во вкладке YAML и сохранятся как есть: ${yamlOnly.map(k => html`<code>${k}</code> `)}<//>`}
-    <${Section} title="Основное" err=${['id', 'category', 'action', 'origin'].some(k => errAt(err, k))}>
+    <${Section} title="Основное" err=${['id', 'category', 'action', 'title', 'description', 'tags'].some(k => errAt(err, k))}>
       <${Field} label="ID" hint=${isNew ? 'Латиница, цифры, «_», «-», «.». Потом не меняется.' : 'ID существующего правила не меняется'} err=${errAt(err, 'id') || (model.id && !idPattern.test(model.id))}>
         <input class="mono" value=${model.id || ''} disabled=${!isNew} placeholder="my_rule" onInput=${e => set(['id'], e.target.value.trim())}/>
       <//>
@@ -272,8 +282,14 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
       <${Field} label="Состояние" err=${errAt(err, 'action')} hint=${model.action === 'disabled' ? 'Правило сохранится, но не будет применяться' : ''}>
         <${Select} value=${model.action} options=${opts(schema.actions, actionLabels)} onChange=${v => set(['action'], v)}/>
       <//>
-      <${Field} label="Источник" err=${errAt(err, 'origin')}>
-        <${Select} value=${model.origin} options=${opts(schema.origins, originLabels)} onChange=${v => set(['origin'], v)}/>
+      <${Field} label="Название" hint="Коротко для людей: что ловит правило" err=${errAt(err, 'title')}>
+        <input value=${model.title || ''} maxlength="120" placeholder="Ключ API ACME" onInput=${e => set(['title'], e.target.value || undefined)}/>
+      <//>
+      <${Field} label="Теги" hint="Через пробел или запятую: латиница в нижнем регистре, цифры, «-», «_»" err=${errAt(err, 'tags')}>
+        <${Tags} value=${model.tags} onChange=${v => set(['tags'], v)}/>
+      <//>
+      <${Field} label="Описание" wide hint="Зачем правило и что оно намеренно пропускает" err=${errAt(err, 'description')}>
+        <textarea rows="2" value=${model.description || ''} onInput=${e => set(['description'], e.target.value || undefined)}></textarea>
       <//>
     <//>
     <${Section} title="Шаблон" hint="Регулярное выражение Go (RE2)" err=${['pattern', 'flags', 'boundary'].some(k => errAt(err, k))}>
@@ -321,6 +337,13 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
         <${Select} value=${model.context || ''} options=${[['', 'Всё совпадение'], ...captureOptions(captures, [])]} onChange=${v => set(['context'], v || undefined)}/><//>
       <${Field} label="Приоритет при пересечении" err=${errAt(err, 'specificity')}>
         <${Select} value=${model.specificity || ''} options=${opts(schema.specificity, specificityLabels)} onChange=${v => set(['specificity'], v || undefined)}/><//>
+    <//>
+    <${Section} title="Примеры" hint="Проверяются при каждой загрузке каталога: правило с неверным примером не применится"
+      open=${!!(model.examples?.match?.length || model.examples?.skip?.length)} err=${errAt(err, 'examples')}>
+      <${Field} label="Должно находить" hint="По одному тексту на строку" err=${errAt(err, 'examples.match')}>
+        <${Lines} value=${model.examples?.match} onChange=${v => set(['examples', 'match'], v)} placeholder="key acme_live_9fJ2kQ7xLm4Rt8Vb1Nc6Zp3Wy5Hd0Gs2"/><//>
+      <${Field} label="Не должно находить" hint="Похожие тексты, которые правило пропускает" err=${errAt(err, 'examples.skip')}>
+        <${Lines} value=${model.examples?.skip} onChange=${v => set(['examples', 'skip'], v)} placeholder="acme_live_example"/><//>
     <//>
     <${Section} title="Проверки" hint=${(model.checks || []).length ? `Выбрано: ${model.checks.length}` : 'Контрольные суммы и форматы'} open=${!!(model.checks || []).length} err=${errAt(err, 'checks')}>
       <${Checks} value=${model.checks} schema=${schema} err=${errAt(err, 'checks')} set=${v => set(['checks'], v)}/>
@@ -482,8 +505,10 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
         <a class="back" href="#/rules">← Все правила</a>
         <h1>${isNew ? 'Новое правило' : html`Правило <code>${id}</code>`}</h1>
         <div class="card-sub">
-          ${info?.builtin && html`<span class="badge info">Встроенное</span>`}
-          ${info?.console && html`<span class="badge accent" title=${'Хранится в ' + schema.rules_file}>${info.builtin ? 'Изменено в консоли' : 'Создано в консоли'}</span>`}
+          ${info?.builtin && html`<span class="badge info" title=${info.set ? info.set + '.yaml' : ''}>Встроенное</span>`}
+          ${info?.file && info.file !== schema.rules_file && html`<span class="badge" title="Файл проекта, где правило задано или переопределено">${info.file}</span>`}
+          ${(info?.layers || []).filter(l => l !== schema.rules_file && l !== info.file).map(l => html`<span class="badge" title="Тоже меняет это правило">${l}</span>`)}
+          ${info?.console && html`<span class="badge accent" title=${'Хранится в ' + schema.rules_file}>${info.base_yaml ? 'Изменено в консоли' : 'Создано в консоли'}</span>`}
           ${!info && html`<span class="badge accent">Сохранится в ${schema.rules_file}</span>`}
           ${dirty && html`<span class="badge warn">Не сохранено</span>`}
         </div>
@@ -493,23 +518,25 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
         <button type="button" aria-pressed=${mode === 'form'} disabled=${pending} onClick=${() => mode !== 'form' && toForm()}>Форма</button>
         <button type="button" aria-pressed=${mode === 'yaml'} disabled=${pending} onClick=${() => mode !== 'yaml' && toYAML()}>YAML</button>
       </div>
-      ${info?.console && html`<button type="button" class="btn" disabled=${saving} onClick=${() => setAsking(true)}>${info.builtin ? 'Сбросить к встроенному' : 'Удалить'}</button>`}
+      ${info && html`<a class="btn" href=${href(['rule-history'], { rule: id })}>История</a>`}
+      ${info?.console && html`<button type="button" class="btn" disabled=${saving} onClick=${() => setAsking(true)}>${info.base_yaml ? 'Сбросить изменения консоли' : 'Удалить'}</button>`}
       <a class="btn" href="#/rules">Отмена</a>
       <button type="button" class="btn primary" disabled=${!canSave} onClick=${save} title=${err ? 'Сначала исправьте ошибку' : ''}>${saving ? 'Сохраняю…' : 'Сохранить и применить'}</button>
     </header>
     <${ProblemBanner} error=${err} local=${localError || failure}/>
     ${asking && html`<div class="confirm-bar" role="alertdialog" aria-labelledby="reset-title">
-      <div><strong id="reset-title">${info.builtin ? html`Вернуть встроенную версию <code>${id}</code>?` : html`Удалить правило <code>${id}</code>?`}</strong>
-        <span class="block muted small">${info.builtin ? 'Изменения из консоли пропадут.' : 'Найденные им значения перестанут маскироваться.'}</span></div>
-      <button type="button" class="btn danger" onClick=${remove}>${info.builtin ? 'Сбросить' : 'Удалить'}</button>
+      <div><strong id="reset-title">${info.base_yaml ? html`Сбросить изменения консоли в <code>${id}</code>?` : html`Удалить правило <code>${id}</code>?`}</strong>
+        <span class="block muted small">${info.base_yaml ? `Правило вернётся к версии из ${info.layers?.filter(l => l !== schema.rules_file).pop() || 'встроенного набора'}.` : 'Найденные им значения перестанут маскироваться.'}</span></div>
+      <button type="button" class="btn danger" onClick=${remove}>${info.base_yaml ? 'Сбросить' : 'Удалить'}</button>
       <button type="button" class="btn" onClick=${() => setAsking(false)}>Отмена</button></div>`}
     <div class="editor-grid">
       <div class="editor-main">
         ${mode === 'form' ? html`<${RuleForm} model=${model} set=${set} schema=${schema} captures=${draft?.captures || []} err=${err} isNew=${isNew}/>`
           : html`<div class="yaml-pane">
               <textarea class="mono yaml" spellcheck="false" value=${yamlText} onInput=${e => setYamlText(e.target.value)} aria-label="YAML правила"></textarea>
-              <p class="muted small">Одно правило без ключей <code>version</code> и <code>override</code>: консоль добавит их сама. Комментарии не сохраняются.</p>
-              ${info?.builtin_yaml && html`<details><summary class="muted small">Встроенная версия</summary><pre class="code">${info.builtin_yaml}</pre></details>`}
+              <p class="muted small">Одно правило целиком, без ключей <code>version</code> и <code>override</code>. В <code>${schema.rules_file}</code> консоль запишет только поля, которые отличаются от версии ниже. Комментарии не сохраняются.</p>
+              ${info?.patch && html`<details><summary class="muted small">Что хранится в ${schema.rules_file}</summary><pre class="code">${info.patch}</pre></details>`}
+              ${info?.base_yaml && info?.console && html`<details><summary class="muted small">Версия без изменений консоли</summary><pre class="code">${info.base_yaml}</pre></details>`}
             </div>`}
       </div>
       <aside class="editor-side">
@@ -533,18 +560,13 @@ export function RuleEditor({ id, query, status }) {
   if (failed) return html`<section class="page"><a class="back" href="#/rules">← Все правила</a><${Notice} tone="danger">${failed}<//></section>`
   if (!schema.data || (id || from) && !src.data) return html`<section class="page"><${Loading}/></section>`
   const info = id ? src.data : null
-  if (info && !info.editable) {
-    return html`<section class="page"><a class="back" href="#/rules">← Все правила</a><h1>Правило <code>${id}</code></h1>
-      <${Notice} tone="warn">Правило задано в файле <code>${info.file}</code>. Консоль не меняет файлы, написанные вручную: правьте его там и перечитайте правила (SIGHUP).<//>
-      <pre class="code">${info.yaml}</pre></section>`
-  }
   let initial, sample
   if (info) {
     initial = info.model
     sample = stored('llm-guard:rule-sample:' + id, '')
   } else if (from) {
     // A copy starts as a new project rule with the same detection.
-    initial = { ...src.data.model, id: `${from}_copy`, origin: 'custom' }
+    initial = { ...src.data.model, id: `${from}_copy` }
     sample = stored('llm-guard:rule-sample:' + from, '')
   } else {
     const t = templates.find(x => x.id === template)

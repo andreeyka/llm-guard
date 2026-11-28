@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, putJSON, formatCount, formatTime, Notice, Loading } from './lib.js'
+import { html, href, useFetch, putJSON, sendJSON, formatCount, formatTime, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
 
 const categories = { PII: 'PII', SECRETS: 'Секреты' }
-const origins = { custom: 'Проект', 'python-baseline': 'Python', 'go-baseline': 'Go', 'merged-policy': 'Объединённое' }
-const originTitles = {
-  custom: 'Правило проекта', 'python-baseline': 'Перенесено из закреплённой политики на Python',
-  'go-baseline': 'Добавлено из закреплённой базы на Go', 'merged-policy': 'Сведено из нескольких политик',
+// source is where a rule comes from: a built-in set or the project file on top.
+export const consoleFile = 'console-rules.yaml'
+const sets = { pii: 'Встроенные: PII', secrets: 'Встроенные: секреты', secrets_gitleaks: 'Встроенные: gitleaks' }
+const source = r => r.file ? (r.file === consoleFile ? 'console' : 'file:' + r.file) : r.set ? 'set:' + r.set : ''
+export const sourceLabel = key => !key ? '—' : key === 'console' ? 'Консоль' : key.startsWith('set:') ? (sets[key.slice(4)] || key.slice(4)) : key.slice(5)
+const sourceTitle = r => r.file === consoleFile ? (r.set ? `Встроенное (${r.set}.yaml), изменено в консоли` : 'Создано в консоли')
+  : r.file ? (r.set ? `Встроенное (${r.set}.yaml), переопределено в ${r.file}` : `Задано в ${r.file}`) : r.set ? `Встроенный набор ${r.set}.yaml` : ''
+export const typeLabels = {
+  email: 'Email', email_local_part: 'Имя ящика email', phone: 'Телефон', person_name: 'ФИО', address: 'Адрес',
+  date_of_birth: 'Дата рождения', national_id: 'Личный номер', tax_id: 'Налоговый номер', business_registration_id: 'Рег. номер организации',
+  passport: 'Паспорт', bank_card: 'Банковская карта', bank_account: 'Банковский счёт', iban: 'IBAN', bic: 'БИК / BIC',
+  card_security_code: 'CVV / CVC', ip_address: 'IP-адрес', ip_network: 'IP-сеть', username: 'Имя пользователя', port: 'Порт',
+  path_segment: 'Часть пути', asset_id: 'Идентификатор объекта', equipment_name: 'Имя оборудования', domain_name: 'Домен', secret: 'Секрет',
 }
 // state is what the console filters by: removed rules are no longer in the catalog.
 const state = r => !r.active ? 'removed' : r.action === 'disabled' ? 'disabled' : 'enforce'
@@ -18,18 +27,18 @@ const stateTitles = { enforce: 'Найденные значения защища
 
 const ruleSizes = [25, 50, 100]
 const defaults = { sort: 'count', dir: 'desc', size: '50' }
-const filterKeys = ['q', 'category', 'state', 'hits']
+const filterKeys = ['q', 'category', 'state', 'hits', 'source', 'type', 'tag']
 const seenAt = r => r.last_seen ? Date.parse(r.last_seen) : 0
 const order = {
   id: (a, b) => a.id.localeCompare(b.id),
   category: (a, b) => (a.category || '').localeCompare(b.category || ''),
   state: (a, b) => state(a).localeCompare(state(b)),
-  origin: (a, b) => (origins[a.origin] || a.origin || '').localeCompare(origins[b.origin] || b.origin || ''),
+  source: (a, b) => sourceLabel(source(a)).localeCompare(sourceLabel(source(b))),
   count: (a, b) => a.count - b.count,
   last: (a, b) => seenAt(a) - seenAt(b),
 }
 // Text columns read naturally A→Z; numbers and dates open with the largest first.
-const firstDir = { id: 'asc', category: 'asc', state: 'asc', origin: 'asc', count: 'desc', last: 'desc' }
+const firstDir = { id: 'asc', category: 'asc', state: 'asc', source: 'asc', count: 'desc', last: 'desc' }
 
 // Filter changes replace the history entry so typing does not flood "Back".
 function setRuleQuery(query, changes, push = false) {
@@ -46,12 +55,12 @@ function Highlight({ text, term }) {
   return [text.slice(0, i), html`<mark>${text.slice(i, i + term.length)}</mark>`, text.slice(i + term.length)]
 }
 
-function SortHeader({ id, label, query, num, title }) {
+function SortHeader({ id, label, query, num, title, cls }) {
   const sort = query.get('sort') || defaults.sort
   const dir = query.get('dir') || defaults.dir
   const active = sort === id
   const next = active ? (dir === 'asc' ? 'desc' : 'asc') : firstDir[id]
-  return html`<th class=${num ? 'num' : ''} aria-sort=${active ? (dir === 'asc' ? 'ascending' : 'descending') : null} scope="col">
+  return html`<th class=${[num ? 'num' : '', cls || ''].join(' ').trim()} aria-sort=${active ? (dir === 'asc' ? 'ascending' : 'descending') : null} scope="col">
     <button type="button" class=${'sort' + (active ? ' active' : '')} title=${title || 'Сортировать'}
       onClick=${() => setRuleQuery(query, { sort: id, dir: next })}>
       ${label}<span class="arrow" aria-hidden="true">${active ? (dir === 'asc' ? '▲' : '▼') : '↕'}</span>
@@ -76,23 +85,28 @@ function Pager({ page, pages, query }) {
 }
 
 function RuleFilters({ query, rules, search }) {
-  const present = key => [...new Set(rules.map(r => r[key]).filter(Boolean))].sort()
+  const present = pick => [...new Set(rules.flatMap(r => [pick(r)].flat()).filter(Boolean))].sort()
   const filtered = filterKeys.some(k => query.get(k))
-  return html`<div class="toolbar" role="search">
-    <label class="grow"><span>Поиск по ID</span>
-      <input type="search" ref=${search} placeholder="email, aws, token…" title="Клавиша / переводит фокус сюда" value=${query.get('q') || ''}
-        onInput=${e => setRuleQuery(query, { q: e.target.value.trim() })}/></label>
-    <label><span>Категория</span>
-      <select value=${query.get('category') || ''} onChange=${e => setRuleQuery(query, { category: e.target.value })}>
+  const select = (key, label, values, text) => html`<label><span>${label}</span>
+      <select value=${query.get(key) || ''} onChange=${e => setRuleQuery(query, { [key]: e.target.value })}>
         <option value="">Все</option>
-        ${present('category').map(c => html`<option value=${c}>${categories[c] || c}</option>`)}
-      </select></label>
+        ${values.map(v => html`<option value=${v}>${text(v)}</option>`)}
+      </select></label>`
+  const tags = present(r => r.tags)
+  return html`<div class="toolbar" role="search">
+    <label class="grow"><span>Поиск</span>
+      <input type="search" ref=${search} placeholder="ID, название или тег: email, aws, token…" title="Клавиша / переводит фокус сюда" value=${query.get('q') || ''}
+        onInput=${e => setRuleQuery(query, { q: e.target.value.trim() })}/></label>
+    ${select('category', 'Категория', present(r => r.category), c => categories[c] || c)}
     <label><span>Состояние</span>
       <select value=${query.get('state') || ''} onChange=${e => setRuleQuery(query, { state: e.target.value })}>
         <option value="">Все</option>
         ${Object.entries(states).filter(([k]) => rules.some(r => state(r) === k)).map(([k, [label]]) => html`<option value=${k}>${label}</option>`)}
-        ${rules.some(r => r.configured) && html`<option value="console">Изменены в консоли</option>`}
+        ${rules.some(r => r.configured) && html`<option value="console">Переключены в консоли</option>`}
       </select></label>
+    ${select('source', 'Источник', present(source), sourceLabel)}
+    ${select('type', 'Что скрывает', present(r => r.types), t => typeLabels[t] || t)}
+    ${tags.length > 0 && select('tag', 'Тег', tags, t => t)}
     <label><span>Срабатывания</span>
       <select value=${query.get('hits') || ''} onChange=${e => setRuleQuery(query, { hits: e.target.value })}>
         <option value="">Все</option><option value="1">Были</option><option value="0">Не было</option>
@@ -114,7 +128,7 @@ function Summary({ rules }) {
     <div><dt>Включено</dt><dd>${formatCount(n('enforce'))}</dd></div>
     <div><dt>Отключено</dt><dd>${formatCount(n('disabled'))}</dd></div>
     ${n('removed') > 0 && html`<div><dt>Нет в каталоге</dt><dd>${formatCount(n('removed'))}</dd></div>`}
-    ${rules.some(r => r.configured) && html`<div class="changed"><dt>Изменено в консоли</dt><dd>${formatCount(rules.filter(r => r.configured).length)}</dd></div>`}
+    ${rules.some(r => r.configured) && html`<div class="changed"><dt>Переключено в консоли</dt><dd>${formatCount(rules.filter(r => r.configured).length)}</dd></div>`}
     <div><dt>Сработало</dt><dd>${formatCount(fired.length)}</dd></div>
     <div><dt>Срабатываний</dt><dd>${formatCount(fired.reduce((s, r) => s + r.count, 0))}</dd></div>
   </dl>`
@@ -142,7 +156,7 @@ function RuleSwitch({ rule, busy, locked, onSwitch }) {
 }
 
 // ConfirmBar floats over the page so the table does not move under the pointer.
-function ConfirmBar({ rule, onYes, onNo }) {
+function ConfirmBar({ rule, title, onYes, onNo }) {
   const yes = useRef(null)
   useEffect(() => {
     yes.current?.focus()
@@ -151,10 +165,82 @@ function ConfirmBar({ rule, onYes, onNo }) {
     return () => removeEventListener('keydown', esc)
   }, [rule.id])
   return html`<div class="confirm-bar" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-    <div><strong id="confirm-title">Выключить правило <code>${rule.id}</code>?</strong>
-      <span id="confirm-text" class="block muted small">Найденные им значения перестанут маскироваться в запросах к моделям.</span></div>
+    <div><strong id="confirm-title">${title || html`Выключить правило <code>${rule.id}</code>?`}</strong>
+      <span id="confirm-text" class="block muted small">${title ? 'Найденные ими' : 'Найденные им'} значения перестанут маскироваться в запросах к моделям.</span></div>
     <button type="button" class="btn danger" ref=${yes} onClick=${onYes}>Выключить</button>
     <button type="button" class="btn" onClick=${onNo}>Отмена</button>
+  </div>`
+}
+
+const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли' }
+const changeLabels = { added: 'новый', modified: 'изменён', removed: 'удалён' }
+const fileName = f => f.replace(/^rules\//, '').replace(/^endpoints\//, 'эндпоинты: ')
+
+// LoadStatus tells whether the rule files on disk are what runs, and why not.
+export function LoadStatus({ control, onLoaded }) {
+  const [tick, setTick] = useState(0)
+  const status = useFetch('/api/v1/rule-status', tick)
+  const [reloading, setReloading] = useState(false)
+  const [failure, setFailure] = useState(null)
+  // Poll so files changed on disk and automatic reloads show up without a refresh.
+  useEffect(() => { const t = setInterval(() => setTick(n => n + 1), 5000); return () => clearInterval(t) }, [])
+  const seen = useRef(null)
+  const s = status.data
+  useEffect(() => {
+    if (!s) return
+    if (seen.current && seen.current !== s.revision) onLoaded?.()
+    seen.current = s.revision
+  }, [s?.revision])
+  if (!s) return null
+  const reload = () => {
+    setReloading(true)
+    setFailure(null)
+    sendJSON('POST', '/api/v1/rule-reload', {}).then(
+      () => { setReloading(false); setTick(n => n + 1) },
+      e => { setReloading(false); setFailure(e.message) })
+  }
+  const t = formatTime(s.loaded_at)
+  const failedAt = s.error && formatTime(s.attempt_at)
+  const watching = s.watch_seconds > 0
+  const reloadButton = control && html`<button type="button" class="btn" disabled=${reloading} onClick=${reload}
+    title="Перечитать файлы правил и эндпоинтов, как по SIGHUP">${reloading ? 'Перечитываю…' : 'Перечитать'}</button>`
+  return html`<div class="load-status">
+    ${s.error && html`<div class="notice danger" role="alert">
+      <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>
+      Работает предыдущая версия каталога.
+      <span class="block">${s.error.file && html`Файл <code>${s.error.file}</code>`}${s.error.rule && html`, правило <code>${s.error.rule}</code>`}${s.error.field && html`, поле <code>${s.error.field}</code>`}${(s.error.file || s.error.rule) ? ': ' : ''}${s.error.message}${s.error.detail && html` — <code>${s.error.detail}</code>`}</span>
+      ${!watching && html`<span class="block small">Исправьте файл и перечитайте правила${control ? '' : ' (SIGHUP)'}.</span>`}
+    </div>`}
+    ${s.changed.length > 0 && !s.error && html`<div class="notice warn" role="status">
+      <span>На диске изменены файлы, которые ещё не применены: ${s.changed.map(c => html`<code title=${changeLabels[c.change]}>${fileName(c.file)}</code> `)}
+        ${watching ? html`<span class="muted small">Подхватятся автоматически в течение ${formatCount(Math.ceil(s.watch_seconds * 2))} с.</span>` : control ? '' : html`<span class="small">Пошлите SIGHUP, чтобы применить.</span>`}</span>
+      ${reloadButton}
+    </div>`}
+    ${s.orphans.length > 0 && html`<div class="notice warn" role="status">В <code>${consoleFile}</code> есть изменения правил, которых сейчас нет в каталоге:
+      ${s.orphans.map(id => html`<code>${id}</code> `)}. Они ждут возвращения правила.</div>`}
+    ${failure && html`<div class="notice danger" role="alert">${failure}</div>`}
+    <p class="load-line muted small">
+      <span>Каталог загружен ${t.time !== '—' ? `${t.time} ${t.date}` : ''} ${triggers[s.loaded_by] || s.loaded_by || ''}</span>
+      <span title=${s.files.map(f => `${f.name}: ${f.kind === 'endpoints' ? 'эндпоинты' : formatCount(f.rules) + ' правил'}`).join('\n')}>
+        файлов: ${formatCount(s.files.length)}</span>
+      <span>${watching ? `файлы проверяются каждые ${formatCount(s.watch_seconds)} с` : 'автоподхват выключен (rules.watch)'}</span>
+      <a href="#/rule-history">История изменений</a>
+      ${!s.changed.length && !s.error && reloadButton}
+    </p>
+  </div>`
+}
+
+// BulkBar acts on the selected rules: every one of them changes, or none.
+function BulkBar({ selected, rows, onSelect, onApply, busy }) {
+  const n = selected.size
+  if (!n) return null
+  const visible = rows.filter(r => selected.has(r.id)).length
+  return html`<div class="bulk-bar" role="region" aria-label="Выбранные правила">
+    <strong>Выбрано: ${formatCount(n)}</strong>${visible < n && html`<span class="muted small">(под фильтром ${formatCount(visible)})</span>`}
+    <span class="spacer"></span>
+    <button type="button" class="btn" disabled=${busy} onClick=${() => onApply('enforce')}>Включить</button>
+    <button type="button" class="btn danger" disabled=${busy} onClick=${() => onApply('disabled')}>Выключить</button>
+    <button type="button" class="btn" disabled=${busy} onClick=${() => onSelect(new Set())}>Снять выделение</button>
   </div>`
 }
 
@@ -166,6 +252,20 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   // A switch stays pending until the refreshed list shows its result.
   useEffect(() => { if (!rules.loading) setBusy({}) }, [rules.data, rules.loading])
   const [asking, setAsking] = useState(null)
+  const [selected, setSelected] = useState(() => new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkAsk, setBulkAsk] = useState(null)
+  const applyBulk = action => {
+    setBulkAsk(null)
+    setFailure(null)
+    setBulkBusy(true)
+    const ids = [...selected]
+    sendJSON('PUT', '/api/v1/rule-actions', { ids, action }).then(
+      () => { setBulkBusy(false); setSelected(new Set()); setTick(t => t + 1) },
+      e => { setBulkBusy(false); setFailure(`Правила не переключены: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
+  }
+  const onBulk = action => action === 'disabled' ? setBulkAsk(action) : applyBulk(action)
+  const toggle = id => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   const apply = (rule, action) => {
     setAsking(null)
     setFailure(null)
@@ -190,8 +290,11 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   const all = rules.data || []
   const term = (query.get('q') || '').toLowerCase()
   const category = query.get('category'), wanted = query.get('state'), hits = query.get('hits')
-  const rows = all.filter(r => (!term || r.id.toLowerCase().includes(term)) && (!category || r.category === category) &&
-    (!wanted || matchState(r, wanted)) && (!hits || (hits === '1') === (r.count > 0)))
+  const src = query.get('source'), type = query.get('type'), tag = query.get('tag')
+  const matches = r => !term || r.id.toLowerCase().includes(term) || (r.title || '').toLowerCase().includes(term) || (r.tags || []).some(t => t.includes(term))
+  const rows = all.filter(r => matches(r) && (!category || r.category === category) &&
+    (!wanted || matchState(r, wanted)) && (!hits || (hits === '1') === (r.count > 0)) &&
+    (!src || source(r) === src) && (!type || (r.types || []).includes(type)) && (!tag || (r.tags || []).includes(tag)))
   const sort = order[query.get('sort')] ? query.get('sort') : defaults.sort
   const sign = (query.get('dir') || defaults.dir) === 'asc' ? 1 : -1
   // Ties fall back to the ID so equal rows never swap places between renders.
@@ -202,8 +305,10 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   const page = Math.min(pages, Math.max(1, Number(query.get('page')) || 1))
   const shown = rows.slice((page - 1) * size, page * size)
   const peak = Math.max(1, ...all.map(r => r.count))
-  const headers = [['id', 'Правило'], ['category', 'Категория'], ['state', 'Состояние'], ['origin', 'Источник', 'Откуда взято правило'],
-    ['count', 'Срабатываний', '', true], ['last', 'Последнее', 'Время последнего срабатывания']]
+  const headers = [['id', 'Правило'], ['category', 'Категория'], ['state', 'Состояние'], ['source', 'Источник', 'Встроенный набор или файл, где правило задано или изменено', false, 'col-source'],
+    ['count', 'Срабатываний', '', true], ['last', 'Последнее', 'Время последнего срабатывания', false, 'col-last']]
+  const selectable = rows.filter(r => r.active)
+  const allSelected = selectable.length > 0 && selectable.every(r => selected.has(r.id))
   return html`<section class="pane list-pane rules-pane">
     <div class="toolbar head">
       <h1 class="toolbar-title">Правила</h1>
@@ -214,37 +319,46 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       <button type="button" class="btn" onClick=${() => setTick(t => t + 1)} disabled=${rules.loading} title="Загрузить свежие счётчики">Обновить</button>
       ${control && html`<a class="btn primary" href="#/rule-editor">Новое правило</a>`}
     </div>
+    <${LoadStatus} control=${control} onLoaded=${() => setTick(t => t + 1)}/>
     ${query.get('saved') && html`<div class="notice ok switch-error" role="status"><span>Правило <code>${query.get('saved')}</code> сохранено и применено.</span>
       <button type="button" class="link" onClick=${() => setRuleQuery(query, { saved: '' })}>Скрыть</button></div>`}
     ${rules.data && html`<${RuleFilters} query=${query} rules=${all} search=${search}/>`}
     ${asking && html`<${ConfirmBar} rule=${asking} onYes=${() => apply(asking, 'disabled')} onNo=${() => setAsking(null)}/>`}
+    ${bulkAsk && html`<${ConfirmBar} rule=${{ id: 'bulk' }} title=${`Выключить выбранные правила (${formatCount(selected.size)})?`} onYes=${() => applyBulk('disabled')} onNo=${() => setBulkAsk(null)}/>`}
+    ${control && html`<${BulkBar} selected=${selected} rows=${rows} onSelect=${setSelected} onApply=${onBulk} busy=${bulkBusy}/>`}
     ${failure && html`<div class="notice danger switch-error" role="alert">${failure}<button type="button" class="link" onClick=${() => setFailure(null)}>Скрыть</button></div>`}
     ${rules.error ? html`<${Notice} tone="danger">${rules.error}<//>` : !rules.data ? html`<${Loading}/>` : html`
     <div class="table-scroll">
       <table class="grid rules">
-        <colgroup><col class="c-id"/><col class="c-cat"/><col class="c-state"/><col class="c-origin"/><col class="c-count"/><col class="c-last"/><col class="c-links"/></colgroup>
+        <colgroup>${control && html`<col class="c-pick"/>`}<col class="c-id"/><col class="c-cat"/><col class="c-state"/><col class="c-source col-source"/><col class="c-count"/><col class="c-last col-last"/><col class="c-links"/></colgroup>
         <thead><tr>
-          ${headers.map(([id, label, title, num]) => html`<${SortHeader} key=${id} id=${id} label=${label} title=${title} num=${num} query=${query}/>`)}
+          ${control && html`<th scope="col" class="pick"><input type="checkbox" aria-label="Выбрать все правила под фильтром" title="Все правила под фильтром, на всех страницах"
+            checked=${allSelected} disabled=${!selectable.length}
+            onChange=${e => setSelected(s => { const n = new Set(s); selectable.forEach(r => e.target.checked ? n.add(r.id) : n.delete(r.id)); return n })}/></th>`}
+          ${headers.map(([id, label, title, num, cls]) => html`<${SortHeader} key=${id} id=${id} label=${label} title=${title} num=${num} cls=${cls} query=${query}/>`)}
           <th scope="col">Ссылки</th>
         </tr></thead>
         <tbody>${shown.map(r => {
           const [label, tone] = states[state(r)]
           const t = r.last_seen && formatTime(r.last_seen)
-          return html`<tr key=${r.id} class=${'rule' + (r.count > 0 ? '' : ' idle')} data-rule=${r.id}>
-          <th scope="row" class="mono truncate" title=${r.id}>
-            ${r.revision ? html`<a href=${href(['rules', r.id, 'versions', r.revision])} title="Открыть YAML правила"><${Highlight} text=${r.id} term=${term}/></a>` : html`<${Highlight} text=${r.id} term=${term}/>`}
+          return html`<tr key=${r.id} class=${'rule' + (r.count > 0 ? '' : ' idle') + (selected.has(r.id) ? ' picked' : '')} data-rule=${r.id}>
+          ${control && html`<td class="pick">${r.active && html`<input type="checkbox" aria-label=${'Выбрать ' + r.id} checked=${selected.has(r.id)} onChange=${() => toggle(r.id)}/>`}</td>`}
+          <th scope="row" class="truncate" title=${r.title ? `${r.id} — ${r.title}` : r.id}>
+            <span class="mono">${r.revision ? html`<a href=${href(['rules', r.id, 'versions', r.revision])} title="Открыть YAML правила"><${Highlight} text=${r.id} term=${term}/></a>` : html`<${Highlight} text=${r.id} term=${term}/>`}</span>
+            ${(r.title || r.tags?.length > 0) && html`<span class="rule-meta">${r.title && html`<span class="muted"><${Highlight} text=${r.title} term=${term}/></span>`}${(r.tags || []).map(t => html`<button type="button" class="tag" title="Показать правила с этим тегом" onClick=${() => setRuleQuery(query, { tag: t })}>${t}</button>`)}</span>`}
           </th>
           <td>${r.category ? html`<span class=${'badge ' + (r.category === 'SECRETS' ? 'danger' : 'info')}>${categories[r.category] || r.category}</span>` : '—'}</td>
           <td>${r.active ? html`<${RuleSwitch} rule=${r} busy=${busy[r.id]} locked=${!control} onSwitch=${onSwitch}/>`
             : html`<span class=${'badge ' + tone} title=${stateTitles[state(r)]}>${label}</span>`}</td>
-          <td class="muted truncate" title=${originTitles[r.origin] || r.origin || ''}>${origins[r.origin] || r.origin || '—'}</td>
+          <td class="muted truncate col-source" title=${sourceTitle(r)}>${sourceLabel(source(r))}</td>
           <td class="num">${r.count > 0 ? html`<span class="bar" aria-hidden="true"><span style=${{ width: Math.max(4, Math.round(r.count / peak * 100)) + '%' }}></span></span><span class="count">${formatCount(r.count)}</span>` : html`<span class="muted">0</span>`}</td>
-          <td>${t ? html`<span class="time">${t.time}</span> <span class="muted small">${t.date}</span>` : html`<span class="muted">—</span>`}</td>
+          <td class="col-last">${t ? html`<span class="time">${t.time}</span> <span class="muted small">${t.date}</span>` : html`<span class="muted">—</span>`}</td>
           <td class="links">
             ${r.count > 0 && html`<a href=${href(['rules', r.id, 'hits'])}>Все</a>`}
             ${r.last_hit && html`<a href=${href(['flows', r.last_flow, 'findings', r.last_hit], { rule: r.id })} title="Открыть последнее срабатывание">Последнее</a>`}
             ${r.revision && html`<a href=${href(['rules', r.id, 'versions', r.revision])}>YAML</a>`}
             ${control && r.active && html`<a href=${href(['rule-editor', r.id])}>Изменить</a>`}
+            <a href=${href(['rule-history'], { rule: r.id })} title="История изменений правила">История</a>
           </td></tr>`
         })}</tbody>
       </table>
@@ -286,6 +400,7 @@ export function RuleVersion({ rule, revision, control }) {
   return html`<section class="page">
     <a class="back" href="#/rules">← Все правила</a>
     <div class="editor-head"><h1>Правило <code>${rule}</code></h1><span class="spacer"></span>
+      <a class="btn" href=${href(['rule-history'], { rule })}>История</a>
       ${control && html`<a class="btn" href=${href(['rule-editor'], { from: rule })} title="Новое правило проекта на основе этого">Копировать</a>
         <a class="btn primary" href=${href(['rule-editor', rule])}>Изменить</a>`}</div>
     <p class="muted">Версия каталога ${revision}</p>

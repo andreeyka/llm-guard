@@ -445,7 +445,17 @@ func (m *Manager) Watch(stop <-chan struct{}, every time.Duration) {
 		m.statusMu.Lock()
 		failed := m.status.failedFiles
 		m.statusMu.Unlock()
-		if sum == fingerprint(m.Snapshot().in.files) || sum == failed {
+		if sum == fingerprint(m.Snapshot().in.files) {
+			// The files are back to what runs: a failure of other files is moot.
+			if failed != "" {
+				m.statusMu.Lock()
+				m.status.err, m.status.failedFiles = nil, ""
+				m.statusMu.Unlock()
+			}
+			seen = ""
+			continue
+		}
+		if sum == failed {
 			seen = ""
 			continue
 		}

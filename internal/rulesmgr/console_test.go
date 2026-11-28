@@ -300,6 +300,13 @@ func TestWatchPicksUpChanges(t *testing.T) {
 	if m.Status().AttemptAt != first {
 		t.Fatal("broken files retried")
 	}
+	// Putting the loaded file back clears the failure without a reload.
+	if err = os.WriteFile(filepath.Join(dir, "local.yaml"), doc("{id: email, override: true, action: disabled}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !wait(func() bool { return m.Status().Error == nil }) {
+		t.Fatal("stale failure kept")
+	}
 }
 
 func TestEditorErrorsNameTheField(t *testing.T) {

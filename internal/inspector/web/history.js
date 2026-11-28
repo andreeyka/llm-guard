@@ -1,0 +1,98 @@
+// Rule history: every change of the running catalog, with a diff and a way
+// to bring an earlier version back through the console editor's save.
+import { useState } from './vendor/preact-htm.js'
+import { html, href, useFetch, sendJSON, formatTime, formatCount, Notice, Loading } from './lib.js'
+
+const triggers = {
+  startup: ['Запуск', 'Изменилось, пока сервер был остановлен'], signal: ['SIGHUP', 'Перечитано по сигналу'],
+  watch: ['Файл', 'Файл изменён на диске и подхвачен автоматически'], manual: ['Перечитано', 'Кнопка «Перечитать» в консоли'],
+  console: ['Консоль', 'Изменено в консоли'],
+}
+const changes = { added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }
+
+// diffLines is a line-level LCS diff: small inputs, so the quadratic table is fine.
+export function diffLines(a, b) {
+  const x = a ? a.replace(/\n$/, '').split('\n') : [], y = b ? b.replace(/\n$/, '').split('\n') : []
+  const n = x.length, m = y.length
+  const t = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i][j] = x[i] === y[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1])
+  const out = []
+  let i = 0, j = 0
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { out.push([' ', x[i]]); i++; j++ }
+    // Removed lines go before added ones, as in a unified diff.
+    else if (i < n && (j >= m || t[i + 1][j] >= t[i][j + 1])) out.push(['-', x[i++]])
+    else out.push(['+', y[j++]])
+  }
+  return out
+}
+
+function Diff({ before, after }) {
+  const lines = diffLines(before, after)
+  return html`<pre class="code diff">${lines.map(([op, text]) => html`<span class=${op === '+' ? 'add' : op === '-' ? 'del' : 'same'}>${op} ${text}\n</span>`)}</pre>`
+}
+
+function Event({ e, control, active }) {
+  const [open, setOpen] = useState(false)
+  const [state, setState] = useState({})
+  const [label, tone] = changes[e.change] || [e.change, 'muted']
+  const [trigger, why] = triggers[e.trigger] || [e.trigger, '']
+  const t = formatTime(e.at)
+  // Restoring writes the old version as the console layer, as a save in the editor does.
+  const restore = () => {
+    setState({ busy: true })
+    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(e.rule)}`, { source: e.before, create: !active }).then(
+      () => setState({ done: true }),
+      err => setState({ error: err.data?.error ? `${err.data.error.message}${err.data.error.field ? ` (${err.data.error.field})` : ''}` : err.message }))
+  }
+  return html`<li class="history-item">
+    <button type="button" class="history-row" aria-expanded=${open} onClick=${() => setOpen(!open)}>
+      <span class="time">${t.time}</span><span class="muted small">${t.date}</span>
+      <span class=${'badge ' + tone}>${label}</span>
+      <code class="rule-id">${e.rule}</code>
+      <span class="chip" title=${why}>${trigger}</span>
+      <span class="muted small mono">${e.before_version || '∅'} → ${e.after_version || '∅'}</span>
+    </button>
+    ${open && html`<div class="history-body">
+      <${Diff} before=${e.before} after=${e.after}/>
+      <div class="history-actions">
+        <a href=${href(['rule-history'], { rule: e.rule })}>Вся история правила</a>
+        ${active && html`<a href=${href(['rule-editor', e.rule])}>Открыть в редакторе</a>`}
+        <span class="spacer"></span>
+        ${control && e.before && !state.done && html`<button type="button" class="btn" disabled=${state.busy} onClick=${restore}
+          title="Сохранить версию до этого изменения в консоли">${active ? 'Вернуть версию до изменения' : 'Восстановить правило'}</button>`}
+        ${state.done && html`<span class="badge ok">Восстановлено</span>`}
+      </div>
+      ${state.error && html`<${Notice} tone="danger">${state.error}<//>`}
+    </div>`}
+  </li>`
+}
+
+export function RuleHistory({ query, control }) {
+  const rule = query.get('rule') || ''
+  const [pages, setPages] = useState([0])
+  const [filter, setFilter] = useState(rule)
+  const active = useFetch('/api/v1/rules')
+  const ids = new Set((active.data || []).filter(r => r.active).map(r => r.id))
+  const list = pages.map(before => ({ before, page: useFetch(`/api/v1/rule-history?limit=50${rule ? '&rule=' + encodeURIComponent(rule) : ''}${before ? '&before=' + before : ''}`) }))
+  const items = list.flatMap(p => p.page.data?.items || [])
+  const last = list[list.length - 1].page
+  const since = list[0].page.data?.since && formatTime(list[0].page.data.since)
+  const failed = list.find(p => p.page.error)
+  return html`<section class="page history-page">
+    <a class="back" href="#/rules">← Все правила</a>
+    <div class="editor-head"><h1>${rule ? html`История правила <code>${rule}</code>` : 'История изменений правил'}</h1><span class="spacer"></span>
+      <form class="inline" onSubmit=${e => { e.preventDefault(); location.hash = href(['rule-history'], { rule: filter.trim() }) }}>
+        <input type="search" placeholder="ID правила" value=${filter} onInput=${e => setFilter(e.target.value)} aria-label="ID правила"/>
+        <button class="btn" type="submit">Показать</button>
+        ${rule && html`<a class="btn" href="#/rule-history">Все правила</a>`}
+      </form></div>
+    <p class="muted">Каждая смена каталога: правка в консоли, файл на диске, SIGHUP или запуск с новыми файлами.
+      ${since && since.time !== '—' && ` История ведётся с ${since.time} ${since.date}.`}</p>
+    ${failed ? html`<${Notice} tone="danger">${failed.page.error}<//>` : !list[0].page.data ? html`<${Loading}/>` : !items.length
+      ? html`<${Notice}>Изменений пока не было.<//>`
+      : html`<ul class="history">${items.map(e => html`<${Event} key=${e.seq} e=${e} control=${control} active=${ids.has(e.rule)}/>`)}</ul>
+        ${last.data?.next ? html`<button type="button" class="btn" onClick=${() => setPages(p => [...p, last.data.next])}>Показать ещё</button>`
+          : last.loading ? html`<${Loading}/>` : html`<p class="list-end">Это все записи${items.length ? `: ${formatCount(items.length)}` : ''}.</p>`}`}
+  </section>`
+}

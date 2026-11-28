@@ -29,13 +29,16 @@ intercept:
   bypass: []
   sniff_body: true
 state: {session_ttl: 24h}
-# rules: {extra_dir: ./rules.d, console: read}  # console: write lets the journal viewer switch and edit rules
-# Example rules.d/local.yaml (send SIGHUP after editing):
+# rules: {extra_dir: ./rules.d, console: read, watch: 2s}  # console: write lets the journal viewer switch and edit rules
+# Changed rule and endpoint files are applied within about two watch intervals (watch: off to rely on SIGHUP).
+# Check files before deploying: llm-guard rules check -config config.yaml
+# Example rules.d/local.yaml; an override lists only the fields it changes:
 # version: 2
 # rules:
 #   - {id: email, override: true, action: disabled}
 #   - id: inventory
-#     origin: custom
+#     title: Inventory number
+#     tags: [assets]
 #     category: PII
 #     action: enforce
 #     pattern: 'INV-[0-9]+'
