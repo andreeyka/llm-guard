@@ -193,8 +193,47 @@ func (m *Manager) consoleOf(snap *Snapshot) (*consoleDoc, error) {
 // writeConsole stores the console layer of next, refusing to overwrite a
 // file someone changed on disk since it was read.
 func (m *Manager) writeConsole(next *Snapshot) error {
+	return m.installConsole(next, nil)
+}
+
+func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) error {
 	key := rulesPrefix + RulesFile
 	path := filepath.Join(m.ruleDir, RulesFile)
+	var staged string
+	if next.in.console != nil {
+		if err := os.MkdirAll(m.ruleDir, 0700); err != nil {
+			return err
+		}
+		var err error
+		staged, err = stageFile(m.ruleDir, next.in.console, 0600)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(staged)
+	}
+	if err := checkFileHash(path, next.in.files[key], ErrConsoleChanged); err != nil {
+		return err
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
+	}
+	if staged == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		delete(next.in.files, key)
+		return nil
+	}
+	if err := os.Rename(staged, path); err != nil {
+		return err
+	}
+	next.in.files[key] = digest(next.in.console)
+	return nil
+}
+
+func checkFileHash(path, expected string, changed error) error {
 	raw, err := os.ReadFile(path)
 	disk := ""
 	switch {
@@ -203,20 +242,9 @@ func (m *Manager) writeConsole(next *Snapshot) error {
 	case !errors.Is(err, os.ErrNotExist):
 		return err
 	}
-	if disk != next.in.files[key] {
-		return ErrConsoleChanged
+	if disk != expected {
+		return changed
 	}
-	if next.in.console == nil {
-		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		delete(next.in.files, key)
-		return nil
-	}
-	if err = writeAtomic(m.ruleDir, RulesFile, next.in.console); err != nil {
-		return err
-	}
-	next.in.files[key] = digest(next.in.console)
 	return nil
 }
 
@@ -457,12 +485,27 @@ func writeAtomic(dir, name string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+name+"-*")
+	return replaceAtomic(dir, name, data, 0600)
+}
+
+func replaceAtomic(dir, name string, data []byte, mode os.FileMode) error {
+	staged, err := stageFile(dir, data, mode)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer os.Remove(staged)
+	return os.Rename(staged, filepath.Join(dir, name))
+}
+
+func stageFile(dir string, data []byte, mode os.FileMode) (string, error) {
+	tmp, err := os.CreateTemp(dir, ".llm-guard-rule-*")
+	if err != nil {
+		return "", err
+	}
 	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -470,7 +513,8 @@ func writeAtomic(dir, name string, data []byte) error {
 		err = e
 	}
 	if err != nil {
-		return err
+		os.Remove(tmp.Name())
+		return "", err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, name))
+	return tmp.Name(), nil
 }

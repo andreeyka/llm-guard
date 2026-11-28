@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
 import { Replacement } from './findings.js'
+import { consoleFile, PromoteDialog } from './rule-promote.js'
+
+export { consoleFile }
 
 const categories = { PII: 'PII', SECRETS: 'Секреты' }
 // source is where a rule comes from: a built-in set or the project file on top.
-export const consoleFile = 'console-rules.yaml'
 const sets = { pii: 'Встроенные: PII', secrets: 'Встроенные: секреты', secrets_gitleaks: 'Встроенные: gitleaks' }
 const source = r => r.file ? (r.file === consoleFile ? 'console' : 'file:' + r.file) : r.set ? 'set:' + r.set : ''
 export const sourceLabel = key => !key ? '—' : key === 'console' ? 'Консоль' : key.startsWith('set:') ? (sets[key.slice(4)] || key.slice(4)) : key.slice(5)
@@ -200,14 +202,14 @@ function ConfirmBar({ rule, title, action, onYes, onNo }) {
   </form>`
 }
 
-const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли', expiry: 'по истечении срока переключения' }
+const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли', promote: 'переносом в файл проекта', expiry: 'по истечении срока переключения' }
 const changeLabels = { added: 'новый', modified: 'изменён', removed: 'удалён' }
 const fileName = f => f.replace(/^rules\//, '').replace(/^endpoints\//, 'эндпоинты: ')
 
 // LoadStatus tells whether the rule files on disk are what runs, and why not.
-export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
+export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTemporary = false }) {
   const [tick, setTick] = useState(0)
-  const status = useFetch('/api/v1/rule-status', tick)
+  const status = useFetch('/api/v1/rule-status', tick + ':' + refresh)
   const [reloading, setReloading] = useState(false)
   const [failure, setFailure] = useState(null)
   // Poll so files changed on disk and automatic reloads show up without a refresh.
@@ -267,13 +269,15 @@ export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
       <span>${watching ? `файлы проверяются каждые ${formatCount(s.watch_seconds)} с` : 'автоподхват выключен (rules.watch)'}</span>
       <a href="#/rule-report">Анализ правил</a>
       <a href="#/rule-history">История изменений</a>
+      ${control && onPromoteAll && s.files.some(f => f.kind === 'console' && f.rules > 0) &&
+        html`<button type="button" class="btn" onClick=${onPromoteAll}>Перенести все в файл…</button>`}
       ${!s.changed.length && !s.error && reloadButton}
     </p>
   </div>`
 }
 
 // BulkBar acts on the selected rules: every one of them changes, or none.
-function BulkBar({ selected, rows, onSelect, onApply, busy }) {
+function BulkBar({ selected, rows, consoleIds, onSelect, onApply, onPromote, busy }) {
   const n = selected.size
   if (!n) return null
   const visible = rows.filter(r => selected.has(r.id)).length
@@ -283,11 +287,13 @@ function BulkBar({ selected, rows, onSelect, onApply, busy }) {
     <button type="button" class="btn" disabled=${busy} onClick=${() => onApply('enforce')}>Включить</button>
     <button type="button" class="btn" disabled=${busy} onClick=${() => onApply('observe')} title="Находить и писать в журнал, но не маскировать">Наблюдать</button>
     <button type="button" class="btn danger" disabled=${busy} onClick=${() => onApply('disabled')}>Выключить</button>
+    <button type="button" class="btn" disabled=${busy || !consoleIds.length} onClick=${() => onPromote(consoleIds)}
+      title=${'Выбранные записи из ' + consoleFile + ': ' + consoleIds.length}>Перенести в файл…</button>
     <button type="button" class="btn" disabled=${busy} onClick=${() => onSelect(new Set())}>Снять выделение</button>
   </div>`
 }
 
-export function RuleList({ query = new URLSearchParams(), control = false }) {
+export function RuleList({ query = new URLSearchParams(), control = false, promote = false }) {
   const [tick, setTick] = useState(0)
   const rules = useFetch('/api/v1/rules', tick)
   const [busy, setBusy] = useState({})
@@ -297,6 +303,15 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   const [asking, setAsking] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
   const [bulkBusy, setBulkBusy] = useState(false)
+  // null closes the dialog; undefined IDs request every console entry, including orphan patches.
+  const [promotion, setPromotion] = useState(null)
+  const [movedTo, setMovedTo] = useState('')
+  const onMoved = target => {
+    setPromotion(null)
+    setMovedTo(target)
+    setSelected(new Set())
+    setTick(t => t + 1)
+  }
   const applyBulk = (ids, action, options) => {
     setAsking(null)
     setFailure(null)
@@ -351,6 +366,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
   const peak = Math.max(1, ...all.map(r => r.count))
   const headers = [['id', 'Правило'], ['category', 'Категория'], ['state', 'Состояние'], ['source', 'Источник', 'Встроенный набор или файл, где правило задано или изменено', false, 'col-source'],
     ['count', 'Срабатываний', '', true], ['last', 'Последнее', 'Время последнего срабатывания', false, 'col-last']]
+  const consoleIds = all.filter(r => r.active && r.file === consoleFile && selected.has(r.id)).map(r => r.id)
   const selectable = rows.filter(r => r.active)
   const allSelected = selectable.length > 0 && selectable.every(r => selected.has(r.id))
   return html`<section class="pane list-pane rules-pane">
@@ -363,7 +379,10 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       <button type="button" class="btn" onClick=${() => setTick(t => t + 1)} disabled=${rules.loading} title="Загрузить свежие счётчики">Обновить</button>
       ${control && html`<a class="btn primary" href="#/rule-editor">Новое правило</a>`}
     </div>
-    <${LoadStatus} control=${control} hasTemporary=${all.some(r => r.expires)} onLoaded=${() => setTick(t => t + 1)}/>
+    <${LoadStatus} control=${control} refresh=${movedTo} onPromoteAll=${() => setPromotion({})} hasTemporary=${all.some(r => r.expires)} onLoaded=${() => setTick(t => t + 1)}/>
+    ${promotion && html`<${PromoteDialog} ids=${promotion.ids} writable=${promote} onClose=${() => setPromotion(null)} onMoved=${onMoved}/>`}
+    ${movedTo && html`<div class="notice ok switch-error" role="status"><span>Записи перенесены в <code>${movedTo}</code>.</span>
+      <button type="button" class="link" onClick=${() => setMovedTo('')}>Скрыть</button></div>`}
     ${query.get('saved') && html`<div class="notice ok switch-error" role="status"><span>Правило <code>${query.get('saved')}</code> сохранено и применено.</span>
       <button type="button" class="link" onClick=${() => setRuleQuery(query, { saved: '' })}>Скрыть</button></div>`}
     ${rules.data && html`<${RuleFilters} query=${query} rules=${all} search=${search}/>`}
@@ -371,7 +390,7 @@ export function RuleList({ query = new URLSearchParams(), control = false }) {
       title=${asking.ids && `${leaving[asking.action][0]} выбранные правила (${formatCount(asking.ids.length)})?`}
       onYes=${options => asking.ids ? applyBulk(asking.ids, asking.action, options) : apply(asking.rule, asking.action, options)}
       onNo=${() => setAsking(null)}/>`}
-    ${control && html`<${BulkBar} selected=${selected} rows=${rows} onSelect=${setSelected} onApply=${onBulk} busy=${bulkBusy}/>`}
+    ${control && html`<${BulkBar} selected=${selected} rows=${rows} consoleIds=${consoleIds} onPromote=${ids => setPromotion({ ids })} onSelect=${setSelected} onApply=${onBulk} busy=${bulkBusy}/>`}
     ${failure && html`<div class="notice danger switch-error" role="alert">${failure}<button type="button" class="link" onClick=${() => setFailure(null)}>Скрыть</button></div>`}
     ${rules.error ? html`<${Notice} tone="danger">${rules.error}<//>` : !rules.data ? html`<${Loading}/>` : html`
     <div class="table-scroll">

@@ -1,8 +1,9 @@
 // Rule editor: a form over the rule YAML schema, a raw YAML tab, a live
 // sandbox and a replay of recent journal requests. The server compiles every
 // draft against the whole catalog; nothing is applied until "Save".
-import { useEffect, useRef, useState } from './vendor/preact-htm.js'
+import { useEffect, useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, sendJSON, stored, store, formatCount, ReasonField, Notice, Loading } from './lib.js'
+import { PromoteDialog } from './rule-promote.js'
 
 // --- Labels -----------------------------------------------------------------
 
@@ -450,7 +451,7 @@ function ProblemBanner({ error, local }) {
     ${error.field && html` в поле «${fieldName(error.field)}»`}${error.detail && html`: <code>${error.detail}</code>`}</div>`
 }
 
-function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
+function EditorBody({ schema, info, initial, initialSample, isNew, status, onMoved }) {
   const id = info?.id || ''
   const [model, setModel] = useState(initial)
   const [mode, setMode] = useState('form')
@@ -461,13 +462,13 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState(null)
   const [asking, setAsking] = useState(false)
+  const [moving, setMoving] = useState(false)
   const [reason, setReason] = useState('')
   const set = (path, value) => setModel(m => assoc(m, path, value))
   const source = mode === 'yaml' ? yamlText : JSON.stringify(clean(model))
   const replaces = isNew ? '' : id
   const ruleId = mode === 'form' ? model.id : (draft?.model?.id || id)
-  // The first compiled YAML is the baseline: the form and YAML views both normalize to it.
-  const baseline = useRef(null)
+  const [validatedSource, setValidatedSource] = useState(null)
   const [dirty, setDirty] = useState(isNew)
   const setSample = v => { setSampleState(v); store('llm-guard:rule-sample:' + (isNew ? '' : id), v) }
 
@@ -480,8 +481,8 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
         if (ctl.signal.aborted) return
         setDraft(d)
         setPending(false)
-        if (d.yaml && baseline.current === null) baseline.current = d.yaml
-        setDirty(isNew || !d.yaml || d.yaml !== baseline.current)
+        setValidatedSource(source)
+        setDirty(isNew || !d.yaml || d.yaml !== info?.yaml)
       },
       e => { if (!ctl.signal.aborted) { setPending(false); setFailure(e.message) } }), 350)
     return () => { clearTimeout(t); ctl.abort() }
@@ -538,11 +539,15 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
         <button type="button" aria-pressed=${mode === 'yaml'} disabled=${pending} onClick=${() => mode !== 'yaml' && toYAML()}>YAML</button>
       </div>
       ${info && html`<a class="btn" href=${href(['rule-history'], { rule: id })}>История</a>`}
+      ${info?.console && html`<button type="button" class="btn" disabled=${saving || pending || dirty || validatedSource !== source}
+        title=${dirty ? 'Сначала сохраните или отмените правки в редакторе' : ''} onClick=${() => setMoving(true)}>Перенести в файл…</button>`}
       ${info?.console && html`<button type="button" class="btn" disabled=${saving} onClick=${() => setAsking(true)}>${info.base_yaml ? 'Сбросить изменения консоли' : 'Удалить'}</button>`}
       <a class="btn" href="#/rules">Отмена</a>
       <button type="button" class="btn primary" disabled=${!canSave} onClick=${save} title=${err ? 'Сначала исправьте ошибку' : ''}>${saving ? 'Сохраняю…' : 'Сохранить и применить'}</button>
     </header>
     <${ProblemBanner} error=${err} local=${localError || failure}/>
+    ${moving && html`<${PromoteDialog} ids=${[id]} writable=${status.rule_promote} onClose=${() => setMoving(false)}
+      onMoved=${target => { setMoving(false); onMoved(target) }}/>`}
     ${asking && html`<div class="confirm-bar audit-dialog" role="alertdialog" aria-labelledby="reset-title">
       <div><strong id="reset-title">${info.base_yaml ? html`Сбросить изменения консоли в <code>${id}</code>?` : html`Удалить правило <code>${id}</code>?`}</strong>
         <span class="block muted small">${info.base_yaml ? `Правило вернётся к версии из ${info.layers?.filter(l => l !== schema.rules_file).pop() || 'встроенного набора'}.` : 'Найденные им значения перестанут маскироваться.'}</span></div>
@@ -570,8 +575,9 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status }) {
 export function RuleEditor({ id, query, status }) {
   const isNew = !id
   const from = query.get('from')
+  const [movedTo, setMovedTo] = useState('')
   const schema = useFetch('/api/v1/rule-schema')
-  const src = useFetch(id ? `/api/v1/rules/${encodeURIComponent(id)}/source` : from ? `/api/v1/rules/${encodeURIComponent(from)}/source` : null)
+  const src = useFetch(id ? `/api/v1/rules/${encodeURIComponent(id)}/source` : from ? `/api/v1/rules/${encodeURIComponent(from)}/source` : null, movedTo)
   const [template, setTemplate] = useState(templates[0].id)
   if (status && !status.rule_control) {
     return html`<section class="page"><a class="back" href="#/rules">← Все правила</a>
@@ -597,6 +603,7 @@ export function RuleEditor({ id, query, status }) {
   return html`<section class="page editor-page">
     ${isNew && !from && html`<div class="template-bar"><span class="muted">Начать с шаблона:</span>
       <div class="segmented">${templates.map(t => html`<button type="button" aria-pressed=${t.id === template} onClick=${() => setTemplate(t.id)}>${t.label}</button>`)}</div></div>`}
-    <${EditorBody} key=${id || from || template} schema=${schema.data} info=${info} initial=${initial} initialSample=${sample} isNew=${isNew} status=${status}/>
+    ${movedTo && html`<${Notice} tone="ok">Правило перенесено в <code>${movedTo}</code>.<//>`}
+    <${EditorBody} onMoved=${setMovedTo} key=${id || from || template} schema=${schema.data} info=${info} initial=${initial} initialSample=${sample} isNew=${isNew} status=${status}/>
   </section>`
 }

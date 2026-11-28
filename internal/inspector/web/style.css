@@ -169,6 +169,12 @@ input[type=search] { font: inherit; color: var(--text); background: var(--surfac
 .confirm-bar > div { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .audit-dialog { display: grid; max-width: 28rem; max-height: calc(100% - 2rem); overflow: auto }
 .audit-dialog .row-actions { justify-content: flex-end }
+.promote-dialog { width: min(40rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); overflow: auto; padding: 1rem;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow) }
+.promote-dialog h2, .promote-dialog p { margin: 0 }
+.promote-dialog > * + * { margin-top: .7rem }
+.promote-dialog #promote-scope { max-height: 4rem; overflow: auto; overflow-wrap: anywhere }
+.promote-dialog pre.code { max-height: 33vh; white-space: pre; margin: .7rem 0 }
 .signature-dialog { z-index: 11; border-left-color: var(--accent) }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: var(--surface) }
 .btn.danger:hover:not(:disabled) { background: var(--danger); filter: brightness(1.08) }

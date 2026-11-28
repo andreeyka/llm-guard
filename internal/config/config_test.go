@@ -138,6 +138,22 @@ func TestRulesConsoleMode(t *testing.T) {
 	}
 }
 
+func TestRulesPromote(t *testing.T) {
+	for in, want := range map[string]bool{
+		"{}": false, "rules: {console: read, promote: true}": false,
+		"rules: {console: write}": true, "rules: {console: write, promote: false}": false,
+		"rules: {console: write, promote: true}": true,
+	} {
+		c, err := Read(strings.NewReader(in))
+		if err != nil || c.Rules.Promote != want {
+			t.Errorf("%s: %v %v", in, c.Rules.Promote, err)
+		}
+	}
+	if _, err := Read(strings.NewReader("rules: {console: write, promote: invalid}")); err == nil {
+		t.Fatal("accepted invalid rules.promote")
+	}
+}
+
 func TestRulesWatch(t *testing.T) {
 	for in, want := range map[string]time.Duration{"{}": 2 * time.Second, "rules: {watch: 5s}": 5 * time.Second, "rules: {watch: 0s}": 0, "rules: {watch: 0}": 0, "rules: {watch: off}": 0} {
 		c, err := Read(strings.NewReader(in))
