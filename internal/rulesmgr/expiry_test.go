@@ -1,7 +1,9 @@
 package rulesmgr
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +24,7 @@ func TestExpireTemporarySwitchesTogether(t *testing.T) {
 	dir := t.TempDir()
 	local := doc("{id: email, override: true, action: observe}")
 	writeRules(t, dir, "local.yaml", local)
-	writeRules(t, dir, RulesFile, doc("{id: email, override: true, min_length: 8}"))
+	writeRules(t, dir, RulesFile, doc("{id: email, override: true, min_length: 8, scope: {paths: ['/input/**']}}"))
 	m, err := New(dir, false)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +64,7 @@ func TestExpireTemporarySwitchesTogether(t *testing.T) {
 		t.Fatal(last)
 	}
 	src, err := m.Source("email")
-	if err != nil || !strings.Contains(src.YAML, "action: observe") || !strings.Contains(src.Patch, "min_length: 8") || strings.Contains(src.Patch, "action:") {
+	if err != nil || !strings.Contains(src.YAML, "action: observe") || !strings.Contains(src.Patch, "min_length: 8") || !strings.Contains(src.Patch, "/input/**") || strings.Contains(src.Patch, "action:") {
 		t.Fatal(src, err)
 	}
 	if src, err = m.Source("phone_international"); err != nil || src.Console {
@@ -237,5 +239,194 @@ func TestExpiryCompilationFailureKeepsTheWholeBatch(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(dir, RulesFile)); err != nil || string(got) != string(raw) {
 			t.Fatal(string(got), err)
 		}
+	}
+}
+
+func TestTemporarySwitchRestoresConsoleAction(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		permanent, renew, changeBase bool
+		want                         domain.RuleAction
+		wantPatch                    bool
+	}{
+		{"permanent then temporary", true, false, false, domain.Observe, true},
+		{"renew with permanent", true, true, false, domain.Observe, true},
+		{"renew without permanent", false, true, false, domain.Enforce, false},
+		{"restored action now inherited", true, true, true, domain.Observe, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			m, err := New(dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			m.now = func() time.Time { return now }
+			if tc.permanent {
+				if err := m.SetAction("email", domain.Observe); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ids := []domain.RuleID{"email"}
+			if err := m.SetActionsFor(ids, domain.Disabled, time.Hour, Audit{}); err != nil {
+				t.Fatal(err)
+			}
+			due := now.Add(time.Hour)
+			if tc.renew {
+				if err := m.SetActionsFor(ids, domain.Observe, 2*time.Hour, Audit{}); err != nil {
+					t.Fatal(err)
+				}
+				due = now.Add(2 * time.Hour)
+			}
+			if tc.changeBase {
+				writeRules(t, dir, "local.yaml", doc("{id: email, override: true, action: observe}"))
+			}
+			if err := m.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			if !m.Snapshot().Expires["email"].Equal(due) {
+				t.Fatal(m.Snapshot().Expires)
+			}
+			now = due
+			if err := m.expire(); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := m.Snapshot().Rule("email")
+			src, err := m.Source("email")
+			if err != nil || r.Action != tc.want || src.Console != tc.wantPatch || strings.Contains(src.Patch, "restore_action") {
+				t.Fatalf("action %s, patch %q, error %v", r.Action, src.Patch, err)
+			}
+		})
+	}
+}
+
+func TestExpiryFailureIndependentOfDiskAlert(t *testing.T) {
+	dir := t.TempDir()
+	m, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	if err := m.SetActionsFor([]domain.RuleID{"email"}, domain.Disabled, time.Minute, Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, RulesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alerts []*Problem
+	m.OnReloadProblem(func(p *Problem) { alerts = append(alerts, p) })
+	writeRules(t, dir, "bad.yaml", doc("{id: email, override: true, bogus: field}"))
+	if err := m.Reload(); err == nil {
+		t.Fatal("expected disk error")
+	}
+	failed := m.status.failedFiles
+	status := m.Status()
+	writeRules(t, dir, RulesFile, append([]byte("# edited\n"), raw...))
+	now = now.Add(time.Minute)
+	var log bytes.Buffer
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(logger)
+	for range 2 {
+		if err := m.expire(); !errors.Is(err, ErrConsoleChanged) {
+			t.Fatal(err)
+		}
+		got := m.Status()
+		if got.Expiry == nil || got.Expiry.Kind != "console_changed" || got.Expiry.File != RulesFile {
+			t.Fatal("missing expiry problem", got)
+		}
+		if got.Error == nil || *got.Error != *status.Error || got.AttemptBy != status.AttemptBy || got.AttemptAt != status.AttemptAt || m.status.failedFiles != failed {
+			t.Fatal("expiry replaced disk failure", got)
+		}
+	}
+	if n := strings.Count(log.String(), "temporary rule switches could not expire"); n != 1 {
+		t.Fatalf("logged %d times: %s", n, log.String())
+	}
+	writeRules(t, dir, RulesFile, raw)
+	if err := m.expire(); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Status(); s.Expiry != nil || s.Error == nil || *s.Error != *status.Error || s.LoadedBy != TriggerExpiry || len(alerts) != 1 || alerts[0] == nil {
+		t.Fatal(s, alerts)
+	}
+	if m.status.failedFiles.layers != failed.layers || m.status.failedFiles.console != "" {
+		t.Fatal(m.status.failedFiles)
+	}
+	if err := os.Remove(filepath.Join(dir, "bad.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reload(); err != nil || len(alerts) != 2 || alerts[1] != nil {
+		t.Fatal(err, alerts)
+	}
+}
+
+func TestRetryExpiryDuringReload(t *testing.T) {
+	dir := t.TempDir()
+	m, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := m.Snapshot()
+	var alerts []*Problem
+	m.OnReloadProblem(func(p *Problem) { alerts = append(alerts, p) })
+	// Start with a disk failure, then fix the file but encounter an expired
+	// switch whose restored rule cannot compile.
+	writeRules(t, dir, "local.yaml", doc("{id: email, override: true, bogus: field}"))
+	if err := m.Reload(); err == nil {
+		t.Fatal("expected disk error")
+	}
+	writeRules(t, dir, "local.yaml", doc(strings.Replace(added, "FOO[0-9]+", "FOO[", 1)))
+	writeRules(t, dir, RulesFile, doc("{id: local-foo, override: true, action: disabled, expires: 2000-01-01T00:00:00Z}"))
+	if err := m.Reload(); err == nil {
+		t.Fatal("expected expiry error")
+	}
+	if s := m.Status(); s.Expiry == nil || s.Error == nil || m.Snapshot() != before || len(alerts) != 1 {
+		t.Fatal(s, alerts)
+	}
+	files, err := m.scan()
+	if err != nil || m.status.expiryFiles != fingerprint(files) || m.status.expiryFiles == m.status.failedFiles {
+		t.Fatal("watcher must distinguish the pending expiry from the earlier disk error", err)
+	}
+	writeRules(t, dir, "local.yaml", doc(added))
+	if err := m.expire(); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.Status(); s.Expiry != nil || s.Error != nil || s.LoadedBy != TriggerExpiry || m.status.expiryFiles != (fileFingerprint{}) || len(alerts) != 2 || alerts[1] != nil {
+		t.Fatal(s, alerts)
+	}
+	if r, ok := m.Snapshot().Rule("local-foo"); !ok || r.Action != domain.Enforce {
+		t.Fatal(r)
+	}
+}
+
+func TestPendingReloadAllowsRunningRuleToExpire(t *testing.T) {
+	dir := t.TempDir()
+	writeRules(t, dir, "local.yaml", doc(added))
+	m, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	if err := m.SetActionsFor([]domain.RuleID{"local-foo"}, domain.Disabled, time.Minute, Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	writeRules(t, dir, "local.yaml", doc(strings.Replace(added, "FOO[0-9]+", "FOO[", 1)))
+	now = now.Add(time.Minute)
+	if err := m.Reload(); err == nil {
+		t.Fatal("expected failure compiling expiry against changed layer")
+	}
+	// The disk rule is broken. The running rule can still be restored.
+	_ = m.expire()
+	if r, _ := m.Snapshot().Rule("local-foo"); r.Action != domain.Enforce || r.Pattern != "FOO[0-9]+" {
+		t.Fatal(r)
+	}
+	if _, err := os.Stat(filepath.Join(dir, RulesFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if s := m.Status(); s.Expiry != nil || s.Error == nil {
+		t.Fatal(s)
 	}
 }

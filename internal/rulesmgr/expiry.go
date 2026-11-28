@@ -35,8 +35,7 @@ func dropField(n *yaml.Node, key string) {
 }
 
 func (d *consoleDoc) setTimedAction(snap *Snapshot, id domain.RuleID, action domain.RuleAction, deadline time.Time) error {
-	rule, ok := snap.Rule(id)
-	if !ok {
+	if _, ok := snap.Rule(id); !ok {
 		return ErrUnknownRule
 	}
 	i := d.find(id)
@@ -45,12 +44,14 @@ func (d *consoleDoc) setTimedAction(snap *Snapshot, id domain.RuleID, action dom
 			return err
 		}
 		i = d.find(id)
+	} else {
+		entry := d.entries[i]
+		// A renewal keeps the original restore target, including inheritance.
+		if a := field(entry, "action"); a >= 0 && field(entry, "expires") < 0 {
+			setString(entry, "restore_action", entry.Content[a].Value)
+		}
 	}
 	entry := d.entries[i]
-	_, override := entryInfo(entry)
-	if !override && field(entry, "restore_action") < 0 {
-		setString(entry, "restore_action", string(rule.Action))
-	}
 	setString(entry, "action", string(action))
 	setString(entry, "expires", deadline.Format(time.RFC3339Nano))
 	return nil
@@ -74,14 +75,16 @@ func (m *Manager) expiredSnapshot(snap *Snapshot) (*Snapshot, error) {
 		}
 		entry := doc.entries[doc.find(id)]
 		dropField(entry, "expires")
+		dropField(entry, "action")
 		if i := field(entry, "restore_action"); i >= 0 {
-			setString(entry, "action", entry.Content[i].Value)
+			restore := entry.Content[i].Value
 			dropField(entry, "restore_action")
-		} else {
-			dropField(entry, "action")
-			if len(entry.Content) == 4 { // id and override are the only keys left
-				doc.remove(id)
+			if base, ok := snap.Base(id); !ok || string(base.Action) != restore {
+				setString(entry, "action", restore)
 			}
+		}
+		if _, override := entryInfo(entry); override && len(entry.Content) == 4 {
+			doc.remove(id) // Only id and override remain.
 		}
 	}
 	if doc == nil {
@@ -99,18 +102,40 @@ func (m *Manager) expire() error {
 	defer m.mu.Unlock()
 	before := m.Snapshot()
 	after, err := m.expiredSnapshot(before)
-	if err == nil && before == after {
-		return nil
-	}
-	if err == nil && !m.readOnly {
+	if err == nil && before != after && !m.readOnly {
 		err = m.writeConsole(after)
 	}
-	if err != nil {
-		m.failed(TriggerExpiry, nil, err)
-		return err
+	if err == nil && before != after {
+		m.publish(expiryChange(before, after))
 	}
-	m.publish(expiryChange(before, after))
-	return nil
+	if m.retryExpiryReload != "" {
+		// Retry the disk candidate independently: it must not hold running rules
+		// in their temporary modes after a safe console write becomes possible.
+		if reloadErr := m.reloadLocked(m.retryExpiryReload); reloadErr != nil {
+			if m.retryExpiryReload == "" { // The retry failed while reading the disk layers.
+				m.setExpiryError(err, nil)
+			}
+			return reloadErr
+		}
+		return nil
+	}
+	m.setExpiryError(err, nil)
+	return err
+}
+
+// A repeated failure stays visible through retries without flooding the log.
+func (m *Manager) setExpiryError(err error, files map[string]string) {
+	m.statusMu.Lock()
+	previous := m.status.expiryErr
+	m.status.expiryErr = err
+	m.status.expiryFiles = fileFingerprint{}
+	if files != nil {
+		m.status.expiryFiles = fingerprint(files)
+	}
+	m.statusMu.Unlock()
+	if err != nil && (previous == nil || previous.Error() != err.Error()) {
+		slog.Warn("temporary rule switches could not expire", "error", err)
+	}
 }
 
 // RunExpiry restores temporary switches every thirty seconds until stop closes.
@@ -122,9 +147,7 @@ func (m *Manager) RunExpiry(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			if err := m.expire(); err != nil {
-				slog.Warn("temporary rule switches could not expire", "error", err)
-			}
+			_ = m.expire()
 		}
 	}
 }

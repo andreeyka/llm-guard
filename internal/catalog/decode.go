@@ -249,8 +249,8 @@ func entryExpiry(e overlayEntry, values map[string]*yaml.Node) (*time.Time, erro
 		return &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: e.ID, Field: field, Detail: detail}
 	}
 	expires, restore := values["expires"], values["restore_action"]
-	if restore != nil && (expires == nil || e.Override) {
-		return nil, invalid("restore_action", "requires a temporary switch on a console-created rule")
+	if restore != nil && expires == nil {
+		return nil, invalid("restore_action", "requires a temporary switch")
 	}
 	if expires == nil {
 		return nil, nil
@@ -266,8 +266,11 @@ func entryExpiry(e overlayEntry, values map[string]*yaml.Node) (*time.Time, erro
 	if action == nil || action.ShortTag() != "!!str" || (action.Value != string(domain.Disabled) && action.Value != string(domain.Observe)) {
 		return nil, invalid("action", "expires requires disabled or observe")
 	}
-	if !e.Override && (restore == nil || restore.ShortTag() != "!!str" || domain.RuleAction(restore.Value).Validate() != nil) {
+	if !e.Override && restore == nil {
 		return nil, invalid("restore_action", "expected the saved action of the console-created rule")
+	}
+	if restore != nil && (restore.ShortTag() != "!!str" || domain.RuleAction(restore.Value).Validate() != nil) {
+		return nil, invalid("restore_action", "expected the saved console action")
 	}
 	return &deadline, nil
 }

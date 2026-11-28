@@ -240,6 +240,13 @@ export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
   const reloadButton = control && html`<button type="button" class="btn" disabled=${reloading} onClick=${reload}
     title="Перечитать файлы правил и эндпоинтов, как по SIGHUP">${reloading ? 'Перечитываю…' : 'Перечитать'}</button>`
   return html`<div class="load-status">
+    ${s.expiry && html`<div class="notice danger" role="alert">
+      <strong>Временное переключение не снято:</strong>${' '}
+      ${s.expiry.rule && html`<code>${s.expiry.rule}</code> `}${s.expiry.kind === 'console_changed'
+        ? 'файл консоли изменён на диске. Перечитайте правила.' : s.expiry.message}
+      ${s.expiry.detail && html`<code>${s.expiry.detail}</code>`}
+      <span class="block small">Сервер повторит попытку через 30 секунд.</span>
+    </div>`}
     ${s.error && html`<div class="notice danger" role="alert">
       <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>
       Работает предыдущая версия каталога.

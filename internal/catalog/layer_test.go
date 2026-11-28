@@ -204,6 +204,8 @@ func TestConsoleDeadlineIsLayerMetadata(t *testing.T) {
 	}
 	for _, bad := range []LayerFile{
 		layer("project.yaml", patch),
+		layer("console-rules.yaml", strings.Replace(patch, "expires:", "restore_action: invalid, expires:", 1)),
+		layer("console-rules.yaml", "  - {id: email, override: true, action: disabled, restore_action: observe}"),
 		layer("console-rules.yaml", strings.Replace(patch, "id: email", "id: missing, aciton: observe", 1)),
 		layer("console-rules.yaml", strings.Replace(patch, "18:00:00Z", "18:00:00", 1)),
 		layer("console-rules.yaml", strings.Replace(patch, "observe", "enforce", 1)),
