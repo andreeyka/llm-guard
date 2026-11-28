@@ -26,6 +26,7 @@ type handlers struct {
 	info       func() Status
 	exceptions func() []rulesmgr.ExceptionEntry
 	control    RuleControl
+	promote    bool
 	ruleStatus func() rulesmgr.Status
 	history    RuleHistory
 	analytics  analyticsView
@@ -95,6 +96,7 @@ func (h handlers) status(w http.ResponseWriter, r *http.Request) {
 		s = h.info()
 	}
 	s.RuleControl = h.control != nil
+	s.RulePromote = s.RuleControl && h.promote
 	send(w, s, nil)
 }
 

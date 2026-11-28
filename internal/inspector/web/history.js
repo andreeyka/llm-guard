@@ -6,6 +6,7 @@ import { html, href, useFetch, sendJSON, formatTime, formatCount, formatExpiry, 
 const triggers = {
   startup: ['Запуск', 'Изменилось, пока сервер был остановлен'], signal: ['SIGHUP', 'Перечитано по сигналу'],
   watch: ['Файл', 'Файл изменён на диске и подхвачен автоматически'], manual: ['Перечитано', 'Кнопка «Перечитать» в консоли'],
+  promote: ['Перенос', 'Изменения консоли перенесены в файл проекта'],
   console: ['Консоль', 'Изменено в консоли'], expiry: ['Срок истёк', 'Время временного переключения закончилось'],
 }
 const changes = { added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }

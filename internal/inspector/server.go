@@ -1,6 +1,5 @@
 // Package inspector serves the AI journal API and its embedded viewer. The
-// journal is read-only; the only writes are switching and editing rules, and
-// only when the caller passes WithRuleControl.
+// journal is read-only. WithRuleControl enables changes to rules.
 package inspector
 
 import (
@@ -40,8 +39,10 @@ type Status struct {
 	BodyLimitBytes   int    `json:"body_limit_bytes"`
 	Dropped          uint64 `json:"dropped"`
 	DiskBytes        int64  `json:"disk_bytes"`
-	// RuleControl tells the viewer it may switch rules on and off.
+	// RuleControl enables the editor, switches, and patch export.
 	RuleControl bool `json:"rule_control"`
+	// RulePromote tells the viewer it may write a patch into a project file.
+	RulePromote bool `json:"rule_promote"`
 	// ConsoleAuth tells the viewer to offer signing out.
 	ConsoleAuth bool `json:"console_auth"`
 	// TLS describes the self-renewing certificate when tls.acme_ip manages it.
@@ -61,6 +62,8 @@ type RuleControl interface {
 	Exceptions() []rulesmgr.ExceptionEntry
 	AddException(catalog.Exception, rulesmgr.Audit) error
 	RemoveException(catalog.Exception, rulesmgr.Audit) error
+	PromotionPatch(string, []domain.RuleID) (rulesmgr.PromotionPreview, error)
+	Promote(string, []domain.RuleID, rulesmgr.Audit, ...string) error
 }
 
 // RuleHistory lists recorded rule changes. *rulehistory.Store implements it.
@@ -92,8 +95,11 @@ func WithExceptions(f func() []rulesmgr.ExceptionEntry) Option {
 	return func(h *handlers) { h.exceptions = f }
 }
 
+// WithRulePromotion controls project file writes when rule control is enabled.
+func WithRulePromotion(enabled bool) Option { return func(h *handlers) { h.promote = enabled } }
+
 func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
-	api := handlers{reader: reader, info: status}
+	api := handlers{reader: reader, info: status, promote: true}
 	for _, o := range opts {
 		o(&api)
 	}
@@ -138,6 +144,10 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
 		mux.HandleFunc("PUT /api/v1/rule-actions", api.setActions)
 		mux.HandleFunc("POST /api/v1/rule-reload", api.reloadRules)
+		mux.HandleFunc("GET /api/v1/rule-promote", api.promotionPatch)
+		if api.promote {
+			mux.HandleFunc("POST /api/v1/rule-promote", api.promoteRules)
+		}
 		mux.HandleFunc("GET /api/v1/rule-schema", api.ruleSchema)
 		mux.HandleFunc("GET /api/v1/rules/{rule}/source", api.ruleSource)
 		mux.HandleFunc("POST /api/v1/rule-drafts", api.ruleDraft)

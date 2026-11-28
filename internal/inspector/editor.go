@@ -181,6 +181,16 @@ type ruleProblem struct {
 func problem(err error) (ruleProblem, int) {
 	var ce *catalog.ConfigError
 	switch {
+	case errors.Is(err, rulesmgr.ErrPromotionPreview):
+		return ruleProblem{Kind: "preview_changed", Message: err.Error()}, http.StatusConflict
+	case errors.Is(err, rulesmgr.ErrTargetChanged):
+		return ruleProblem{Kind: "target_changed", File: rulesmgr.Describe(err).File, Field: "target", Message: err.Error()}, http.StatusConflict
+	case errors.Is(err, rulesmgr.ErrPromotionConflict):
+		return ruleProblem{Kind: "promotion_conflict", Message: err.Error()}, http.StatusConflict
+	case errors.Is(err, rulesmgr.ErrPromotionTarget):
+		return ruleProblem{Kind: "promotion_target", File: rulesmgr.Describe(err).File, Field: "target", Message: err.Error()}, http.StatusBadRequest
+	case errors.Is(err, rulesmgr.ErrPromotionReadOnly):
+		return ruleProblem{Kind: "promotion_read_only", File: rulesmgr.Describe(err).File, Message: err.Error()}, http.StatusForbidden
 	case errors.As(err, &ce):
 		p := rulesmgr.Describe(err)
 		switch {

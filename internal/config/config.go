@@ -60,6 +60,8 @@ type Config struct {
 		ExtraDir *string `yaml:"extra_dir"`
 		// Console is "read" (switches shown locked) or "write" (switches work).
 		Console string `yaml:"console"`
+		// Promote allows the write console to move changes into project files.
+		Promote bool `yaml:"promote"`
 		// Watch is how often the rule and endpoint files are checked for
 		// changes, which are then loaded without SIGHUP. 0 turns it off.
 		Watch Interval `yaml:"watch"`
@@ -78,6 +80,7 @@ func Read(r io.Reader) (Config, error) {
 	c.State.TTL = 24 * time.Hour
 	c.Intercept.Sniff = true
 	c.Rules.Console = RulesConsoleRead
+	c.Rules.Promote = true
 	c.Rules.Watch = Interval(2 * time.Second)
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
@@ -109,6 +112,7 @@ func Read(r io.Reader) (Config, error) {
 	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
 		return c, errors.New("rules.console must be read or write")
 	}
+	c.Rules.Promote = c.Rules.Promote && c.Rules.Console == RulesConsoleWrite
 	if w := time.Duration(c.Rules.Watch); w < 0 || w > 0 && w < 100*time.Millisecond {
 		return c, errors.New("rules.watch must be 0 (off) or at least 100ms")
 	}

@@ -133,7 +133,7 @@ func run(file string) (result error) {
 		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
 			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
-			opts = append(opts, inspector.WithRuleControl(rules))
+			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote))
 		}
 		handler := inspector.NewHandler(reader, status, opts...)
 		if pub != nil {

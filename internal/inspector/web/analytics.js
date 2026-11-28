@@ -4,6 +4,7 @@ import { useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
 import { VerdictExamples } from './verdict-examples.js'
 import { changeException, changeError } from './exceptions.js'
+import { consoleFile, PromoteDialog } from './rule-promote.js'
 import { RuleHits } from './rules.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
@@ -189,7 +190,7 @@ const wholeValue = model => {
   return !!l && !l.format && l.parts?.length === 1 && l.parts[0].hide?.capture === '$value'
 }
 
-function Analytics({ rule, control }) {
+function Analytics({ rule, control, onRuleChanged }) {
   const [tick, setTick] = useState(0)
   const [saved, setSaved] = useState('')
   const a = useFetch(`/api/v1/rules/${encodeURIComponent(rule.id)}/analytics?top=20`, tick)
@@ -200,7 +201,11 @@ function Analytics({ rule, control }) {
   const d = a.data
   const canPromote = control && rule.active && d.examples_kept && !!source.data
   const whole = canPromote && wholeValue(source.data.model)
-  const changed = message => { setSaved(message || ''); setTick(t => t + 1) }
+  const changed = message => {
+    setSaved(message || '')
+    setTick(t => t + 1)
+    if (message) onRuleChanged()
+  }
   const requests = d.masked + d.observed
   const cost = costs.data?.rules.find(c => c.rule === rule.id)
   const costTotal = (costs.data?.rules || []).reduce((s, c) => s + c.ns, 0)
@@ -248,8 +253,12 @@ function Analytics({ rule, control }) {
       </table></div>`}`}`
 }
 
-export function RulePage({ id, tab, query, control }) {
-  const rules = useFetch('/api/v1/rules')
+export function RulePage({ id, tab, query, control, promote }) {
+  const [moving, setMoving] = useState(false)
+  const [movedTo, setMovedTo] = useState('')
+  const [tick, setTick] = useState(0)
+  const refreshRule = () => setTick(n => n + 1)
+  const rules = useFetch('/api/v1/rules', tick)
   const rule = rules.data?.find(r => r.id === id) || { id, active: false }
   const [label, tone] = states[rule.action] || []
   const tabs = [['analytics', 'Аналитика'], ['hits', 'Срабатывания']]
@@ -263,11 +272,15 @@ export function RulePage({ id, tab, query, control }) {
       <span class="spacer"></span>
       ${rule.revision && html`<a class="btn" href=${href(['rules', id, 'versions', rule.revision])}>YAML</a>`}
       <a class="btn" href=${href(['rule-history'], { rule: id })}>История</a>
+      ${control && rule.active && rule.file === consoleFile && html`<button class="btn" type="button" onClick=${() => setMoving(true)}>Перенести в файл…</button>`}
       ${control && rule.active && html`<a class="btn primary" href=${href(['rule-editor', id])}>Изменить</a>`}
     </div>
+    ${moving && html`<${PromoteDialog} ids=${[id]} writable=${promote} onClose=${() => setMoving(false)}
+      onMoved=${target => { setMoving(false); setMovedTo(target); refreshRule() }}/>`}
+    ${movedTo && html`<${Notice} tone="ok">Правило перенесено в <code>${movedTo}</code>.<//>`}
     <nav class="tabs inner" aria-label="Разделы правила">${tabs.map(([k, l]) => html`<a href=${href(['rules', id, k === 'analytics' ? '' : k].filter(Boolean))} aria-current=${current === k ? 'page' : null}>${l}</a>`)}</nav>
     ${current === 'hits' ? html`<div class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></div>`
-      : rules.data ? html`<${Analytics} rule=${rule} control=${control}/>` : html`<${Loading}/>`}
+      : rules.data ? html`<${Analytics} rule=${rule} control=${control} onRuleChanged=${() => { setMovedTo(''); refreshRule() }}/>` : html`<${Loading}/>`}
   </section>`
 }
 
