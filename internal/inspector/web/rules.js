@@ -248,8 +248,7 @@ export function LoadStatus({ control, onLoaded, hasTemporary = false }) {
       <span class="block small">Сервер повторит попытку через 30 секунд.</span>
     </div>`}
     ${s.error && html`<div class="notice danger" role="alert">
-      <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>
-      Работает предыдущая версия каталога.
+      <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>${' '}Работает предыдущая версия каталога.
       <span class="block">${s.error.file && html`Файл <code>${s.error.file}</code>`}${s.error.rule && html`, правило <code>${s.error.rule}</code>`}${s.error.field && html`, поле <code>${s.error.field}</code>`}${(s.error.file || s.error.rule) ? ': ' : ''}${s.error.message}${s.error.detail && html` — <code>${s.error.detail}</code>`}</span>
       ${!watching && html`<span class="block small">Исправьте файл и перечитайте правила${control ? '' : ' (SIGHUP)'}.</span>`}
     </div>`}
