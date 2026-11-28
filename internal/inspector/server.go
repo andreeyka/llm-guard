@@ -51,6 +51,7 @@ type Status struct {
 
 // RuleControl switches and edits rules at runtime. *rulesmgr.Manager implements it.
 type RuleControl interface {
+	ChangePack(source string, rollback bool, digest string, audit rulesmgr.Audit) error
 	Snapshot() *rulesmgr.Snapshot
 	SetActionsFor([]domain.RuleID, domain.RuleAction, time.Duration, rulesmgr.Audit) error
 	ReloadBy(rulesmgr.Trigger) error
@@ -78,6 +79,11 @@ func WithAlerts(f func() alerts.Status) Option { return func(h *handlers) { h.al
 
 // WithRuleStatus shows the state of the rule files and of the last load.
 func WithRuleStatus(f func() rulesmgr.Status) Option { return func(h *handlers) { h.ruleStatus = f } }
+
+// WithPackPreview exposes the effective catalog diff and journal counts in read mode too.
+func WithPackPreview(f func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error)) Option {
+	return func(h *handlers) { h.previewPack = f }
+}
 
 // WithRuleHistory serves the recorded changes of the catalog.
 func WithRuleHistory(s RuleHistory) Option { return func(h *handlers) { h.history = s } }
@@ -123,6 +129,9 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 	if api.ruleStatus != nil {
 		mux.HandleFunc("GET /api/v1/rule-status", api.loadStatus)
 	}
+	if api.previewPack != nil {
+		mux.HandleFunc("POST /api/v1/rule-packs/preview", api.packPreview)
+	}
 	if api.history != nil {
 		mux.HandleFunc("GET /api/v1/rule-history", api.ruleHistory)
 	}
@@ -139,6 +148,8 @@ func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handle
 		mux.HandleFunc("GET /api/v1/rule-costs", api.ruleCosts)
 	}
 	if api.control != nil {
+		mux.HandleFunc("POST /api/v1/rule-packs/apply", api.packChange(false))
+		mux.HandleFunc("POST /api/v1/rule-packs/rollback", api.packChange(true))
 		mux.HandleFunc("POST /api/v1/exceptions", api.changeException)
 		mux.HandleFunc("DELETE /api/v1/exceptions", api.changeException)
 		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)

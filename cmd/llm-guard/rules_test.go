@@ -91,3 +91,63 @@ func TestRulesImportGitleaks(t *testing.T) {
 		t.Fatal("failed import changed output", err)
 	}
 }
+
+func TestBundleSignCheck(t *testing.T) {
+	dir := t.TempDir()
+	layer := filepath.Join(dir, "a.yaml")
+	if err := os.WriteFile(layer, []byte("version: 2\nrules: [{id: email, override: true, action: observe}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bundle, key := filepath.Join(dir, "team.yaml"), filepath.Join(dir, "signing.key")
+	var out, stderr bytes.Buffer
+	run := func(want int, args ...string) {
+		t.Helper()
+		out.Reset()
+		stderr.Reset()
+		if got := rulesCommand(args, &out, &stderr); got != want {
+			t.Fatalf("%v: %d, want %d (%s)", args, got, want, stderr.String())
+		}
+	}
+	run(0, "bundle", "-name", "team", "-version", "1", "-o", bundle, layer)
+	run(0, "check", "-insecure-unsigned", bundle)
+	run(0, "keygen", "-o", key)
+	run(1, "keygen", "-o", key)
+	st, err := os.Stat(key)
+	if err != nil || st.Mode().Perm()&0077 != 0 {
+		t.Fatal(st, err)
+	}
+	run(1, "check", "-public-key", key+".pub", bundle)
+	run(0, "sign", "-key", key, bundle)
+	run(0, "check", "-public-key", key+".pub", bundle)
+	if !strings.Contains(out.String(), "team@1") {
+		t.Fatal(out.String())
+	}
+	data, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundle, append(data, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(1, "check", "-public-key", key+".pub", bundle)
+}
+
+func TestRulesCheckConfiguredBundle(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(t.TempDir(), "team.yaml")
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("rules:\n  extra_dir: %q\n  remote: {source: %q, insecure_unsigned: true}\n", dir, source)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("bundle: 1\nname: team\nversion: one\nfiles:\n  - name: data.yaml\n    content: |\n      version: 2\n      rules: [{id: email, override: true, wrong_field: 1}]\n")
+	if err := os.WriteFile(source, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, report bytes.Buffer
+	if n := rulesCommand([]string{"check", "-config", configPath}, &out, &report); n != 1 || !strings.Contains(report.String(), "wrong_field") {
+		t.Fatal(n, out.String(), report.String())
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}

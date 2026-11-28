@@ -1,0 +1,152 @@
+package rulebundle
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sample = "bundle: 1\nname: team\nversion: 'v1'\nfiles:\n  - name: x.yaml\n    content: |\n      version: 2\n      rules: []\n"
+
+func signed(t *testing.T) (Source, []byte) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Source{Source: "./team.yaml", PublicKey: "ed25519:" + base64.StdEncoding.EncodeToString(pub)}, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sample))))
+}
+
+func TestVerify(t *testing.T) {
+	src, sig := signed(t)
+	art, err := Verify(src, []byte(sample), sig)
+	if err != nil || art.Bundle.Name != "team" || !bytes.Equal(art.Data, []byte(sample)) {
+		t.Fatal(art, err)
+	}
+	other, _ := signed(t)
+	if _, err := Verify(other, []byte(sample), sig); err == nil {
+		t.Fatal("wrong key accepted")
+	}
+	if _, err := Verify(src, []byte(sample+"\n"), sig); err == nil {
+		t.Fatal("changed bytes accepted")
+	}
+	if _, err := Verify(src, []byte(sample), nil); err == nil {
+		t.Fatal("missing signature accepted")
+	}
+	src.InsecureUnsigned = true
+	if _, err := Verify(src, []byte(sample), []byte{}); err == nil {
+		t.Fatal("empty signature accepted")
+	}
+	if _, err := Verify(src, []byte(sample), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnvelope(t *testing.T) {
+	for _, in := range []string{
+		strings.Replace(sample, "bundle: 1", "bundle: 1.5", 1),
+		strings.Replace(sample, "version: 'v1'", "version: null", 1),
+		strings.Replace(sample, "  - name: x.yaml", "  - null\n  - name: x.yaml", 1),
+
+		sample + "---\n", sample + "unknown: yes\n", strings.Replace(sample, "name: team", "name: ../escape", 1),
+		strings.Replace(sample, "x.yaml", "../x.yaml", 1), strings.Replace(sample, "x.yaml", "console-rules.yaml", 1),
+		strings.Replace(sample, "bundle: 1", "bundle: 2", 1), sample + "  - {name: x.yaml, content: more}\n",
+	} {
+		if _, err := Verify(Source{Source: "local", InsecureUnsigned: true}, []byte(in), nil); err == nil {
+			t.Fatalf("accepted %q", in)
+		}
+	}
+}
+
+func TestFetchTLS(t *testing.T) {
+	src, sig := signed(t)
+	sigRequests := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/team.yaml":
+			if r.Header.Get("If-None-Match") == `"first"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"first"`)
+			fmt.Fprint(w, sample)
+		case "/team.yaml.sig":
+			sigRequests++
+			w.Write(sig)
+		case "/large":
+			fmt.Fprint(w, strings.Repeat("x", MaxBytes+1))
+		case "/unsafe":
+			http.Redirect(w, r, "http://127.0.0.1/", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	src.Source = srv.URL + "/team.yaml"
+	got, err := Fetch(context.Background(), srv.Client(), src, "")
+	if err != nil || got.ETag != `"first"` || sigRequests != 1 {
+		t.Fatal(got, err, sigRequests)
+	}
+	next, err := Fetch(context.Background(), srv.Client(), src, got.ETag)
+	if err != nil || next != nil || sigRequests != 1 {
+		t.Fatal(next, err, sigRequests)
+	}
+	for suffix, problem := range map[string]string{"/large": "превышает", "/unsafe": "перенаправление"} {
+		src.Source = srv.URL + suffix
+		if _, err := Fetch(context.Background(), srv.Client(), src, ""); err == nil || !strings.Contains(err.Error(), problem) {
+			t.Fatal(suffix, err)
+		}
+	}
+}
+
+func TestUnsignedLocalOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "local.yaml")
+	if err := os.WriteFile(path, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := Source{Source: path, InsecureUnsigned: true}
+	if _, err := Fetch(context.Background(), nil, src, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".sig", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Fetch(context.Background(), nil, src, ""); err == nil {
+		t.Fatal("ignored invalid signature")
+	}
+	for _, location := range []string{"https://example.com/rules", "http://example.com/rules", "file:///etc/test", ""} {
+		src.Source = location
+		if err := src.Validate(); err == nil {
+			t.Fatal(location)
+		}
+	}
+}
+
+func TestGeneratedKeySignsExactBytes(t *testing.T) {
+	private, public, err := GenerateKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := Sign(private, []byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(Source{Source: "rules.yaml", PublicKey: public}, []byte(sample), sig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sign(public, []byte(sample)); err == nil {
+		t.Fatal("signed with a public key")
+	}
+	if _, err := Sign(private, []byte("not a bundle")); err == nil {
+		t.Fatal("signed a malformed document")
+	}
+}

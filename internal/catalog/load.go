@@ -29,6 +29,8 @@ type Catalog struct {
 
 // Source is the provenance of one rule after layering.
 type Source struct {
+	// Pack names the last pack contributing to this rule, including beneath a local patch.
+	Pack string `json:"pack,omitempty"`
 	// Builtin is set for rules that ship with the binary, overridden or not.
 	Builtin bool `json:"builtin"`
 	// Set names the built-in file of a built-in rule, such as "secrets_gitleaks".
@@ -42,6 +44,7 @@ type Source struct {
 
 // LayerFile is one project YAML layer, applied in slice order.
 type LayerFile struct {
+	Pack string
 	Name string
 	Data []byte
 }
@@ -111,7 +114,7 @@ func LoadLayers(builtin, extra fs.FS) (Catalog, error) {
 }
 
 // ReadLayers lists the YAML layers of a directory in the order LoadLayers applies them.
-func ReadLayers(extra fs.FS) ([]LayerFile, error) {
+func ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error) {
 	entries, err := fs.ReadDir(extra, ".")
 	if err != nil {
 		return nil, err
@@ -119,7 +122,7 @@ func ReadLayers(extra fs.FS) ([]LayerFile, error) {
 	var files []LayerFile
 	var console LayerFile
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") || strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() || slices.Contains(excluded, entry.Name()) || !strings.HasSuffix(entry.Name(), ".yaml") || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		data, err := fs.ReadFile(extra, entry.Name())
@@ -206,6 +209,9 @@ func (c *Catalog) Apply(file LayerFile) error {
 			c.Rules = append(c.Rules, rule)
 		}
 		s := c.Sources[e.ID]
+		if file.Pack != "" {
+			s.Pack = file.Pack
+		}
 		s.File = file.Name
 		s.Layers = append(slices.Clone(s.Layers), file.Name)
 		c.Sources[e.ID] = s

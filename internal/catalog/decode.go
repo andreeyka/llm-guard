@@ -30,17 +30,27 @@ func Decode(name string, data []byte) ([]Rule, error) {
 	return rules, nil
 }
 
-func decode(data []byte) ([]Rule, error) {
+// DecodeStrictDocument reads one YAML document and preserves the distinction
+// between scalar types before yaml.v3 can coerce them during assignment.
+func DecodeStrictDocument[T any](data []byte, out *T) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	var doc, trailing yaml.Node
-	if err := decoder.Decode(&doc); err != nil || len(doc.Content) != 1 ||
-		!matchYAMLShape(doc.Content[0], reflect.TypeFor[Document]()) ||
-		!errors.Is(decoder.Decode(&trailing), io.EOF) {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML}
+	if err := decoder.Decode(&doc); err != nil || len(doc.Content) != 1 || !errors.Is(decoder.Decode(&trailing), io.EOF) {
+		return &ConfigError{Kind: ConfigErrorInvalidYAML}
 	}
+	if field, ok := shapeMismatch(doc.Content[0], reflect.TypeFor[T](), ""); !ok {
+		return &ConfigError{Kind: ConfigErrorInvalidYAML, Field: field}
+	}
+	if err := doc.Decode(out); err != nil {
+		return &ConfigError{Kind: ConfigErrorInvalidYAML}
+	}
+	return nil
+}
+
+func decode(data []byte) ([]Rule, error) {
 	var catalog Document
-	if err := doc.Decode(&catalog); err != nil {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML}
+	if err := DecodeStrictDocument(data, &catalog); err != nil {
+		return nil, err
 	}
 	if catalog.Version != Version {
 		return nil, &ConfigError{Kind: ConfigErrorInvalidVersion}

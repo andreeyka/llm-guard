@@ -57,7 +57,9 @@ type Config struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
 	Rules struct {
-		ExtraDir *string `yaml:"extra_dir"`
+		Packs    []PackConfig  `yaml:"packs"`
+		Remote   *RemoteConfig `yaml:"remote"`
+		ExtraDir *string       `yaml:"extra_dir"`
 		// Console is "read" (switches shown locked) or "write" (switches work).
 		Console string `yaml:"console"`
 		// Promote allows the write console to move changes into project files.
@@ -90,6 +92,9 @@ func Read(r io.Reader) (Config, error) {
 	var extra any
 	if !errors.Is(d.Decode(&extra), io.EOF) {
 		return c, errors.New("expected one config document")
+	}
+	if err := c.validateRuleSources(); err != nil {
+		return c, err
 	}
 	if err := c.Alerts.validate(); err != nil {
 		return c, err

@@ -1,7 +1,6 @@
 package inspector
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,8 +19,6 @@ import (
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
 )
 
@@ -181,6 +178,8 @@ type ruleProblem struct {
 func problem(err error) (ruleProblem, int) {
 	var ce *catalog.ConfigError
 	switch {
+	case errors.Is(err, rulesmgr.ErrPackPreview):
+		return ruleProblem{Kind: "preview_changed", Message: "Каталог или версия набора изменились. Откройте изменения ещё раз."}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrPromotionPreview):
 		return ruleProblem{Kind: "preview_changed", Message: err.Error()}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrTargetChanged):
@@ -189,6 +188,8 @@ func problem(err error) (ruleProblem, int) {
 		return ruleProblem{Kind: "promotion_conflict", Message: err.Error()}, http.StatusConflict
 	case errors.Is(err, rulesmgr.ErrPromotionTarget):
 		return ruleProblem{Kind: "promotion_target", File: rulesmgr.Describe(err).File, Field: "target", Message: err.Error()}, http.StatusBadRequest
+	case errors.Is(err, rulesmgr.ErrRemotePromotion):
+		return ruleProblem{Kind: "remote_promotion", Message: err.Error()}, http.StatusForbidden
 	case errors.Is(err, rulesmgr.ErrPromotionReadOnly):
 		return ruleProblem{Kind: "promotion_read_only", File: rulesmgr.Describe(err).File, Message: err.Error()}, http.StatusForbidden
 	case errors.As(err, &ce):
@@ -423,12 +424,7 @@ type ruleDelta struct {
 }
 
 type backtestResponse struct {
-	Available bool `json:"available"`
-	Flows     int  `json:"flows"`
-	Fields    int  `json:"fields"`
-	// Skipped counts flows without a complete original request to scan.
-	Skipped int  `json:"skipped"`
-	Partial bool `json:"partial"`
+	replayCounts
 	// Rule counts findings of the drafted rule before and after.
 	Rule   ruleDelta   `json:"rule"`
 	Others []ruleDelta `json:"others"`
@@ -461,84 +457,36 @@ func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rule source too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if req.Flows <= 0 {
-		req.Flows = 200
-	}
-	req.Flows = min(req.Flows, maxBacktest)
 	d, err := h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	if err != nil {
 		sendProblem(w, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), backtestBudget)
-	defer cancel()
 	out := backtestResponse{Rule: ruleDelta{Rule: string(d.Rule.ID)}, Others: []ruleDelta{}, Added: []example{}, Gone: []example{}}
 	before, after := map[domain.RuleID]int{}, map[domain.RuleID]int{}
-	cursor := ""
-scan:
-	for out.Flows+out.Skipped < req.Flows {
-		page, err := h.reader.Flows(ctx, journal.FlowQuery{Limit: min(journal.MaxPage, req.Flows-out.Flows-out.Skipped), Cursor: cursor})
-		if err != nil {
-			if ctx.Err() != nil {
-				out.Partial = true
-				break
-			}
-			send(w, nil, err)
-			return
-		}
-		for _, summary := range page.Items {
-			if ctx.Err() != nil {
-				out.Partial = true
-				break scan
-			}
-			rec, err := h.reader.Flow(ctx, summary.ID)
-			if err != nil || !rec.OriginalRequest.Available || rec.OriginalRequest.Truncated || rec.OriginalRequest.Text == "" {
-				out.Skipped++
-				continue
-			}
-			doc, err := protocol.PrepareRequestDocument([]byte(rec.OriginalRequest.Text))
-			if err != nil {
-				out.Skipped++
-				continue
-			}
-			out.Available = true
-			out.Flows++
-			_, _ = doc.RedactFields(domain.WireFormat(rec.Format), func(path, text string) ([]domain.BodyEdit, error) {
-				out.Fields++
-				field := detect.FieldContext{Endpoint: cmp.Or(rec.Endpoint, endpoints.CompatibleID), Path: path}
-				old, e1 := d.Current.DetectField(ctx, text, &domain.WorkBudget{}, field)
-				now, e2 := d.Engine.DetectField(ctx, text, &domain.WorkBudget{}, field)
-				if e1 != nil || e2 != nil {
-					return nil, nil
+	out.replayCounts, err = h.replay(r.Context(), req.Flows, replayEngine{engine: d.Current}, replayEngine{d.Engine, d.Rule.Action == domain.Observe},
+		func(flow, path, text string, old, now replayFindings) {
+			for _, f := range old.masked {
+				before[f.RuleID]++
+				if len(out.Gone) < maxExamples && !sameFinding(now.masked, f) {
+					out.Gone = append(out.Gone, snippet(text, f.Span, flow, path, f.RuleID))
 				}
-				for _, f := range old.Findings {
-					before[f.RuleID]++
-					if !sameFinding(now.Findings, f) && len(out.Gone) < maxExamples {
-						out.Gone = append(out.Gone, snippet(text, f.Span, rec.ID, path, f.RuleID))
-					}
+			}
+			for _, f := range now.observed {
+				if f.RuleID == d.Rule.ID {
+					out.Rule.Observed++
 				}
-				if obs := d.Engine.Observer(); obs != nil && d.Rule.Action == domain.Observe {
-					if seen, err := obs.DetectField(ctx, text, &domain.WorkBudget{}, field); err == nil {
-						for _, f := range seen.Findings {
-							if f.RuleID == d.Rule.ID {
-								out.Rule.Observed++
-							}
-						}
-					}
+			}
+			for _, f := range now.masked {
+				after[f.RuleID]++
+				if len(out.Added) < maxExamples && !sameFinding(old.masked, f) {
+					out.Added = append(out.Added, snippet(text, f.Span, flow, path, f.RuleID))
 				}
-				for _, f := range now.Findings {
-					after[f.RuleID]++
-					if !sameFinding(old.Findings, f) && len(out.Added) < maxExamples {
-						out.Added = append(out.Added, snippet(text, f.Span, rec.ID, path, f.RuleID))
-					}
-				}
-				return nil, nil
-			})
-		}
-		if page.Next == "" {
-			break
-		}
-		cursor = page.Next
+			}
+		})
+	if err != nil {
+		send(w, nil, err)
+		return
 	}
 	out.Rule.Before, out.Rule.After = before[d.Rule.ID], after[d.Rule.ID]
 	for id := range before {

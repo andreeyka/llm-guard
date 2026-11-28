@@ -16,11 +16,16 @@ import (
 	"llm-guard/internal/config"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/gitleaks"
+	"llm-guard/internal/rulebundle"
 	"llm-guard/internal/rulesmgr"
 )
 
 const rulesUsage = `usage: llm-guard rules check [-config config.yaml | -dir rules.d] [-endpoints endpoints.d]
 
+       llm-guard rules check [-public-key key.pub | -insecure-unsigned] bundle.yaml
+       llm-guard rules bundle -name name -version version -o bundle.yaml layer.yaml [...]
+       llm-guard rules keygen -o key
+       llm-guard rules sign -key key bundle.yaml
        llm-guard rules import-gitleaks [-prefix gl_] [-action observe] [-existing skip|override|all] [-o file.yaml] gitleaks.toml
 
 Loads the built-in rules, the project rules files and the endpoint files the
@@ -31,8 +36,17 @@ the files.
 
 // rulesCommand runs "llm-guard rules ..." and returns the exit status.
 func rulesCommand(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "import-gitleaks" {
-		return importGitleaks(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "import-gitleaks":
+			return importGitleaks(args[1:], stdout, stderr)
+		case "bundle":
+			return buildBundle(args[1:], stderr)
+		case "keygen":
+			return generateBundleKey(args[1:], stderr)
+		case "sign":
+			return signBundle(args[1:], stderr)
+		}
 	}
 	if len(args) == 0 || args[0] != "check" {
 		fmt.Fprint(stderr, rulesUsage)
@@ -43,9 +57,20 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 	file := flags.String("config", "", "read the rules and endpoints directories from this configuration file")
 	dir := flags.String("dir", "", "project rules directory (default ./rules.d when present)")
 	endpointDir := flags.String("endpoints", "", "endpoints directory (default ./endpoints.d when present)")
+	key := flags.String("public-key", "", "файл открытого ключа или ed25519:BASE64")
+	unsigned := flags.Bool("insecure-unsigned", false, "разрешить локальный набор без подписи")
 	if flags.Parse(args[1:]) != nil {
 		return 2
 	}
+	if flags.NArg() == 1 && *file == "" && *dir == "" && *endpointDir == "" {
+		src := rulebundle.Source{Source: flags.Arg(0), PublicKey: *key, InsecureUnsigned: *unsigned}
+		return checkBundle(src, stdout, stderr)
+	}
+	if flags.NArg() != 0 || *key != "" || *unsigned {
+		fmt.Fprint(stderr, rulesUsage)
+		return 2
+	}
+	var sources config.Config
 	rulesDir, optional := "./rules.d", true
 	endpoints, optionalEndpoints := "./endpoints.d", true
 	if *file != "" {
@@ -60,6 +85,7 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "config:", err)
 			return 2
 		}
+		sources = cfg
 		if cfg.Rules.ExtraDir != nil {
 			rulesDir, optional = *cfg.Rules.ExtraDir, false
 		}
@@ -77,7 +103,7 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer slog.SetDefault(previous)
-	status, err := rulesmgr.Check(rulesDir, optional, endpoints, optionalEndpoints)
+	status, err := rulesmgr.CheckSources(rulesDir, optional, endpoints, optionalEndpoints, sources.Rules.Packs, sources.Rules.Remote)
 	if err != nil {
 		p := rulesmgr.Describe(err)
 		fmt.Fprintf(stderr, "error: %s\n", p.Message)
@@ -144,7 +170,7 @@ func importGitleaks(args []string, stdout, stderr io.Writer) int {
 	if *output == "" || *output == "-" {
 		_, err = stdout.Write(layer)
 	} else {
-		err = writeImport(*output, layer)
+		err = writeRulesOutput(*output, layer)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -155,12 +181,12 @@ func importGitleaks(args []string, stdout, stderr io.Writer) int {
 }
 
 // Rename a complete layer so a running watcher never sees half a document.
-func writeImport(path string, data []byte) error {
+func writeRulesOutput(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".gitleaks-*")
+	f, err := os.CreateTemp(dir, ".rules-output-*")
 	if err != nil {
 		return err
 	}

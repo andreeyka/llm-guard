@@ -53,7 +53,8 @@ export function PromoteDialog({ ids, writable, onClose, onMoved }) {
   const valid = file ? files.includes(file) : !duplicateName && /^[a-z0-9_-][a-z0-9_.-]*\.yaml$/.test(name) && name !== consoleFile
   const query = new URLSearchParams({ target })
   for (const id of ids || []) query.append('id', id)
-  const url = valid && status.data ? endpoint + '?' + query : ''
+  const remote = status.data?.remote
+  const url = valid && status.data && !remote ? endpoint + '?' + query : ''
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState(false)
   const current = url && preview?.url === url && preview.attempt === attempt ? preview : null
@@ -97,7 +98,8 @@ export function PromoteDialog({ ids, writable, onClose, onMoved }) {
     <p class="small" id="promote-scope">${ids ? html`Правила из <code>${consoleFile}</code>: ${ids.join(', ')}` : html`Все правила из <code>${consoleFile}</code>`}</p>
     ${status.error && html`<${Notice} role="alert" tone="danger">${status.error}<//>`}
     ${!status.data && status.loading && html`<${Loading}/>`}
-    ${status.data && html`<label class="field"><span class="field-label">Файл проекта</span>
+    ${remote && html`<${Notice}>На сервере настроен общий источник <code>${remote.source}</code>. Измените правила в репозитории источника и опубликуйте новую версию набора.<//>`}
+    ${status.data && !remote && html`<label class="field"><span class="field-label">Файл проекта</span>
       <select value=${file} disabled=${busy} onChange=${e => setChoice(e.currentTarget.value)}>
         ${files.map(f => html`<option value=${f}>${f}</option>`)}
         <option value="">Новый файл…</option>
@@ -114,8 +116,8 @@ export function PromoteDialog({ ids, writable, onClose, onMoved }) {
       ${writable ? html`<${ReasonField} value=${reason} onChange=${setReason} label="Комментарий к переносу"/>`
         : html`<p class="muted small">Запись в файлы проекта отключена. Патч можно скачать.</p>`}`}
     <div class="row-actions">
-      <button type="button" class="btn primary" disabled=${!canMove} onClick=${move}>${busy ? 'Переношу…' : 'Перенести'}</button>
-      <button type="button" class="btn" disabled=${busy || !reviewed} onClick=${() => downloadPatch(target, current.patch)}>Скачать как патч</button>
+      ${!remote && html`<button type="button" class="btn primary" disabled=${!canMove} onClick=${move}>${busy ? 'Переношу…' : 'Перенести'}</button>
+      <button type="button" class="btn" disabled=${busy || !reviewed} onClick=${() => downloadPatch(target, current.patch)}>Скачать как патч</button>`}
       ${(current?.error || status.error) && html`<button type="button" class="btn" onClick=${() => setAttempt(a => a + 1)}>Обновить</button>`}
       <button type="button" class="btn" disabled=${busy} onClick=${onClose}>Отмена</button>
     </div>

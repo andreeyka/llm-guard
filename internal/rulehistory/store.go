@@ -45,9 +45,10 @@ ALTER TABLE state ADD COLUMN expires DATETIME;`
 
 // Attribution describes the source of a catalog change.
 type Attribution struct {
-	Actor  string
-	Reason string
-	Remote string
+	BundleBefore, BundleAfter string
+	Actor                     string
+	Reason                    string
+	Remote                    string
 	// Expires holds the active console override deadlines for the entire catalog.
 	Expires map[string]time.Time
 	// ExceptionsYAML is the effective exception list, empty when none are configured.
@@ -200,8 +201,13 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 			changes = append(changes, change{id, "removed", state[id], ruleState{}})
 		}
 	}
+	events := changes
+	if source.BundleAfter != "" {
+		// Releases are events only. The state table tracks effective rule YAML.
+		events = append(events, change{kind: "bundle", before: ruleState{yaml: source.BundleBefore}, after: ruleState{yaml: source.BundleAfter}})
+	}
 	if started > 0 {
-		for _, c := range changes {
+		for _, c := range events {
 			if _, err = tx.ExecContext(ctx, `INSERT INTO events
 				(at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires)
 				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at.UnixNano(), trigger, c.id, c.kind, c.before.yaml, c.after.yaml,
@@ -232,7 +238,7 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 	if started == 0 {
 		return 0, nil
 	}
-	return len(changes), nil
+	return len(events), nil
 }
 
 // Since reports when the history started, zero before the first record.
@@ -275,7 +281,9 @@ func (s *Store) List(ctx context.Context, rule string, limit int, before int64) 
 			return Page{}, err
 		}
 		e.At = time.Unix(0, at).UTC()
-		if e.Rule == ExceptionsID {
+		if e.Change == "bundle" {
+			e.Target = "bundle"
+		} else if e.Rule == ExceptionsID {
 			e.Target = "exceptions"
 		}
 		if e.Before != "" {

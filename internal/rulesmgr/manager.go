@@ -25,6 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"llm-guard/internal/catalog"
+	"llm-guard/internal/config"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
@@ -60,6 +61,8 @@ type Snapshot struct {
 
 // inputs is everything a snapshot is built from, as read from disk.
 type inputs struct {
+	// bundles precede local layers and retain their configured order.
+	bundles []catalog.LayerFile
 	// layers are the hand-written project layers in directory order.
 	layers []catalog.LayerFile
 	// console is the console rules file, nil when there is none.
@@ -73,6 +76,8 @@ type inputs struct {
 type Trigger string
 
 const (
+	TriggerPack    Trigger = "pack"
+	TriggerRemote  Trigger = "remote"
 	TriggerStartup Trigger = "startup"
 	TriggerSignal  Trigger = "signal"
 	TriggerWatch   Trigger = "watch"
@@ -92,12 +97,19 @@ type Audit struct {
 // Change is passed to listeners after a new snapshot is published.
 type Change struct {
 	Audit
-	Trigger  Trigger
-	Previous *Snapshot // nil at startup
-	Next     *Snapshot
+	// Release transitions are audited even if higher layers hide every rule change.
+	BundleBefore, BundleAfter string
+	Trigger                   Trigger
+	Previous                  *Snapshot // nil at startup
+	Next                      *Snapshot
 }
 
 type Manager struct {
+	// Local pack sources in the project directory are polled separately.
+	excluded                         []string
+	sources                          []*managedSource
+	remoteOnly                       bool
+	bootstrap                        bool
 	ruleDir, endpointDir             string
 	optionalRules, optionalEndpoints bool
 	mu                               sync.Mutex
@@ -131,21 +143,42 @@ func New(dir string, optionalDir bool) (*Manager, error) {
 }
 
 func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, listeners ...func(Change)) (*Manager, error) {
+	return NewWithSources(ruleDir, optionalRules, endpointDir, optionalEndpoints, nil, nil, listeners...)
+}
+
+func NewWithSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []config.PackConfig, remote *config.RemoteConfig, listeners ...func(Change)) (*Manager, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, listeners: listeners}
+	if err := m.initSources(packs, remote); err != nil {
+		return nil, err
+	}
 	if err := m.ReloadBy(TriggerStartup); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-// Check loads the rule and endpoint files the way the server does, without
-// writing anything, and reports what it loaded.
+// Check loads the same inputs as startup without writing files.
 func Check(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool) (Status, error) {
+	return CheckSources(ruleDir, optionalRules, endpointDir, optionalEndpoints, nil, nil)
+}
+
+func CheckSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []config.PackConfig, remote *config.RemoteConfig) (Status, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, readOnly: true}
-	if err := m.ReloadBy(TriggerManual); err != nil {
+	if err := m.initSources(packs, remote); err != nil {
+		m.failed(TriggerManual, nil, err)
 		return m.Status(), err
 	}
-	return m.Status(), nil
+	err := m.ReloadBy(TriggerManual)
+	return m.Status(), err
+}
+
+func CheckLayers(layers []catalog.LayerFile) error {
+	routes, err := endpoints.Load(endpoints.Builtin, nil)
+	if err != nil {
+		return err
+	}
+	_, err = (&Manager{}).build(inputs{layers: layers, routes: routes})
+	return err
 }
 
 func (m *Manager) Snapshot() *Snapshot    { return m.current.Load() }
@@ -171,6 +204,16 @@ func (m *Manager) OnReloadProblem(f func(*Problem)) {
 }
 
 func (m *Manager) reportProblem(p *Problem) {
+	if p == nil {
+		m.statusMu.Lock()
+		p = Describe(m.status.err)
+		m.statusMu.Unlock()
+		for _, s := range m.sources {
+			if p == nil {
+				p = s.problem
+			}
+		}
+	}
 	for _, f := range m.problemListeners {
 		f(p)
 	}
@@ -226,7 +269,7 @@ const (
 )
 
 // scanDir hashes the YAML files of dir, and the files named in extra.
-func scanDir(dir string, optional bool, prefix string, files map[string]string, extra ...string) error {
+func scanDir(dir string, optional bool, prefix string, files map[string]string, excluded []string, extra ...string) error {
 	fsys, err := directory(dir, optional)
 	if err != nil || fsys == nil {
 		return err
@@ -237,7 +280,7 @@ func scanDir(dir string, optional bool, prefix string, files map[string]string, 
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".yaml") && !slices.Contains(extra, name) {
+		if e.IsDir() || slices.Contains(excluded, name) || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".yaml") && !slices.Contains(extra, name) {
 			continue
 		}
 		raw, err := fs.ReadFile(fsys, name)
@@ -252,10 +295,21 @@ func scanDir(dir string, optional bool, prefix string, files map[string]string, 
 // scan hashes every input file on disk without parsing anything.
 func (m *Manager) scan() (map[string]string, error) {
 	files := map[string]string{}
-	if err := scanDir(m.ruleDir, m.optionalRules, rulesPrefix, files, ActionsFile); err != nil {
+	if m.remoteOnly {
+		for _, name := range []string{RulesFile, ActionsFile} {
+			raw, err := os.ReadFile(filepath.Join(m.ruleDir, name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			files[rulesPrefix+name] = digest(raw)
+		}
+	} else if err := scanDir(m.ruleDir, m.optionalRules, rulesPrefix, files, m.excluded, ActionsFile); err != nil {
 		return nil, err
 	}
-	if err := scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, files); err != nil {
+	if err := scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, files, nil); err != nil {
 		return nil, err
 	}
 	return files, nil
@@ -265,15 +319,26 @@ func (m *Manager) scan() (map[string]string, error) {
 // parsed, so a change racing the read is seen as pending, never as loaded.
 func (m *Manager) readInputs() (in inputs, legacy []byte, err error) {
 	in.files = map[string]string{}
-	if err = scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, in.files); err != nil {
+	if err = scanDir(m.endpointDir, m.optionalEndpoints, endpointsPrefix, in.files, nil); err != nil {
 		return in, nil, err
 	}
+	in.bundles = m.bundleLayers(nil, nil)
 	dir, err := directory(m.ruleDir, m.optionalRules)
 	if err != nil {
 		return in, nil, err
 	}
 	if dir != nil {
-		layers, err := catalog.ReadLayers(dir)
+		var layers []catalog.LayerFile
+		if m.remoteOnly {
+			raw, e := fs.ReadFile(dir, RulesFile)
+			if e == nil {
+				layers = []catalog.LayerFile{{Name: RulesFile, Data: raw}}
+			} else if !errors.Is(e, fs.ErrNotExist) {
+				return in, nil, e
+			}
+		} else {
+			layers, err = catalog.ReadLayers(dir, m.excluded...)
+		}
 		if err != nil {
 			return in, nil, err
 		}
@@ -321,7 +386,7 @@ func (m *Manager) reloadLocked(trigger Trigger) error {
 	m.retryExpiryReload = ""
 	in, legacy, err := m.readInputs()
 	var next *Snapshot
-	if err == nil {
+	if err == nil && !m.remoteOnly {
 		err = m.recoverPromotion(&in)
 	}
 	if err == nil {
@@ -353,6 +418,9 @@ func (m *Manager) reloadLocked(trigger Trigger) error {
 				slog.Info("console switches moved into the console rules file", "from", ActionsFile, "to", RulesFile)
 			}
 		}
+	}
+	if err == nil && m.bootstrap && !m.readOnly {
+		err = m.persistBootstrap()
 	}
 	if err != nil {
 		m.failed(trigger, in.files, err)
@@ -421,7 +489,7 @@ func (m *Manager) recordChange(c Change) {
 
 // build compiles a snapshot: the hand-written layers, then the console layer.
 func (m *Manager) build(in inputs) (*Snapshot, error) {
-	below, err := catalog.LoadLayerFiles(rules.FS, in.layers)
+	below, err := catalog.LoadLayerFiles(rules.FS, slices.Concat(in.bundles, in.layers))
 	if err != nil {
 		return nil, err
 	}
@@ -443,6 +511,12 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 	}
 	engine, err := detect.New(full)
 	if err != nil {
+		var ce *catalog.ConfigError
+		if errors.As(err, &ce) {
+			if file := full.Sources[ce.RuleID].File; file != "" {
+				return nil, &catalog.LayerError{File: file, Err: err}
+			}
+		}
 		return nil, err
 	}
 	source, err := full.EffectiveYAML()
@@ -559,7 +633,7 @@ func (m *Manager) loaded(trigger Trigger, previous, next *Snapshot) (resolved bo
 	defer m.statusMu.Unlock()
 	now := m.now()
 	m.status.loadedAt, m.status.loadedBy = now, trigger
-	if (trigger == TriggerConsole || trigger == TriggerPromote || trigger == TriggerExpiry) && m.status.err != nil {
+	if (trigger == TriggerPack || trigger == TriggerRemote || trigger == TriggerConsole || trigger == TriggerPromote || trigger == TriggerExpiry) && m.status.err != nil {
 		key := rulesPrefix + RulesFile
 		if m.status.failedFiles.layers != "" && m.status.failedFiles.console == previous.in.files[key] {
 			m.status.failedFiles.console = next.in.files[key]
@@ -584,12 +658,14 @@ func (m *Manager) failed(trigger Trigger, files map[string]string, err error) {
 
 // Status is the state of the rule files and of the last load, for the console.
 type Status struct {
-	Dir       string    `json:"dir"`
-	Revision  string    `json:"revision"`
-	LoadedAt  time.Time `json:"loaded_at"`
-	LoadedBy  Trigger   `json:"loaded_by"`
-	AttemptAt time.Time `json:"attempt_at"`
-	AttemptBy Trigger   `json:"attempt_by"`
+	Packs     []PackStatus `json:"packs,omitempty"`
+	Remote    *PackStatus  `json:"remote,omitempty"`
+	Dir       string       `json:"dir"`
+	Revision  string       `json:"revision"`
+	LoadedAt  time.Time    `json:"loaded_at"`
+	LoadedBy  Trigger      `json:"loaded_by"`
+	AttemptAt time.Time    `json:"attempt_at"`
+	AttemptBy Trigger      `json:"attempt_by"`
 	// Error is the failure of the last attempt; nil when it succeeded.
 	Error  *Problem `json:"error,omitempty"`
 	Expiry *Problem `json:"expiry,omitempty"`
@@ -647,6 +723,8 @@ func Describe(err error) *Problem {
 }
 
 func (m *Manager) Status() Status {
+	// Capture metadata and provenance from the same publication.
+	m.mu.Lock()
 	snap := m.Snapshot()
 	if snap == nil {
 		snap = &Snapshot{}
@@ -657,6 +735,8 @@ func (m *Manager) Status() Status {
 	out := Status{Dir: m.ruleDir, Revision: snap.Revision, LoadedAt: st.loadedAt, LoadedBy: st.loadedBy,
 		AttemptAt: st.attemptAt, AttemptBy: st.attemptBy, Error: Describe(st.err), Expiry: Describe(st.expiryErr),
 		WatchSeconds: st.watch.Seconds(), Changed: []FileChange{}, Orphans: []string{}}
+	m.bundleStatus(&out)
+	m.mu.Unlock()
 	if disk, err := m.scan(); err == nil {
 		for _, name := range slices.Sorted(maps.Keys(disk)) {
 			if was, ok := snap.in.files[name]; !ok {
@@ -682,6 +762,13 @@ func (m *Manager) Status() Status {
 	}
 	for _, set := range slices.Sorted(maps.Keys(sets)) {
 		out.Files = append(out.Files, FileInfo{Name: set + ".yaml", Kind: "builtin", Rules: sets[set]})
+	}
+	for _, l := range snap.in.bundles {
+		kind := "remote"
+		if l.Pack != "" {
+			kind = "pack"
+		}
+		out.Files = append(out.Files, FileInfo{Name: l.Name, Kind: kind, Rules: layers[l.Name]})
 	}
 	for _, l := range snap.in.layers {
 		out.Files = append(out.Files, FileInfo{Name: l.Name, Kind: "project", Rules: layers[l.Name]})

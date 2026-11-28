@@ -19,6 +19,7 @@ import (
 )
 
 var (
+	ErrRemotePromotion   = errors.New("Правила загружаются из общего источника. Измените репозиторий и соберите набор заново.")
 	ErrTargetChanged     = errors.New("project file changed on disk since load")
 	ErrPromotionPreview  = errors.New("preview changed")
 	ErrPromotionTarget   = errors.New("invalid project filename")
@@ -56,9 +57,12 @@ func (p *promotion) etag(target string) string {
 }
 
 func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.RuleID) (*promotion, error) {
+	if m.remoteOnly {
+		return nil, ErrRemotePromotion
+	}
 	in := snap.in
 	i, exists := slices.BinarySearchFunc(in.layers, target, func(l catalog.LayerFile, name string) int { return strings.Compare(l.Name, name) })
-	if target == RulesFile || (!exists && !projectFilename.MatchString(target)) {
+	if target == RulesFile || slices.Contains(m.excluded, target) || (!exists && !projectFilename.MatchString(target)) {
 		return nil, ErrPromotionTarget
 	}
 	var before []byte
