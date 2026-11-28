@@ -440,3 +440,11 @@ form.inline input[type=search] { width: 14rem }
 .report-section h2 { display: flex; align-items: center; gap: .5rem; font-size: 1.05rem; margin: 0 0 .25rem }
 .report-section table { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius) }
 .chip-list { display: flex; flex-wrap: wrap; gap: .35rem }
+
+/* Versioned rule packs */
+.pack-card { margin: .75rem 0; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere }
+.pack-card h2, .pack-card h3 { margin: 0; font-size: 1.05rem }
+.pack-action { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .5rem }
+.pack-preview { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border) }
+.pack-preview .row-actions { align-items: end }
+.remote-status code { overflow-wrap: anywhere }

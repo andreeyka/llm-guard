@@ -70,7 +70,7 @@ func run(file string) (result error) {
 		// Subscribe before loading so switches that expired while offline get their own events.
 		listeners = append(listeners, recordRuleChange(ruleLog))
 	}
-	rules, err := rulesmgr.NewWithEndpoints(dir, optional, endpointDir, optionalEndpoints, listeners...)
+	rules, err := rulesmgr.NewWithSources(dir, optional, endpointDir, optionalEndpoints, cfg.Rules.Packs, cfg.Rules.Remote, listeners...)
 	if err != nil {
 		return err
 	}
@@ -130,10 +130,10 @@ func run(file string) (result error) {
 			base := status
 			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
 		}
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
+		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
 			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
 		if cfg.Rules.Console == config.RulesConsoleWrite {
-			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote))
+			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
 		}
 		handler := inspector.NewHandler(reader, status, opts...)
 		if pub != nil {
@@ -157,6 +157,9 @@ func run(file string) (result error) {
 		go func() { defer close(done); detector.Run(ctx, alertJournal) }()
 		defer func() { stop(); <-done }()
 	}
+	sourcesDone := make(chan struct{})
+	go func() { defer close(sourcesDone); rules.RunSources(ctx) }()
+	defer func() { stop(); <-sourcesDone }()
 	go history.Run(ctx)
 	go rules.RunExpiry(ctx.Done())
 	if pub != nil && pub.acme != nil {
@@ -213,7 +216,7 @@ func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
 		for id, deadline := range c.Next.Expires {
 			deadlines[string(id)] = deadline
 		}
-		details := rulehistory.Attribution{Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
+		details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 			slog.Warn("rule history not recorded", "error", err)
 		} else if n > 0 {

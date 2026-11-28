@@ -63,7 +63,7 @@ func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
 		r.Types = append(r.Types, string(t))
 	}
 	src := snap.Sources[rule.ID]
-	r.Set, r.File, r.Version = src.Set, src.File, snap.Versions[rule.ID]
+	r.Set, r.File, r.Pack, r.Version = src.Set, src.File, src.Pack, snap.Versions[rule.ID]
 	r.Configured = string(snap.Configured[rule.ID])
 	if deadline, ok := snap.Expires[rule.ID]; ok {
 		r.Expires = &deadline

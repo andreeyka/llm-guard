@@ -6,10 +6,11 @@ import { html, href, useFetch, sendJSON, formatTime, formatCount, formatExpiry, 
 const triggers = {
   startup: ['Запуск', 'Изменилось, пока сервер был остановлен'], signal: ['SIGHUP', 'Перечитано по сигналу'],
   watch: ['Файл', 'Файл изменён на диске и подхвачен автоматически'], manual: ['Перечитано', 'Кнопка «Перечитать» в консоли'],
+  pack: ['Набор', 'Изменена установленная версия набора'], remote: ['Общий источник', 'Применены правила из общего источника'],
   promote: ['Перенос', 'Изменения консоли перенесены в файл проекта'],
   console: ['Консоль', 'Изменено в консоли'], expiry: ['Срок истёк', 'Время временного переключения закончилось'],
 }
-const changes = { added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }
+const changes = { bundle: ['Смена версии', 'accent'], added: ['Добавлено', 'ok'], changed: ['Изменено', 'accent'], removed: ['Удалено', 'danger'] }
 
 // Strip unchanged ends before allocating the LCS table for a catalog edit.
 export function diffLines(a, b) {
@@ -60,9 +61,9 @@ function Event({ e, control, active }) {
     <button type="button" class="history-row" aria-expanded=${open} onClick=${() => setOpen(!open)}>
       <span class="time">${t.time}</span><span class="muted small">${t.date}</span>
       <span class=${'badge ' + tone}>${label}</span>
-      <code class="rule-id">${e.target === 'exceptions' ? 'Исключения' : e.rule}</code>
+      <code class="rule-id">${e.target === 'bundle' ? 'Набор правил' : e.target === 'exceptions' ? 'Исключения' : e.rule}</code>
       <span class="chip" title=${why}>${trigger}</span>
-      <span class="muted small mono">${e.before_version || '∅'} → ${e.after_version || '∅'}</span>
+      <span class="muted small mono">${e.target === 'bundle' ? e.before : e.before_version || '∅'} → ${e.target === 'bundle' ? e.after : e.after_version || '∅'}</span>
       ${e.actor && html`<span class="audit-text small">Автор: ${e.actor}</span>`}
       ${e.reason && html`<span class="audit-text muted small">Причина: ${e.reason}</span>`}
     </button>
@@ -70,11 +71,11 @@ function Event({ e, control, active }) {
       ${e.before_expires !== e.after_expires && html`<p class="small">Срок переключения: ${e.before_expires ? 'до ' + formatExpiry(e.before_expires) : 'без срока'} → ${e.after_expires ? 'до ' + formatExpiry(e.after_expires) : 'без срока'}</p>`}
       <${Diff} before=${e.before} after=${e.after}/>
       <div class="history-actions">
-        ${e.target === 'exceptions' ? html`<a href="#/exceptions">Открыть исключения</a>`
+        ${e.target === 'bundle' ? html`<a href="#/rule-packs">Открыть наборы правил</a>` : e.target === 'exceptions' ? html`<a href="#/exceptions">Открыть исключения</a>`
           : html`<a href=${href(['rule-history'], { rule: e.rule })}>Вся история правила</a>`}
         ${active && html`<a href=${href(['rule-editor', e.rule])}>Открыть в редакторе</a>`}
         <span class="spacer"></span>
-        ${control && e.target !== 'exceptions' && e.before && !state.done && html`<${ReasonField} label="Комментарий к восстановлению" value=${reason} onChange=${setReason}/>
+        ${control && !e.target && e.before && !state.done && html`<${ReasonField} label="Комментарий к восстановлению" value=${reason} onChange=${setReason}/>
           <button type="button" class="btn" disabled=${state.busy} onClick=${restore}
           title="Сохранить версию до этого изменения в консоли">${active ? 'Вернуть версию до изменения' : 'Восстановить правило'}</button>`}
         ${state.done && html`<span class="badge ok">Восстановлено</span>`}
@@ -103,7 +104,7 @@ export function RuleHistory({ query, control }) {
         <button class="btn" type="submit">Показать</button>
         ${rule && html`<a class="btn" href="#/rule-history">Все правила</a>`}
       </form></div>
-    <p class="muted">Каждая смена каталога: правка в консоли, файл на диске, SIGHUP или запуск с новыми файлами.
+    <p class="muted">Каждая смена каталога: правка в консоли, смена версии набора, обновление общего источника или загрузка файлов.
       ${since && since.time !== '—' && ` История ведётся с ${since.time} ${since.date}.`}</p>
     ${failed ? html`<${Notice} tone="danger">${failed.page.error}<//>` : !list[0].page.data ? html`<${Loading}/>` : !items.length
       ? html`<${Notice}>Изменений пока не было.<//>`

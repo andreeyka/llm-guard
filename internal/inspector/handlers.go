@@ -21,16 +21,18 @@ import (
 )
 
 type handlers struct {
-	alerts     func() alerts.Status
-	reader     Reader
-	info       func() Status
-	exceptions func() []rulesmgr.ExceptionEntry
-	control    RuleControl
-	promote    bool
-	ruleStatus func() rulesmgr.Status
-	history    RuleHistory
-	analytics  analyticsView
-	costs      func() rulesmgr.Costs
+	alerts      func() alerts.Status
+	reader      Reader
+	info        func() Status
+	exceptions  func() []rulesmgr.ExceptionEntry
+	control     RuleControl
+	promote     bool
+	ruleStatus  func() rulesmgr.Status
+	previewPack func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error)
+	hideReplay  bool
+	history     RuleHistory
+	analytics   analyticsView
+	costs       func() rulesmgr.Costs
 }
 
 func send(w http.ResponseWriter, data any, err error) {

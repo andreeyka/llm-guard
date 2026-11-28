@@ -29,7 +29,10 @@ type analyticsView struct {
 // WithAnalytics serves per-rule analytics and the report over all rules.
 // originals and bodies are the journal settings, which decide what is shown.
 func WithAnalytics(a Analytics, originals, bodies bool) Option {
-	return func(h *handlers) { h.analytics = analyticsView{a, originals, originals && bodies} }
+	return func(h *handlers) {
+		h.analytics = analyticsView{a, originals, originals && bodies}
+		h.hideReplay = !originals || !bodies
+	}
 }
 
 // WithRuleCosts serves the sampled scanning cost of each rule.

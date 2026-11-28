@@ -4,6 +4,7 @@ import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
 import { RuleList, RuleHits, RuleVersion } from './rules.js'
+import { RulePacks } from './rule-packs.js'
 import { Exceptions } from './exceptions.js'
 import { Alerts } from './alerts.js'
 import { Stats } from './stats.js'
@@ -98,6 +99,8 @@ function App() {
       : html`<${RulePage} promote=${!!status.data?.rule_promote} key=${id} id=${id} tab=${tab} query=${query} control=${!!status.data?.rule_control}/>`
   } else if (section === 'rule-editor') {
     main = status.data ? html`<${RuleEditor} key=${id || 'new'} id=${id} query=${query} status=${status.data}/>` : null
+  } else if (section === 'rule-packs') {
+    main = html`<${RulePacks} control=${!!status.data?.rule_control}/>`
   } else if (section === 'exceptions') {
     main = html`<${Exceptions} control=${!!status.data?.rule_control}/>`
   } else if (section === 'rule-report') {
@@ -111,7 +114,7 @@ function App() {
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report', 'exceptions'].includes(section) ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main>${main}</main>`
+  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report', 'exceptions', 'rule-packs'].includes(section) ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

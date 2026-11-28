@@ -2,17 +2,20 @@ import { useEffect, useRef, useState } from './vendor/preact-htm.js'
 import { html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
 import { Replacement } from './findings.js'
+import { RemoteStatus } from './rule-packs.js'
 import { consoleFile, PromoteDialog } from './rule-promote.js'
 
 export { consoleFile }
 
 const categories = { PII: 'PII', SECRETS: 'Секреты' }
-// source is where a rule comes from: a built-in set or the project file on top.
 const sets = { pii: 'Встроенные: PII', secrets: 'Встроенные: секреты', secrets_gitleaks: 'Встроенные: gitleaks' }
-const source = r => r.file ? (r.file === consoleFile ? 'console' : 'file:' + r.file) : r.set ? 'set:' + r.set : ''
-export const sourceLabel = key => !key ? '—' : key === 'console' ? 'Консоль' : key.startsWith('set:') ? (sets[key.slice(4)] || key.slice(4)) : key.slice(5)
-const sourceTitle = r => r.file === consoleFile ? (r.set ? `Встроенное (${r.set}.yaml), изменено в консоли` : 'Создано в консоли')
-  : r.file ? (r.set ? `Встроенное (${r.set}.yaml), переопределено в ${r.file}` : `Задано в ${r.file}`) : r.set ? `Встроенный набор ${r.set}.yaml` : ''
+// Filter by pack name so saved links survive updates, including project or console overlays.
+const packSource = r => r.pack ? 'pack:' + r.pack.split('@')[0] : ''
+const source = r => r.file === consoleFile ? 'console' : r.pack && r.file?.startsWith(r.pack + '/') ? packSource(r)
+  : r.file ? 'file:' + r.file : r.set ? 'set:' + r.set : packSource(r)
+export const sourceLabel = key => !key ? '—' : key === 'console' ? 'Консоль' : key.startsWith('pack:') ? 'Набор ' + key.slice(5)
+  : key.startsWith('set:') ? (sets[key.slice(4)] || key.slice(4)) : key.slice(5)
+const sourceTitle = r => [r.set && `Встроенный набор ${r.set}.yaml`, r.pack && `Набор ${r.pack}`, r.file].filter(Boolean).join(' → ')
 const scopeTitle = scope => [
   ['Эндпоинты', scope.endpoints], ['Проверять поля', scope.paths], ['Пропускать поля', scope.exclude_paths],
 ].filter(([, patterns]) => patterns?.length).map(([label, patterns]) => `${label}: ${patterns.join(', ')}`).join('\n')
@@ -111,7 +114,7 @@ function RuleFilters({ query, rules, search }) {
         ${rules.some(r => r.configured) && html`<option value="console">Переключены в консоли</option>`}
         <option value="temporary">Временно переключены</option>
       </select></label>
-    ${select('source', 'Источник', present(source), sourceLabel)}
+    ${select('source', 'Источник', present(r => [source(r), packSource(r)]), sourceLabel)}
     ${select('type', 'Что скрывает', present(r => r.types), t => typeLabels[t] || t)}
     ${tags.length > 0 && select('tag', 'Тег', tags, t => t)}
     <label><span>Срабатывания</span>
@@ -202,7 +205,7 @@ function ConfirmBar({ rule, title, action, onYes, onNo }) {
   </form>`
 }
 
-const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли', promote: 'переносом в файл проекта', expiry: 'по истечении срока переключения' }
+const triggers = { startup: 'при запуске', signal: 'по SIGHUP', watch: 'автоматически', manual: 'из консоли', console: 'правкой в консоли', promote: 'переносом в файл проекта', expiry: 'по истечении срока переключения', pack: 'сменой версии набора', remote: 'из общего источника' }
 const changeLabels = { added: 'новый', modified: 'изменён', removed: 'удалён' }
 const fileName = f => f.replace(/^rules\//, '').replace(/^endpoints\//, 'эндпоинты: ')
 
@@ -237,11 +240,13 @@ export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTe
       e => { setReloading(false); setFailure(e.message) })
   }
   const t = formatTime(s.loaded_at)
-  const failedAt = s.error && formatTime(s.attempt_at)
+  const diskFailure = s.error && !['pack', 'remote'].includes(s.attempt_by)
+  const failedAt = diskFailure && formatTime(s.attempt_at)
   const watching = s.watch_seconds > 0
   const reloadButton = control && html`<button type="button" class="btn" disabled=${reloading} onClick=${reload}
     title="Перечитать файлы правил и эндпоинтов, как по SIGHUP">${reloading ? 'Перечитываю…' : 'Перечитать'}</button>`
   return html`<div class="load-status">
+    ${s.remote && html`<${RemoteStatus} remote=${s.remote}/>`}
     ${s.expiry && html`<div class="notice danger" role="alert">
       <strong>Временное переключение не снято:</strong>${' '}
       ${s.expiry.rule && html`<code>${s.expiry.rule}</code> `}${s.expiry.kind === 'console_changed'
@@ -249,12 +254,14 @@ export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTe
       ${s.expiry.detail && html`<code>${s.expiry.detail}</code>`}
       <span class="block small">Сервер повторит попытку через 30 секунд.</span>
     </div>`}
-    ${s.error && html`<div class="notice danger" role="alert">
+    ${(s.packs || []).filter(p => p.error).map(p => html`<div class="notice danger" role="alert" key=${p.id || p.source}>
+      Набор <strong>${p.name || p.source}</strong> не обновлён. <a href="#/rule-packs">Посмотреть ошибку</a></div>`)}
+    ${diskFailure && html`<div class="notice danger" role="alert">
       <strong>Файлы правил не применены${failedAt ? ` (${failedAt.time}, ${triggers[s.attempt_by] || s.attempt_by})` : ''}.</strong>${' '}Работает предыдущая версия каталога.
       <span class="block">${s.error.file && html`Файл <code>${s.error.file}</code>`}${s.error.rule && html`, правило <code>${s.error.rule}</code>`}${s.error.field && html`, поле <code>${s.error.field}</code>`}${(s.error.file || s.error.rule) ? ': ' : ''}${s.error.message}${s.error.detail && html` — <code>${s.error.detail}</code>`}</span>
       ${!watching && html`<span class="block small">Исправьте файл и перечитайте правила${control ? '' : ' (SIGHUP)'}.</span>`}
     </div>`}
-    ${s.changed.length > 0 && !s.error && html`<div class="notice warn" role="status">
+    ${s.changed.length > 0 && !diskFailure && html`<div class="notice warn" role="status">
       <span>На диске изменены файлы, которые ещё не применены: ${s.changed.map(c => html`<code title=${changeLabels[c.change]}>${fileName(c.file)}</code> `)}
         ${watching ? html`<span class="muted small">Подхватятся автоматически в течение ${formatCount(Math.ceil(s.watch_seconds * 2))} с.</span>` : control ? '' : html`<span class="small">Пошлите SIGHUP, чтобы применить.</span>`}</span>
       ${reloadButton}
@@ -267,12 +274,13 @@ export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTe
       <span title=${s.files.map(f => `${f.name}: ${f.kind === 'endpoints' ? 'эндпоинты' : formatCount(f.rules) + ' правил'}`).join('\n')}>
         файлов: ${formatCount(s.files.length)}</span>
       <span>${watching ? `файлы проверяются каждые ${formatCount(s.watch_seconds)} с` : 'автоподхват выключен (rules.watch)'}</span>
+      <a href="#/rule-packs">Наборы правил</a>
       <a href="#/exceptions">Исключения</a>
       <a href="#/rule-report">Анализ правил</a>
       <a href="#/rule-history">История изменений</a>
-      ${control && onPromoteAll && s.files.some(f => f.kind === 'console' && f.rules > 0) &&
+      ${control && !s.remote && onPromoteAll && s.files.some(f => f.kind === 'console' && f.rules > 0) &&
         html`<button type="button" class="btn" onClick=${onPromoteAll}>Перенести все в файл…</button>`}
-      ${!s.changed.length && !s.error && reloadButton}
+      ${!s.changed.length && !diskFailure && reloadButton}
     </p>
   </div>`
 }
@@ -354,7 +362,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
   const matches = r => !term || r.id.toLowerCase().includes(term) || (r.title || '').toLowerCase().includes(term) || (r.tags || []).some(t => t.includes(term))
   const rows = all.filter(r => matches(r) && (!category || r.category === category) &&
     (!wanted || matchState(r, wanted)) && (!hits || (hits === '1') === (r.count > 0)) &&
-    (!src || source(r) === src) && (!type || (r.types || []).includes(type)) && (!tag || (r.tags || []).includes(tag)))
+    (!src || source(r) === src || packSource(r) === src) && (!type || (r.types || []).includes(type)) && (!tag || (r.tags || []).includes(tag)))
   const sort = order[query.get('sort')] ? query.get('sort') : defaults.sort
   const sign = (query.get('dir') || defaults.dir) === 'asc' ? 1 : -1
   // Ties fall back to the ID so equal rows never swap places between renders.
@@ -365,7 +373,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
   const page = Math.min(pages, Math.max(1, Number(query.get('page')) || 1))
   const shown = rows.slice((page - 1) * size, page * size)
   const peak = Math.max(1, ...all.map(r => r.count))
-  const headers = [['id', 'Правило'], ['category', 'Категория'], ['state', 'Состояние'], ['source', 'Источник', 'Встроенный набор или файл, где правило задано или изменено', false, 'col-source'],
+  const headers = [['id', 'Правило'], ['category', 'Категория'], ['state', 'Состояние'], ['source', 'Источник', 'Набор или файл, где правило задано или изменено', false, 'col-source'],
     ['count', 'Срабатываний', '', true], ['last', 'Последнее', 'Время последнего срабатывания', false, 'col-last']]
   const consoleIds = all.filter(r => r.active && r.file === consoleFile && selected.has(r.id)).map(r => r.id)
   const selectable = rows.filter(r => r.active)
@@ -417,7 +425,8 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
           <td>${r.category ? html`<span class=${'badge ' + (r.category === 'SECRETS' ? 'danger' : 'info')}>${categories[r.category] || r.category}</span>` : '—'}</td>
           <td>${r.active ? html`<${RuleMode} rule=${r} busy=${busy[r.id]} locked=${!control} onSwitch=${onSwitch}/>`
             : html`<span class=${'badge ' + tone} title=${stateTitles[state(r)]}>${label}</span>`}</td>
-          <td class="muted truncate col-source" title=${sourceTitle(r)}>${sourceLabel(source(r))}</td>
+          <td class="muted truncate col-source" title=${sourceTitle(r)}>${r.pack && source(r) === packSource(r) ? r.pack : sourceLabel(source(r))}
+            ${r.pack && source(r) !== packSource(r) && html`<small class="block">${r.pack}</small>`}</td>
           <td class="num">${r.count > 0 ? html`<span class="bar" aria-hidden="true"><span style=${{ width: Math.max(4, Math.round(r.count / peak * 100)) + '%' }}></span></span><span class="count">${formatCount(r.count)}</span>` : html`<span class="muted">0</span>`}</td>
           <td class="col-last">${t ? html`<span class="time">${t.time}</span> <span class="muted small">${t.date}</span>` : html`<span class="muted">—</span>`}</td>
           <td class="links">

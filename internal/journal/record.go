@@ -62,6 +62,7 @@ type Rule struct {
 	Tags     []string      `json:"tags,omitempty"`
 	Types    []string      `json:"types,omitempty"`
 	// Set names the built-in file of a built-in rule; File the topmost project layer.
+	Pack    string `json:"pack,omitempty"`
 	Set     string `json:"set,omitempty"`
 	File    string `json:"file,omitempty"`
 	Version string `json:"version,omitempty"`
