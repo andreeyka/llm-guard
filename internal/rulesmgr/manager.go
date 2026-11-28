@@ -74,6 +74,7 @@ const (
 	TriggerWatch   Trigger = "watch"
 	TriggerManual  Trigger = "manual"
 	TriggerConsole Trigger = "console"
+	TriggerPromote Trigger = "promote"
 	TriggerExpiry  Trigger = "expiry"
 )
 
@@ -317,6 +318,9 @@ func (m *Manager) reloadLocked(trigger Trigger) error {
 	in, legacy, err := m.readInputs()
 	var next *Snapshot
 	if err == nil {
+		err = m.recoverPromotion(&in)
+	}
+	if err == nil {
 		next, err = m.build(in)
 	}
 	if err == nil && legacy != nil {
@@ -540,7 +544,7 @@ func (m *Manager) loaded(trigger Trigger, previous, next *Snapshot) (resolved bo
 	defer m.statusMu.Unlock()
 	now := m.now()
 	m.status.loadedAt, m.status.loadedBy = now, trigger
-	if (trigger == TriggerConsole || trigger == TriggerExpiry) && m.status.err != nil {
+	if (trigger == TriggerConsole || trigger == TriggerPromote || trigger == TriggerExpiry) && m.status.err != nil {
 		key := rulesPrefix + RulesFile
 		if m.status.failedFiles.layers != "" && m.status.failedFiles.console == previous.in.files[key] {
 			m.status.failedFiles.console = next.in.files[key]
