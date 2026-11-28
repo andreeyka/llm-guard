@@ -1,18 +1,27 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
+	"llm-guard/internal/catalog"
 	"llm-guard/internal/config"
+	"llm-guard/internal/domain"
+	"llm-guard/internal/gitleaks"
 	"llm-guard/internal/rulesmgr"
 )
 
 const rulesUsage = `usage: llm-guard rules check [-config config.yaml | -dir rules.d] [-endpoints endpoints.d]
+
+       llm-guard rules import-gitleaks [-prefix gl_] [-action observe] [-existing skip|override|all] [-o file.yaml] gitleaks.toml
 
 Loads the built-in rules, the project rules files and the endpoint files the
 way the server does, runs the examples declared in the rules and reports the
@@ -22,6 +31,9 @@ the files.
 
 // rulesCommand runs "llm-guard rules ..." and returns the exit status.
 func rulesCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "import-gitleaks" {
+		return importGitleaks(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "check" {
 		fmt.Fprint(stderr, rulesUsage)
 		return 2
@@ -92,4 +104,74 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "ok: revision %s\n", status.Revision[:12])
 	return 0
+}
+
+func importGitleaks(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("rules import-gitleaks", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	prefix := flags.String("prefix", "gl_", "префикс идентификаторов")
+	action := flags.String("action", "observe", "режим правил: observe, enforce, disabled")
+	existing := flags.String("existing", "skip", "совпадения со встроенными: skip, override, all")
+	output := flags.String("o", "", "выходной файл YAML (по умолчанию stdout)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 1 || domain.RuleAction(*action).Validate() != nil ||
+		(*existing != "skip" && *existing != "override" && *existing != "all") {
+		fmt.Fprint(stderr, rulesUsage)
+		return 2
+	}
+	input := flags.Arg(0)
+	data, err := os.ReadFile(input)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	base, err := catalog.Load()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	result, err := gitleaks.Convert(data, base, *prefix, domain.RuleAction(*action), *existing)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	summary := result.Summary()
+	header := fmt.Sprintf("# Источник: %q\n# SHA256: %x\n# Дата (UTC): %s\n", filepath.Base(input), sha256.Sum256(data), time.Now().UTC().Format(time.DateOnly))
+	header += "# " + strings.ReplaceAll(strings.TrimSuffix(summary, "\n"), "\n", "\n# ") + "\n"
+	layer := append([]byte(header), result.Layer...)
+	if *output == "" || *output == "-" {
+		_, err = stdout.Write(layer)
+	} else {
+		err = writeImport(*output, layer)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprint(stderr, summary)
+	return 0
+}
+
+// Rename a complete layer so a running watcher never sees half a document.
+func writeImport(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".gitleaks-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
