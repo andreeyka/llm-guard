@@ -130,6 +130,9 @@ func (a *Audited) Requestheaders(f *proxy.Flow) {
 	x.turn.ExchangeID = id
 	x.turn.RuleVersion = x.policy.Revision
 	r := journal.Record{ID: id, Started: f.StartTime, Mode: a.cfg.Mode, Method: f.Request.Method, Revision: x.policy.Revision, Endpoint: x.turn.endpoint}
+	if a.cfg.Mode == "mask" {
+		r.MaskStyle = a.cfg.MaskStyle
+	}
 	if a.originals {
 		r.Path = f.Request.URL.EscapedPath()
 	}

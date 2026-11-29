@@ -89,6 +89,36 @@ func TestJournalSafeCapture(t *testing.T) {
 	}
 }
 
+// The journal names the mask style of a masking flow, and no style when the
+// proxy only observes.
+func TestJournalRecordsMaskStyle(t *testing.T) {
+	for _, tc := range []struct{ mode, style, want string }{
+		{"mask", "classic", "classic"}, {"mask", "enhanced", "enhanced"}, {"observe", "classic", ""},
+	} {
+		a, _ := fixtureAddon(t)
+		a.cfg.Mode, a.cfg.MaskStyle = tc.mode, tc.style
+		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := journal.NewWriter(store, true, true)
+		audit := WithJournal(a, w, true, true)
+		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
+		f.Id = uuid.New()
+		audit.Requestheaders(f)
+		audit.Request(f)
+		audit.FlowFinished(f, 0, true)
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := store.Flow(context.Background(), f.Id.String())
+		if err != nil || rec.Mode != tc.mode || rec.MaskStyle != tc.want {
+			t.Fatalf("%s/%s: mode %q style %q, %v", tc.mode, tc.style, rec.Mode, rec.MaskStyle, err)
+		}
+		store.Close()
+	}
+}
+
 func TestJournalDecodedRequestSize(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	a.cfg.Unsupported = "pass"

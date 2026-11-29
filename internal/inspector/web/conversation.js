@@ -1,34 +1,34 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, getJSON, formatBytes, formatCount, Masked, Notice, Loading } from './lib.js'
+import { html, getJSON, formatBytes, formatCount, Masked, replacements, Notice, Loading } from './lib.js'
 
 const batch = 10
 const collapseAt = 1600
 const roles = { system: 'Система', developer: 'Разработчик', user: 'Пользователь', assistant: 'Ассистент', tool: 'Инструмент', function: 'Инструмент' }
 const kinds = { tool_call: 'Вызов инструмента', tool_result: 'Результат инструмента', reasoning: 'Рассуждение', media: 'Вложение', other: 'Элемент' }
 
-function LongText({ text, mono }) {
+function LongText({ text, mono, hits }) {
   const [open, setOpen] = useState(false)
   const long = text.length > collapseAt
   const shown = long && !open ? text.slice(0, collapseAt) : text
-  return html`<div class=${mono ? 'text mono' : 'text'}><${Masked} text=${shown}/>${long && !open && '…'}</div>
+  return html`<div class=${mono ? 'text mono' : 'text'}><${Masked} text=${shown} hits=${hits}/>${long && !open && '…'}</div>
     ${long && html`<button type="button" class="link" onClick=${() => setOpen(!open)}>
       ${open ? 'Свернуть' : `Показать полностью (${formatBytes(new TextEncoder().encode(text).length)})`}</button>`}`
 }
 
-function PartView({ part }) {
-  if (part.kind === 'text') return html`<${LongText} text=${part.text}/>`
+function PartView({ part, hits }) {
+  if (part.kind === 'text') return html`<${LongText} text=${part.text} hits=${hits}/>`
   const title = kinds[part.kind] || part.kind
   if (part.kind === 'media') return html`<p class="part-note">${title}${part.name ? ': ' + part.name : ''}</p>`
   return html`<details class=${'part ' + part.kind} open=${part.kind === 'tool_call' && part.text.length < 400}>
     <summary>${title}${part.name && html` · <code>${part.name}</code>`}<span class="muted small"> ${formatBytes(part.text.length)}</span></summary>
-    <${LongText} text=${part.text} mono=${part.kind !== 'reasoning'}/>
+    <${LongText} text=${part.text} mono=${part.kind !== 'reasoning'} hits=${hits}/>
   </details>`
 }
 
-function MessageView({ m }) {
+function MessageView({ m, hits }) {
   return html`<article class=${'msg role-' + m.role} aria-label=${'Сообщение ' + (m.index + 1)}>
     <header><span class="role">${roles[m.role] || m.role}</span><span class="muted small">#${m.index + 1}</span></header>
-    ${m.parts.map((p, i) => html`<${PartView} key=${i} part=${p}/>`)}
+    ${m.parts.map((p, i) => html`<${PartView} key=${i} part=${p} hits=${hits}/>`)}
   </article>`
 }
 
@@ -51,6 +51,7 @@ export function Conversation({ flow }) {
   useEffect(() => { if (source) load(); return () => ctl.current?.abort() }, [base])
   if (!sources.length) return html`<${Notice}>Текст запроса не сохранён.<//>`
   const s = state
+  const hits = replacements(flow, source)
   return html`<div class="conversation">
     <div class="body-tools">
       ${sources.length > 1 && html`<div class="segmented" role="group" aria-label="Версия запроса">
@@ -63,7 +64,7 @@ export function Conversation({ flow }) {
       ${s.truncated && html`<${Notice} tone="warn" role="note">Тело усечено при записи в журнал: показаны сообщения до места обрезки.<//>`}
       ${s.start > 0 && html`<div class="more top"><button type="button" class="btn" disabled=${s.loading} onClick=${() => load(s.start)}>
         ${s.loading ? 'Загрузка…' : `Показать ещё ${Math.min(batch, s.start)} ранних`}</button><span class="muted">Ещё скрыто: ${formatCount(s.start)}</span></div>`}
-      ${s.messages?.map(m => html`<${MessageView} key=${m.index} m=${m}/>`)}
+      ${s.messages?.map(m => html`<${MessageView} key=${m.index} m=${m} hits=${hits}/>`)}
       ${s.parsed && s.total === 0 && html`<${Notice}>Сообщений нет.<//>`}`}
   </div>`
 }

@@ -54,7 +54,7 @@ func (fixtureStore) RuleVersion(_ context.Context, rule, revision string) (strin
 }
 
 func TestInspectorReadOnly(t *testing.T) {
-	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses",
+	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses", Mode: "mask", MaskStyle: "enhanced",
 		OriginalRequest: journal.Body{Text: `{"messages":[{"role":"user","content":"synthetic-body"}]}`, Available: true},
 		Hits:            []journal.Hit{{ID: "hit2", FlowID: "flow1", RuleID: "email", Revision: "r1"}}}}
 	handler := NewHandler(store, func() Status { return Status{Dropped: 7, StoreOriginals: true} })
@@ -68,7 +68,7 @@ func TestInspectorReadOnly(t *testing.T) {
 		{"/api/v1/facets", 200, "synthetic"},
 		{"/api/v1/flows", 200, "flow1"}, {"/api/v1/flows?cursor=x", 400, ""},
 		{"/api/v1/flows?limit=0", 400, ""}, {"/api/v1/flows?limit=201", 400, ""},
-		{"/api/v1/flows/flow1", 200, `"hit2"`}, {"/api/v1/flows/expired", 404, ""},
+		{"/api/v1/flows/flow1", 200, `"hit2"`}, {"/api/v1/flows/flow1", 200, `"mask_style":"enhanced"`}, {"/api/v1/flows/expired", 404, ""},
 		{"/api/v1/flows/flow1/bodies/original_request", 200, "synthetic-body"},
 		{"/api/v1/flows/flow1/bodies/other", 404, ""},
 		{"/api/v1/flows/flow1/conversation/original_request", 200, `"total":1`},

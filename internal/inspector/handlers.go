@@ -140,6 +140,7 @@ type flowDetail struct {
 	Reason           string              `json:"reason"`
 	Revision         string              `json:"revision"`
 	Mode             string              `json:"mode"`
+	MaskStyle        string              `json:"mask_style,omitempty"`
 	OriginalsOmitted bool                `json:"originals_omitted"`
 	BodiesOmitted    bool                `json:"bodies_omitted"`
 	Bodies           map[string]bodyInfo `json:"bodies"`
@@ -161,7 +162,7 @@ func (h handlers) flow(w http.ResponseWriter, r *http.Request) {
 		send(w, nil, err)
 		return
 	}
-	d := flowDetail{flowSummary: summarize(row), Reason: row.Reason, Revision: row.Revision, Mode: row.Mode,
+	d := flowDetail{flowSummary: summarize(row), Reason: row.Reason, Revision: row.Revision, Mode: row.Mode, MaskStyle: row.MaskStyle,
 		OriginalsOmitted: row.OriginalsOmitted, BodiesOmitted: row.BodiesOmitted, Bodies: map[string]bodyInfo{}, Hits: row.Hits}
 	if d.Hits == nil {
 		d.Hits = []journal.Hit{}
