@@ -3,7 +3,6 @@ package inspector
 import (
 	"cmp"
 	"context"
-	"strconv"
 
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
@@ -30,48 +29,15 @@ type replayFindings struct {
 }
 
 // Each catalog and its observer walk the same parsed body with their own
-// active rules. For example, a quoted latitude is an ordinary tool string
-// when a catalog disables structured coordinates.
-func scanReplayFields(ctx context.Context, doc protocol.RequestDocument, format domain.WireFormat, endpoint string, engine *detect.Engine, enhanced bool,
+// active rules, reading the same fields as the proxy.
+func scanReplayFields(ctx context.Context, doc protocol.RequestDocument, format domain.WireFormat, endpoint string, engine *detect.Engine,
 	record func(path, text string, findings []domain.Finding, err error)) error {
-	scan := func(path, key, text string) ([]domain.BodyEdit, error) {
-		field := detect.FieldContext{Endpoint: endpoint, Path: path}
+	_, err := doc.RedactFields(format, func(f protocol.Field) ([]domain.BodyEdit, error) {
 		var budget domain.WorkBudget
-		res, handled, err := engine.DetectNamedArgument(ctx, key, text, enhanced, &budget, field)
-		if err == nil && !handled {
-			res, err = engine.DetectField(ctx, text, &budget, field)
-		}
-		record(path, text, res.Findings, err)
+		res, err := engine.DetectField(ctx, f.Text, &budget, detect.FieldContext{Endpoint: endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure})
+		record(f.Path, f.Text, res.Findings, err)
 		return nil, ctx.Err()
-	}
-	doc.ArgumentString = scan
-	if enhanced {
-		const rule = "coordinates_decimal"
-		if policy := engine.StructuredPolicy(rule, domain.EntityTypeCoordinates); policy != nil {
-			axis := func(path, text string, allowed bool, err error) {
-				var found []domain.Finding
-				if allowed {
-					found = []domain.Finding{{RuleID: rule, Type: domain.EntityTypeCoordinates, Span: domain.Span{End: domain.ByteOffset(len(text))}}}
-				}
-				record(path, text, found, err)
-			}
-			doc.CoordinateAxis = func(paths protocol.CoordinatePaths, point [2]string, i int) (string, error) {
-				allowed, err := policy.AllowsPoint(endpoint, paths.All, point, &domain.WorkBudget{})
-				axis(paths.Axis[i], point[i], allowed, err)
-				return "", ctx.Err()
-			}
-			doc.BoundingBox = func(path string, values []string) ([]string, error) {
-				allowed, err := policy.AllowsBox(endpoint, path, values, &domain.WorkBudget{})
-				for i, value := range values {
-					if i%(len(values)/2) != 2 {
-						axis(path+"/"+strconv.Itoa(i), value, allowed, err)
-					}
-				}
-				return nil, ctx.Err()
-			}
-		}
-	}
-	_, err := doc.RedactFields(format, func(path, text string) ([]domain.BodyEdit, error) { return scan(path, "", text) })
+	})
 	return err
 }
 
@@ -91,7 +57,7 @@ func (h handlers) compareReplay(ctx context.Context, doc protocol.RequestDocumen
 			engines = append(engines, catalog.engine.Observer())
 		}
 		for i, engine := range engines {
-			err := scanReplayFields(ctx, doc, domain.WireFormat(rec.Format), cmp.Or(rec.Endpoint, endpoints.CompatibleID), engine, h.enhanced,
+			err := scanReplayFields(ctx, doc, domain.WireFormat(rec.Format), cmp.Or(rec.Endpoint, endpoints.CompatibleID), engine,
 				func(path, text string, fs []domain.Finding, err error) {
 					field := fields[path]
 					if field == nil {

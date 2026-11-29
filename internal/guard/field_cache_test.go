@@ -15,6 +15,7 @@ import (
 
 	"llm-guard/internal/config"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/protocol"
 )
 
 func TestFieldCacheReplay(t *testing.T) {
@@ -29,12 +30,13 @@ func TestFieldCacheReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 		turn := Turn{Key: domain.NewSessionKey([32]byte{project}), cache: c, revision: rev}
-		_, findings, e := turn.transformField(context.Background(), a.rules.Engine(), domain.Mask, &turn, "/p", "ada@lab.test", b, &turn.Shadowed)
+		p := &pass{engine: a.rules.Engine(), mode: domain.Mask, budget: b}
+		_, e = turn.maskField(context.Background(), p, protocol.Field{Path: "/p", Text: "ada@lab.test"})
 		if e != nil {
 			t.Fatal(e)
 		}
 		turn.publishCache()
-		return b.Used(), len(findings)
+		return b.Used(), len(p.hits)
 	}
 	cold, n := run("one", 1)
 	hot, h := run("one", 1)
@@ -285,7 +287,7 @@ func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
 	before, _ := engine.Costs()
 	const body = `{"input":"ada@lab.test"}`
 	for _, inherited := range []bool{true, false, true} {
-		tr := Turn{cache: cache, MaskStyle: "enhanced"}
+		tr := Turn{cache: cache, Style: Style{Aliases: true}}
 		if inherited {
 			if err := tr.Snapshot.Pairs.RememberAlias(domain.EntityTypeDomainName, map[string]string{"lab.test": "source.example"}); err != nil {
 				t.Fatal(err)

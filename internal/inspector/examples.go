@@ -116,10 +116,12 @@ func hitField(rec journal.Record, path string, hits []journal.Hit) string {
 	}
 	var field string
 	var points []int
-	res, err := doc.RedactFields(domain.WireFormat(rec.Format), func(p, text string) ([]domain.BodyEdit, error) {
-		if p != path {
+	res, err := doc.RedactFields(domain.WireFormat(rec.Format), func(f protocol.Field) ([]domain.BodyEdit, error) {
+		// A structure has no text of its own: its hits name its numbers.
+		if f.Path != path || f.Structure != "" {
 			return nil, nil
 		}
+		text := f.Text
 		field = text
 		for _, h := range hits {
 			if h.Path != path || h.Direction != "request" {
@@ -258,7 +260,7 @@ func matchingContext(ctx context.Context, field string, hit journal.Hit, hits []
 			right--
 		}
 		sample := field[left:right]
-		result, err := engine.Detect(ctx, sample)
+		result, err := engine.DetectSample(ctx, sample, rule.Field)
 		if err != nil {
 			return ""
 		}

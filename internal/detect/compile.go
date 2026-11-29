@@ -12,6 +12,7 @@ import (
 
 type compiledRule struct {
 	scope                    *compiledScope
+	field                    *fieldSelector
 	anchorPlan, opaqueAnchor *anchorPlan
 	rule                     catalog.Rule
 	pattern                  *regexp.Regexp
@@ -53,7 +54,14 @@ func CompilePattern(rule catalog.Rule) (*regexp.Regexp, error) {
 	if slices.Contains(rule.Flags, catalog.RegexFlagMultiline) {
 		prefix += "m"
 	}
-	source := catalogPatterns.Replace(rule.Pattern)
+	source, err := expandMacros(rule.Pattern)
+	if err != nil {
+		return nil, err
+	}
+	if rule.Field != nil {
+		// A field rule reads the whole value, never a part of it.
+		source = `\A(?:` + source + `)\z`
+	}
 	if prefix != "" {
 		source = "(?" + prefix + ")" + source
 	}
@@ -87,6 +95,12 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		return compiledRule{}, err
 	}
 	c.rule.Scope = catalog.Scope{}
+	c.field = compileFieldSelector(rule.Field)
+	c.rule.Field = nil
+	if c.field != nil {
+		// The member name or structure is explicit context for the value.
+		c.rule.Specificity = catalog.SpecificityExplicitContext
+	}
 	if rule.Context != "" {
 		index, ok := regexpCaptures(pattern)[rule.Context]
 		if !ok || index == ambiguousName {

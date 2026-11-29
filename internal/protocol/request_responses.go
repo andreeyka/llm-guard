@@ -157,7 +157,7 @@ func (r *redaction) toolArguments(value any, path string) bool {
 		r.err = err
 		return false
 	}
-	inner := redaction{transform: r.transform, coordinate: r.coordinate, box: r.box, argumentString: r.argumentString}
+	inner := redaction{visit: r.visit}
 	inner.argumentValues(object, path)
 	r.err = inner.err
 	if r.err != nil || len(inner.edits) == 0 {

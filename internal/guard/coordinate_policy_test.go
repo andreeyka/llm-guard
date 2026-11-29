@@ -7,43 +7,32 @@ import (
 	"testing"
 
 	"llm-guard/internal/catalog"
-	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 )
 
-func TestStructuredCoordinatePolicy(t *testing.T) {
-	source, err := catalog.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(source.Rules, func(r catalog.Rule) bool { return r.ID == "coordinates_decimal" })
-	if i < 0 {
-		t.Fatal("missing coordinates_decimal")
-	}
-	rule := source.Rules[i]
-	rule.Scope = catalog.Scope{
-		Endpoints:    []string{"openai-responses"},
-		Paths:        []string{"/input/0/arguments/**"},
-		ExcludePaths: []string{"/input/*/arguments/blocked/lon", "/input/*/arguments/synonyms/lat", "/input/*/arguments/partial/bbox/1"},
-	}
-	const args = `{"point":{"lat":29,"lng":54},"feature":{"type":"Feature","bbox":[10,20,30,40]},"blocked":{"lat":31,"lon":52},"synonyms":{"lat":28,"latitude":28,"lon":52},"partial":{"type":"Feature","bbox":[30,1,60,2]},"except":{"latitude":12,"longitude":9},"whole":{"lon":35,"lat":21},"boxExcept":{"type":"Feature","bbox":[1,2,3,4]}}`
+// A structure is one field at the path of its object or array, read by the
+// structure rules. Scope, exceptions and observe mode apply to it whole.
+func TestStructurePolicy(t *testing.T) {
+	const args = `{"point":{"lat":29,"lng":54},"feature":{"type":"Feature","bbox":[10,20,30,40]},"blocked":{"lat":31,"lon":52},"synonyms":{"lat":28,"latitude":28,"lon":52},"except":{"latitude":12,"longitude":9},"whole":{"lon":35,"lat":21},"boxExcept":{"type":"Feature","bbox":[1,2,3,4]}}`
 	body := []byte(`{"input":[{"type":"function_call","arguments":` + strconv.Quote(args) + `}]}`)
-	want := []string{"29", "54", "10", "20", "30", "40"}
+	want := []string{"29", "54", "10", "20", "30", "40", "28", "28", "52"}
+	exceptions := []catalog.Exception{
+		{Value: "12, 9", Types: []domain.EntityType{domain.EntityTypeCoordinates}},
+		{Pattern: "^21, 35$", Rules: []domain.RuleID{"coordinates_point"}},
+		{Value: "2, 1; 4, 3"},
+	}
 	for _, action := range []domain.RuleAction{domain.Enforce, domain.Observe} {
-		rule.Action = action
-		engine, err := detect.New(catalog.Catalog{
-			Rules: []catalog.Rule{rule},
-			Exceptions: []catalog.Exception{
-				{Value: "9", Types: []domain.EntityType{domain.EntityTypeCoordinates}},
-				{Pattern: "^21, 35$", Rules: []domain.RuleID{rule.ID}},
-				{Value: "1,2,3,4"},
-			},
+		engine := rulesFrom(t, exceptions, func(r *catalog.Rule) bool {
+			r.Action = action
+			r.Scope = catalog.Scope{
+				Endpoints:    []string{"openai-responses"},
+				Paths:        []string{"/input/0/arguments/**"},
+				ExcludePaths: []string{"/input/*/arguments/blocked"},
+			}
+			return r.ID == "coordinates_point" || r.ID == "coordinates_bbox"
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, endpoint := range []string{"openai-responses", "compatible"} {
-			tr := Turn{MaskStyle: "enhanced", endpoint: endpoint}
+			tr := Turn{endpoint: endpoint}
 			got, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
 			if err != nil {
 				t.Fatal(err)
@@ -54,7 +43,7 @@ func TestStructuredCoordinatePolicy(t *testing.T) {
 					t.Fatal("observed coordinates changed the request")
 				}
 				hits, err = tr.ObserveRules(t.Context(), engine.Observer(), domain.WireFormatOpenAIResponses, body, domain.DefaultWorkLimits())
-				if err != nil || tr.Snapshot.ChainID != "" || len(tr.Snapshot.Pairs.AliasForms()) != 0 {
+				if err != nil || len(tr.Snapshot.Pairs.AliasForms()) != 0 {
 					t.Fatalf("observation persisted mappings or failed: %v", err)
 				}
 			}

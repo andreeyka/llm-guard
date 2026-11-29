@@ -77,10 +77,17 @@ type Config struct {
 	} `yaml:"intercept"`
 }
 
+// Values of mask_style. Classic replaces text with markers, enhanced with
+// fictional values of the same kind where a generator exists.
+const (
+	MaskStyleClassic  = "classic"
+	MaskStyleEnhanced = "enhanced"
+)
+
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: "classic", MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
+	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
 	c.Alerts = DefaultAlerts()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -104,10 +111,10 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.Alerts.validate(); err != nil {
 		return c, err
 	}
-	if c.MaskStyle != "classic" && c.MaskStyle != "enhanced" {
+	if c.MaskStyle != MaskStyleClassic && c.MaskStyle != MaskStyleEnhanced {
 		return c, errors.New("mask_style must be classic or enhanced")
 	}
-	if c.MaskStyle == "enhanced" && c.Mode != "mask" {
+	if c.MaskStyle == MaskStyleEnhanced && c.Mode != "mask" {
 		return c, errors.New("enhanced mask_style requires mode: mask")
 	}
 	c.MaskDomain = strings.ToLower(c.MaskDomain)

@@ -98,3 +98,51 @@ func TestEnhancedGeoJSONNumbersInEncodedArguments(t *testing.T) {
 		t.Fatalf("round trip %s; upstream %s", response.Output[0].Arguments, request.Input[0].Arguments)
 	}
 }
+
+// Synonyms of one axis that disagree name no single point. The numbers pass
+// through, and the rest of the request and of the response is still processed.
+func TestEnhancedAmbiguousPointKeepsMasking(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	a.cfg.MaskStyle = "enhanced"
+	const args = `{"lat":1.5,"latitude":2.5,"lon":3.5}`
+	call := `{"type":"tool_use","name":"map","id":"id","input":` + args + `}`
+	f := startTurn(a, "/v1/messages", `{"messages":[{"role":"user","content":"mail ivan@corp.ru"},{"role":"assistant","content":[`+call+`]}]}`)
+	var masked struct {
+		Messages []struct{ Content json.RawMessage }
+	}
+	if err := json.Unmarshal(f.Request.Body, &masked); err != nil {
+		t.Fatal(err)
+	}
+	var mail string
+	if err := json.Unmarshal(masked.Messages[0].Content, &mail); err != nil {
+		t.Fatal(err)
+	}
+	if x := a.flow(f); x == nil || x.status != "masked" || strings.Contains(mail, "ivan") || strings.Contains(mail, "corp.ru") {
+		t.Fatalf("request left unmasked: %s", f.Request.Body)
+	}
+	if !strings.Contains(string(masked.Messages[1].Content), args) {
+		t.Fatalf("ambiguous point changed: %s", masked.Messages[1].Content)
+	}
+	alias := strings.TrimPrefix(mail, "mail ")
+	got := finishJSON(t, a, f, `{"content":[{"type":"text","text":"write to `+alias+`"},`+call+`]}`)
+	if !strings.Contains(got, "write to ivan@corp.ru") || !strings.Contains(got, args) {
+		t.Fatalf("response not restored: %s", got)
+	}
+}
+
+// A client that resends its history must produce the same upstream bytes, or
+// the provider's prompt cache misses on every turn.
+func TestEnhancedAliasesAreStableAcrossRequests(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	a.cfg.MaskStyle = "enhanced"
+	const first = `{"role":"user","content":"Я в Москве, ivan@corp.ru, 55.7558, 37.6173, UTC+3, 2026-11-28T12:00:00+03:00"}`
+	one := startTurn(a, "/v1/chat/completions", `{"messages":[`+first+`]}`)
+	masked := strings.TrimSuffix(strings.TrimPrefix(string(one.Request.Body), `{"messages":[`), `]}`)
+	if masked == first || strings.Contains(masked, "Москве") || strings.Contains(masked, "ivan") {
+		t.Fatalf("not masked: %s", one.Request.Body)
+	}
+	next := startTurn(a, "/v1/chat/completions", `{"messages":[`+first+`,{"role":"user","content":"а теперь из Казани"}]}`)
+	if !strings.HasPrefix(string(next.Request.Body), `{"messages":[`+masked+`,`) {
+		t.Fatalf("history prefix changed:\n%s\n%s", one.Request.Body, next.Request.Body)
+	}
+}

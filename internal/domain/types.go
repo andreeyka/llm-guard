@@ -281,4 +281,6 @@ type Value struct {
 	Type     EntityType
 	Category Category
 	Original SecretText
+	// Structure is set when Original is the text of a structured value.
+	Structure Structure
 }

@@ -14,16 +14,9 @@ type RedactResult struct {
 	Edits []domain.BodyEdit
 	Hits  []string
 }
-type ArgumentTransform func(path, key, text string) ([]domain.BodyEdit, error)
-
 type RequestDocument struct {
-	CoordinateAxis CoordinateAxis
-	BoundingBox    BoundingBox
-	// ArgumentString receives only selected tool argument leaves and their actual
-	// JSON member name. Protocol metadata is never passed to this callback.
-	ArgumentString ArgumentTransform
-	Body           []byte
-	object         *jsonObject
+	Body   []byte
+	object *jsonObject
 }
 
 func PrepareRequestDocument(body []byte) (RequestDocument, error) {
@@ -38,13 +31,10 @@ func PrepareRequestDocument(body []byte) (RequestDocument, error) {
 	return RequestDocument{Body: body, object: object}, nil
 }
 
-// Redact applies transform to each selected text value in the document.
-func (d RequestDocument) Redact(format domain.WireFormat, transform func(string) ([]domain.BodyEdit, error)) (RedactResult, error) {
-	return d.RedactFields(format, func(_ string, text string) ([]domain.BodyEdit, error) { return transform(text) })
-}
-
-func (d RequestDocument) RedactFields(format domain.WireFormat, transform func(path, text string) ([]domain.BodyEdit, error)) (RedactResult, error) {
-	r := &redaction{transform: transform, format: format, coordinate: d.CoordinateAxis, box: d.BoundingBox, argumentString: d.ArgumentString}
+// RedactFields passes every field the wire format exposes to the model to
+// visit, in wire order, and collects the edits it returns.
+func (d RequestDocument) RedactFields(format domain.WireFormat, visit FieldVisitor) (RedactResult, error) {
+	r := &redaction{visit: visit, format: format}
 	r.payload(d.object.fields, "")
 	if r.err != nil {
 		return RedactResult{}, r.err
@@ -81,14 +71,11 @@ func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 
 // redaction selects protocol-defined content and records localized edits.
 type redaction struct {
-	coordinate     CoordinateAxis
-	box            BoundingBox
-	argumentString ArgumentTransform
-	format         domain.WireFormat
-	transform      func(string, string) ([]domain.BodyEdit, error)
-	hits           []string
-	edits          []domain.BodyEdit
-	err            error
+	format domain.WireFormat
+	visit  FieldVisitor
+	hits   []string
+	edits  []domain.BodyEdit
+	err    error
 }
 
 // stringValue returns the decoded text of a JSON string node.
@@ -301,18 +288,41 @@ func (r *redaction) stringField(m map[string]any, key, path string) bool {
 	return r.text(text, path)
 }
 
-// text redacts one string node and records an edit replacing its raw literal.
+// text redacts one protocol text and records edits to its raw literal.
 func (r *redaction) text(node *jsonString, path string) bool {
 	if r.err != nil {
 		return false
 	}
-	result, err := r.transform(path, node.value)
-	if err != nil {
-		r.err = err
-		return false
-	}
-	return r.record(node, path, result)
+	before := len(r.edits)
+	r.err = r.field(node, Field{Path: path, Text: node.value})
+	return len(r.edits) > before
 }
+
+// field redacts a string field.
+func (r *redaction) field(node *jsonString, f Field) error {
+	edits, err := r.visit(f)
+	if err != nil {
+		return err
+	}
+	r.record(node, f.Path, edits)
+	return r.err
+}
+
+// structure redacts a structure, which is replaced whole or not at all.
+func (r *redaction) structure(f Field) error {
+	edits, err := r.visit(f)
+	if err != nil || len(edits) == 0 {
+		return err
+	}
+	wire, err := f.wireEdits(edits)
+	if err != nil {
+		return err
+	}
+	r.hits = append(r.hits, f.Path)
+	r.edits = append(r.edits, wire...)
+	return nil
+}
+
 func (r *redaction) record(node *jsonString, path string, edits []domain.BodyEdit) bool {
 	if len(edits) == 0 {
 		return false
@@ -339,22 +349,6 @@ func (r *redaction) argumentValues(v any, path string) bool {
 		return false
 	}
 	before := len(r.edits)
-	visit := func(n *jsonString, path string) error {
-		if r.argumentString == nil || n.location == nil {
-			r.text(n, path)
-		} else {
-			edits, err := r.argumentString(path, n.location.key, n.value)
-			if err != nil {
-				return err
-			}
-			r.record(n, path, edits)
-		}
-		return r.err
-	}
-	if r.coordinate == nil {
-		r.err = walkStrings(v, path, visit)
-	} else {
-		r.err = visitPointArguments(v, path, pointGroup{}, visit, r.numericAxis, r.numericBox)
-	}
+	r.err = fieldWalker{text: r.field, structure: r.structure}.walk(v, path, "")
 	return len(r.edits) > before
 }

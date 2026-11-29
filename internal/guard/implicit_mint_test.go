@@ -10,7 +10,7 @@ import (
 )
 
 func TestEnhancedCityCapacityAndSnapshot(t *testing.T) {
-	turn := Turn{MaskStyle: "enhanced"}
+	turn := Turn{Style: Style{Aliases: true}}
 	names := make(map[domain.Placeholder]bool)
 	for i := 0; i < 101; i++ {
 		original, _ := domain.NewSecretText(fmt.Sprintf("Город%dск", i))
@@ -28,7 +28,7 @@ func TestEnhancedCityCapacityAndSnapshot(t *testing.T) {
 }
 
 func TestAliasTimestampKeepsInstant(t *testing.T) {
-	turn := Turn{MaskStyle: "enhanced"}
+	turn := Turn{Style: Style{Aliases: true}}
 	for _, original := range []string{"2024-01-01T00:10:00.120000+03:00", "2024-01-01t00:10-03:00", "2024-01-01 16:05+03:00"} {
 		v, _ := domain.NewSecretText(original)
 		p, err := turn.Mint(t.Context(), domain.Value{Type: domain.EntityTypeTimezone, Category: domain.CategoryPII, Original: v})
@@ -51,11 +51,10 @@ func TestAliasTimestampKeepsInstant(t *testing.T) {
 func TestCollisionWithLiteralInAnotherField(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	engine := a.rules.Engine()
-	tr := Turn{MaskStyle: "enhanced"}
-	tr.Snapshot.ChainID = "fixed"
+	tr := Turn{Style: Style{Aliases: true}}
 	baseline := tr
 	v, _ := domain.NewSecretText("Москве")
-	probe, err := baseline.MintInContext(t.Context(), domain.Value{Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: v}, "в ")
+	probe, err := baseline.mint(t.Context(), domain.Value{Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: v}, "в ")
 	if err != nil {
 		t.Fatal(err)
 	}

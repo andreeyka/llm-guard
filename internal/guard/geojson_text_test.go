@@ -12,7 +12,7 @@ import (
 
 func TestRawGeoJSONPointInTextAndStream(t *testing.T) {
 	a, _ := fixtureAddon(t)
-	tr := Turn{MaskStyle: "enhanced"}
+	tr := Turn{Style: Style{Aliases: true}}
 	const position = `[-123.780, 35.81, 100]`
 	const geo = `{"type":"Point","coordinates":` + position + `}`
 	source := "Map:\n```json\n" + geo + "\n```"

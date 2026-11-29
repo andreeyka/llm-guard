@@ -35,8 +35,8 @@ func TestToolChoiceAndSearchHistory(t *testing.T) {
 		if !ok {
 			t.Errorf("rejected valid %s request", tc.format)
 		}
-		got, err := doc.Redact(tc.format, func(value string) ([]domain.BodyEdit, error) {
-			i := strings.Index(value, email)
+		got, err := doc.RedactFields(tc.format, func(f Field) ([]domain.BodyEdit, error) {
+			i := strings.Index(f.Text, email)
 			if i < 0 {
 				return nil, nil
 			}

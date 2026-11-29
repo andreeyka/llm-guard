@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/geocoord"
 	"llm-guard/internal/payload"
 
 	"errors"
@@ -328,29 +329,36 @@ func (r *responseRestorer) argumentValues(value any) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	if coordinateRestorationEnabled(r.resolver) {
-		return visitPointArguments(value, "", pointGroup{}, func(node *jsonString, _ string) error { return r.text(node) }, r.restoreAxis, r.restoreBox)
-	}
-	return visitArgumentStrings(value, func(node *jsonString) error { return r.text(node) })
+	return fieldWalker{text: func(node *jsonString, _ Field) error { return r.text(node) }, structure: r.structure}.walk(value, "", "")
 }
 
-func visitArgumentStrings(value any, visit func(*jsonString) error) error {
-	switch value := value.(type) {
-	case *jsonObject:
-		for _, key := range value.keys {
-			child := value.field(key)
-			if err := visitArgumentStrings(child, visit); err != nil {
-				return err
-			}
-		}
-	case *jsonArray:
-		for _, child := range value.items {
-			if err := visitArgumentStrings(child, visit); err != nil {
-				return err
-			}
-		}
-	case *jsonString:
-		return visit(value)
+// structure restores a structure that was replaced whole. Its canonical
+// rendering is the alias form, whatever spelling the model used.
+func (r *responseRestorer) structure(f Field) error {
+	key := domain.Placeholder(geocoord.Canonical(f.Text))
+	secret, ok, err := r.resolver.Resolve(r.ctx, key)
+	if err != nil || !ok {
+		return err
+	}
+	original, ok := f.values(secret.Reveal())
+	if !ok {
+		return nil
+	}
+	var rule domain.RuleID
+	var kind domain.EntityType
+	var origin *domain.Origin
+	if source, ok := r.resolver.(pairSource); ok {
+		rule, kind, origin = source.PairOrigin(key)
+	}
+	for i, p := range f.parts {
+		value, _ := domain.NewSecretText(original[i])
+		alias := p.node.String()
+		r.hits = append(r.hits, domain.Occurrence{
+			Direction: "response", Path: p.node.location.pointer(), RuleID: rule, Type: kind, Origin: origin,
+			Original: value, Replacement: domain.Placeholder(alias), PairKey: key,
+			Decoded: span(0, len(alias)), Source: span(p.node.start, p.node.end), Result: span(0, len(original[i])),
+		})
+		r.edits = append(r.edits, domain.BodyEdit{Start: p.node.start, End: p.node.end, Replacement: original[i]})
 	}
 	return nil
 }

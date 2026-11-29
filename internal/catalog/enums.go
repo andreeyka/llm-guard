@@ -40,7 +40,7 @@ func (v CheckID) Description() string {
 	case ValidatorDomainName:
 		return "Complete DNS name with an ICANN public suffix"
 	case ValidatorISOOffsetTimestamp:
-		return "Valid local date and time with a numeric UTC offset"
+		return "Valid local date and time with a non-zero numeric UTC offset"
 	case ValidatorTimezone:
 		return "Registered IANA time zone identifier"
 	case ValidatorGridCoordinates:

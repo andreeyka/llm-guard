@@ -2,66 +2,41 @@ package guard
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"index/suffixarray"
-	"llm-guard/internal/alias"
-	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/payload"
-	"llm-guard/internal/placeholder"
-	"llm-guard/internal/protocol"
-	"llm-guard/internal/state"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+
+	"llm-guard/internal/alias"
+	"llm-guard/internal/detect"
+	"llm-guard/internal/domain"
+	"llm-guard/internal/geocoord"
+	"llm-guard/internal/payload"
+	"llm-guard/internal/placeholder"
+	"llm-guard/internal/protocol"
+	"llm-guard/internal/state"
 )
 
-// literalIndex belongs to the private staging turn. Large input is indexed
-// once, on the first alias lookup; short fields are cheaper to scan directly.
-type literalIndex struct {
-	text     []byte
-	suffixes *suffixarray.Index
-}
-
-func (r *literalIndex) add(text string) {
-	r.text = append(r.text, 0)
-	r.text = append(r.text, strings.ToLower(text)...)
-}
-
-func (r *literalIndex) contains(forms map[string]string) bool {
-	if r == nil || len(r.text) == 0 {
-		return false
-	}
-	if len(r.text) > 2048 && r.suffixes == nil {
-		r.suffixes = suffixarray.New(r.text)
-	}
-	for form := range forms {
-		word := []byte(strings.ToLower(form))
-		if r.suffixes != nil {
-			if len(r.suffixes.Lookup(word, 1)) > 0 {
-				return true
-			}
-		} else if bytes.Contains(r.text, word) {
-			return true
-		}
-	}
-	return false
-}
-
+// Turn is one request and its response. It owns the pairs that let the
+// response be restored and records what the rules found.
 type Turn struct {
-	literals                *literalIndex
 	ExchangeID, RuleVersion string
-	MaskStyle, AliasDomain  string
-	inputAliases            *payload.AliasMatcher
+	Style                   Style
 	Occurrences             []domain.Occurrence
 	Shadowed                []domain.Shadowed
 	// Observed are matches of rules in observe mode: recorded, never applied.
-	Observed    []domain.Occurrence
-	Key         domain.SessionKey
-	Snapshot    state.Snapshot
+	Observed []domain.Occurrence
+	Key      domain.SessionKey
+	Snapshot state.Snapshot
+
+	// issued matches the aliases the conversation had issued before this
+	// request. They are the proxy's own output and never count as findings.
+	issued      *payload.AliasMatcher
+	literals    *literalIndex
 	budget      *domain.WorkBudget
 	cache       *maskCache
 	revision    string
@@ -70,72 +45,92 @@ type Turn struct {
 	pending     *cacheBatch
 }
 
+// errNeedsDocument stops the fragment walk at a structure: its alias must be
+// checked against the text of the whole request.
+var errNeedsDocument = errors.New("structure needs the whole document")
+
+// Mint issues the replacement of a value found outside any field.
 func (t *Turn) Mint(ctx context.Context, v domain.Value) (domain.Placeholder, error) {
-	return t.MintInContext(ctx, v, "")
+	return t.mint(ctx, v, "")
 }
 
 func (t *Turn) AliasForms() map[domain.Placeholder]domain.EntityType {
 	return t.Snapshot.Pairs.AliasForms()
 }
 
-func (t *Turn) MintInContext(ctx context.Context, v domain.Value, before string) (domain.Placeholder, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if t.MaskStyle == "enhanced" {
-		if t.Snapshot.ChainID == "" {
-			t.Snapshot.ChainID = rand.Text()
-		}
-		for n := 0; n < alias.Attempts; n++ {
-			c, ok := alias.Generate(t.Key, t.Snapshot.ChainID, v, before, t.AliasDomain, n)
-			if !ok {
-				break
-			}
-			if strings.EqualFold(c.Display, v.Original.Reveal()) {
-				continue
-			}
-			if _, issued := t.Snapshot.Pairs.Lookup(domain.Placeholder(c.Display)); !issued && t.literals.contains(c.Forms) {
-				continue
-			}
-			if err := t.Snapshot.Pairs.RememberAlias(v.Type, c.Forms); err == nil {
-				return domain.Placeholder(c.Display), nil
-			} else if !errors.Is(err, state.ErrCollision) {
-				return "", err
-			}
-		}
-	}
-	token, e := placeholder.ForValue(t.Key, v)
-	if e != nil {
-		return "", e
-	}
-	return token, t.Snapshot.Pairs.Remember(token, v.Original)
-}
 func (t *Turn) Resolve(ctx context.Context, k domain.Placeholder) (domain.SecretText, bool, error) {
 	v, ok := t.Snapshot.Pairs.Lookup(k)
 	return v, ok, ctx.Err()
 }
+
+// mint issues the reversible replacement of one value. A structure always
+// gets an alias of its own shape: a marker cannot stand in for a number. Text
+// gets an alias when the style asks for one and a generator exists.
+func (t *Turn) mint(ctx context.Context, v domain.Value, before string) (domain.Placeholder, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if v.Structure != "" || t.Style.Aliases {
+		token, ok, err := t.alias(v, before)
+		if ok || err != nil {
+			return token, err
+		}
+		if v.Structure != "" {
+			return "", &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+	}
+	token, err := placeholder.ForValue(t.Key, v)
+	if err != nil {
+		return "", err
+	}
+	return token, t.Snapshot.Pairs.Remember(token, v.Original)
+}
+
+// alias issues the first generated alias that is neither the value itself,
+// nor a word of the request, nor a form another value already owns.
+func (t *Turn) alias(v domain.Value, before string) (domain.Placeholder, bool, error) {
+	for n := range alias.Attempts {
+		c, ok := alias.Generate(t.Key, v, before, t.Style.AliasDomain, n)
+		if !ok {
+			return "", false, nil
+		}
+		if strings.EqualFold(c.Display, v.Original.Reveal()) {
+			continue
+		}
+		token := domain.Placeholder(c.Display)
+		if _, issued := t.Snapshot.Pairs.Lookup(token); !issued {
+			taken, err := t.literals.contains(c.Forms)
+			if err != nil {
+				return "", false, err
+			}
+			if taken {
+				continue
+			}
+		}
+		switch err := t.Snapshot.Pairs.RememberAlias(v.Type, c.Forms); {
+		case err == nil:
+			return token, true, nil
+		case !errors.Is(err, state.ErrCollision):
+			return "", false, err
+		}
+	}
+	return "", false, nil
+}
+
+// Mask replaces what the rules find in a request body. Nothing reaches the
+// turn unless the whole body succeeds.
 func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte) ([]byte, error) {
+	if err := mode.Validate(); err != nil {
+		return nil, err
+	}
 	t.cacheFormat = format
-	budget := t.budget
-	if budget == nil {
-		budget = &domain.WorkBudget{}
+	budget := cmp.Or(t.budget, &domain.WorkBudget{})
+	if t.cache != nil {
+		// Records staged by any attempt belong to the turn.
+		t.batch()
 	}
-	t.inputAliases = payload.NewAliasMatcher(t.AliasForms())
-	stage := *t
-	stage.Snapshot.Pairs = t.Snapshot.Pairs.Clone()
-	stage.Shadowed = nil
-	var hits []domain.Occurrence
-	var out []byte
-	var err error
-	var handled bool
-	// Fragment paths are relative until replay. Scoped rules need the absolute
-	// path, and enhanced aliases need the literals and ownership of the full turn.
-	if t.cache != nil && mode == domain.Mask && !engine.HasScope() && t.MaskStyle != "enhanced" && len(t.AliasForms()) == 0 {
-		out, hits, handled, err = t.maskFragments(ctx, engine, &stage, format, body, budget)
-	}
-	if !handled {
-		out, hits, err = t.maskDocument(ctx, engine, mode, &stage, format, body, budget)
-	}
+	t.issued = payload.NewAliasMatcher(t.AliasForms())
+	out, hits, stage, err := t.maskBody(ctx, engine, mode, format, body, budget)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -143,55 +138,50 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 		t.discardCache()
 		return nil, err
 	}
-	t.finishOccurrences(&stage, mode, hits)
+	t.finishOccurrences(stage, mode, hits)
 	mergeShadowed(&t.Shadowed, stage.Shadowed)
 	t.Snapshot = stage.Snapshot
 	return out, nil
 }
 
-func (t *Turn) maskDocument(ctx context.Context, engine *detect.Engine, mode domain.Mode, stage *Turn, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, error) {
+// maskBody prefers cached fragments. Fragment paths are relative until replay,
+// so scoped rules need the whole document. Fragments hold markers only, so a
+// request that needs an alias is masked as one document too.
+func (t *Turn) maskBody(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, *Turn, error) {
+	if t.cache != nil && mode == domain.Mask && !engine.HasScope() && !t.Style.Aliases && t.issued == nil {
+		stage := t.stage()
+		out, hits, handled, err := t.maskFragments(ctx, engine, stage, format, body, budget)
+		if handled && !errors.Is(err, errNeedsDocument) {
+			return out, hits, stage, err
+		}
+	}
+	stage := t.stage()
+	out, hits, err := stage.maskDocument(ctx, engine, mode, format, body, budget)
+	return out, hits, stage, err
+}
+
+// stage copies the turn for one attempt with its own pairs.
+func (t *Turn) stage() *Turn {
+	s := *t
+	s.Snapshot.Pairs = t.Snapshot.Pairs.Clone()
+	s.Shadowed = nil
+	return &s
+}
+
+func (t *Turn) maskDocument(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, error) {
 	doc, err := protocol.PrepareRequestDocument(body)
 	if err != nil {
 		return nil, nil, err
 	}
-	if t.MaskStyle == "enhanced" && mode == domain.Mask {
-		stage.literals = &literalIndex{}
-		doc.BoundingBox = func(_ string, values []string) ([]string, error) {
-			stage.literals.add(string(protocol.BBoxKey(values)))
-			return nil, nil
-		}
-		doc.CoordinateAxis = func(_ protocol.CoordinatePaths, point [2]string, axis int) (string, error) {
-			if axis == 0 {
-				stage.literals.add(point[0] + ", " + point[1])
-				stage.literals.add(alias.CanonicalPoint(point[0], point[1]))
-			}
-			return "", nil
-		}
-		if _, err := doc.RedactFields(format, func(_, text string) ([]domain.BodyEdit, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if err := budget.ChargeVerification(len(text), 1); err != nil {
-				return nil, err
-			}
-			stage.literals.add(text)
-			return nil, nil
-		}); err != nil {
-			return nil, nil, err
-		}
-		doc.CoordinateAxis = nil
-		doc.BoundingBox = nil
-	}
-	var hits []domain.Occurrence
-	stage.configureCoordinates(ctx, &doc, engine, mode, budget, &hits)
-	transform, argument := t.fieldTransforms(ctx, engine, mode, stage, budget, &hits, &stage.Shadowed)
-	doc.ArgumentString = argument
-	result, err := doc.RedactFields(format, transform)
+	t.literals = &literalIndex{fill: func(l *literalIndex) error { return l.read(ctx, doc, format, budget) }}
+	p := &pass{engine: engine, mode: mode, budget: budget}
+	result, err := doc.RedactFields(format, t.visitor(ctx, p))
 	if err != nil {
 		return nil, nil, err
 	}
-	out, err := maskedBytes(body, result.Edits, hits, 0, budget)
-	return out, hits, err
+	mergeShadowed(&t.Shadowed, p.shadowed)
+	out, err := maskedBytes(body, result.Edits, p.hits, 0, budget)
+	return out, p.hits, err
 }
 
 // maskedBytes checks the size before allocating the changed wire buffer. prior
@@ -236,11 +226,7 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 		o.Result.End += o.Result.Start
 		shift = o.Result.End - o.Source.End
 		if mode == domain.Mask {
-			key := o.Replacement
-			if o.PairKey != "" {
-				key = o.PairKey
-			}
-			stage.Snapshot.Pairs.Attribute(key, state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
+			stage.Snapshot.Pairs.Attribute(cmp.Or(o.PairKey, o.Replacement), state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
 		}
 	}
 	t.Occurrences = append(t.Occurrences, hits...)
@@ -298,4 +284,54 @@ func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityTyp
 		return source.RuleID, source.Type, nil
 	}
 	return source.RuleID, source.Type, &source.Origin
+}
+
+// literalIndex holds the text of every field of the request, so an alias is
+// never a word the request already contains. It reads the request on first
+// use; large input is indexed once, short input is cheaper to scan directly.
+type literalIndex struct {
+	fill     func(*literalIndex) error
+	text     []byte
+	suffixes *suffixarray.Index
+}
+
+func (r *literalIndex) read(ctx context.Context, doc protocol.RequestDocument, format domain.WireFormat, budget *domain.WorkBudget) error {
+	_, err := doc.RedactFields(format, func(f protocol.Field) ([]domain.BodyEdit, error) {
+		if err := budget.ChargeVerification(len(f.Text), 1); err != nil {
+			return nil, err
+		}
+		r.add(f.Text)
+		if f.Structure != "" {
+			r.add(geocoord.Canonical(f.Text))
+		}
+		return nil, ctx.Err()
+	})
+	return err
+}
+
+func (r *literalIndex) add(text string) {
+	r.text = append(r.text, 0)
+	r.text = append(r.text, strings.ToLower(text)...)
+}
+
+func (r *literalIndex) contains(forms map[string]string) (bool, error) {
+	if r == nil {
+		return false, nil
+	}
+	if fill := r.fill; fill != nil {
+		r.fill = nil
+		if err := fill(r); err != nil {
+			return false, err
+		}
+	}
+	if len(r.text) > 2048 && r.suffixes == nil {
+		r.suffixes = suffixarray.New(r.text)
+	}
+	for form := range forms {
+		word := []byte(strings.ToLower(form))
+		if r.suffixes != nil && len(r.suffixes.Lookup(word, 1)) > 0 || r.suffixes == nil && bytes.Contains(r.text, word) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

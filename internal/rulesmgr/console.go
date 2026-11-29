@@ -498,7 +498,7 @@ func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
 	}
 	run := func(list string, texts []string, want bool) error {
 		for i, text := range texts {
-			res, err := engine.Detect(context.Background(), text)
+			res, err := engine.DetectSample(context.Background(), text, r.Field)
 			if err != nil {
 				return err
 			}

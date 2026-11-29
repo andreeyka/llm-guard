@@ -30,7 +30,6 @@ type handlers struct {
 	ruleStatus  func() rulesmgr.Status
 	previewPack func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error)
 	hideReplay  bool
-	enhanced    bool
 	history     RuleHistory
 	analytics   analyticsView
 	costs       func() rulesmgr.Costs

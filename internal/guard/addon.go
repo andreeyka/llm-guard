@@ -91,7 +91,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	turn := Turn{Key: a.key, endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), MaskStyle: a.cfg.MaskStyle, AliasDomain: a.cfg.MaskDomain}
+	turn := Turn{Key: a.key, endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), Style: StyleFor(a.cfg)}
 	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: turn, ctx: ctx, cancel: cancel})
 	if done := f.Done(); done != nil {
 		go func() {

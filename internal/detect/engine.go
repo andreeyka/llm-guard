@@ -5,6 +5,7 @@ import (
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -125,6 +126,21 @@ func (e *Engine) DetectField(ctx context.Context, text string, budget *domain.Wo
 	return e.detect(ctx, text, budget, &field)
 }
 
+// DetectSample reads a sample value as the field its selector names: the
+// first key, or the structure. A nil selector reads it as text. Scopes are
+// not applied, since a sample stands for any place the rule may read.
+func (e *Engine) DetectSample(ctx context.Context, text string, selector *catalog.FieldSelector) (domain.ScanResult, error) {
+	field := FieldContext{sample: true}
+	if selector != nil {
+		field.Structure = selector.Structure
+		if len(selector.Keys) > 0 {
+			field.Key = selector.Keys[0]
+		}
+	}
+	var budget domain.WorkBudget
+	return e.detect(ctx, text, &budget, &field)
+}
+
 func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBudget, field *FieldContext) (domain.ScanResult, error) {
 	if e == nil || ctx == nil {
 		return domain.ScanResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
@@ -161,15 +177,19 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 		return domain.ScanResult{}, err
 	}
 	needsURIContext := false
+	key := ""
+	if field != nil {
+		key = strings.ToLower(field.Key)
+	}
 	for i := range e.rules {
 		rule := &e.rules[i]
 		opaque := rule.opaquePattern != nil && len(protected) > 0
-		if rule.acceptsInput(s) && (opaque || rule.matcher.possible(text, s)) {
+		if rule.reads(field, key) && rule.acceptsInput(s) && (opaque || rule.matcher.possible(text, s)) {
 			s.selected = append(s.selected, i)
 			needsURIContext = needsURIContext || rule.rule.Boundary == catalog.BoundaryUserHost
 		}
 	}
-	if e.hasScope && field != nil {
+	if e.hasScope && field != nil && !field.sample {
 		selected := s.selected[:0]
 		needsURIContext = false
 		for _, i := range s.selected {
@@ -239,6 +259,3 @@ func (e *Engine) Costs() (calls int64, costs []RuleCost) {
 	}
 	return e.calls.Load(), costs
 }
-
-// IsObserver reports whether this engine runs the catalog's trial rules.
-func (e *Engine) IsObserver() bool { return e != nil && e.observeOnly }
