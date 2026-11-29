@@ -114,7 +114,7 @@ func TestStructuredMarkerCandidates(t *testing.T) {
 		{"host_port", "[[dlp:ip:abc12345]:80"},
 		{"bash_prompt", "[user:abc12345]@node:~/dir$"},
 	} {
-		if _, ok := splitStructured(tc.format, tc.text); ok {
+		if _, ok := splitStructured(catalog.Layout{Format: tc.format}, tc.text); ok {
 			t.Errorf("accepted %q as %s", tc.text, tc.format)
 		}
 	}

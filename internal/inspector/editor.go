@@ -68,7 +68,7 @@ var allChecks = []catalog.CheckID{
 	catalog.SecretASCIILetterLead, catalog.SecretExcludeFunctionCall, catalog.SecretEntropyTokenBoundaries,
 	catalog.SecretUnicodeWordLead, catalog.SecretUnicodeWordEnd, catalog.SecretUnicodeValueEnd, catalog.SecretCurlWordPrefix,
 	catalog.SecretContextPhraseLead, catalog.SecretCLIArgumentLead, catalog.SecretAzureStorageAccountKey,
-	catalog.SecretAzureStorageAccountSAS, catalog.CheckAssignmentValue, catalog.CheckQuotedBase64Continuation,
+	catalog.SecretAzureStorageAccountSAS, catalog.ContextOutsideNumberRow, catalog.CheckAssignmentValue, catalog.CheckQuotedBase64Continuation,
 }
 
 func options[T ~string](values []T, describe func(T) string) []option {
@@ -107,7 +107,7 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
 		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
 		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
-			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryCoordinate, catalog.BoundaryUserHost},
+			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryCoordinate, catalog.BoundaryAuthority, catalog.BoundaryUserHost},
 			catalog.Boundary.Description),
 		Specificity: options([]catalog.Specificity{catalog.SpecificityDefault, catalog.SpecificityExplicitContext}, catalog.Specificity.Description),
 		Flags:       options([]catalog.RegexFlag{catalog.RegexFlagIgnoreCase, catalog.RegexFlagMultiline}, catalog.RegexFlag.Description),

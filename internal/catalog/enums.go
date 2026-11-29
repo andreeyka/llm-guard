@@ -127,6 +127,8 @@ func (v CheckID) Description() string {
 		return "Recover a bounded hexadecimal assignment value"
 	case CheckQuotedBase64Continuation:
 		return "Recover a quoted Base64 continuation"
+	case ContextOutsideNumberRow:
+		return "Not one pair of a longer row of blank-separated numbers"
 	default:
 		return ""
 	}
@@ -166,6 +168,7 @@ const (
 	BoundaryDNS        Boundary = "dns"
 	BoundaryCoordinate Boundary = "coordinate"
 	BoundaryUserHost   Boundary = "user_host"
+	BoundaryAuthority  Boundary = "authority"
 )
 
 func (b Boundary) Description() string {
@@ -192,6 +195,8 @@ func (b Boundary) Description() string {
 		return "Complete DNS token up to 253 ASCII bytes, excluding a final root or punctuation dot"
 	case BoundaryUserHost:
 		return "Complete user@host construct with no adjacent address or URI separators"
+	case BoundaryAuthority:
+		return "A host:port that starts a token and ends in a whole port, not the integer part of a decimal"
 	default:
 		return ""
 	}
@@ -264,4 +269,5 @@ const (
 	SecretAzureStorageAccountSAS    CheckID = "azure_storage_account_sas"
 	CheckAssignmentValue            CheckID = "assignment_value"
 	CheckQuotedBase64Continuation   CheckID = "quoted_base64_continuation"
+	ContextOutsideNumberRow         CheckID = "outside_number_row"
 )

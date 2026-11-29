@@ -1262,6 +1262,17 @@ rules:
       category: PII
       action: enforce
       pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
+      boundary: authority
+      # Other values share the host:port shape. A point after geo: or GPS:
+      # needs no entry here: a structure yields to a value it cuts through.
+      allowlist:
+        # A source position: main.go:12.
+        - '^[\w.-]+\.(?:go|py|rs|ts|tsx|js|jsx|c|h|cpp|java|rb|sh|md|yaml|yml|json):[0-9]+$'
+        # A clock: the date and hour of an ISO time, or an offset such as UTC-05:30.
+        - '^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}|(?i:UTC|GMT)-[0-9]{1,2}):[0-9]{2}$'
+      examples:
+        match: ['db.internal:5432', 'redis-master:6379']
+        skip: ['main.go:12', 'src/app.py:40', 'a:b:80', '2026-11-28T12:30:00Z', 'UTC-05:30', 'ratio:12.5']
       layout:
         value: $match
         format: host_port
@@ -1364,9 +1375,10 @@ rules:
     - id: coordinates_precise_pair
       category: PII
       action: enforce
+      # Without a label a pair must stand alone, not inside a row of numbers.
       pattern: '{{precise_pair}}'
       boundary: coordinate
-      checks: [coordinates]
+      checks: [coordinates, outside_number_row]
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_dms
       category: PII
@@ -1386,6 +1398,7 @@ rules:
       flags: [IGNORECASE]
       boundary: coordinate
       checks: [coordinates]
+      specificity: explicit-context
       layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_map
       category: PII
@@ -1407,6 +1420,7 @@ rules:
       flags: [IGNORECASE]
       boundary: coordinate
       checks: [coordinates]
+      specificity: explicit-context
       layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_google_data
       category: PII
@@ -1414,6 +1428,7 @@ rules:
       pattern: '{{google_point}}'
       boundary: coordinate
       checks: [coordinates]
+      specificity: explicit-context
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_map_fragment
       category: PII
@@ -1430,6 +1445,7 @@ rules:
       flags: [IGNORECASE]
       boundary: coordinate
       checks: [coordinates]
+      specificity: explicit-context
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_iso6709
       category: PII
@@ -1453,6 +1469,7 @@ rules:
         (?:^|[^\p{L}\p{N}_])plus[ _-]?code["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{short_plus_code}})
       flags: [IGNORECASE]
       boundary: identifier
+      specificity: explicit-context
       layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_geohash
       category: PII
@@ -1461,6 +1478,7 @@ rules:
         (?:^|[^\p{L}\p{N}_])geohash["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{geohash}})
       flags: [IGNORECASE]
       boundary: identifier
+      specificity: explicit-context
       layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
     - id: coordinates_record
       category: PII

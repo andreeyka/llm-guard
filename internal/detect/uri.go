@@ -69,7 +69,10 @@ func portText(s string) bool {
 	_, err := strconv.ParseUint(s, 10, 16)
 	return err == nil
 }
-func uriFields(raw string) ([]fieldSpan, bool) {
+
+// uriFields splits a URI into its components. With mapPoints, the point of a
+// map link gets its own map_point role; see mapPointIn.
+func uriFields(raw string, mapPoints bool) ([]fieldSpan, bool) {
 	scheme, _, ok := strings.Cut(raw, "://")
 	if !ok {
 		return nil, false
@@ -97,7 +100,7 @@ func uriFields(raw string) ([]fieldSpan, bool) {
 	case "postgres", "postgresql", "mysql", "mongodb", "mongodb+srv":
 		role = "dbname"
 	}
-	f.pathQuery(raw, end, role)
+	f.pathQuery(raw, end, role, mapPoints && role == "path_segment")
 	return f, true
 }
 func (f *fields) credentials(raw string, base int) {
@@ -116,7 +119,7 @@ func (f *fields) credentials(raw string, base int) {
 	}
 	f.add("user", base, base+len(raw))
 }
-func (f *fields) pathQuery(raw string, start int, role string) {
+func (f *fields) pathQuery(raw string, start int, role string, mapPoints bool) {
 	end := len(raw)
 	if i := strings.IndexByte(raw[start:], '#'); i >= 0 {
 		end = start + i
@@ -126,19 +129,8 @@ func (f *fields) pathQuery(raw string, start int, role string) {
 		pathEnd = start + i
 	}
 	for segment := range strings.SplitSeq(raw[start:pathEnd], "/") {
-		end := start + len(segment)
-		first := start
-		// Keep the rest of a Google Maps data segment under the same URI
-		// policy even if an embedded !3dLAT!4dLON pair has its own type.
-		if role == "path_segment" && strings.HasPrefix(segment, "data=") {
-			if m := googlePointRE.FindStringIndex(segment); m != nil && (m[1] == len(segment) || segment[m[1]] == '!') && coordinatePair(segment[m[0]:m[1]]) {
-				f.add(role, start, start+m[0])
-				f.add(role, start+m[0], start+m[1])
-				first = start + m[1]
-			}
-		}
-		f.add(role, first, end)
-		start = end + 1
+		f.withMapPoint(role, segment, start, mapPoints)
+		start += len(segment) + 1
 	}
 	if pathEnd < end {
 		base := pathEnd + 1
@@ -146,12 +138,32 @@ func (f *fields) pathQuery(raw string, start int, role string) {
 			name, _, ok := strings.Cut(q, "=")
 			if ok {
 				k, _ := url.QueryUnescape(name)
-				f.add("query."+k, base+len(name)+1, base+len(q))
+				f.addLabeled("query."+k, base, base+len(name)+1, base+len(q))
 			}
 			base += len(q) + 1
 		}
 	}
 	if end < len(raw) {
-		f.add("fragment", end+1, len(raw))
+		f.withMapPoint("fragment", raw[end+1:], end+1, mapPoints)
+	}
+}
+
+// withMapPoint adds a path segment or a fragment, splitting off the point of
+// a map link when the layout asks for it.
+func (f *fields) withMapPoint(role, component string, base int, mapPoints bool) {
+	point, ok := mapPoint{}, false
+	if mapPoints {
+		point, ok = mapPointIn(role, component)
+	}
+	if !ok {
+		f.add(role, base, base+len(component))
+		return
+	}
+	if !point.syntax {
+		f.add(role, base, base+point.start)
+	}
+	f.add("map_point", base+point.start, base+point.end)
+	if !point.syntax {
+		f.add(role, base+point.end, base+len(component))
 	}
 }

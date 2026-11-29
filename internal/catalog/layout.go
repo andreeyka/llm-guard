@@ -153,7 +153,7 @@ var LayoutFormatFields = map[string][]string{
 	"bash_prompt": {"user", "host", "port", "path_segment"},
 	"pg_dsn":      {"user", "password", "host", "port", "dbname"},
 	"mysql_dsn":   {"user", "password", "host", "port", "dbname", "path_segment", "fragment", "query.*"},
-	"uri":         {"user", "password", "host", "port", "dbname", "path_segment", "fragment", "query.*"},
+	"uri":         {"user", "password", "host", "port", "dbname", "path_segment", "fragment", "map_point", "query.*"},
 	"cidr":        {"host", "prefix"},
 	"name":        {"part"}, "date": {"part"}, "jws": {"part"}, "token_pair": {"part"},
 }
@@ -171,7 +171,9 @@ func supportsField(format, role string) bool {
 		if key, ok := strings.CutPrefix(role, "query."); ok {
 			return key != "" && !strings.ContainsFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 		}
-		return slices.Contains([]string{"user", "password", "host", "port", "dbname", "path_segment", "fragment"}, role)
+		// A uri also names the point of a map link, which a rule may hide on
+		// its own; without the role the point stays part of its component.
+		return slices.Contains([]string{"user", "password", "host", "port", "dbname", "path_segment", "fragment"}, role) || format == "uri" && role == "map_point"
 	case "cidr":
 		return role == "host" || role == "prefix"
 	case "name", "date", "jws", "token_pair":

@@ -1,7 +1,6 @@
 package detect
 
 import (
-	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -55,16 +54,7 @@ func isoOffsetTimestamp(raw string) bool {
 	return err == nil
 }
 
-// Only these complete URI segments carry public map syntax around a private point.
-var mapPairPrefix = regexp.MustCompile(`^(?:` + geocoord.MapPairPattern + `)`)
-var plainPairPrefix = regexp.MustCompile(`^(?:` + geocoord.PlainPattern + `)`)
-var mapPath = regexp.MustCompile(`^@(` + geocoord.MapPairPattern + `)(?:,[0-9]{1,6}(?:\.[0-9]{1,5})?[zm])?$`)
-var mapFragment = regexp.MustCompile(`^map=[0-9]{1,2}(?:\.[0-9]+)?/(` + geocoord.SlippyPairPattern + `)$`)
-
 const precisePair = `[+−-]?[0-9]{1,2}[.,][0-9]{3,15}[\t\p{Zs}]+[+−-]?[0-9]{1,3}[.,][0-9]{3,15}`
-
-var precisePairRE = regexp.MustCompile(`^(?:` + precisePair + `)$`)
-var googlePointRE = regexp.MustCompile(geocoord.GooglePointPattern)
 
 func coordinatePair(raw string) bool {
 	if _, ok := geocoord.ParseAngles(raw); ok {
