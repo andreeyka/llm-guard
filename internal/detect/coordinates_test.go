@@ -61,8 +61,3 @@ func TestCoordinateNotations(t *testing.T) {
 		})
 	}
 }
-
-func TestHostNamedGeoKeepsPort(t *testing.T) {
-	e := fixtureEngine(t, "")
-	checkParts(t, e, "servers geo:8080, example:8081", "domain_name=geo", "port=8080", "domain_name=example", "port=8081")
-}

@@ -17,7 +17,8 @@ func TestStructuredMasking(t *testing.T) {
 	}{
 		{"ada@node:~/work/acme$ ", []string{"username=ada", "domain_name=node", "path_segment=work", "path_segment=acme"}},
 		{"ada@node:/srv/app# ", []string{"username=ada", "domain_name=node", "path_segment=srv", "path_segment=app"}},
-		{"node:8443", []string{"domain_name=node", "port=8443"}},
+		{"node.lab:8443", []string{"domain_name=node.lab", "port=8443"}},
+		{"node:8443", nil},
 		{"192.0.2.7:443", []string{"ip_address=192.0.2.7", "port=443"}},
 		{"[2001:db8::1]:05432", []string{"ip_address=2001:db8::1", "port=05432"}},
 		{"mailto:ada@lab.test", []string{"email_local_part=ada", "domain_name=lab.test"}},
@@ -47,7 +48,7 @@ rules:
   override: true
   category: PII
   action: enforce
-  pattern: '[a-z]+:[0-9]+'
+  pattern: '[a-z.]+:[0-9]+'
   layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, port: {type: port, allow: ["443"]}}}
 `
 	c, err := catalog.LoadLayers(rules.FS, fstest.MapFS{"port.yaml": &fstest.MapFile{Data: []byte(text)}})
@@ -58,8 +59,8 @@ rules:
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkParts(t, g, "node:443", "domain_name=node")
-	checkParts(t, g, "node:8443", "domain_name=node", "port=8443")
+	checkParts(t, g, "node.lab:443", "domain_name=node.lab")
+	checkParts(t, g, "node.lab:8443", "domain_name=node.lab", "port=8443")
 	g = fixtureEngine(t, "")
 	for _, s := range []string{"12:34", "/src/2048/main", "PS1='\\u@\\h:\\w\\$ '", "2001:db8::1", "main.go:55"} {
 		scan, err := g.Detect(t.Context(), s)
@@ -89,7 +90,7 @@ func TestPartiallyMaskedComponents(t *testing.T) {
 		{login + "@lab.test", []string{"domain_name=lab.test"}},
 		{"ada@" + host, []string{"email_local_part=ada"}},
 		{host + ":443", []string{"port=443"}},
-		{"node:" + port, []string{"domain_name=node"}},
+		{"node.lab:" + port, []string{"domain_name=node.lab"}},
 		{"[" + ip + "]:8443", []string{"port=8443"}},
 		{"[2001:db8::1]:" + port, []string{"ip_address=2001:db8::1"}},
 		{user + "@node:" + port + ":~/work$ ", []string{"domain_name=node", "path_segment=work"}},

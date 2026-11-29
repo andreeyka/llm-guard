@@ -8,19 +8,39 @@ import (
 )
 
 // A structure yields to an explicitly typed value it cuts through; without
-// one, the same text keeps its structure.
+// one, the same text keeps its structure. The built-in host:port needs a dot
+// in the host, so a project rule that reads single-label hosts shows it.
 func TestStructureYieldsToExplicitValue(t *testing.T) {
-	e := fixtureEngine(t, "")
+	e := fixtureEngine(t, `version: 2
+rules:
+- id: single_label_host
+  category: PII
+  action: enforce
+  pattern: '[A-Za-z][A-Za-z0-9-]*:[0-9]{1,5}\b'
+  boundary: authority
+  layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, port: {type: port}}}
+`)
 	checkParts(t, e, "geo:55,37,100", "coordinates=55,37")
 	checkParts(t, e, "GPS:55,37", "coordinates=55,37")
 	checkParts(t, e, "lat:55, lon:37", "coordinates=lat:55, lon:37")
-	checkParts(t, e, "servers geo:8080, example:8081", "domain_name=geo", "port=8080", "domain_name=example", "port=8081")
+	checkParts(t, e, "servers geo:8080, example.org:8081", "domain_name=geo", "port=8080", "domain_name=example.org", "port=8081")
+}
+
+func TestHostPortNeedsADottedHost(t *testing.T) {
+	e := fixtureEngine(t, "")
+	checkParts(t, e, "db.internal:5432", "domain_name=db.internal", "port=5432")
+	checkParts(t, e, "10.0.0.5:8080", "ip_address=10.0.0.5", "port=8080")
+	checkParts(t, e, "[2001:db8::1]:443", "ip_address=2001:db8::1", "port=443")
+	for _, text := range []string{"status:200 retry:3", "localhost:8080", "servers geo:8080", "2026-11-28T12:30:00Z"} {
+		checkParts(t, e, text)
+	}
+	// The time zone rule owns a clock offset.
+	checkParts(t, e, "UTC-05:30", "timezone=UTC-05:30")
 }
 
 func TestAuthorityBoundary(t *testing.T) {
 	e := fixtureEngine(t, "")
-	checkParts(t, e, "db.internal:5432", "domain_name=db.internal", "port=5432")
-	for _, text := range []string{"ratio:12.5", "src/app.py:40", "a:b:80", `C:\x\y.py:3`, "main.go:12", "2026-11-28T12:30:00Z"} {
+	for _, text := range []string{"v1.2:3.4", "src/app.py:40", "x/a.b:80", "a:b.c:80", `C:\x\y.py:3`, "main.go:12"} {
 		checkParts(t, e, text)
 	}
 }
