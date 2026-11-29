@@ -180,14 +180,55 @@ export function Status({ status, partial }) {
 }
 
 // Placeholders such as [dlp:email:AbC123] are the visible result of masking.
-const placeholder = /\[dlp:[^\]\s]{1,80}\]/g
-export function Masked({ text }) {
+const placeholder = '\\[dlp:[^\\]\\s]{1,80}\\]'
+
+// Replacements lists what masking put into a body, as the journal recorded
+// it: each replacement in what the proxy sent, and each alias it restored
+// from what the provider returned. An enhanced alias reads like ordinary
+// text, so only these records tell it apart.
+export function replacements(flow, kind) {
+  const direction = { sent_request: 'request', received_response: 'response' }[kind]
+  return direction ? flow.hits.filter(h => h.direction === direction && !h.observed && h.replacement) : []
+}
+
+const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+
+// A JSON encoder may write non-ASCII as \uXXXX, and formatting a body
+// respells its numbers, so each replacement is also found in those spellings.
+function spellings(value) {
+  const out = new Set([value, value.replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))])
+  if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)) out.add(String(Number(value)))
+  return out
+}
+
+const matchers = new Map()
+// matcher finds placeholders and the given replacements as whole words.
+function matcher(hits) {
+  const key = hits.map(h => h.replacement).join('\u0000')
+  let m = matchers.get(key)
+  if (!m) {
+    const named = new Map()
+    for (const h of hits) for (const s of spellings(h.replacement)) if (!named.has(s)) named.set(s, h)
+    const words = [...named.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp)
+    const source = words.length ? `${placeholder}|(?<![\\p{L}\\p{N}_])(?:${words.join('|')})(?![\\p{L}\\p{N}_])` : placeholder
+    m = { re: new RegExp(source, 'gu'), named }
+    if (matchers.size > 32) matchers.clear()
+    matchers.set(key, m)
+  }
+  return m
+}
+
+// Masked shows a text with every replacement marked: placeholders always, and
+// the recorded replacements of its flow, which include enhanced aliases.
+export function Masked({ text, hits = [] }) {
   if (!text) return null
+  const { re, named } = matcher(hits)
   const out = []
   let last = 0
-  for (const m of text.matchAll(placeholder)) {
+  for (const m of text.matchAll(re)) {
     if (m.index > last) out.push(text.slice(last, m.index))
-    out.push(html`<span class="ph">${m[0]}</span>`)
+    const hit = named.get(m[0])
+    out.push(html`<span class="ph" title=${hit ? `${hit.rule_id} · ${hit.type}` : null}>${m[0]}</span>`)
     last = m.index + m[0].length
   }
   if (last === 0) return text

@@ -98,6 +98,7 @@ type Record struct {
 	Reason              string    `json:"reason"`
 	Revision            string    `json:"revision"`
 	Mode                string    `json:"mode"`
+	MaskStyle           string    `json:"mask_style,omitempty"` // classic or enhanced in mask mode; empty in other modes.
 	Started             time.Time `json:"started"`
 	Finished            time.Time `json:"finished"`
 	RequestBodyBytes    *int64    `json:"request_body_bytes"`    // Full decoded input before masking, when known.

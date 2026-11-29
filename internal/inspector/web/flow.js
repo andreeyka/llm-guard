@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, Notice, Loading } from './lib.js'
+import { html, href, useFetch, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
 import { Conversation } from './conversation.js'
 import { Findings } from './findings.js'
 
@@ -15,7 +15,7 @@ function pretty(text) {
 }
 
 // RawBody loads one stored body only when its section is opened.
-function RawBody({ id, kind, info }) {
+function RawBody({ id, kind, info, hits }) {
   const [open, setOpen] = useState(true)
   const [formatted, setFormatted] = useState(true)
   const body = useFetch(open && info?.available ? `/api/v1/flows/${encodeURIComponent(id)}/bodies/${kind}` : null)
@@ -33,7 +33,7 @@ function RawBody({ id, kind, info }) {
           ${pretty(text) !== null && html`<label class="check"><input type="checkbox" checked=${formatted} onChange=${e => setFormatted(e.target.checked)}/><span>Форматировать JSON</span></label>`}
           ${info.truncated && html`<span class="badge warn">Тело усечено</span>`}
         </div>
-        <pre class="code"><${Masked} text=${nice ?? text}/></pre>`}
+        <pre class="code"><${Masked} text=${nice ?? text} hits=${hits}/></pre>`}
   </details>`
 }
 
@@ -51,7 +51,7 @@ function Metrics({ flow }) {
 function Details({ flow }) {
   const t = formatTime(flow.finished)
   const rows = [['Эндпоинт', flow.endpoint], ['Формат', flow.format], ['Метод', flow.method], ['Путь', flow.path],
-    ['Статус', statusLabel(flow.status)], ['Причина', flow.reason], ['Режим', flow.mode], ['Версия правил', flow.revision],
+    ['Статус', statusLabel(flow.status)], ['Причина', flow.reason], ['Режим', flow.mode], ['Стиль маскирования', flow.mask_style], ['Версия правил', flow.revision],
     ['Завершён', t.date + ' ' + t.time], ['ID', flow.id]]
   return html`<dl class="kv">${rows.filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`
 }
@@ -79,8 +79,8 @@ export function FlowCard({ id, tab, detail, query }) {
         ${f.partial && html`<${Notice} tone="warn" role="note">Поток получен не полностью<//>`}
         ${f.bodies_omitted && html`<${Notice} role="note">Тексты обменов не сохраняются: журнал работает в режиме только метаданных.<//>`}
         ${tab === 'conversation' && html`<${Conversation} flow=${f}/>`}
-        ${tab === 'request' && ['original_request', 'sent_request'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]}/>`)}
-        ${tab === 'response' && ['received_response', 'client_response'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]}/>`)}
+        ${tab === 'request' && ['original_request', 'sent_request'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
+        ${tab === 'response' && ['received_response', 'client_response'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
         ${tab === 'findings' && html`<${Findings} flow=${f} occurrence=${detail} query=${query}/>`}
         ${tab === 'detail' && html`<${Details} flow=${f}/>`}`}
     </div>

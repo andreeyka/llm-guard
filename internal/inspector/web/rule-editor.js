@@ -56,6 +56,7 @@ const problemLabels = {
 const fieldLabels = {
   id: 'ID', title: 'Название', description: 'Описание', tags: 'Теги', examples: 'Примеры', category: 'Категория', action: 'Состояние', pattern: 'Шаблон', flags: 'Флаги', boundary: 'Граница',
   scope: 'Где действует', 'scope.endpoints': 'Эндпоинты', 'scope.paths': 'Проверять поля', 'scope.exclude_paths': 'Пропускать поля',
+  field: 'Что читает', 'field.keys': 'Ключи', 'field.structure': 'Структура',
   layout: 'Маскирование', context: 'Группа контекста', specificity: 'Приоритет', keywords: 'Ключевые слова', negative_keywords: 'Стоп-слова в тексте',
   min_length: 'Мин. длина', min_entropy: 'Мин. энтропия', max_input_runes: 'Макс. длина поля', banlist: 'Запрещённые значения',
   stopwords: 'Стоп-слова в значении', allowlist: 'Разрешённые значения', context_dampeners: 'Гасящие слова рядом', checks: 'Проверки',
@@ -78,6 +79,8 @@ const templates = [
     rule: { id: 'inventory_number', category: 'PII', action: 'enforce', pattern: 'INV-[0-9]{6}', boundary: 'word', layout: hideAll('asset_id') } },
   { id: 'checksum', label: 'Номер с контрольной суммой', sample: 'card 4111 1111 1111 1111, order 1234 5678 9012 3456',
     rule: { id: 'corporate_card', category: 'PII', action: 'enforce', pattern: '[0-9]{4}(?: ?[0-9]{4}){3}', boundary: 'digits', layout: hideAll('bank_card'), checks: ['luhn'] } },
+  { id: 'field', label: 'Значение поля по ключу', sample: 'ivan.petrov',
+    rule: { id: 'customer_login_field', category: 'PII', action: 'enforce', field: { keys: ['customer_login'] }, pattern: '[a-z0-9_.-]{2,64}', layout: hideAll('username') } },
   { id: 'blank', label: 'Пустое правило', sample: '',
     rule: { id: '', category: 'PII', action: 'enforce', pattern: '', layout: hideAll('asset_id') } },
 ]
@@ -163,6 +166,35 @@ function Section({ title, hint, open = true, err, children }) {
 }
 
 // --- Form sections ----------------------------------------------------------
+
+const readHints = {
+  text: 'Ищет совпадения внутри любого текста запроса.',
+  keys: 'Проверяет значение поля в аргументах инструмента целиком: шаблон должен совпасть со всем значением. Песочница и примеры читают образец как значение первого ключа.',
+  structure: 'Читает числа из аргументов инструмента, собранные в одну строку, например «55.75, 37.61». Замена — всегда вымышленные числа той же формы.',
+}
+
+// FieldRule chooses what a rule reads: any text, one whole value by the
+// member that holds it, or a structure the proxy assembles from JSON numbers.
+function FieldRule({ field, schema, err, set }) {
+  const kind = field?.structure !== undefined ? 'structure' : field?.keys !== undefined ? 'keys' : 'text'
+  const choose = next => next !== kind &&
+    set(['field'], next === 'text' ? undefined : next === 'keys' ? { keys: [] } : { structure: schema.structures[0]?.id })
+  return html`
+    <div class=${'field wide' + (errAt(err, 'field') ? ' invalid' : '')}>
+      <span class="field-label">Что читает правило</span>
+      <div class="segmented" role="group" aria-label="Что читает правило">
+        <button type="button" aria-pressed=${kind === 'text'} onClick=${() => choose('text')}>Текст</button>
+        <button type="button" aria-pressed=${kind === 'keys'} onClick=${() => choose('keys')}>Значение по ключу</button>
+        <button type="button" aria-pressed=${kind === 'structure'} onClick=${() => choose('structure')}>Структура из чисел</button>
+      </div>
+      <small class="muted">${readHints[kind]}</small>
+    </div>
+    ${kind === 'keys' && html`<${Field} label=${fieldLabels['field.keys']} wide err=${errAt(err, 'field.keys')}
+      hint="Имена полей JSON, по одному на строку; регистр не важен. Значение в массиве относится к полю, которое держит массив.">
+      <${Lines} value=${field.keys} onChange=${v => set(['field', 'keys'], v)} placeholder=${'user\nlogin'} rows=${4}/><//>`}
+    ${kind === 'structure' && html`<${Field} label=${fieldLabels['field.structure']} err=${errAt(err, 'field.structure')}>
+      <${Select} value=${field.structure} options=${schema.structures.map(o => [o.id, o.id, o.description])} onChange=${v => set(['field', 'structure'], v)}/><//>`}`
+}
 
 function captureOptions(captures, extra) {
   return [...extra, ...captures.filter(c => !extra.some(([id]) => id === c)).map(c => [c, c])]
@@ -307,6 +339,9 @@ function RuleForm({ model, set, schema, captures, err, isNew }) {
         <${Lines} value=${Array.isArray(model.scope?.paths) ? model.scope.paths : []} onChange=${v => set(['scope', 'paths'], v)} placeholder=${'/input/**\n/messages/*/content'}/><//>
       <${Field} label=${fieldLabels['scope.exclude_paths']} hint="Исключения имеют приоритет над списком проверяемых полей." err=${errAt(err, 'scope.exclude_paths')}>
         <${Lines} value=${Array.isArray(model.scope?.exclude_paths) ? model.scope.exclude_paths : []} onChange=${v => set(['scope', 'exclude_paths'], v)} placeholder=${'/tools/**\n/input/*/output/**'}/><//>
+    <//>
+    <${Section} title="Что читает" hint="Текст, значение по ключу или структура из чисел" open=${!!model.field} err=${errAt(err, 'field')}>
+      <${FieldRule} field=${model.field} schema=${schema} err=${err} set=${set}/>
     <//>
     <${Section} title="Шаблон" hint="Регулярное выражение Go (RE2)" err=${['pattern', 'flags', 'boundary'].some(k => errAt(err, k))}>
       <${Field} label="Регулярное выражение" wide err=${errAt(err, 'pattern')}
