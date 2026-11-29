@@ -22,6 +22,8 @@ func secretBehaviorAccepts(b catalog.CheckID, text string, valueSpan, matchSpan 
 		return azure.accountSASValid(text, valueSpan, matchSpan)
 	case catalog.SecretExcludeAnthropic:
 		return !strings.HasPrefix(value, "sk-ant-")
+	case catalog.ContextOutsideNumberRow:
+		return !numericRowContinues(text[:start], text[end:])
 	case catalog.SecretASCIILetterLead:
 		r := runeBefore(text, int(matchSpan.Start))
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')

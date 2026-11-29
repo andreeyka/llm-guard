@@ -12,6 +12,7 @@ import (
 
 type compiledRule struct {
 	scope                    *compiledScope
+	field                    *fieldSelector
 	anchorPlan, opaqueAnchor *anchorPlan
 	rule                     catalog.Rule
 	pattern                  *regexp.Regexp
@@ -43,10 +44,9 @@ func regexDetail(err error) string {
 	return err.Error()
 }
 
-func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
-	if err := rule.Validate(); err != nil {
-		return compiledRule{}, err
-	}
+// CompilePattern expands the catalog's built-in patterns and applies the rule flags.
+// The inspector uses the same expression for capture names and journal examples.
+func CompilePattern(rule catalog.Rule) (*regexp.Regexp, error) {
 	prefix := ""
 	if slices.Contains(rule.Flags, catalog.RegexFlagIgnoreCase) {
 		prefix += "i"
@@ -54,11 +54,25 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 	if slices.Contains(rule.Flags, catalog.RegexFlagMultiline) {
 		prefix += "m"
 	}
-	source := rule.Pattern
+	source, err := expandMacros(rule.Pattern)
+	if err != nil {
+		return nil, err
+	}
+	if rule.Field != nil {
+		// A field rule reads the whole value, never a part of it.
+		source = `\A(?:` + source + `)\z`
+	}
 	if prefix != "" {
 		source = "(?" + prefix + ")" + source
 	}
-	pattern, err := regexp.Compile(source)
+	return regexp.Compile(source)
+}
+
+func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
+	if err := rule.Validate(); err != nil {
+		return compiledRule{}, err
+	}
+	pattern, err := CompilePattern(rule)
 	if err != nil {
 		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
 		e.Field, e.Detail = "pattern", regexDetail(err)
@@ -81,6 +95,12 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		return compiledRule{}, err
 	}
 	c.rule.Scope = catalog.Scope{}
+	c.field = compileFieldSelector(rule.Field)
+	c.rule.Field = nil
+	if c.field != nil {
+		// The member name or structure is explicit context for the value.
+		c.rule.Specificity = catalog.SpecificityExplicitContext
+	}
 	if rule.Context != "" {
 		index, ok := regexpCaptures(pattern)[rule.Context]
 		if !ok || index == ambiguousName {
@@ -91,7 +111,7 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		c.context = index
 	}
 	if rule.Layout.OpaqueTokens {
-		c.opaquePattern, err = layout.compileOpaquePattern(rule.ID, source)
+		c.opaquePattern, err = layout.compileOpaquePattern(rule.ID, pattern.String())
 		if err != nil {
 			return compiledRule{}, err
 		}

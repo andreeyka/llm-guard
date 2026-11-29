@@ -6,19 +6,24 @@ import (
 	"strings"
 	"unicode"
 
+	"llm-guard/internal/catalog"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/placeholder"
 )
 
+// fieldSpan is one component of a structured value. label is where the
+// component begins with its label, such as the key of a query parameter.
 type fieldSpan struct {
-	name       string
-	start, end int
+	name              string
+	label, start, end int
 }
 type fields []fieldSpan
 
-func (f *fields) add(name string, a, b int) {
+func (f *fields) add(name string, a, b int) { f.addLabeled(name, a, a, b) }
+
+func (f *fields) addLabeled(name string, label, a, b int) {
 	if b > a {
-		*f = append(*f, fieldSpan{name, a, b})
+		*f = append(*f, fieldSpan{name, label, a, b})
 	}
 }
 func (f *fields) segments(name, raw string, base int, sep func(rune) bool) {
@@ -31,8 +36,13 @@ func (f *fields) segments(name, raw string, base int, sep func(rune) bool) {
 	}
 	f.add(name, base+start, base+len(raw))
 }
-func splitStructured(format, raw string) ([]fieldSpan, bool) {
+
+// splitStructured parses raw with the grammar a layout names. A grammar emits
+// an optional finer role, such as the map_point of a uri, only when the layout
+// declares it; otherwise those bytes stay part of the enclosing component.
+func splitStructured(layout catalog.Layout, raw string) ([]fieldSpan, bool) {
 	var f fields
+	format := layout.Format
 	switch format {
 	case "host_port":
 		if !f.authority(raw, 0, true) {
@@ -41,7 +51,8 @@ func splitStructured(format, raw string) ([]fieldSpan, bool) {
 	case "bash_prompt":
 		return shellFields(raw)
 	case "uri":
-		return uriFields(raw)
+		_, mapPoints := layout.Fields["map_point"]
+		return uriFields(raw, mapPoints)
 	case "pg_dsn":
 		return pgFields(raw)
 	case "mysql_dsn":
@@ -87,10 +98,7 @@ func splitStructured(format, raw string) ([]fieldSpan, bool) {
 func (r *compiledRule) addStructured(text string, value domain.Span, all []candidate, opaque []placeholder.Token, budget *domain.WorkBudget) ([]candidate, error) {
 	layout := r.layout.structured
 	raw := text[value.Start:value.End]
-	parts, ok := splitStructured(layout.Format, raw)
-	if layout.Format == "host_port" && looksLikeFilePosition(raw, text[:value.Start]) {
-		ok = false
-	}
+	parts, ok := splitStructured(layout, raw)
 	prototype := candidate{order: r.order, specificity: r.rule.Specificity, finding: domain.Finding{RuleID: r.rule.ID, Action: domain.Enforce}}
 	if !ok {
 		if layout.FallbackType == "" {
@@ -108,16 +116,15 @@ func (r *compiledRule) addStructured(text string, value domain.Span, all []candi
 	prototype.group = group
 	// Retain the geometry even when every field is already masked or allowed.
 	all = append(all, candidate{group: group})
+	at := func(offset int) domain.ByteOffset { return value.Start + domain.ByteOffset(offset) }
 	for _, part := range parts {
-		span := domain.Span{Start: value.Start + domain.ByteOffset(part.start), End: value.Start + domain.ByteOffset(part.end)}
 		policy, hide := layout.Fields[part.name]
 		original := raw[part.start:part.end]
 		if !hide || slices.Contains(policy.Allow, original) {
-			if strings.HasPrefix(part.name, "query.") {
-				group.open = append(group.open, span)
-			}
+			group.leaveOpen(domain.Span{Start: at(part.label), End: at(part.end)})
 			continue
 		}
+		span := domain.Span{Start: at(part.start), End: at(part.end)}
 		kind := policy.Type
 		if part.name == "host" {
 			if _, err := netip.ParseAddr(original); err == nil {
@@ -134,16 +141,4 @@ func (r *compiledRule) addStructured(text string, value domain.Span, all []candi
 		}
 	}
 	return all, nil
-}
-
-func looksLikeFilePosition(raw, prefix string) bool {
-	if len(prefix) > 0 && strings.ContainsRune("/:\\._-", rune(prefix[len(prefix)-1])) {
-		return true
-	}
-	host, _, _ := strings.Cut(raw, ":")
-	dot := strings.LastIndexByte(host, '.')
-	if dot < 0 {
-		return false
-	}
-	return slices.Contains([]string{"go", "py", "rs", "ts", "tsx", "js", "jsx", "c", "h", "cpp", "java", "rb", "sh", "md", "yaml", "yml", "json"}, host[dot+1:])
 }

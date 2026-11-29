@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +50,8 @@ type ruleSchema struct {
 	Flags       []option            `json:"flags"`
 	Keywords    []option            `json:"keyword_boundaries"`
 	Checks      []option            `json:"checks"`
+	Structures  []option            `json:"structures"`
+	Macros      []option            `json:"macros"`
 	Formats     map[string][]string `json:"formats"`
 	RulesFile   string              `json:"rules_file"`
 }
@@ -62,12 +63,12 @@ var allChecks = []catalog.CheckID{
 	catalog.ValidatorIPv6, catalog.ValidatorUserHostDNS, catalog.ValidatorUserHostIPv4, catalog.ValidatorUserHostIPv6,
 	catalog.ValidatorEmailPersonal, catalog.ValidatorNameWithPatronymic, catalog.ValidatorFIOInitials, catalog.ValidatorDNI,
 	catalog.ValidatorSSN, catalog.ValidatorSocialSecurity, catalog.ValidatorPhoneFormattedTenDigit, catalog.ValidatorPhoneE164,
-	catalog.ValidatorMixedChars, catalog.ValidatorNotFQCN,
+	catalog.ValidatorMixedChars, catalog.ValidatorNotFQCN, catalog.ValidatorDomainName, catalog.ValidatorTimezone, catalog.ValidatorISOOffsetTimestamp, catalog.ValidatorCoordinates, catalog.ValidatorGridCoordinates,
 	catalog.SecretExcludeAnthropic, catalog.SecretExcludeNumericURLPassword, catalog.SecretExcludeReference,
 	catalog.SecretASCIILetterLead, catalog.SecretExcludeFunctionCall, catalog.SecretEntropyTokenBoundaries,
 	catalog.SecretUnicodeWordLead, catalog.SecretUnicodeWordEnd, catalog.SecretUnicodeValueEnd, catalog.SecretCurlWordPrefix,
 	catalog.SecretContextPhraseLead, catalog.SecretCLIArgumentLead, catalog.SecretAzureStorageAccountKey,
-	catalog.SecretAzureStorageAccountSAS, catalog.CheckAssignmentValue, catalog.CheckQuotedBase64Continuation,
+	catalog.SecretAzureStorageAccountSAS, catalog.ContextOutsideNumberRow, catalog.CheckAssignmentValue, catalog.CheckQuotedBase64Continuation,
 }
 
 func options[T ~string](values []T, describe func(T) string) []option {
@@ -93,20 +94,30 @@ func checkOptions() []option {
 	return out
 }
 
+func macroOptions() []option {
+	var out []option
+	for _, m := range detect.Macros() {
+		out = append(out, option{ID: "{{" + m.Name + "}}", Description: m.Description})
+	}
+	return out
+}
+
 func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 	s := ruleSchema{
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
 		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
 		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
-			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryUserHost},
+			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryCoordinate, catalog.BoundaryAuthority, catalog.BoundaryUserHost},
 			catalog.Boundary.Description),
 		Specificity: options([]catalog.Specificity{catalog.SpecificityDefault, catalog.SpecificityExplicitContext}, catalog.Specificity.Description),
 		Flags:       options([]catalog.RegexFlag{catalog.RegexFlagIgnoreCase, catalog.RegexFlagMultiline}, catalog.RegexFlag.Description),
 		Keywords: options([]catalog.KeywordBoundary{catalog.KeywordBoth, catalog.KeywordLeading, catalog.KeywordTrailing, catalog.KeywordNone},
 			catalog.KeywordBoundary.Description),
-		Checks:    checkOptions(),
-		Formats:   catalog.LayoutFormatFields,
-		RulesFile: rulesmgr.RulesFile,
+		Checks:     checkOptions(),
+		Structures: options(domain.Structures(), domain.Structure.Description),
+		Macros:     macroOptions(),
+		Formats:    catalog.LayoutFormatFields,
+		RulesFile:  rulesmgr.RulesFile,
 	}
 	s.Endpoints = []string{endpoints.CompatibleID}
 	for _, e := range h.control.Snapshot().Endpoints.Entries() {
@@ -253,7 +264,7 @@ func ruleModel(source string) (any, error) {
 func captureNames(model any) []string {
 	m, _ := model.(map[string]any)
 	pattern, _ := m["pattern"].(string)
-	re, err := regexp.Compile(pattern)
+	re, err := detect.CompilePattern(catalog.Rule{Pattern: pattern})
 	if err != nil {
 		return nil
 	}
@@ -350,7 +361,7 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	results := make([][]domain.Finding, 3)
 	for i, e := range []*detect.Engine{d.Engine, d.Alone, d.Current} {
-		res, err := e.Detect(ctx, req.Sample)
+		res, err := e.DetectSample(ctx, req.Sample, d.Rule.Field)
 		if err != nil {
 			p := ruleProblem{Kind: "scan", Message: "the sample could not be scanned within the work budget"}
 			out.Error = &p
@@ -383,7 +394,7 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if obs := d.Engine.Observer(); obs != nil {
-		res, err := obs.Detect(ctx, req.Sample)
+		res, err := obs.DetectSample(ctx, req.Sample, d.Rule.Field)
 		if err == nil {
 			for _, f := range res.Findings {
 				m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}

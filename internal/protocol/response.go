@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/geocoord"
 	"llm-guard/internal/payload"
 
 	"errors"
@@ -37,7 +38,7 @@ func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, 
 	if !ok {
 		return nil, nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
-	r := responseRestorer{ctx: ctx, resolver: resolver}
+	r := responseRestorer{ctx: ctx, resolver: resolver, aliases: payload.ResolverAliases(resolver)}
 	switch format {
 	case domain.WireFormatOpenAIChat:
 		err = r.chat(object)
@@ -71,6 +72,7 @@ func DemaskObserved(ctx context.Context, body []byte, format domain.WireFormat, 
 type responseRestorer struct {
 	ctx        context.Context
 	resolver   payload.Resolver
+	aliases    *payload.AliasMatcher
 	jsonOutput bool
 
 	edits []domain.BodyEdit
@@ -262,7 +264,7 @@ func (r *responseRestorer) text(value any) error {
 	if !ok {
 		return nil
 	}
-	edits, err := payload.RestoreEdits(r.ctx, r.resolver, node.value)
+	edits, err := payload.RestoreEditsWithAliases(r.ctx, r.resolver, node.value, "", r.aliases)
 	if err != nil {
 		return err
 	}
@@ -294,7 +296,7 @@ func (r *responseRestorer) jsonObjectText(value any) error {
 	if err != nil {
 		return err
 	}
-	inner := responseRestorer{ctx: r.ctx, resolver: r.resolver}
+	inner := responseRestorer{ctx: r.ctx, resolver: r.resolver, aliases: r.aliases}
 	if err := inner.argumentValues(object); err != nil {
 		return err
 	}
@@ -327,26 +329,36 @@ func (r *responseRestorer) argumentValues(value any) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	return visitArgumentStrings(value, func(node *jsonString) error { return r.text(node) })
+	return fieldWalker{text: func(node *jsonString, _ Field) error { return r.text(node) }, structure: r.structure}.walk(value, "", "")
 }
 
-func visitArgumentStrings(value any, visit func(*jsonString) error) error {
-	switch value := value.(type) {
-	case *jsonObject:
-		for _, key := range value.keys {
-			child := value.field(key)
-			if err := visitArgumentStrings(child, visit); err != nil {
-				return err
-			}
-		}
-	case *jsonArray:
-		for _, child := range value.items {
-			if err := visitArgumentStrings(child, visit); err != nil {
-				return err
-			}
-		}
-	case *jsonString:
-		return visit(value)
+// structure restores a structure that was replaced whole. Its canonical
+// rendering is the alias form, whatever spelling the model used.
+func (r *responseRestorer) structure(f Field) error {
+	key := domain.Placeholder(geocoord.Canonical(f.Text))
+	secret, ok, err := r.resolver.Resolve(r.ctx, key)
+	if err != nil || !ok {
+		return err
+	}
+	original, ok := f.values(secret.Reveal())
+	if !ok {
+		return nil
+	}
+	var rule domain.RuleID
+	var kind domain.EntityType
+	var origin *domain.Origin
+	if source, ok := r.resolver.(pairSource); ok {
+		rule, kind, origin = source.PairOrigin(key)
+	}
+	for i, p := range f.parts {
+		value, _ := domain.NewSecretText(original[i])
+		alias := p.node.String()
+		r.hits = append(r.hits, domain.Occurrence{
+			Direction: "response", Path: p.node.location.pointer(), RuleID: rule, Type: kind, Origin: origin,
+			Original: value, Replacement: domain.Placeholder(alias), PairKey: key,
+			Decoded: span(0, len(alias)), Source: span(p.node.start, p.node.end), Result: span(0, len(original[i])),
+		})
+		r.edits = append(r.edits, domain.BodyEdit{Start: p.node.start, End: p.node.end, Replacement: original[i]})
 	}
 	return nil
 }

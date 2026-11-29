@@ -43,6 +43,7 @@ type wirePiece struct {
 type wireLane struct {
 	pieces       []wirePiece
 	suffix       string
+	before, tail string
 	json, closed bool
 }
 
@@ -76,6 +77,8 @@ type WireStream struct {
 	src                                       io.Reader
 	format                                    domain.WireFormat
 	resolver                                  *boundedResolver
+	aliases                                   *payload.AliasMatcher
+	tails                                     map[string]string
 	limit                                     int
 	framer                                    *sseFramer
 	buf                                       []byte
@@ -96,7 +99,7 @@ type WireStream struct {
 
 func NewWireStream(ctx context.Context, src io.Reader, format domain.WireFormat, resolver payload.Resolver, limit int) *WireStream {
 	framer, _ := newSSEFramer(limit)
-	return &WireStream{ctx: ctx, src: src, format: format, resolver: &boundedResolver{source: resolver, remaining: limit}, limit: limit, framer: framer, lanes: make(map[string]*wireLane), first: true, buf: make([]byte, min(16384, limit+1))}
+	return &WireStream{ctx: ctx, src: src, format: format, resolver: &boundedResolver{source: resolver, remaining: limit}, limit: limit, framer: framer, lanes: make(map[string]*wireLane), aliases: payload.ResolverAliases(resolver), tails: make(map[string]string), first: true, buf: make([]byte, min(16384, limit+1))}
 }
 
 // NewResponsesJSONStream restores structured output within JSON string values.
@@ -298,6 +301,13 @@ func (s *WireStream) flush() error {
 	s.out.ReadFrom(&batch)
 	s.queue = nil
 	s.groups = nil
+	for key, l := range s.lanes {
+		if l.closed || l.tail == "" {
+			delete(s.tails, key)
+		} else {
+			s.tails[key] = strings.Clone(l.tail)
+		}
+	}
 	clear(s.lanes)
 	s.size = 0
 	s.resolver.remaining = s.limit
@@ -313,18 +323,33 @@ func (s *WireStream) add(key string, f *heldFrame, value any, json bool) error {
 		if len(s.groups) >= MaxTextStreamChannels {
 			return ErrSSEFrameTooLarge
 		}
-		l = &wireLane{json: json}
+		before := s.tails[key]
+		delete(s.tails, key)
+		if len(s.tails)+len(s.lanes) >= MaxTextStreamChannels {
+			return ErrSSEFrameTooLarge
+		}
+		l = &wireLane{json: json, before: before, tail: before}
 		s.lanes[key] = l
 		s.groups = append(s.groups, l)
 	}
 	l.pieces = append(l.pieces, wirePiece{f, node})
 	if !json {
 		text := l.suffix + node.value
-		l.suffix = text[placeholder.IncompleteOwnSuffix(text):]
+		start := int(placeholder.IncompleteOwnSuffix(text))
+		if s.aliases != nil {
+			start = min(start, s.aliases.PendingStart(text))
+			l.tail = payload.StreamAliasTail(l.tail, node.value)
+		}
+		l.suffix = text[start:]
 	}
 	return nil
 }
 func (s *WireStream) closeLanes(prefix string) {
+	for key := range s.tails {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.tails, key)
+		}
+	}
 	for k, l := range s.lanes {
 		if strings.HasPrefix(k, prefix) {
 			l.closed = true
@@ -348,7 +373,7 @@ func (s *WireStream) restore(l *wireLane) error {
 		if e != nil {
 			return e
 		}
-		r := responseRestorer{ctx: s.ctx, resolver: s.resolver}
+		r := responseRestorer{ctx: s.ctx, resolver: s.resolver, aliases: s.aliases}
 		if e = r.argumentValues(object); e != nil {
 			return e
 		}
@@ -357,7 +382,7 @@ func (s *WireStream) restore(l *wireLane) error {
 			hits = append(hits, streamHit{hit: h})
 		}
 	} else {
-		edits, err = payload.RestoreEdits(s.ctx, s.resolver, text)
+		edits, err = payload.RestoreEditsWithAliases(s.ctx, s.resolver, text, l.before, s.aliases)
 		if err != nil {
 			return err
 		}

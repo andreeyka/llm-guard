@@ -23,6 +23,7 @@ type jsonString struct {
 // jsonNumber retains its exact lexeme and raw byte range for localized numeric
 // edits. Embedded json.Number supplies the standard library's checked parsing.
 type jsonNumber struct {
+	location *jsonLocation
 	json.Number
 	start, end int
 }
@@ -162,7 +163,7 @@ func (p *spanParser) value(depth int) (any, error) {
 		for p.pos < len(p.data) && bytes.IndexByte([]byte("+-.0123456789eE"), p.data[p.pos]) >= 0 {
 			p.pos++
 		}
-		return &jsonNumber{Number: json.Number(p.data[start:p.pos]), start: start, end: p.pos}, nil
+		return &jsonNumber{location: p.location, Number: json.Number(p.data[start:p.pos]), start: start, end: p.pos}, nil
 	}
 }
 

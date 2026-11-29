@@ -2,62 +2,53 @@ package guard
 
 import (
 	"context"
-	"encoding/json"
-	"io"
+	"errors"
+
 	"llm-guard/internal/detect"
 	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
-	"strings"
+	"llm-guard/internal/payload"
+	"llm-guard/internal/protocol"
 )
 
-// A checked request can still contain structural fields intentionally left alone
-// on the wire. Check keys and values before retaining a copy in private mode.
-func privateCopy(ctx context.Context, engine *detect.Engine, b journal.Body) journal.Body {
-	if !b.Available || b.Truncated || !json.Valid([]byte(b.Text)) {
+// errSensitive stops the walk at the first value the rules would hide.
+var errSensitive = errors.New("sensitive value")
+
+// privateCopy keeps a sent body in a journal that stores no originals only
+// when no rule finds anything in it. It reads every member name and value,
+// including metadata the request left alone on the wire, with the same rules
+// and field context as the request itself. Aliases the turn issued are its
+// own output and do not count.
+func privateCopy(ctx context.Context, engine *detect.Engine, b journal.Body, turn *Turn) journal.Body {
+	if !b.Available || b.Truncated {
 		return journal.Body{}
+	}
+	var reader Turn
+	if turn != nil {
+		reader = Turn{endpoint: turn.endpoint, issued: payload.NewAliasMatcher(turn.AliasForms())}
 	}
 	var budget domain.WorkBudget
 	remaining := 2 * journal.BodyLimit
-	var safe func(string, int) bool
-	safe = func(raw string, depth int) bool {
-		remaining -= len(raw)
-		if depth > 4 || remaining < 0 {
-			return false
+	err := protocol.VisitJSON([]byte(b.Text), func(f protocol.Field) error {
+		if remaining -= len(f.Text); remaining < 0 {
+			return errSensitive
 		}
-		dec := json.NewDecoder(strings.NewReader(raw))
-		dec.UseNumber()
-		for {
-			t, e := dec.Token()
-			if e == io.EOF {
-				return true
-			}
-			if e != nil {
-				return false
-			}
-			v, ok := t.(string)
-			if !ok {
+		for _, e := range []*detect.Engine{engine, engine.Observer()} {
+			if e == nil {
 				continue
 			}
-			// These values can carry binary or signed content outside the text detector.
-			switch v {
-			case "inlineData", "inline_data", "image_url", "file_data", "data", "encrypted_content", "signature", "thoughtSignature", "thought_signature":
-				return false
+			scan, err := reader.read(ctx, e, domain.Redact, f, &budget)
+			if err != nil {
+				return err
 			}
-			if strings.HasPrefix(v, "data:") {
-				return false
-			}
-			scan, e := engine.DetectWithBudget(ctx, v, &budget)
-			if e != nil || len(scan.Findings) > 0 {
-				return false
-			}
-			candidate := strings.TrimSpace(v)
-			if len(candidate) > 0 && (candidate[0] == '{' || candidate[0] == '[') && json.Valid([]byte(candidate)) && !safe(candidate, depth+1) {
-				return false
+			if len(scan.Findings) > 0 {
+				return errSensitive
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return journal.Body{}
 	}
-	if safe(b.Text, 0) {
-		return b
-	}
-	return journal.Body{}
+	return b
 }

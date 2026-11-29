@@ -92,12 +92,15 @@ scripts/run-public.sh
 | `BYPASS` | — | хосты через запятую, которые идут без расшифровки, см. [Клиенты](clients.md#инструменты-агента-git-npm-и-другие) |
 | `STAGING=1` | — | тестовый Let's Encrypt: мягкие лимиты, недоверенный сертификат |
 | `ACME_EMAIL` | — | контакт аккаунта ACME |
+| `MASK_STYLE` | `classic` | `enhanced` включает вымышленные значения и восстановление склонений. Выбор сохраняется при перезапуске |
+| `MASK_DOMAIN` | `example.invalid` | собственная зона доменных псевдонимов для `enhanced` |
 | `RULES_CONSOLE` | `read` | `write` разрешает включать, выключать и редактировать правила в консоли, см. [Конфигурация](configuration.md#редактор-правил). Выбор запоминается между перезапусками |
 | `RUN_DIR` | `~/llm-guard-public` | рабочий каталог сервиса |
 
 Пример:
 
 ```bash
+MASK_STYLE=enhanced scripts/run-public.sh restart
 BYPASS='github.com,*.github.com,registry.npmjs.org' scripts/run-public.sh restart
 RULES_CONSOLE=write scripts/run-public.sh restart   # правка правил в консоли
 ```

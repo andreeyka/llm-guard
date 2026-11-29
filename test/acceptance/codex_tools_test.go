@@ -215,7 +215,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	eventually("guard startup timeout", func() bool { var flows []obj; return get("/api/flows", &flows) })
+	eventually("guard startup timeout", func() bool { var status obj; return get("/api/v1/status", &status) })
 	mitmCA := filepath.Join(ca, "mitmproxy-ca-cert.pem")
 	_, e = os.Stat(mitmCA)
 	must(t, e)
@@ -247,27 +247,28 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 		t.Fatalf("route missing: calls=%d connections=%d peer=%s", count, connections.Load(), peer)
 	}
 	t.Logf("TLS/HTTP Responses SSE, proxy upstream tunnels=%d, Responses requests=%d, local provider peer=%s", connections.Load(), count, peer)
-	var flows []struct{ ID, Endpoint string }
-	eventually("two AI flows were not recorded", func() bool { return get("/api/flows", &flows) && len(flows) == 2 })
+	var flows struct {
+		Items []struct{ ID, Endpoint string }
+	}
+	eventually("two AI flows were not recorded", func() bool { return get("/api/v1/flows", &flows) && len(flows.Items) == 2 })
 	var toolCall, toolResult bool
-	for _, flow := range flows {
-		var r struct {
-			Sent     struct{ Text string } `json:"sent_request"`
-			Received struct{ Text string } `json:"received_response"`
-			Client   struct{ Text string } `json:"client_response"`
-			Hits     []struct{ Direction string }
-		}
-		if flow.Endpoint != "test-codex" || !get("/api/flows/"+flow.ID, &r) {
+	for _, flow := range flows.Items {
+		var detail struct{ Hits []struct{ Direction string } }
+		var sent, received, client struct{ Text string }
+		path := "/api/v1/flows/" + flow.ID
+		if flow.Endpoint != "test-codex" || !get(path, &detail) ||
+			!get(path+"/bodies/sent_request", &sent) || !get(path+"/bodies/received_response", &received) ||
+			!get(path+"/bodies/client_response", &client) {
 			t.Fatal("wrong journal flow", flow)
 		}
-		if strings.Contains(r.Sent.Text, reviewer) || strings.Contains(r.Sent.Text, userAddress) {
+		if strings.Contains(sent.Text, reviewer) || strings.Contains(sent.Text, userAddress) {
 			t.Fatal("plaintext in sent-request journal side")
 		}
-		for _, h := range r.Hits {
-			if h.Direction == "response" && strings.Contains(r.Received.Text, ownerToken) && strings.Contains(r.Client.Text, userAddress) {
+		for _, h := range detail.Hits {
+			if h.Direction == "response" && strings.Contains(received.Text, ownerToken) && strings.Contains(client.Text, userAddress) {
 				toolCall = true
 			}
-			if h.Direction == "request" && strings.Contains(r.Sent.Text, newToken) {
+			if h.Direction == "request" && strings.Contains(sent.Text, newToken) {
 				toolResult = true
 			}
 		}

@@ -427,7 +427,7 @@ rules:
     - id: city_cyrillic
       category: PII
       action: enforce
-      pattern: (?:г\.|город|п\.|пос\.|посёлок|поселок|с\.|село|ст\.|станица|к\.|клх|пгт|рп|дер\.|деревня|хут\.|хутор|г\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.|с\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яёА-ЯЁ\-]{1,30}
+      pattern: (?:п\.|пос\.|посёлок|поселок|с\.|село|ст\.|станица|к\.|клх|пгт|рп|дер\.|деревня|хут\.|хутор|г\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.|с\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яёА-ЯЁ\-]{1,30}
       boundary: word
       layout:
         value: $match
@@ -1262,7 +1262,317 @@ rules:
       category: PII
       action: enforce
       pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
+      boundary: authority
+      # Other values share the host:port shape. A point after geo: or GPS:
+      # needs no entry here: a structure yields to a value it cuts through.
+      allowlist:
+        # A source position: main.go:12.
+        - '^[\w.-]+\.(?:go|py|rs|ts|tsx|js|jsx|c|h|cpp|java|rb|sh|md|yaml|yml|json):[0-9]+$'
+        # A clock: the date and hour of an ISO time, or an offset such as UTC-05:30.
+        - '^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}|(?i:UTC|GMT)-[0-9]{1,2}):[0-9]{2}$'
+      examples:
+        match: ['db.internal:5432', 'redis-master:6379']
+        skip: ['main.go:12', 'src/app.py:40', 'a:b:80', '2026-11-28T12:30:00Z', 'UTC-05:30', 'ratio:12.5']
       layout:
         value: $match
         format: host_port
         fields: {host: {type: domain_name}, port: {type: port}}
+
+    - id: bare_domain
+      category: PII
+      # A bare name cannot be told apart from file names and attribute access
+      # (README.md, user.name, datetime.now), and every dotted identifier in
+      # code is a candidate. Emails, URLs and host:port pairs are covered by
+      # their own rules; promote this one only for prose-heavy traffic.
+      action: observe
+      pattern: '(?:[\p{L}0-9][\p{L}0-9-]*\.)+(?:xn--[a-z0-9-]{2,59}|[\p{L}]{2,63})'
+      flags: [IGNORECASE]
+      boundary: dns
+      checks: [public_dns_name]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: domain_name}}]}
+    - id: username_handle
+      category: PII
+      # Decorators, annotations, at-rules and scoped packages share this
+      # notation (@dataclass, @param, @media, @types/node).
+      action: observe
+      pattern: '(?:^|[^\p{L}\p{N}_@.+/\-])@(?P<user>[a-zA-Z_][a-zA-Z0-9_]{1,31})'
+      boundary: identifier
+      layout: {value: user, parts: [{hide: {capture: $value, type: username}}]}
+    - id: username_label
+      category: PII
+      action: enforce
+      # A capitalized "User:" opens a turn in chat transcripts, so the bare key
+      # is matched only as written in configuration: user or USER.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:(?i:username|login)|user|USER)["']?[ \t]*[:=][ \t]*["']?(?P<user>[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})
+      boundary: identifier
+      examples:
+        match: ['user: root', 'USER=deploy', 'Login: admin', 'username="lavi.n-7"']
+        skip: ['User: Hello there']
+      layout: {value: user, parts: [{hide: {capture: $value, type: username}}]}
+    - id: city_label
+      category: PII
+      action: enforce
+      # Quotes delimit a whole field. In unquoted prose a recognized first
+      # component such as Великий or New can introduce a two-word place name.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:(?i:г\.|город|city)["']?[\p{Z}\s]*[:=][\p{Z}\s]*|(?i:г\.|город)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?:"(?P<double>\p{L}[\p{L}\p{M} ’'\-]{0,95})"|'(?P<single>\p{L}[\p{L}\p{M} ’\-]{0,95})'|(?P<city>(?:(?:Великий|Великие|Верхняя|Верхний|Нижний|Нижняя|Новая|Новый|Старый|Старая|Набережные|Минеральные|Северный|Южный|New|San|Santa|Los|Las|Port|Fort|Saint)[\p{Z}\t]+)?\p{Lu}[\p{L}\p{M}-]{1,64}))
+      boundary: word
+      layout:
+        value: double
+        fallback_values: [single, city]
+        parts: [{hide: {capture: $value, type: city}}]
+    - id: city_dictionary
+      category: PII
+      action: enforce
+      # Expands to escaped, longest-first alternatives from the city inflection dictionary.
+      pattern: '{{known_city}}'
+      flags: [IGNORECASE]
+      boundary: identifier
+      layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
+    - id: timezone_iana
+      category: PII
+      action: enforce
+      pattern: '(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc|US|Canada|Brazil|Mexico|Chile)/(?:[A-Za-z0-9_+\-]+/)?[A-Za-z0-9_+\-]+'
+      boundary: identifier
+      checks: [iana_timezone]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_label
+      category: PII
+      action: enforce
+      # Consume the offset as one unit. A bare UTC or GMT is the common
+      # reference rather than somebody's zone, so it needs an offset.
+      pattern: '(?:(?:UTC|GMT)[+-](?:14(?::?00)?|(?:1[0-3]|0?[0-9])(?::?[0-5][0-9])?)|МСК|MSK)'
+      flags: [IGNORECASE]
+      boundary: identifier
+      examples:
+        match: ['UTC+3', 'GMT-05:30', 'в 10:00 МСК']
+        skip: ['timezone.utc', 'Sat, 28 Nov 2026 17:38:33 GMT', '12:00 UTC']
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_named_abbreviation
+      category: PII
+      action: enforce
+      pattern: '(?:^|[^\p{L}\p{N}_])(?i:time[ _-]?zone|tz|часовой пояс)["'']?[ \t]*[:=]?[ \t]*["'']?(?P<zone>EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|WET|WEST|BST|IST|JST|KST|AEST|AEDT|AWST|NZST|NZDT)'
+      boundary: identifier
+      layout: {value: zone, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_iso_offset
+      category: PII
+      action: enforce
+      pattern: '\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)'
+      boundary: word
+      checks: [iso_offset_timestamp]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: coordinates_decimal
+      category: PII
+      action: enforce
+      # Decimal commas are unambiguous with a semicolon between the axes.
+      # Three fractional digits on both axes keep prices, ratios and style
+      # values out; a coarser pair needs a label (coordinates_labeled).
+      pattern: '(?:[+−-]?[0-9]{1,2}\.[0-9]{3,15}[ \t]*[,;][ \t]*[+−-]?[0-9]{1,3}\.[0-9]{3,15}|[+−-]?[0-9]{1,2},[0-9]{3,15}[ \t]*;[ \t]*[+−-]?[0-9]{1,3},[0-9]{3,15})'
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_precise_pair
+      category: PII
+      action: enforce
+      # Without a label a pair must stand alone, not inside a row of numbers.
+      pattern: '{{precise_pair}}'
+      boundary: coordinate
+      checks: [coordinates, outside_number_row]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_dms
+      category: PII
+      action: enforce
+      # Unit/hemisphere markers distinguish angular notation from arbitrary numbers.
+      pattern: '{{angular_coordinates}}'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_labeled
+      category: PII
+      action: enforce
+      # Integer pairs, mixed precision and whitespace-separated axes need a label.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:GPS(?:[ \t]+coordinates)?|coordinates?|coords|lat[ /,-]?lon[g]?|координат[ыа]|геопозиция|геолокация)["']?[ \t]*(?:[:=][ \t]*)?["'(\[]?(?P<point>{{plain_coordinates}})
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map
+      category: PII
+      action: enforce
+      # Decimal points and a comma are fixed in map URLs and geo URIs; stop
+      # before the optional altitude, zoom or uncertainty parameter.
+      pattern: '(?:\bgeo:|/@|[?&](?:center|q|query|destination|origin|location)=)(?P<point>{{map_pair}})'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map_ll
+      category: PII
+      action: enforce
+      # Map services use different axis orders for ll. The key disambiguates
+      # this notation from a plain latitude-first pair.
+      pattern: '[?&](?P<point>s?ll={{map_pair}})'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_google_data
+      category: PII
+      action: enforce
+      pattern: '{{google_point}}'
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map_fragment
+      category: PII
+      action: enforce
+      pattern: '#map=[0-9]{1,2}(?:\.[0-9]+)?/(?P<point>{{slippy_pair}})'
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_named_axes
+      category: PII
+      action: enforce
+      pattern: '{{labeled_angles}}'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_iso6709
+      category: PII
+      action: enforce
+      pattern: '{{iso_coordinates}}'
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_grid
+      category: PII
+      action: enforce
+      pattern: '{{grid_coordinates}}'
+      flags: [IGNORECASE]
+      boundary: identifier
+      checks: [grid_coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_short_plus
+      category: PII
+      action: enforce
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])plus[ _-]?code["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{short_plus_code}})
+      flags: [IGNORECASE]
+      boundary: identifier
+      specificity: explicit-context
+      layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_geohash
+      category: PII
+      action: enforce
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])geohash["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{geohash}})
+      flags: [IGNORECASE]
+      boundary: identifier
+      specificity: explicit-context
+      layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_record
+      category: PII
+      action: enforce
+      pattern: '{{coordinate_record}}'
+      boundary: word
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+
+    - id: coordinates_geojson_position
+      category: PII
+      action: enforce
+      # GeoJSON Point pasted into a message. Hiding the position together
+      # keeps longitude first and preserves optional altitude in enhanced mode.
+      pattern: '"coordinates"[ \t\r\n]*:[ \t\r\n]*(?P<point>{{geojson_position}})'
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+
+    # Field rules read one whole tool argument value, chosen by the member that
+    # holds it: the member name is the context, so the value needs no label.
+    - id: username_field
+      category: PII
+      action: enforce
+      field: {keys: [username, user, login, user_name, логин]}
+      pattern: '[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: username}}]}
+      examples:
+        match: [ivan, log.in-7]
+        skip: ['Иван Петров', 'ivan@corp.ru']
+    - id: city_field
+      category: PII
+      action: enforce
+      field: {keys: [city, город]}
+      pattern: '\p{L}[\p{L}\p{M} ’''\-]{0,95}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
+      examples:
+        match: [Сосновск, New Castle]
+        skip: ['12', 'city-1']
+    - id: timezone_field
+      category: PII
+      action: enforce
+      field: {keys: [timezone, time_zone, time-zone, tz, часовой пояс]}
+      pattern: '(?:[A-Za-z]+/[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)?|(?:UTC|GMT)(?:[+-](?:1[0-4]|0?[0-9])(?::?[0-5][0-9])?)?|[A-Z]{2,5}|МСК)'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+      examples:
+        match: [Europe/Moscow, PST, UTC+3, GMT-05:30, МСК]
+        skip: [local, '+3']
+    - id: coordinates_field
+      category: PII
+      action: enforce
+      field: {keys: [coordinates, coords, gps]}
+      pattern: '{{plain_coordinates}}'
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55, 37', '55.7558 37.6173']
+        skip: ['91, 37', home]
+    - id: geohash_field
+      category: PII
+      action: enforce
+      field: {keys: [geohash]}
+      pattern: '{{geohash}}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: [u09tunqu]
+        skip: [u09tunqa]
+    - id: plus_code_field
+      category: PII
+      action: enforce
+      field: {keys: [plus_code, pluscode, plus-code, plus code]}
+      pattern: '(?:{{short_plus_code}}|{{grid_coordinates}})'
+      flags: [IGNORECASE]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: [CWC8+R9, 9G7VQJ2C+2V]
+        skip: [home]
+
+    # Structure rules read values the protocol assembles from JSON numbers. The
+    # protocol has already checked the shape and the coordinate ranges.
+    - id: coordinates_point
+      category: PII
+      action: enforce
+      field: {structure: geo_point}
+      pattern: '.+'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55.7558, 37.6173']
+    - id: coordinates_bbox
+      category: PII
+      action: enforce
+      field: {structure: geo_bbox}
+      pattern: '.+'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55.5, 37.3; 55.9, 37.9']

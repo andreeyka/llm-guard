@@ -55,6 +55,7 @@ func TestMarkerGrammar(t *testing.T) {
 }
 func TestReadableEnvelopeTypesAndChunks(t *testing.T) {
 	labels := map[domain.EntityType]string{
+		"city": "city", "timezone": "timezone", "coordinates": "coordinates",
 		"email": "email", "email_local_part": "login", "domain_name": "domain", "username": "user",
 		"ip_address": "ip", "ip_network": "ip_network", "secret": "secret", "port": "port",
 		"path_segment": "path_segment", "phone": "phone", "person_name": "name", "address": "address", "date_of_birth": "birthdate",

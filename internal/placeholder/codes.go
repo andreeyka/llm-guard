@@ -11,6 +11,9 @@ type wireNames struct {
 var entityNames = map[domain.EntityType]wireNames{
 	"email":                    {"E", "email"},
 	"email_local_part":         {"L", "login"},
+	"city":                     {"y", "city"},
+	"timezone":                 {"z", "timezone"},
+	"coordinates":              {"g", "coordinates"},
 	"domain_name":              {"D", "domain"},
 	"username":                 {"U", "user"},
 	"ip_address":               {"I", "ip"},

@@ -1,0 +1,161 @@
+package guard
+
+import (
+	"context"
+	"strings"
+
+	"llm-guard/internal/config"
+	"llm-guard/internal/detect"
+	"llm-guard/internal/domain"
+	"llm-guard/internal/payload"
+	"llm-guard/internal/protocol"
+)
+
+// Style is how a turn replaces what the rules find. It never changes what
+// they find: every style runs the same catalog over the same fields.
+type Style struct {
+	// Aliases replaces text with fictional values of the same kind where a
+	// generator exists, and with markers elsewhere. Structures always get
+	// aliases, whatever the style.
+	Aliases bool
+	// AliasDomain is the DNS suffix of fictional domain names.
+	AliasDomain string
+}
+
+func StyleFor(cfg config.Config) Style {
+	return Style{Aliases: cfg.MaskStyle == config.MaskStyleEnhanced, AliasDomain: cfg.MaskDomain}
+}
+
+// pass is one walk over a request with one engine and mode.
+type pass struct {
+	engine   *detect.Engine
+	mode     domain.Mode
+	budget   *domain.WorkBudget
+	hits     []domain.Occurrence
+	shadowed []domain.Shadowed
+}
+
+func (t *Turn) visitor(ctx context.Context, p *pass) protocol.FieldVisitor {
+	return func(f protocol.Field) ([]domain.BodyEdit, error) { return t.maskField(ctx, p, f) }
+}
+
+// maskField replaces what the rules find in one field: each finding of a text
+// gets one edit, and a structure is replaced whole, one edit per number.
+func (t *Turn) maskField(ctx context.Context, p *pass, f protocol.Field) ([]domain.BodyEdit, error) {
+	scan, err := t.read(ctx, p.engine, p.mode, f, p.budget)
+	if err != nil {
+		return nil, err
+	}
+	mergeShadowed(&p.shadowed, scan.Lost)
+	if err := p.budget.ChargeOccurrences(len(scan.Findings)); err != nil {
+		return nil, err
+	}
+	var edits []domain.BodyEdit
+	for _, finding := range scan.Findings {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		start, end := int(finding.Span.Start), int(finding.Span.End)
+		original, err := domain.NewSecretText(f.Text[start:end])
+		if err != nil {
+			return nil, err
+		}
+		value := domain.Value{Type: finding.Type, Category: finding.Category, Original: original, Structure: f.Structure}
+		replacement, err := t.replacement(ctx, p.mode, value, f, start)
+		if err != nil {
+			return nil, err
+		}
+		hit := domain.Occurrence{Direction: "request", Path: f.Path, RuleID: finding.RuleID, Type: finding.Type, Decoded: finding.Span, Original: original, Replacement: domain.Placeholder(replacement)}
+		if f.Structure == "" {
+			p.hits = append(p.hits, hit)
+			edits = append(edits, domain.BodyEdit{Start: start, End: end, Replacement: replacement})
+			continue
+		}
+		numbers, ok := f.Distribute(replacement)
+		if !ok || start != 0 || end != len(f.Text) {
+			return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+		for i, part := range f.Parts() {
+			number := hit
+			number.Path, number.PairKey = part.Path, hit.Replacement
+			number.Original, _ = domain.NewSecretText(part.Text)
+			number.Replacement = domain.Placeholder(numbers[i].Replacement)
+			number.Decoded = domain.Span{End: domain.ByteOffset(len(part.Text))}
+			p.hits = append(p.hits, number)
+		}
+		edits = append(edits, numbers...)
+	}
+	return edits, nil
+}
+
+// replacement is a reversible alias or marker in mask mode, and a fixed
+// rendering in redact mode: the type name for text, zeros for a structure.
+func (t *Turn) replacement(ctx context.Context, mode domain.Mode, v domain.Value, f protocol.Field, at int) (string, error) {
+	switch {
+	case mode == domain.Redact && v.Structure != "":
+		return f.Zero(), nil
+	case mode == domain.Redact:
+		return "[" + strings.ToUpper(string(v.Type)) + "]", nil
+	}
+	token, err := t.mint(ctx, v, f.Text[:at])
+	return string(token), err
+}
+
+// read runs one engine over a field. Aliases the conversation already issued
+// are the proxy's own output, not data, and never count as findings.
+func (t *Turn) read(ctx context.Context, engine *detect.Engine, mode domain.Mode, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
+	result, err := t.detect(ctx, engine, mode, f, b)
+	if err != nil || t.issued == nil || len(result.Findings) == 0 {
+		return result, err
+	}
+	return protectAliasSpans(f.Text, t.issued, result, b)
+}
+
+func (t *Turn) fieldContext(f protocol.Field) detect.FieldContext {
+	return detect.FieldContext{Endpoint: t.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
+}
+
+// protectAliasSpans removes issued aliases from the findings, keeping both
+// sides of a fresh capture that only partly overlaps an alias.
+func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.ScanResult, b *domain.WorkBudget) (domain.ScanResult, error) {
+	if err := b.ChargeScans(len(text), 1); err != nil {
+		return domain.ScanResult{}, err
+	}
+	if err := b.ChargeVerification(len(text), 1); err != nil {
+		return domain.ScanResult{}, err
+	}
+	remaining, err := b.RemainingTokens()
+	if err != nil {
+		return domain.ScanResult{}, err
+	}
+	opaque, err := matcher.Spans(text, "", remaining)
+	if err != nil {
+		return domain.ScanResult{}, b.Reject()
+	}
+	if len(opaque) == 0 {
+		return found, nil
+	}
+	if err := b.ChargeTokens(len(opaque)); err != nil {
+		return domain.ScanResult{}, err
+	}
+	var open []domain.Finding
+	i := 0
+	for _, f := range found.Findings {
+		for i < len(opaque) && opaque[i].End <= f.Span.Start {
+			i++
+		}
+		for j := i; j < len(opaque) && opaque[j].Start < f.Span.End; j++ {
+			if f.Span.Start < opaque[j].Start {
+				left := f
+				left.Span.End = opaque[j].Start
+				open = append(open, left)
+			}
+			f.Span.Start = max(f.Span.Start, opaque[j].End)
+		}
+		if f.Span.Start < f.Span.End {
+			open = append(open, f)
+		}
+	}
+	found.Findings = open
+	return found, nil
+}

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"regexp"
 	"slices"
 	"unicode"
 	"unicode/utf8"
@@ -117,10 +116,12 @@ func hitField(rec journal.Record, path string, hits []journal.Hit) string {
 	}
 	var field string
 	var points []int
-	res, err := doc.RedactFields(domain.WireFormat(rec.Format), func(p, text string) ([]domain.BodyEdit, error) {
-		if p != path {
+	res, err := doc.RedactFields(domain.WireFormat(rec.Format), func(f protocol.Field) ([]domain.BodyEdit, error) {
+		// A structure has no text of its own: its hits name its numbers.
+		if f.Path != path || f.Structure != "" {
 			return nil, nil
 		}
+		text := f.Text
 		field = text
 		for _, h := range hits {
 			if h.Path != path || h.Direction != "request" {
@@ -213,14 +214,7 @@ func fallbackExample(field string, hit journal.Hit, hits []journal.Hit) string {
 // compoundExample starts with the historical regex match containing this
 // specific hidden part. Expand only when a context-sensitive rule needs it.
 func compoundExample(ctx context.Context, field string, hit journal.Hit, hits []journal.Hit, rule catalog.Rule) string {
-	pattern := rule.Pattern
-	if slices.Contains(rule.Flags, catalog.RegexFlagIgnoreCase) {
-		pattern = "(?i)" + pattern
-	}
-	if slices.Contains(rule.Flags, catalog.RegexFlagMultiline) {
-		pattern = "(?m)" + pattern
-	}
-	re, err := regexp.Compile(pattern)
+	re, err := detect.CompilePattern(rule)
 	if err != nil {
 		return ""
 	}
@@ -266,7 +260,7 @@ func matchingContext(ctx context.Context, field string, hit journal.Hit, hits []
 			right--
 		}
 		sample := field[left:right]
-		result, err := engine.Detect(ctx, sample)
+		result, err := engine.DetectSample(ctx, sample, rule.Field)
 		if err != nil {
 			return ""
 		}

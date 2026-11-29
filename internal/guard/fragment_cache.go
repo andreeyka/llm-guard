@@ -140,16 +140,19 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 
 func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, f protocol.RequestFragment, raw []byte, prior int, budget *domain.WorkBudget) (*fragmentRecord, error) {
 	before := budget.Used()
-	var hits []domain.Occurrence
-	r := &fragmentRecord{}
-	edits, err := f.RedactFields(format, raw, func(path, text string) ([]domain.BodyEdit, error) {
-		edits, found, err := t.transformField(ctx, engine, domain.Mask, stage, path, text, budget, &r.shadowed)
-		hits = append(hits, found...)
-		return edits, err
+	p := &pass{engine: engine, mode: domain.Mask, budget: budget}
+	visit := stage.visitor(ctx, p)
+	edits, err := f.RedactFields(format, raw, func(field protocol.Field) ([]domain.BodyEdit, error) {
+		if field.Structure != "" {
+			return nil, errNeedsDocument
+		}
+		return visit(field)
 	})
 	if err != nil {
 		return nil, err
 	}
+	r := &fragmentRecord{shadowed: p.shadowed}
+	hits := p.hits
 	out, err := maskedBytes(raw, edits, hits, prior, budget)
 	if err != nil {
 		return nil, err

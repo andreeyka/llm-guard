@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"llm-guard/internal/catalog"
+	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 )
@@ -122,5 +125,68 @@ func TestPackPreviewEffectiveRulesAndJournal(t *testing.T) {
 				t.Fatal(got.Replay)
 			}
 		})
+	}
+}
+
+// Replay reads tool arguments as the proxy does: field rules by member name and
+// structure rules over numbers, with the same exceptions, whatever the style.
+func TestReplayToolArgumentFields(t *testing.T) {
+	manager, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := manager.Snapshot()
+	if err := manager.SetActionsFor([]domain.RuleID{"coordinates_point", "coordinates_bbox", "city_field"}, domain.Observe, 0, rulesmgr.Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.AddException(catalog.Exception{Value: "55.755, 37.617", Rules: []domain.RuleID{"coordinates_point"}}, rulesmgr.Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	after := manager.Snapshot()
+	preview := WithPackPreview(func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error) {
+		return before, after, "geo", nil
+	})
+	const args = `{"city":"New Castle","type":"Point","coordinates":[37.617,55.755,110],"bbox":[37,55,100,38,56,200]}`
+	store := fixtureStore{journal.Record{ID: "flow1", Format: "openai-responses", OriginalRequest: journal.Body{Available: true,
+		Text: `{"input":[{"type":"function_call","arguments":` + mustJSON(args) + `}]}`}}}
+	for _, tc := range []struct {
+		reader    Reader
+		available bool
+		want      map[domain.RuleID]packHitDelta
+	}{
+		{store, true, map[domain.RuleID]packHitDelta{
+			"coordinates_point": {Rule: "coordinates_point", Before: 1},
+			"coordinates_bbox":  {Rule: "coordinates_bbox", Before: 1, ObservedAfter: 1},
+			"city_field":        {Rule: "city_field", Before: 1, ObservedAfter: 1},
+		}},
+		{PrivateView{store}, false, map[domain.RuleID]packHitDelta{}},
+	} {
+		h := NewHandler(tc.reader, nil, preview)
+		w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team"}`)
+		var got packPreview
+		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil || got.Replay.Available != tc.available || got.Replay.Partial ||
+			strings.Contains(w.Body.String(), "New Castle") || strings.Contains(w.Body.String(), "37.617") {
+			t.Fatalf("%d %s %v", w.Code, w.Body, err)
+		}
+		counts := map[domain.RuleID]packHitDelta{}
+		for _, delta := range got.Replay.Rules {
+			counts[delta.Rule] = delta
+		}
+		if !reflect.DeepEqual(counts, tc.want) {
+			t.Fatalf("got %+v\nwant %+v", counts, tc.want)
+		}
+	}
+	// A draft that re-enforces the bbox shows the structure at its own path,
+	// inside the arguments string.
+	source := before.RuleYAML["coordinates_bbox"] + "\nscope: {paths: ['/input/0/arguments/bbox']}\n"
+	request := `{"source":` + mustJSON(source) + `,"replaces":"coordinates_bbox"}`
+	h := NewHandler(store, nil, WithRuleControl(manager))
+	w := promotionRequest(h, "POST", "/api/v1/rule-drafts/backtest", request)
+	var draft backtestResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &draft); w.Code != 200 || err != nil || draft.Partial || draft.Rule.Before != 0 || draft.Rule.After != 1 || len(draft.Added) != 1 {
+		t.Fatalf("draft: %d %s %v", w.Code, w.Body, err)
+	}
+	if added := draft.Added[0]; added.Text != "55, 37; 56, 38" || added.Path != "/input/0/arguments/bbox" || added.Flow != "flow1" {
+		t.Fatal(added)
 	}
 }

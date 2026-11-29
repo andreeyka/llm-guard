@@ -6,11 +6,55 @@ import (
 	"strings"
 
 	"llm-guard/internal/catalog"
+	"llm-guard/internal/domain"
 )
 
-// FieldContext uses the endpoint ID and absolute field path shown in the journal.
+// FieldContext describes the value a scan reads. Endpoint and Path are the
+// ones shown in the journal; Key and Structure select field rules.
 type FieldContext struct {
 	Endpoint, Path string
+	// Key is the JSON member that holds the value; empty for protocol text.
+	Key string
+	// Structure is set for a value assembled from JSON numbers.
+	Structure domain.Structure
+	// sample reads a value written for a rule, wherever its scope points.
+	sample bool
+}
+
+// fieldSelector is the compiled catalog.FieldSelector of a field rule.
+type fieldSelector struct {
+	keys      map[string]bool
+	structure domain.Structure
+}
+
+func compileFieldSelector(f *catalog.FieldSelector) *fieldSelector {
+	if f == nil {
+		return nil
+	}
+	s := &fieldSelector{structure: f.Structure}
+	if len(f.Keys) > 0 {
+		s.keys = make(map[string]bool, len(f.Keys))
+		for _, key := range f.Keys {
+			s.keys[strings.ToLower(key)] = true
+		}
+	}
+	return s
+}
+
+// reads reports whether a rule looks at this value. A text rule searches any
+// text; a field rule reads only the values its selector names. A structure is
+// not text: only the field rules for that structure read it.
+func (r *compiledRule) reads(field *FieldContext, key string) bool {
+	switch {
+	case r.field == nil:
+		return field == nil || field.Structure == ""
+	case field == nil:
+		return false
+	case r.field.structure != "":
+		return r.field.structure == field.Structure
+	default:
+		return field.Structure == "" && r.field.keys[key]
+	}
 }
 
 type compiledScope struct {

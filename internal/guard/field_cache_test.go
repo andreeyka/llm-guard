@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
+	"llm-guard/internal/payload"
 	"llm-guard/internal/rulesmgr"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"llm-guard/internal/config"
 	"llm-guard/internal/domain"
+	"llm-guard/internal/protocol"
 )
 
 func TestFieldCacheReplay(t *testing.T) {
@@ -28,12 +30,13 @@ func TestFieldCacheReplay(t *testing.T) {
 			t.Fatal(e)
 		}
 		turn := Turn{Key: domain.NewSessionKey([32]byte{project}), cache: c, revision: rev}
-		_, findings, e := turn.transformField(context.Background(), a.rules.Engine(), domain.Mask, &turn, "/p", "ada@lab.test", b, &turn.Shadowed)
+		p := &pass{engine: a.rules.Engine(), mode: domain.Mask, budget: b}
+		_, e = turn.maskField(context.Background(), p, protocol.Field{Path: "/p", Text: "ada@lab.test"})
 		if e != nil {
 			t.Fatal(e)
 		}
 		turn.publishCache()
-		return b.Used(), len(findings)
+		return b.Used(), len(p.hits)
 	}
 	cold, n := run("one", 1)
 	hot, h := run("one", 1)
@@ -264,5 +267,39 @@ func TestShadowedPairLimit(t *testing.T) {
 	mergeShadowed(&pairs, []domain.Shadowed{{Rule: "a", By: "r00", Count: 4}, {Rule: "z", By: "last", Count: 10}})
 	if len(pairs) != 64 || pairs[0].Count != 5 || pairs[63].By != "r63" {
 		t.Fatal(pairs)
+	}
+}
+
+func TestInheritedAliasInsideCompositeFinding(t *testing.T) {
+	const text = "contact real@lori.test"
+	matcher := payload.NewAliasMatcher(map[domain.Placeholder]domain.EntityType{"lori.test": domain.EntityTypeDomainName})
+	found := domain.ScanResult{Findings: []domain.Finding{{RuleID: "custom", Span: domain.Span{Start: 8, End: 22}}}}
+	got, err := protectAliasSpans(text, matcher, found, &domain.WorkBudget{})
+	if err != nil || len(got.Findings) != 1 || got.Findings[0].Span != (domain.Span{Start: 8, End: 13}) || found.Findings[0].Span.End != 22 {
+		t.Fatalf("got %#v, source %#v, err %v", got, found, err)
+	}
+}
+
+func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	engine := a.rules.Engine()
+	cache := cacheForFragments(t)
+	before, _ := engine.Costs()
+	const body = `{"input":"ada@lab.test"}`
+	for _, inherited := range []bool{true, false, true} {
+		tr := Turn{cache: cache, Style: Style{Aliases: true}}
+		if inherited {
+			if err := tr.Snapshot.Pairs.RememberAlias(domain.EntityTypeDomainName, map[string]string{"lab.test": "source.example"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body))
+		if err != nil || strings.Contains(string(out), "ada@") || strings.Contains(string(out), "@lab.test") != inherited {
+			t.Fatalf("inherited %t: %s, %v", inherited, out, err)
+		}
+		tr.publishCache()
+	}
+	if after, _ := engine.Costs(); after != before+1 {
+		t.Fatal("the detector rescanned the same field")
 	}
 }

@@ -167,3 +167,20 @@ func TestRulesWatch(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskStyle(t *testing.T) {
+	for _, tc := range []struct{ input, style string }{
+		{"{}", "classic"},
+		{"mode: mask\nmask_style: enhanced\nmask_domain: aliases.example.am", "enhanced"},
+	} {
+		cfg, err := Read(strings.NewReader(tc.input))
+		if err != nil || cfg.MaskStyle != tc.style {
+			t.Fatalf("%s: style=%s err=%v", tc.input, cfg.MaskStyle, err)
+		}
+	}
+	for _, in := range []string{"mask_style: other", "mask_style: enhanced\nmode: redact", "mask_domain: https://site.ru/path", "mask_domain: '*.am'"} {
+		if _, err := Read(strings.NewReader(in)); err == nil {
+			t.Fatalf("accepted %q", in)
+		}
+	}
+}

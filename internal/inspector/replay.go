@@ -28,14 +28,65 @@ type replayFindings struct {
 	masked, observed []domain.Finding
 }
 
-func (e replayEngine) scan(ctx context.Context, text string, field detect.FieldContext) (replayFindings, error) {
-	res, err := e.engine.DetectField(ctx, text, &domain.WorkBudget{}, field)
-	findings := replayFindings{masked: res.Findings}
-	if err == nil && e.observe && e.engine.Observer() != nil {
-		res, err = e.engine.Observer().DetectField(ctx, text, &domain.WorkBudget{}, field)
-		findings.observed = res.Findings
+// Each catalog and its observer walk the same parsed body with their own
+// active rules, reading the same fields as the proxy.
+func scanReplayFields(ctx context.Context, doc protocol.RequestDocument, format domain.WireFormat, endpoint string, engine *detect.Engine,
+	record func(path, text string, findings []domain.Finding, err error)) error {
+	_, err := doc.RedactFields(format, func(f protocol.Field) ([]domain.BodyEdit, error) {
+		var budget domain.WorkBudget
+		res, err := engine.DetectField(ctx, f.Text, &budget, detect.FieldContext{Endpoint: endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure})
+		record(f.Path, f.Text, res.Findings, err)
+		return nil, ctx.Err()
+	})
+	return err
+}
+
+type replayField struct {
+	path, text string
+	failed     bool
+	result     [2]replayFindings
+}
+
+func (h handlers) compareReplay(ctx context.Context, doc protocol.RequestDocument, rec journal.Record, before, after replayEngine, counts *replayCounts,
+	visit func(flow, path, text string, old, next replayFindings)) {
+	fields := map[string]*replayField{}
+	var ordered []*replayField
+	for side, catalog := range []replayEngine{before, after} {
+		engines := []*detect.Engine{catalog.engine}
+		if catalog.observe && catalog.engine.Observer() != nil {
+			engines = append(engines, catalog.engine.Observer())
+		}
+		for i, engine := range engines {
+			err := scanReplayFields(ctx, doc, domain.WireFormat(rec.Format), cmp.Or(rec.Endpoint, endpoints.CompatibleID), engine,
+				func(path, text string, fs []domain.Finding, err error) {
+					field := fields[path]
+					if field == nil {
+						field = &replayField{path: path, text: text}
+						fields[path] = field
+						ordered = append(ordered, field)
+					}
+					if err != nil {
+						field.failed = true
+					} else if i == 0 {
+						field.result[side].masked = fs
+					} else {
+						field.result[side].observed = fs
+					}
+				})
+			if err != nil {
+				counts.Partial = true
+				return
+			}
+		}
 	}
-	return findings, err
+	for _, f := range ordered {
+		if f.failed {
+			counts.Partial = true
+			continue
+		}
+		counts.Fields++
+		visit(rec.ID, f.path, f.text, f.result[0], f.result[1])
+	}
 }
 
 // replay compares both catalogs on the same fields using the inspector's privacy-filtered reader.
@@ -83,25 +134,7 @@ func (h handlers) replay(ctx context.Context, limit int, before, after replayEng
 			}
 			out.Available = true
 			out.Flows++
-			_, err = doc.RedactFields(domain.WireFormat(rec.Format), func(path, text string) ([]domain.BodyEdit, error) {
-				field := detect.FieldContext{Endpoint: cmp.Or(rec.Endpoint, endpoints.CompatibleID), Path: path}
-				old, err := before.scan(ctx, text, field)
-				if err != nil {
-					out.Partial = true
-					return nil, ctx.Err()
-				}
-				next, err := after.scan(ctx, text, field)
-				if err != nil {
-					out.Partial = true
-					return nil, ctx.Err()
-				}
-				out.Fields++
-				visit(row.ID, path, text, old, next)
-				return nil, nil
-			})
-			if err != nil {
-				out.Partial = true
-			}
+			h.compareReplay(ctx, doc, rec, before, after, &out, visit)
 		}
 		if page.Next == "" {
 			break

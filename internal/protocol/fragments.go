@@ -190,8 +190,8 @@ func fragmentValueEnd(b []byte, pos int) int {
 // RedactFields verifies this fragment, including duplicate keys at any depth,
 // and returns edits and paths relative to its source bytes. A validated hit
 // can subsequently move to another array position without re-parsing it.
-func (f RequestFragment) RedactFields(format domain.WireFormat, raw []byte, transform func(string, string) ([]domain.BodyEdit, error)) ([]domain.BodyEdit, error) {
-	r := redaction{format: format, transform: transform}
+func (f RequestFragment) RedactFields(format domain.WireFormat, raw []byte, visit FieldVisitor) ([]domain.BodyEdit, error) {
+	r := redaction{format: format, visit: visit}
 	err := f.walk(raw, &r)
 	return r.edits, err
 }

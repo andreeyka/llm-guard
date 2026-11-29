@@ -64,6 +64,9 @@ const (
 	EntityTypeAssetID                EntityType = "asset_id"
 	EntityTypeEquipmentName          EntityType = "equipment_name"
 	EntityTypeDomainName             EntityType = "domain_name"
+	EntityTypeCity                   EntityType = "city"
+	EntityTypeTimezone               EntityType = "timezone"
+	EntityTypeCoordinates            EntityType = "coordinates"
 	EntityTypeSecret                 EntityType = "secret"
 )
 
@@ -91,6 +94,9 @@ var entityTypeDescriptions = map[EntityType]string{
 	EntityTypePathSegment:            "File path segment",
 	EntityTypeEquipmentName:          "Equipment name",
 	EntityTypeDomainName:             "DNS domain name",
+	EntityTypeCity:                   "City",
+	EntityTypeTimezone:               "Time zone",
+	EntityTypeCoordinates:            "Geographic coordinates",
 	EntityTypeSecret:                 "Secret value",
 }
 
@@ -275,4 +281,6 @@ type Value struct {
 	Type     EntityType
 	Category Category
 	Original SecretText
+	// Structure is set when Original is the text of a structured value.
+	Structure Structure
 }

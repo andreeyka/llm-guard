@@ -8,14 +8,20 @@ import (
 	"unicode/utf8"
 )
 
-// project translates sorted decoded byte ranges through a JSON literal, escaping
+// project translates decoded byte ranges through a JSON literal, escaping
 // only their replacements. Raw spellings on either side survive every layer.
+// The result keeps the order of edits, so callers can pair it with the
+// occurrences they recorded for them.
 func (n *jsonString) project(edits []domain.BodyEdit) ([]domain.BodyEdit, error) {
 	if len(edits) == 0 {
 		return nil, nil
 	}
-	edits = slices.Clone(edits)
-	slices.SortFunc(edits, func(a, b domain.BodyEdit) int { return cmp.Compare(a.Start, b.Start) })
+	order := make([]int, len(edits))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(edits[a].Start, edits[b].Start) })
+	projected := make([]domain.BodyEdit, len(edits))
 	raw, decoded := 1, 0
 	advance := func(to int) error {
 		for decoded < to && raw < len(n.raw)-1 {
@@ -38,7 +44,8 @@ func (n *jsonString) project(edits []domain.BodyEdit) ([]domain.BodyEdit, error)
 		}
 		return nil
 	}
-	for i, e := range edits {
+	for _, i := range order {
+		e := edits[i]
 		if err := advance(e.Start); err != nil {
 			return nil, err
 		}
@@ -50,7 +57,7 @@ func (n *jsonString) project(edits []domain.BodyEdit) ([]domain.BodyEdit, error)
 		if err != nil {
 			return nil, err
 		}
-		edits[i] = domain.BodyEdit{Start: n.start + start, End: n.start + raw, Replacement: replacement[1 : len(replacement)-1]}
+		projected[i] = domain.BodyEdit{Start: n.start + start, End: n.start + raw, Replacement: replacement[1 : len(replacement)-1]}
 	}
-	return edits, nil
+	return projected, nil
 }

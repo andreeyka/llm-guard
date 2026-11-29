@@ -18,28 +18,31 @@ import (
 type Rule struct {
 	ID domain.RuleID `yaml:"id"`
 	// Title, Description and Tags describe the rule for people. Detection ignores them.
-	Title            string            `yaml:"title,omitempty"`
-	Description      string            `yaml:"description,omitempty"`
-	Tags             []string          `yaml:"tags,omitempty"`
-	Category         domain.Category   `yaml:"category"`
-	Action           domain.RuleAction `yaml:"action"`
-	Scope            Scope             `yaml:"scope,omitempty"`
-	Pattern          string            `yaml:"pattern"`
-	Flags            []RegexFlag       `yaml:"flags,omitempty"`
-	Boundary         Boundary          `yaml:"boundary,omitempty"`
-	Layout           Layout            `yaml:"layout"`
-	Context          Capture           `yaml:"context,omitempty"`
-	Specificity      Specificity       `yaml:"specificity,omitempty"`
-	Keywords         []Keyword         `yaml:"keywords,omitempty"`
-	NegativeKeywords []string          `yaml:"negative_keywords,omitempty"`
-	MinLength        int               `yaml:"min_length,omitempty"`
-	MinEntropy       float64           `yaml:"min_entropy,omitempty"`
-	MaxInputRunes    int               `yaml:"max_input_runes,omitempty"`
-	Banlist          []string          `yaml:"banlist,omitempty"`
-	Stopwords        []string          `yaml:"stopwords,omitempty"`
-	Allowlist        []string          `yaml:"allowlist,omitempty"`
-	ContextDampeners []string          `yaml:"context_dampeners,omitempty"`
-	Checks           []Check           `yaml:"checks,omitempty"`
+	Title       string            `yaml:"title,omitempty"`
+	Description string            `yaml:"description,omitempty"`
+	Tags        []string          `yaml:"tags,omitempty"`
+	Category    domain.Category   `yaml:"category"`
+	Action      domain.RuleAction `yaml:"action"`
+	Scope       Scope             `yaml:"scope,omitempty"`
+	// Field makes this a field rule: it checks one whole value, chosen by the
+	// JSON member that holds it or by its structure, instead of searching text.
+	Field            *FieldSelector `yaml:"field,omitempty"`
+	Pattern          string         `yaml:"pattern"`
+	Flags            []RegexFlag    `yaml:"flags,omitempty"`
+	Boundary         Boundary       `yaml:"boundary,omitempty"`
+	Layout           Layout         `yaml:"layout"`
+	Context          Capture        `yaml:"context,omitempty"`
+	Specificity      Specificity    `yaml:"specificity,omitempty"`
+	Keywords         []Keyword      `yaml:"keywords,omitempty"`
+	NegativeKeywords []string       `yaml:"negative_keywords,omitempty"`
+	MinLength        int            `yaml:"min_length,omitempty"`
+	MinEntropy       float64        `yaml:"min_entropy,omitempty"`
+	MaxInputRunes    int            `yaml:"max_input_runes,omitempty"`
+	Banlist          []string       `yaml:"banlist,omitempty"`
+	Stopwords        []string       `yaml:"stopwords,omitempty"`
+	Allowlist        []string       `yaml:"allowlist,omitempty"`
+	ContextDampeners []string       `yaml:"context_dampeners,omitempty"`
+	Checks           []Check        `yaml:"checks,omitempty"`
 	// Examples are texts the rule must find or must leave alone. The catalog
 	// does not load while one of them fails.
 	Examples *Examples `yaml:"examples,omitempty"`
@@ -54,6 +57,16 @@ type Scope struct {
 
 func (s Scope) IsZero() bool {
 	return len(s.Endpoints) == 0 && len(s.Paths) == 0 && len(s.ExcludePaths) == 0
+}
+
+// FieldSelector chooses the values a field rule checks. Exactly one of Keys
+// and Structure is set. The pattern must match the whole value.
+type FieldSelector struct {
+	// Keys are JSON member names, compared without case. A value inside an
+	// array belongs to the member that holds the array.
+	Keys []string `yaml:"keys,omitempty" json:"keys,omitempty"`
+	// Structure selects values the protocol assembles from JSON numbers.
+	Structure domain.Structure `yaml:"structure,omitempty" json:"structure,omitempty"`
 }
 
 // Examples pin the behaviour of a rule on its own, without the rest of the catalog.
@@ -124,6 +137,9 @@ func (r Rule) Validate() error {
 			}
 		}
 	}
+	if field := r.Field.problem(); field != "" {
+		return invalid(field)
+	}
 	if field := r.Layout.problem(r.Category); field != "" {
 		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at(field)
 	}
@@ -182,6 +198,23 @@ func (r Rule) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (f *FieldSelector) problem() string {
+	switch {
+	case f == nil:
+		return ""
+	case (len(f.Keys) == 0) == (f.Structure == ""):
+		return "field"
+	case f.Structure != "" && f.Structure.Description() == "":
+		return "field.structure"
+	}
+	for i, key := range f.Keys {
+		if strings.TrimSpace(key) == "" || len(key) > 64 || !utf8.ValidString(key) {
+			return fmt.Sprintf("field.keys[%d]", i)
+		}
+	}
+	return ""
 }
 
 type AssignmentValue struct {

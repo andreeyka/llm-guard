@@ -106,6 +106,25 @@ func (b *textBoundaries) valid(start, end, matchEnd int, boundary catalog.Bounda
 		return !ipExtendedRune(runeBefore(text, start)) && !ipExtendedRune(runeAt(text, end))
 	case catalog.BoundaryIdentifier:
 		return !identifierExtendedRune(runeBefore(text, start)) && !identifierExtendedRune(runeAt(text, end))
+	case catalog.BoundaryCoordinate:
+		before, after := runeBefore(text, start), runeAt(text, end)
+		// A match that opens with punctuation, such as !3d, brings its own
+		// delimiter. A sign belongs to the number it precedes.
+		if isWordRune(before) && !opensWithDelimiter(runeAt(text, start)) || isWordRune(after) || isSign(before) {
+			return false
+		}
+		// A match inside a version number or IPv4 suffix starts or ends
+		// next to a digit and a decimal point.
+		return !(before == '.' && asciiDigit(runeBefore(text, start-1))) && !(after == '.' && asciiDigit(runeAt(text, end+1)))
+	case catalog.BoundaryAuthority:
+		// A host:port starts a token: a path, a file name or a longer
+		// colon-separated value does not end in one.
+		before, after := runeBefore(text, start), runeAt(text, end)
+		if isWordRune(before) || strings.ContainsRune(".-/\\:", before) || isWordRune(after) {
+			return false
+		}
+		// A port is a whole number, not the integer part of a decimal.
+		return !(after == '.' && asciiDigit(runeAt(text, end+1)))
 	case catalog.BoundaryDNS:
 		if dnsExtendedRune(runeBefore(text, start)) || identifierExtendedRune(runeAt(text, end)) {
 			return false
@@ -354,4 +373,26 @@ func dampenerLeadingRune(r rune) bool {
 
 func dampenerTrailingRune(r rune) bool {
 	return asciiAlnum(r) || r == '_' || r == '.' || r == '-'
+}
+
+func isSign(r rune) bool { return r == '+' || r == '-' || r == '−' }
+
+func opensWithDelimiter(r rune) bool { return r != 0 && !isWordRune(r) && !isSign(r) }
+
+// numericRowContinues reports blank-separated numbers on either side.
+func numericRowContinues(left, right string) bool {
+	horizontal := func(r rune) bool { return r == '\t' || unicode.Is(unicode.Zs, r) }
+	prefix := strings.TrimRightFunc(left, horizontal)
+	if len(prefix) != len(left) && asciiDigit(runeBefore(prefix, len(prefix))) {
+		return true
+	}
+	tail := strings.TrimLeftFunc(right, horizontal)
+	if len(tail) == len(right) {
+		return false
+	}
+	r, width := utf8.DecodeRuneInString(tail)
+	if isSign(r) {
+		r = runeAt(tail, width)
+	}
+	return asciiDigit(r)
 }

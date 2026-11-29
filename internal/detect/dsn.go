@@ -34,7 +34,7 @@ func mysqlFields(raw string) ([]fieldSpan, bool) {
 			f.add("host", start, end)
 		}
 	}
-	f.pathQuery(raw, end+1, "dbname")
+	f.pathQuery(raw, end+1, "dbname", false)
 	return f, true
 }
 func pgFields(raw string) ([]fieldSpan, bool) {

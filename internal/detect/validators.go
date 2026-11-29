@@ -27,6 +27,11 @@ type validatorSpec struct {
 
 // validatorRegistry is the closed registry of typed validator implementations.
 var validatorRegistry = map[catalog.CheckID]validatorSpec{
+	catalog.ValidatorDomainName:             {validate: valueValidator(publicDomainName)},
+	catalog.ValidatorISOOffsetTimestamp:     {validate: valueValidator(isoOffsetTimestamp)},
+	catalog.ValidatorTimezone:               {validate: valueValidator(ianaTimezone)},
+	catalog.ValidatorGridCoordinates:        {validate: valueValidator(gridCoordinates)},
+	catalog.ValidatorCoordinates:            {validate: valueValidator(coordinatePair)},
 	catalog.ValidatorLuhn:                   {validate: valueValidator(func(value string) bool { return luhnValid(digitsOnly(value)) })},
 	catalog.ValidatorSNILS:                  {validate: valueValidator(func(value string) bool { return snilsValid(digitsOnly(value)) })},
 	catalog.ValidatorINNPerson:              {validate: valueValidator(func(value string) bool { return innPersonValid(digitsOnly(value)) })},

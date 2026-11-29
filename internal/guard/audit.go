@@ -163,7 +163,7 @@ func (a *Audited) Request(f *proxy.Flow) {
 	if c.x.status != "blocked" && a.bodies && (a.originals || c.x.admitted) {
 		c.record.SentRequest = bufferedBody(f.Request.Body, enc)
 		if !a.originals {
-			c.record.SentRequest = privateCopy(flowContext(f), c.x.policy.Engine, c.record.SentRequest)
+			c.record.SentRequest = privateCopy(flowContext(f), c.x.policy.Engine, c.record.SentRequest, &c.x.turn)
 		}
 	}
 }
