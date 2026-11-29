@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"math"
 	"regexp/syntax"
 	"slices"
 	"sort"
@@ -17,8 +18,124 @@ type runePrefix struct {
 }
 
 func compileRunePrefix(expr *syntax.Regexp) runePrefix {
+	return newRunePrefix(firstRuneRanges(expr))
+}
+
+// A run filter pays off only when ordinary text keeps leaving the alphabet.
+const minAlphabetGaps = 24
+
+// compileAlphabet returns every rune a match can contain. It returns nil when
+// the expression looks at its context, since a run hides the neighbouring
+// text, or when it accepts nearly all printable ASCII.
+func compileAlphabet(expr *syntax.Regexp) *runePrefix {
+	ranges, ok := alphabetRanges(expr, nil)
+	if !ok {
+		return nil
+	}
+	alphabet := newRunePrefix(ranges)
+	gaps := 0
+	for b := ' '; b <= '~'; b++ {
+		if !alphabet.common[b] {
+			gaps++
+		}
+	}
+	if gaps < minAlphabetGaps {
+		return nil
+	}
+	return &alphabet
+}
+
+func alphabetRanges(re *syntax.Regexp, result []runeRange) ([]runeRange, bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			forRunes(r, re.Flags, func(r rune) { result = append(result, runeRange{r, r}) })
+		}
+	case syntax.OpCharClass:
+		for i := 0; i < len(re.Rune); i += 2 {
+			result = append(result, runeRange{re.Rune[i], re.Rune[i+1]})
+		}
+	case syntax.OpEmptyMatch, syntax.OpCapture, syntax.OpPlus, syntax.OpStar, syntax.OpRepeat, syntax.OpQuest, syntax.OpConcat, syntax.OpAlternate:
+	default:
+		// Any character, line and text anchors, word boundaries.
+		return nil, false
+	}
+	ok := true
+	for _, sub := range re.Sub {
+		if result, ok = alphabetRanges(sub, result); !ok {
+			return nil, false
+		}
+	}
+	return result, true
+}
+
+// minDigitGroups returns a lower bound on the number of separate runs of
+// ASCII digits in any match, and whether a match can start or end with a
+// digit. Two coordinates need two numbers, so text with one is skipped.
+func minDigitGroups(re *syntax.Regexp) (groups int, first, last bool) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		for i, r := range re.Rune {
+			if asciiDigit(r) && (i == 0 || !asciiDigit(re.Rune[i-1])) {
+				groups++
+			}
+		}
+		return groups, len(re.Rune) > 0 && asciiDigit(re.Rune[0]), len(re.Rune) > 0 && asciiDigit(re.Rune[len(re.Rune)-1])
+	case syntax.OpCharClass:
+		only, some := len(re.Rune) > 0, false
+		for i := 0; i < len(re.Rune); i += 2 {
+			only = only && re.Rune[i] >= '0' && re.Rune[i+1] <= '9'
+			some = some || re.Rune[i] <= '9' && re.Rune[i+1] >= '0'
+		}
+		if only {
+			return 1, true, true
+		}
+		return 0, some, some
+	case syntax.OpCapture, syntax.OpPlus:
+		return minDigitGroups(re.Sub[0])
+	case syntax.OpStar, syntax.OpQuest, syntax.OpRepeat:
+		groups, first, last = minDigitGroups(re.Sub[0])
+		if re.Op != syntax.OpRepeat || re.Min == 0 {
+			groups = 0
+		}
+		return groups, first, last
+	case syntax.OpAlternate:
+		groups = math.MaxInt
+		for _, sub := range re.Sub {
+			g, f, l := minDigitGroups(sub)
+			groups, first, last = min(groups, g), first || f, last || l
+		}
+		return groups, first, last
+	case syntax.OpConcat:
+		// started stays false until a part must consume input: only then is
+		// the start of the whole fixed. Adjacent numbers may merge into one.
+		started := false
+		for _, sub := range re.Sub {
+			g, f, l := minDigitGroups(sub)
+			merged := groups + g
+			if groups > 0 && g > 0 && last && f {
+				merged--
+			}
+			groups = max(groups, g, merged)
+			if !started {
+				first = first || f
+			}
+			if minimumMatchWidth(sub) > 0 {
+				started, last = true, l
+			} else {
+				last = last || l
+			}
+		}
+		return groups, first, last
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return 0, true, true
+	}
+	return 0, false, false
+}
+
+func newRunePrefix(ranges []runeRange) runePrefix {
 	var prefix runePrefix
-	for _, rr := range firstRuneRanges(expr) {
+	for _, rr := range ranges {
 		for r := rr.lo; r <= min(rr.hi, commonRuneLimit-1); r++ {
 			prefix.common[r] = true
 		}

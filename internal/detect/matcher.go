@@ -14,6 +14,8 @@ type regexMatcher struct {
 	runes        *runePrefix
 	runePrefixID int
 	literals     []int
+	alphabet     *runePrefix
+	digitGroups  int
 	full         *regexp.Regexp
 	anchored     *regexp.Regexp
 	withLeft     *regexp.Regexp
@@ -30,6 +32,10 @@ func compileMatcher(pattern *regexp.Regexp) (regexMatcher, error) {
 	boundedAnchor := len(a.literals) > 0 && a.literalDist >= 0
 	nonASCIIStart := a.firstBytes[0] == 0 && a.firstBytes[1] == 0
 	if a.minLen == 0 || !boundedAnchor && !nonASCIIStart && (a.maxLen < 0 || a.firstBytes == allBytes) {
+		if a.minLen > 0 {
+			m.alphabet = compileAlphabet(parsed)
+			m.digitGroups, _, _ = minDigitGroups(parsed)
+		}
 		return m, nil
 	}
 	if nonASCIIStart {
@@ -116,6 +122,9 @@ func (m *regexMatcher) find(text string, s *scratch, limit int) [][]int {
 	if limit == 0 {
 		return nil
 	}
+	if m.alphabet != nil && s.validUTF8 {
+		return m.findInRuns(text, s, limit)
+	}
 	if m.anchored == nil || !s.validUTF8 {
 		s.examined = len(text)
 		return m.full.FindAllStringSubmatchIndex(text, limit)
@@ -157,6 +166,65 @@ func (m *regexMatcher) find(text string, s *scratch, limit int) [][]int {
 				return result
 			}
 			pos = match[1]
+		}
+	}
+	return result
+}
+
+// findInRuns serves expressions that have no literal anchor and no length
+// bound, such as coordinate notation. Every byte of a match belongs to the
+// expression's alphabet, so the text is cut into maximal runs of that
+// alphabet and only a run that is long enough, contains the required bytes
+// and has enough separate numbers is searched. Without context assertions the
+// result equals FindAll over the whole text.
+func (m *regexMatcher) findInRuns(text string, s *scratch, limit int) [][]int {
+	var result [][]int
+	for pos := 0; pos < len(text); {
+		start := pos
+		var present byteSet
+		numbers, inNumber := 0, false
+		for pos < len(text) {
+			width := 1
+			if b := text[pos]; b < utf8.RuneSelf {
+				if !m.alphabet.common[b] {
+					break
+				}
+				digit := asciiDigit(rune(b))
+				if digit && !inNumber {
+					numbers++
+				}
+				inNumber = digit
+			} else {
+				inNumber = false
+				var r rune
+				if r, width = utf8.DecodeRuneInString(text[pos:]); !m.alphabet.has(r) {
+					break
+				}
+			}
+			for _, b := range []byte(text[pos : pos+width]) {
+				present.add(b)
+			}
+			pos += width
+		}
+		if pos == start {
+			_, width := utf8.DecodeRuneInString(text[pos:])
+			pos += width
+			continue
+		}
+		if pos-start < m.analysis.minLen || numbers < m.digitGroups || !m.presence.possible(present) {
+			continue
+		}
+		s.examined += pos - start
+		for _, match := range m.full.FindAllStringSubmatchIndex(text[start:pos], limit-len(result)) {
+			for i, index := range match {
+				if index >= 0 {
+					match[i] = index + start
+				}
+			}
+			result = append(result, match)
+		}
+		if len(result) == limit {
+			break
 		}
 	}
 	return result
