@@ -1263,16 +1263,17 @@ rules:
       action: enforce
       pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
       boundary: authority
-      # Other values share the host:port shape. A point after geo: or GPS:
-      # needs no entry here: a structure yields to a value it cuts through.
       allowlist:
+        # A host name needs a dot: one word before a colon is a key, a label or
+        # a clock as often as a host (status:200, geo:55, UTC-05:30). Links,
+        # DSNs and shell prompts still hide single-label hosts with their rules.
+        # The pattern itself stays dot-free, so the colon remains its anchor.
+        - '^[\w-]+:'
         # A source position: main.go:12.
         - '^[\w.-]+\.(?:go|py|rs|ts|tsx|js|jsx|c|h|cpp|java|rb|sh|md|yaml|yml|json):[0-9]+$'
-        # A clock: the date and hour of an ISO time, or an offset such as UTC-05:30.
-        - '^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}|(?i:UTC|GMT)-[0-9]{1,2}):[0-9]{2}$'
       examples:
-        match: ['db.internal:5432', 'redis-master:6379']
-        skip: ['main.go:12', 'src/app.py:40', 'a:b:80', '2026-11-28T12:30:00Z', 'UTC-05:30', 'ratio:12.5']
+        match: ['db.internal:5432', '10.0.0.5:8080', '[2001:db8::1]:443']
+        skip: ['status:200', 'localhost:8080', 'main.go:12', 'src/app.py:40', '2026-11-28T12:30:00Z', 'UTC-05:30', 'v1.2:3.4']
       layout:
         value: $match
         format: host_port
