@@ -53,6 +53,14 @@ endpoints:
   - {id: vertex-claude-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
   - {id: vertex-claude-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
   - {id: vertex-openai-chat, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
+  # Vertex AI global endpoint (location global, no regional host prefix)
+  - {id: vertex-global-generate, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: vertex-global-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-global-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: vertex-global-claude, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
+  - {id: vertex-global-claude-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-global-claude-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
+  - {id: vertex-global-openai-chat, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
   # Other providers
   - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
   - {id: deepseek-fim, url: 'https://api.deepseek.com/beta/completions', format: openai-chat, operation: complete}

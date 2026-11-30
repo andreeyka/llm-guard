@@ -1,0 +1,121 @@
+{
+  "id": "vertex-global-stream",
+  "url": "https://aiplatform.googleapis.com/v1/projects/fixture/locations/global/publishers/google/models/fixture:streamGenerateContent",
+  "format": "gemini",
+  "cases": [
+    {
+      "name": "text-sse",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        ]
+      },
+      "events": [
+        {
+          "candidates": [
+            {
+              "index": 0,
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "ada@lab.test"
+                  }
+                ]
+              },
+              "finishReason": "STOP"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tool-history-sse",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "functionCall": {
+                  "name": "exec_command",
+                  "args": {
+                    "query": "ada@lab.test"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "functionResponse": {
+                  "name": "exec_command",
+                  "response": {
+                    "output": "ada@lab.test"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "tools": [
+          {
+            "functionDeclarations": [
+              {
+                "name": "exec_command",
+                "parameters": {
+                  "type": "OBJECT",
+                  "properties": {
+                    "query": {
+                      "type": "STRING"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "events": [
+        {
+          "candidates": [
+            {
+              "index": 0,
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "functionCall": {
+                      "name": "exec_command",
+                      "args": {
+                        "query": "ada@lab.test"
+                      }
+                    }
+                  }
+                ]
+              },
+              "finishReason": "STOP"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

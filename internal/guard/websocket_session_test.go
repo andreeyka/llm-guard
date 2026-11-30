@@ -565,13 +565,16 @@ func TestWebSocketAppendAfterUnknownAnswerRefused(t *testing.T) {
 	if got := provider.messages(); len(got) != 2 || !strings.Contains(got[1], `"more"`) {
 		t.Fatalf("provider read %q", got)
 	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
+	// A passed message is journaled once it has been sent: wait for it.
 	var reasons []string
-	for id, ev := range rec.events {
-		if strings.HasSuffix(id, "/2") {
-			reasons = append(reasons, ev.Reason)
+	for deadline := time.Now().Add(5 * time.Second); len(reasons) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		rec.mu.Lock()
+		for id, ev := range rec.events {
+			if strings.HasSuffix(id, "/2") {
+				reasons = append(reasons, ev.Reason)
+			}
 		}
+		rec.mu.Unlock()
 	}
 	if len(reasons) != 1 || reasons[0] != engine.CodeMissingParent {
 		t.Fatalf("append journaled with %q", reasons)

@@ -435,7 +435,7 @@ func formatMismatch(t *testing.T) {
 
 func operationMismatch(t *testing.T) {
 	w := newWorld(t)
-	b := w.eng.Begin(bg, engine.BeginRequest{Scope: scope, Format: engine.Claude, Operation: "embed", EndpointID: "x"})
+	b := w.eng.Begin(bg, engine.BeginRequest{Scope: scope, Format: engine.Claude, Operation: "translate", EndpointID: "x"})
 	fault(t, b.Fault, engine.CodeInvalidInput)
 	x := w.beginWith(engine.BeginRequest{Format: engine.Claude, Operation: engine.CountTokens})
 	r := x.Mask(bg, engine.Document{Format: engine.Claude, Operation: engine.Generate, Body: []byte(claudeRequest(email, ""))})
