@@ -5,8 +5,10 @@
 //	fakeup <listen-addr> <log-dir>
 //
 // Text markers: FRAG streams 3-rune deltas in 7-byte writes without a final
-// event (03 F2); SLOW sends one 5-rune delta per 100 ms. Credential sk-bad
-// answers 503 (credential failover, 09 G4).
+// event (03 F2); CUT:<n> drops the last n runes of the echo (so the stream
+// can end inside a marker), streams it in 3-rune deltas and closes without a
+// final event, recording the exact text sent in sent-NNN.txt; SLOW sends one
+// 5-rune delta per 100 ms. Credential sk-bad answers 503 (09 G4).
 package main
 
 import (
@@ -17,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -113,6 +116,17 @@ func main() {
 					return
 				}
 				time.Sleep(time.Millisecond)
+			}
+			return
+		case strings.HasPrefix(text, "CUT:"):
+			n, _ := strconv.Atoi(strings.Fields(text[4:])[0])
+			sent := string(rs[:max(0, len(rs)-n)])
+			_ = os.WriteFile(filepath.Join(logDir, fmt.Sprintf("sent-%03d.txt", id)), []byte(sent), 0o600)
+			cut := []rune(sent)
+			for i := 0; i < len(cut); i += 3 {
+				if !write(chunk(string(cut[i:min(i+3, len(cut))]), false)) {
+					return
+				}
 			}
 			return
 		case strings.Contains(text, "SLOW"):

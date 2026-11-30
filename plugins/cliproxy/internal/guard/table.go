@@ -18,8 +18,14 @@ const (
 	ownerFallback              // restored by response hooks: the executor refuses it
 )
 
-// entry is one admitted exchange. Immutable fields are set before insertion;
-// the rest is guarded by mu.
+// entry is one admitted exchange. Immutable fields are set before it is
+// shared; the rest is guarded by mu.
+//
+// Lifetime: every user (hook call, executor, stream forwarder, in-flight
+// engine operation) holds a reference. The entry becomes terminal when the
+// host reports completion, the plugin refuses it or it expires. A terminal
+// entry with no references is finalized exactly once: Stream.Finish of a
+// fallback stream, Exchange.Finish, then release of its admission slot.
 type entry struct {
 	key     exchangeKey
 	rt      *runtime
@@ -37,8 +43,10 @@ type entry struct {
 	delivery *engine.Delivery
 	done     bool
 	partial  bool
-	cancel   func(error)   // cancels an executor stream on terminal completion
-	fb       fallbackState // interceptor fallback stream, guarded by mu
+	cancel   func(error) // cancels an executor stream on terminal completion
+
+	fbMu sync.Mutex    // serializes fallback stream hooks; may be held while taking mu, never the reverse
+	fb   fallbackState // guarded by fbMu
 }
 
 type fallbackState struct {
@@ -47,8 +55,29 @@ type fallbackState struct {
 	aborted bool
 }
 
-// table holds live exchanges by key. Every entry is finished exactly once:
-// when the host reported completion and no executor/hook still uses it.
+func newEntry(rt *runtime, ex Exchange, key exchangeKey, wf wireFormat, op engine.Operation, created time.Time) *entry {
+	return &entry{key: key, rt: rt, ex: ex, format: wf, op: op, created: created, refs: 1}
+}
+
+func (e *entry) hold() {
+	e.mu.Lock()
+	e.refs++
+	e.mu.Unlock()
+}
+
+// setCancel installs the stream cancel function. If the host already
+// reported a failed or canceled completion, it cancels immediately (review V2).
+func (e *entry) setCancel(cancel func(error)) {
+	e.mu.Lock()
+	e.cancel = cancel
+	failed := e.delivery != nil && e.delivery.Outcome != engine.DeliverySucceeded
+	e.mu.Unlock()
+	if failed {
+		cancel(errHostCompleted)
+	}
+}
+
+// table holds prepared exchanges by key and finalizes every entry once.
 type table struct {
 	mu sync.Mutex
 	m  map[exchangeKey]*entry
@@ -66,7 +95,7 @@ func (t *table) len() int {
 	return len(t.m)
 }
 
-// insert stores a prepared entry. A live duplicate that nobody claimed yet
+// insert publishes a prepared entry. A live duplicate that nobody claimed
 // (a repeated intercept_before) is replaced and finished as rejected; a
 // claimed duplicate refuses the new admission.
 func (t *table) insert(e *entry) bool {
@@ -74,19 +103,17 @@ func (t *table) insert(e *entry) bool {
 	old := t.m[e.key]
 	if old != nil {
 		old.mu.Lock()
-		replaceable := old.owner == ownerNone && old.refs == 0 && !old.done
+		replaceable := old.owner == ownerNone && !old.done
+		old.mu.Unlock()
 		if !replaceable {
-			old.mu.Unlock()
 			t.mu.Unlock()
 			return false
 		}
-		old.done = true
-		old.mu.Unlock()
 	}
 	t.m[e.key] = e
 	t.mu.Unlock()
 	if old != nil {
-		t.finalize(old, engine.Delivery{Outcome: engine.DeliveryRejected})
+		t.terminate(old, engine.Delivery{Outcome: engine.DeliveryRejected})
 	}
 	return true
 }
@@ -106,7 +133,9 @@ const (
 )
 
 // claim atomically moves an entry to want and takes a reference. Claiming an
-// entry already owned by want only adds a reference (fallback stream chunks).
+// entry already owned by the fallback only adds a reference (stream chunks).
+// Strict exchanges and exchanges pinned to a runtime without fallback never
+// fall back (review M2: the pinned runtime decides, not the current one).
 func (t *table) claim(k exchangeKey, want owner) (*entry, claimError) {
 	e := t.get(k)
 	if e == nil {
@@ -115,9 +144,9 @@ func (t *table) claim(k exchangeKey, want owner) (*entry, claimError) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
-	case e.done:
+	case e.done || e.delivery != nil:
 		return nil, claimMissing
-	case want == ownerFallback && e.strict:
+	case want == ownerFallback && (e.strict || !e.rt.cfg.FallbackEnabled()):
 		return nil, claimConflict
 	case e.owner == ownerNone:
 		e.owner = want
@@ -128,39 +157,43 @@ func (t *table) claim(k exchangeKey, want owner) (*entry, claimError) {
 	return e, claimOK
 }
 
-// release drops a reference and finalizes the entry if it was completed.
+// release drops a reference and finalizes a terminal entry.
 func (t *table) release(e *entry) {
 	e.mu.Lock()
 	e.refs--
 	d, ok := e.finalizable()
 	e.mu.Unlock()
 	if ok {
-		t.remove(e)
 		t.finalize(e, d)
 	}
 }
 
-// complete records the host's terminal outcome. It cancels an executor
-// stream still pumping after client cancellation or failure.
-func (t *table) complete(k exchangeKey, d engine.Delivery) bool {
-	e := t.get(k)
-	if e == nil {
-		return false
-	}
+// terminate records the terminal outcome (the first one wins), cancels a
+// running stream unless delivery succeeded, and finalizes when unused.
+func (t *table) terminate(e *entry, d engine.Delivery) {
 	e.mu.Lock()
 	if e.delivery == nil {
 		e.delivery = &d
 	}
 	cancel := e.cancel
+	failed := e.delivery.Outcome != engine.DeliverySucceeded
 	fin, ok := e.finalizable()
 	e.mu.Unlock()
-	if cancel != nil && d.Outcome != engine.DeliverySucceeded {
+	if cancel != nil && failed {
 		cancel(errHostCompleted)
 	}
 	if ok {
-		t.remove(e)
 		t.finalize(e, fin)
 	}
+}
+
+// complete is request.complete for a key.
+func (t *table) complete(k exchangeKey, d engine.Delivery) bool {
+	e := t.get(k)
+	if e == nil {
+		return false
+	}
+	t.terminate(e, d)
 	return true
 }
 
@@ -173,50 +206,60 @@ func (e *entry) finalizable() (engine.Delivery, bool) {
 	return *e.delivery, true
 }
 
-func (t *table) remove(e *entry) {
+// finalize unpublishes the entry and finishes it on its own goroutine, so a
+// slow engine never blocks the RPC that happened to drop the last
+// reference. The admission slot is released only after Exchange.Finish
+// returned: drain waits for it.
+func (t *table) finalize(e *entry, d engine.Delivery) {
 	t.mu.Lock()
 	if t.m[e.key] == e {
 		delete(t.m, e.key)
 	}
 	t.mu.Unlock()
-}
-
-// finalize finishes the fallback stream (CPA gives interceptors no stream
-// end, so the held tail cannot be delivered: 03 F2), then the exchange, and
-// releases the admission slot. It runs once per entry.
-func (t *table) finalize(e *entry, d engine.Delivery) {
-	defer e.rt.release()
-	ctx, cancel := t.cleanup()
-	defer cancel()
-	if s := e.fb.stream; s != nil && e.fb.started {
-		e.fb.started = false
-		guarded(func() { s.Finish(ctx, engine.StreamEnd{Kind: engine.ClientCanceled}) })
-	}
-	if e.partial {
-		d.WrittenBytesKnown = false
-	}
-	guarded(func() { e.ex.Finish(ctx, d) })
-}
-
-// sweep finishes entries that outlived ttl without a completion event, e.g.
-// requests whose lifecycle event was lost. Referenced entries are bounded by
-// stream deadlines and finalize on release.
-func (t *table) sweep(now time.Time, ttl time.Duration) int {
-	t.mu.Lock()
-	var stale []*entry
-	for _, e := range t.m {
-		if now.Sub(e.created) > ttl {
-			stale = append(stale, e)
+	go func() {
+		defer e.rt.release()
+		ctx, cancel := t.cleanup()
+		defer cancel()
+		// No other user exists any more: fbMu is uncontended.
+		if s := e.fb.stream; s != nil && e.fb.started {
+			e.fb.started = false
+			// CPA without patch (в) gives interceptors no stream end (03 F2):
+			// the held tail cannot be delivered any more.
+			guarded(func() { s.Finish(ctx, engine.StreamEnd{Kind: engine.ClientCanceled}) })
 		}
-	}
-	t.mu.Unlock()
+		guarded(func() { e.ex.Finish(ctx, d) })
+	}()
+}
+
+// sweep terminates entries that outlived ttl, e.g. requests whose lifecycle
+// event was lost. Referenced entries finalize when their users finish.
+func (t *table) sweep(now time.Time, ttl time.Duration) int {
 	n := 0
-	for _, e := range stale {
-		if t.complete(e.key, engine.Delivery{Outcome: engine.DeliveryFailed}) {
+	for _, e := range t.snapshot() {
+		if now.Sub(e.created) > ttl {
+			t.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
 			n++
 		}
 	}
 	return n
+}
+
+// terminateAll ends every published entry (final shutdown: no completion
+// events will arrive any more).
+func (t *table) terminateAll(d engine.Delivery) {
+	for _, e := range t.snapshot() {
+		t.terminate(e, d)
+	}
+}
+
+func (t *table) snapshot() []*entry {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]*entry, 0, len(t.m))
+	for _, e := range t.m {
+		out = append(out, e)
+	}
+	return out
 }
 
 // guarded runs fn, swallowing a panic: cleanup must never take CPA down.

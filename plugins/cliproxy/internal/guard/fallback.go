@@ -34,9 +34,6 @@ func (p *Plugin) responseAfter(ctx context.Context, r responseRequest) (pluginap
 	if r.Kind != pluginapi.ResponseInterceptKindExecution && r.Kind != "" {
 		return pluginapi.ResponseInterceptResponse{}, nil // count_tokens numbers and model lists hold no markers to restore
 	}
-	if !p.runtime().cfg.FallbackEnabled() {
-		return pluginapi.ResponseInterceptResponse{}, nil
-	}
 	e, claim := p.table.claim(p.fallbackKey(r.Metadata, r.RequestID), ownerFallback)
 	if claim != claimOK {
 		return pluginapi.ResponseInterceptResponse{}, nil
@@ -50,10 +47,10 @@ func (p *Plugin) responseAfter(ctx context.Context, r responseRequest) (pluginap
 		status = http.StatusOK // the host intercepts successful responses only
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: status, Framing: engine.JSONDocument, MediaType: mediaType(r.ResponseHeaders)}
-	res, outcome := bounded(ctx, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
+	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
 		return e.ex.Restore(ctx, info, r.Body)
-	}, nil)
-	if outcome != boundedDone || res.Action != engine.Deliver || res.Fault != nil {
+	})
+	if outcome != boundedDone || !validResponse(res) || res.Action != engine.Deliver {
 		// The masked body passes unchanged: markers, never originals.
 		p.markPartial(e)
 		return pluginapi.ResponseInterceptResponse{}, nil
@@ -76,67 +73,90 @@ type chunkResponse struct {
 	Bodies [][]byte `json:"Bodies,omitempty"`
 }
 
+// fallbackEnd is the end reported to the engine on the patch (в)
+// EndOfStream call. The host sends it on clean end and before an upstream
+// error alike, without the cause (09b §3), so a clean EOF is not proven:
+// the engine is told the conservative UpstreamFailure, which still lets it
+// pass the exact retained upstream bytes but never claims a clean end and
+// never publishes history (review V6).
+var fallbackEnd = engine.StreamEnd{Kind: engine.UpstreamFailure, Fault: &engine.Fault{Code: "end_cause_unknown"}}
+
 func (p *Plugin) streamChunk(ctx context.Context, r chunkRequest) (chunkResponse, *pluginabi.Error) {
-	if !p.runtime().cfg.FallbackEnabled() {
-		return chunkResponse{}, nil
-	}
 	e, claim := p.table.claim(p.fallbackKey(r.Metadata, r.RequestID), ownerFallback)
 	if claim != claimOK {
 		return chunkResponse{}, nil
 	}
 	defer p.table.release(e)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.fbMu.Lock()
+	defer e.fbMu.Unlock()
 	fb := &e.fb
 	if fb.aborted || e.op != engine.Generate {
-		return dropOrKeep(fb.aborted), nil
+		return dropOrKeep(fb.aborted && r.ChunkIndex >= 0), nil
 	}
-	end := r.EndOfStream
-	if !fb.started && !end {
+	limit := e.rt.cfg.Limits.RestoreTimeout
+	if !fb.started && !r.EndOfStream {
 		info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: http.StatusOK, Framing: e.format.Framing, MediaType: mediaType(r.ResponseHeaders)}
-		s, fault := startStream(ctx, e.ex, info)
-		if fault != nil {
-			fb.aborted = true
-			e.partial = true
+		type started struct {
+			s Stream
+			f *engine.Fault
+		}
+		st, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) started {
+			s, f := e.ex.StartStream(ctx, info)
+			return started{s, f}
+		})
+		if outcome != boundedDone || st.f != nil || st.s == nil {
+			p.abortFallback(e)
 			return dropOrKeep(r.ChunkIndex >= 0), nil
 		}
-		fb.stream, fb.started = s, true
+		fb.stream, fb.started = st.s, true
 	}
-	var res engine.StreamResult
+	var (
+		res     engine.StreamResult
+		outcome boundedOutcome
+		valid   func(engine.StreamResult) bool
+	)
 	switch {
-	case end:
+	case r.EndOfStream:
 		if !fb.started {
 			return chunkResponse{}, nil
 		}
 		fb.started = false
-		res = fb.stream.Finish(ctx, engine.StreamEnd{Kind: engine.CleanEOF})
+		s := fb.stream
+		res, outcome = entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.StreamResult { return s.Finish(ctx, fallbackEnd) })
+		valid = validFinish
 	case r.ChunkIndex == pluginapi.StreamChunkHeaderInitIndex:
 		return chunkResponse{}, nil
 	default:
-		res = fb.stream.Push(ctx, r.Body)
+		s, body := fb.stream, r.Body
+		res, outcome = entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.StreamResult { return s.Push(ctx, body) })
+		valid = validPush
 	}
-	switch res.Action {
-	case engine.Hold:
-		return drop, nil
-	case engine.Deliver, engine.PassUpstream:
-		if res.Action == engine.PassUpstream || res.Partial {
-			e.partial = true
-		}
-		frames := nonEmpty(res.Output)
-		if len(frames) == 0 {
-			return drop, nil
-		}
-		out := chunkResponse{Bodies: frames}
-		out.Body = joinFrames(e.format.Framing, frames)
-		return out, nil
-	default:
-		// Abort: an interceptor cannot terminate the stream, so nothing more
-		// is delivered from this exchange.
-		fb.aborted = true
-		e.partial = true
-		p.counters.inc("fallback_aborted")
+	if outcome != boundedDone || !valid(res) {
+		// An interceptor cannot terminate the stream: nothing more is
+		// delivered from this exchange.
+		p.abortFallback(e)
 		return drop, nil
 	}
+	if res.Action == engine.Hold {
+		return drop, nil
+	}
+	if res.Action == engine.PassUpstream || res.Partial {
+		p.markPartial(e)
+	}
+	frames := nonEmpty(res.Output)
+	if len(frames) == 0 {
+		return drop, nil
+	}
+	out := chunkResponse{Bodies: frames}
+	out.Body = joinFrames(e.format.Framing, frames)
+	return out, nil
+}
+
+// abortFallback must be called with e.fbMu held.
+func (p *Plugin) abortFallback(e *entry) {
+	e.fb.aborted = true
+	p.markPartial(e)
+	p.counters.inc("fallback_aborted")
 }
 
 var drop = chunkResponse{StreamChunkInterceptResponse: pluginapi.StreamChunkInterceptResponse{DropChunk: true}}

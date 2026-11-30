@@ -8,7 +8,11 @@
 #
 #   EXPECT=refuse  (default) engine is the S2 stub: every protected request
 #                  must be refused and the upstream must receive nothing.
-#   EXPECT=mask    real engine (S12): upstream sees markers, client sees originals.
+#   EXPECT=mask    real engine (S12): upstream sees markers; the client text,
+#                  assembled per protocol, equals the sent text; count_tokens
+#                  returns numbers of a masked request; a stream cut inside a
+#                  marker delivers exactly the retained upstream bytes.
+#   e2e.sh selftest  checks the validators on recorded protocol shapes only.
 #
 # Environment (defaults in brackets):
 #   STAND            [/home/user/llmguard-research/s7-stand]  build and run directory
@@ -132,53 +136,121 @@ start() {
 	grep -ia "plugin registered\|invalid metadata" "$RUN/cpa.log" | sed 's/.*pluginhost: /  host: /' | cut -c1-140
 }
 
-upstream_count() { find "$UPLOG" -type f | wc -l; }
-upstream_leaks() { grep -l "$SECRET" "$UPLOG"/* 2>/dev/null | wc -l; }
+upstream_count() { find "$UPLOG" -name 'upstream-*.json' | wc -l; }
+upstream_leaks() { grep -l "$SECRET" "$UPLOG"/upstream-*.json 2>/dev/null | wc -l; }
 
-# case NAME PATH BODY [want_refusal_status]
+# assemble PROTO — client-visible text of a response on stdin: buffered JSON
+# or SSE/bare-JSON stream events, deltas concatenated in order (review V7:
+# a secret split across events is only visible after assembly).
+assemble() {
+	local f
+	case $1 in
+	openai) f='.choices[0].message.content // .choices[0].delta.content // empty' ;;
+	claude) f='if .type == "content_block_delta" then .delta.text // empty elif .content then ([.content[]? | .text // empty] | join("")) else empty end' ;;
+	responses) f='if .type == "response.output_text.delta" then .delta elif .output then ([.output[]?.content[]? | select(.type == "output_text") | .text] | join("")) else empty end' ;;
+	gemini) f='[.candidates[0].content.parts[]? | .text // empty] | join("")' ;;
+	esac
+	sed -e 's/^data: //' | grep -E '^[[:space:]]*[{[]' | jq -rj "$f" 2>/dev/null
+}
+
+# restore_markers — expected client text for upstream text: complete markers
+# become the original, an incomplete trailing marker stays as sent.
+restore_markers() { sed -E "s/\[dlp:[^] ]*\]/$SECRET/g"; }
+
+counter() {
+	curl -s "127.0.0.1:$CPA_PORT/v0/management/llm-guard/status" -H "Authorization: Bearer $MGMT_KEY" -H "X-Management-Key: $MGMT_KEY" |
+		jq -r ".counters[\"$1\"] // 0" 2>/dev/null
+}
+
+# case_one NAME KIND PATH BODY [want_status]
+#   KIND: gen:<proto> | count | cut:<proto>
+#   With want_status the case is a refusal check in both EXPECT modes.
 case_one() {
-	local name=$1 path=$2 body=$3 want=${4:-}
-	local before after code resp
+	local name=$1 kind=$2 path=$3 body=$4 want=${5:-}
+	local before after code resp masked_before
 	before=$(upstream_count)
+	masked_before=$(counter masked_before)
 	resp=$(curl -sN -m 20 -w '\n%{http_code}' "127.0.0.1:$CPA_PORT$path" "${H[@]}" -d "$body")
 	code=$(tail -1 <<<"$resp")
+	resp=$(sed '$d' <<<"$resp")
 	after=$(upstream_count)
-	local leaks client_secret=no marker=no
+	local leaks marker=no
 	leaks=$(upstream_leaks)
-	grep -q "$SECRET" <<<"$resp" && client_secret=yes
 	grep -q 'dlp:' <<<"$resp" && marker=yes
-	printf '  %-22s http=%s upstream+=%s leaks=%s client_secret=%s marker=%s\n' "$name" "$code" $((after - before)) "$leaks" "$client_secret" "$marker"
+	printf '  %-22s http=%s upstream+=%s leaks=%s marker=%s\n' "$name" "$code" $((after - before)) "$leaks" "$marker"
 	[ "$leaks" = 0 ] || fail "$name: SECRET REACHED THE UPSTREAM"
 	if [ -n "$want" ]; then
 		[ "$code" = "$want" ] || fail "$name: http $code, want $want"
 		[ $((after - before)) = 0 ] || fail "$name: refused request reached the upstream"
 		return
 	fi
-	case $EXPECT in
-	refuse)
+	if [ "$EXPECT" = refuse ]; then
 		[[ $code =~ ^[45] ]] || fail "$name: http $code, want a refusal"
 		[ $((after - before)) = 0 ] || fail "$name: refused request reached the upstream"
+		return
+	fi
+	[ "$code" = 200 ] || { fail "$name: http $code"; return; }
+	case $kind in
+	gen:*)
+		local got
+		got=$(assemble "${kind#gen:}" <<<"$resp")
+		[ $((after - before)) -ge 1 ] || fail "$name: generation did not reach the upstream"
+		[ "$got" = "$(text_of "$body")" ] || fail "$name: client text [$got] != sent text"
 		;;
-	mask)
-		[ "$code" = 200 ] || fail "$name: http $code"
-		[ "$client_secret" = yes ] || fail "$name: client did not get the original"
-		[ "$marker" = no ] || fail "$name: marker leaked to the client"
+	count)
+		# Token counts are numbers, never restored text; the request must
+		# have been masked before the host counted it (review V7).
+		jq -e '[.input_tokens, .totalTokens, .total_tokens] | map(select(type == "number")) | length > 0' <<<"$resp" >/dev/null ||
+			fail "$name: no token count in [$resp]"
+		[ "$(counter masked_before)" -gt "${masked_before:-0}" ] || fail "$name: count request was not masked"
+		[ "$marker" = no ] || fail "$name: marker in count response"
+		;;
+	cut:*)
+		local got sent want_text
+		sent=$(cat "$(ls -t "$UPLOG"/sent-*.txt | head -1)")
+		want_text=$(restore_markers <<<"$sent")
+		got=$(assemble "${kind#cut:}" <<<"$resp")
+		[ "$got" = "$want_text" ] || fail "$name: client tail [$got] != expected [$want_text]"
 		;;
 	esac
 }
 
+# text_of BODY — the user text of a request body of any protocol.
+text_of() { jq -r '.messages[-1].content // .input // .contents[-1].parts[0].text' <<<"$1"; }
+
 matrix() {
 	local want=${1:-}
-	case_one openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
-	case_one openai-stream /v1/chat/completions "{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
-	case_one claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
-	case_one claude-stream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
-	case_one responses /v1/responses "{\"model\":\"echo\",\"input\":\"$TEXT\"}" "$want"
-	case_one responses-stream /v1/responses "{\"model\":\"echo\",\"stream\":true,\"input\":\"$TEXT\"}" "$want"
-	case_one gemini "/v1beta/models/echo:generateContent" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$want"
-	case_one gemini-stream "/v1beta/models/echo:streamGenerateContent?alt=sse" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$want"
-	case_one claude-count_tokens /v1/messages/count_tokens "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
-	case_one openai-frag-tail /v1/chat/completions "{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"FRAG tail $SECRET\"}]}" "$want"
+	case_one openai gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
+	case_one openai-stream gen:openai /v1/chat/completions "{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
+	case_one claude gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
+	case_one claude-stream gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
+	case_one responses gen:responses /v1/responses "{\"model\":\"echo\",\"input\":\"$TEXT\"}" "$want"
+	case_one responses-stream gen:responses /v1/responses "{\"model\":\"echo\",\"stream\":true,\"input\":\"$TEXT\"}" "$want"
+	case_one gemini gen:gemini "/v1beta/models/echo:generateContent" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$want"
+	case_one gemini-stream gen:gemini "/v1beta/models/echo:streamGenerateContent?alt=sse" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$want"
+	case_one claude-count_tokens count /v1/messages/count_tokens "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" "$want"
+	# Fragmented 7-byte writes, no final event: full text must arrive.
+	case_one openai-frag gen:openai /v1/chat/completions "{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"FRAG $TEXT\"}]}" "$want"
+	# Upstream ends inside a marker: exact retained bytes, no original (03 F2).
+	case_one openai-cut-marker cut:openai /v1/chat/completions "{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"CUT:4 pre $SECRET mid $SECRET\"}]}" "$want"
+	case_one claude-cut-marker cut:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"CUT:4 pre $SECRET mid $SECRET\"}]}" "$want"
+}
+
+# selftest — validates the assemblers on recorded protocol shapes, no CPA.
+selftest() {
+	log "== validator selftest"
+	local t='to'"ken $SECRET ok"
+	check() { [ "$2" = "$3" ] && log "  ok   $1" || fail "selftest $1: [$2] != [$3]"; }
+	check openai "$(printf '{"choices":[{"message":{"content":"%s"}}]}' "$t" | assemble openai)" "$t"
+	check openai-stream "$(printf 'data: {"choices":[{"delta":{"content":"to"}}]}\n\ndata: {"choices":[{"delta":{"content":"ken ghp_A1b2C3d4E5A1b2C3d4E5"}}]}\n\ndata: {"choices":[{"delta":{"content":"A1b2C3d4E5abcdef ok"}}]}\n\ndata: [DONE]\n\n' | assemble openai)" "$t"
+	check claude "$(printf '{"content":[{"type":"text","text":"%s"}]}' "$t" | assemble claude)" "$t"
+	check claude-stream "$(printf 'event: message_start\ndata: {"type":"message_start","message":{}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"token ghp_A1b2"}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"C3d4E5A1b2C3d4E5A1b2C3d4E5abcdef ok"}}\n\n' | assemble claude)" "$t"
+	check responses "$(printf '{"output":[{"type":"message","content":[{"type":"output_text","text":"%s"}]}]}' "$t" | assemble responses)" "$t"
+	check responses-stream "$(printf 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"token ghp_A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5abcdef"}\n\nevent: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":" ok"}\n\n' | assemble responses)" "$t"
+	check gemini "$(printf '{"candidates":[{"content":{"parts":[{"text":"%s"}]}}]}' "$t" | assemble gemini)" "$t"
+	check gemini-stream "$(printf 'data: {"candidates":[{"content":{"parts":[{"text":"token ghp_A1b2C3d4E5A1b2C3d4E5A1b2C3d4E5abcdef"}]}}]}\n\ndata: {"candidates":[{"content":{"parts":[{"text":" ok"}]}}]}\n\n' | assemble gemini)" "$t"
+	check restore-complete "$(restore_markers <<<'pre [dlp:secret:AB12] mid [dlp:se')" "pre $SECRET mid [dlp:se"
+	check text_of "$(text_of '{"contents":[{"parts":[{"text":"x y"}]}]}')" "x y"
 }
 
 # attestation WANT — host route attestation (patch (b)) as seen by the plugin.
@@ -200,7 +272,7 @@ scenario_stock() {
 	start "$STAND/bin/cpa-stock" "$RUN/stock.yaml"
 	matrix
 	# Gemini countTokens is indistinguishable in model.route on stock CPA (09 G7).
-	case_one gemini-countTokens "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$([ "$EXPECT" = refuse ] && echo 503 || echo 501)"
+	case_one gemini-countTokens count "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$([ "$EXPECT" = refuse ] && echo 503 || echo 501)"
 	attestation false
 	alive
 }
@@ -211,8 +283,8 @@ scenario_strict-required() {
 	start "$STAND/bin/cpa-stock" "$RUN/strict.yaml"
 	local want=403
 	[ "$EXPECT" = refuse ] && want=503
-	case_one openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" $want
-	case_one claude-stream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" $want
+	case_one openai gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" $want
+	case_one claude-stream gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" $want
 	alive
 }
 
@@ -222,7 +294,7 @@ scenario_patched() {
 	start "$STAND/bin/cpa-patched" "$RUN/patched.yaml"
 	matrix
 	# With route_operation the patched host lets the plugin mask Gemini countTokens in before.
-	case_one gemini-countTokens "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}"
+	case_one gemini-countTokens count "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}"
 	attestation true
 	alive
 }
@@ -231,8 +303,8 @@ scenario_required-missing() {
 	log "== patched CPA, required plugin missing (09 A2): host refuses with 503"
 	mkconfig "$RUN/missing.yaml" "" true
 	start "$STAND/bin/cpa-patched" "$RUN/missing.yaml" no
-	case_one openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 503
-	case_one claude-stream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 503
+	case_one openai gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 503
+	case_one claude-stream gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 503
 }
 
 scenario_management() {
@@ -252,6 +324,12 @@ scenario_management() {
 	if [ "$EXPECT" = refuse ]; then [ "$health" = 503 ] || fail "stub engine reported healthy"; else [ "$health" = 200 ] || fail "health $health"; fi
 }
 
+if [ "${1:-}" = selftest ]; then
+	selftest
+	[ "$FAILED" -eq 0 ] && { log "== selftest passed"; exit 0; }
+	exit 1
+fi
+selftest
 build_plugin
 build_cpa stock "$CPA_STOCK_REPO" "$CPA_STOCK_REF"
 build_cpa patched "$CPA_PATCHED_REPO" "$CPA_PATCHED_REF"

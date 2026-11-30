@@ -20,52 +20,65 @@ type streamUpdate struct {
 	ErrorDetail *pluginabi.Error `json:"error_detail,omitempty"`
 }
 
-// executeStream masks/claims, opens the nested host stream and starts the
-// forwarding goroutine. Every failure before the response headers is an
+var errClientCanceledOpen = errors.New("request completed while the stream was opening")
+
+// executeStream claims the exchange, opens the nested host stream and starts
+// the forwarding goroutine. Every failure before the response headers is an
 // executor error; afterwards failures close the client stream with an
 // error_detail (06 §2.3).
+//
+// The stream's cancel function is installed before the nested stream is
+// opened, so a request.complete(failed/canceled) that arrives while
+// host.model.execute_stream is still running is not lost (review V2).
 func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executorStreamHeaders, *pluginabi.Error) {
 	e, body, perr := p.claimExchange(ctx, r)
 	if perr != nil {
 		return executorStreamHeaders{}, perr
 	}
 	host := p.transport()
+	f := &forwarder{p: p, e: e, host: host, outID: r.StreamID}
+	f.ctx, f.cancel = context.WithCancelCause(context.Background())
+	e.setCancel(f.cancel)
+	fail := func(perr *pluginabi.Error) (executorStreamHeaders, *pluginabi.Error) {
+		f.cancel(nil)
+		p.table.release(e)
+		return executorStreamHeaders{}, perr
+	}
+
 	up, herr := abi.HostCall[pluginapi.HostModelStreamResponse](host, pluginabi.MethodHostModelExecuteStream, nestedRequest(r, body, true))
 	if herr != nil {
-		p.table.release(e)
-		return executorStreamHeaders{}, herr
+		return fail(herr)
 	}
-	closeNested := sync.OnceFunc(func() {
-		_, _ = abi.HostCall[struct{}](host, pluginabi.MethodHostModelStreamClose, pluginapi.HostModelStreamCloseRequest{StreamID: up.StreamID})
+	f.upID = up.StreamID
+	f.closeNested = sync.OnceFunc(func() {
+		guarded(func() {
+			_, _ = abi.HostCall[struct{}](host, pluginabi.MethodHostModelStreamClose, pluginapi.HostModelStreamCloseRequest{StreamID: up.StreamID})
+		})
 	})
-	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: up.StatusCode, Framing: e.format.Framing, MediaType: mediaType(up.Headers)}
-	s, fault := startStream(ctx, e.ex, info)
-	if fault != nil {
-		closeNested()
-		p.table.release(e)
-		return executorStreamHeaders{}, p.execRefusal(http.StatusBadGateway, engineCode(fault, codeStreamAborted), "the response stream could not be started")
+	if f.ctx.Err() != nil {
+		f.closeNested()
+		return fail(p.execRefusal(499, codeStreamAborted, errClientCanceledOpen.Error()))
 	}
-	f := &forwarder{p: p, e: e, s: s, host: host, upID: up.StreamID, outID: r.StreamID, closeNested: closeNested}
-	f.ctx, f.cancel = context.WithCancelCause(context.Background())
-	e.mu.Lock()
-	e.cancel = f.cancel
-	e.mu.Unlock()
-	p.streams.Add(1)
+	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: up.StatusCode, Framing: e.format.Framing, MediaType: mediaType(up.Headers)}
+	type started struct {
+		s Stream
+		f *engine.Fault
+	}
+	st, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) started {
+		s, fault := e.ex.StartStream(ctx, info)
+		return started{s, fault}
+	})
+	if outcome != boundedDone || st.f != nil || st.s == nil {
+		f.closeNested()
+		code := codeStreamAborted
+		if outcome == boundedDone {
+			code = engineCode(st.f, codeStreamAborted)
+		}
+		return fail(p.execRefusal(http.StatusBadGateway, code, "the response stream could not be started"))
+	}
+	f.s = st.s
 	go f.run()
 	return executorStreamHeaders{Headers: contentType(up.Headers, "text/event-stream")}, nil
-}
-
-func startStream(ctx context.Context, ex Exchange, info engine.ResponseInfo) (s Stream, f *engine.Fault) {
-	defer func() {
-		if recover() != nil {
-			s, f = nil, &engine.Fault{Code: "stream_panic"}
-		}
-	}()
-	s, f = ex.StartStream(ctx, info)
-	if f == nil && s == nil {
-		f = &engine.Fault{Code: "stream_refused"}
-	}
-	return s, f
 }
 
 // forwarder pumps one nested model stream into the client stream:
@@ -73,13 +86,14 @@ func startStream(ctx context.Context, ex Exchange, info engine.ResponseInfo) (s 
 // the allowed tail → close. The nested stream is detached from client
 // cancellation by CPA (03 E5.4), so the forwarder always calls
 // host.model.stream_close, including on deadlines, cancellation and panics.
+// It holds the exchange reference claimed by executeStream until it exits.
 type forwarder struct {
 	p           *Plugin
 	e           *entry
 	s           Stream
 	host        abi.Transport
 	upID, outID string
-	closeNested func()
+	closeNested func() // idempotent and panic-safe
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -90,15 +104,16 @@ type forwarder struct {
 }
 
 func (f *forwarder) run() {
-	defer f.p.streams.Done()
 	defer f.p.table.release(f.e)
-	defer f.closeNested()
 	defer f.cancel(nil)
+	defer f.closeNested()
 	defer func() {
 		if rec := recover(); rec != nil {
 			f.p.counters.inc("panic:stream")
-			f.finishStream(engine.StreamEnd{Kind: engine.UpstreamFailure, Fault: &engine.Fault{Code: "plugin_panic"}}, false)
-			f.closeOut(execError(http.StatusBadGateway, codeStreamAborted, "llm-guard stream failure"))
+			guarded(func() {
+				f.finishStream(engine.StreamEnd{Kind: engine.UpstreamFailure, Fault: &engine.Fault{Code: "plugin_panic"}}, false)
+			})
+			guarded(func() { f.closeOut(execError(http.StatusBadGateway, codeStreamAborted, "llm-guard stream failure")) })
 		}
 	}()
 
@@ -107,13 +122,13 @@ func (f *forwarder) run() {
 	defer total.Stop()
 	idle := time.AfterFunc(limits.StreamIdleTimeout, func() { f.cancel(errStreamIdle) })
 	defer idle.Stop()
-	// Cancellation unblocks a pending stream_read by closing the nested stream.
+	// Cancellation unblocks a pending stream_read by closing the nested
+	// stream; closeNested recovers its own panics (review V3).
 	stopWatch := context.AfterFunc(f.ctx, f.closeNested)
 	defer stopWatch()
 
 	for {
 		read, herr := abi.HostCall[pluginapi.HostModelStreamReadResponse](f.host, pluginabi.MethodHostModelStreamRead, pluginapi.HostModelStreamReadRequest{StreamID: f.upID})
-		idle.Reset(limits.StreamIdleTimeout)
 		if f.ctx.Err() != nil {
 			f.end(f.endKind(), "")
 			return
@@ -122,7 +137,10 @@ func (f *forwarder) run() {
 			f.end(engine.UpstreamFailure, herr.Message)
 			return
 		}
+		// Only useful progress extends the idle deadline: empty keep-alive
+		// reads do not (review V8).
 		if len(read.Payload) > 0 {
+			idle.Reset(limits.StreamIdleTimeout)
 			if !f.deliver(f.s.Push(f.ctx, read.Payload)) {
 				return
 			}
@@ -148,32 +166,46 @@ func (f *forwarder) endKind() engine.EndKind {
 	}
 }
 
-// deliver emits a Push/Finish result. It returns false once the stream is
-// terminated (abort or client gone).
+// deliver emits a Push result. It returns false once the stream is
+// terminated (invalid result, abort or client gone).
 func (f *forwarder) deliver(res engine.StreamResult) bool {
-	switch res.Action {
-	case engine.Hold:
-		return true
-	case engine.Deliver, engine.PassUpstream:
-		if res.Action == engine.PassUpstream || res.Partial {
-			f.p.markPartial(f.e)
-		}
-		for _, frame := range res.Output {
-			if len(frame) == 0 {
-				continue
-			}
-			if _, herr := abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamEmit, streamUpdate{StreamID: f.outID, Payload: frame}); herr != nil {
-				f.clientGone = true
-				f.end(engine.ClientCanceled, "")
-				return false
-			}
-		}
-		return true
-	default:
-		f.finishStream(engine.StreamEnd{Kind: engine.UpstreamFailure, Fault: res.Fault}, false)
-		f.closeOut(execError(http.StatusBadGateway, engineCode(res.Fault, codeStreamAborted), "the response stream was aborted"))
+	if !validPush(res) {
+		f.abort(res.Fault)
 		return false
 	}
+	if res.Action == engine.Hold {
+		return true
+	}
+	if res.Action == engine.PassUpstream || res.Partial {
+		f.p.markPartial(f.e)
+	}
+	if !f.emit(res.Output) {
+		f.end(engine.ClientCanceled, "")
+		return false
+	}
+	return true
+}
+
+func (f *forwarder) abort(fault *engine.Fault) {
+	f.finishStream(engine.StreamEnd{Kind: engine.UpstreamFailure, Fault: fault}, false)
+	f.closeOut(execError(http.StatusBadGateway, engineCode(fault, codeStreamAborted), "the response stream was aborted"))
+}
+
+// emit writes frames to the client stream; false means the client is gone.
+func (f *forwarder) emit(frames [][]byte) bool {
+	for _, frame := range frames {
+		if f.clientGone {
+			return false
+		}
+		if len(frame) == 0 {
+			continue
+		}
+		if _, herr := abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamEmit, streamUpdate{StreamID: f.outID, Payload: frame}); herr != nil {
+			f.clientGone = true
+			return false
+		}
+	}
+	return !f.clientGone
 }
 
 // end finishes the engine stream, emits its tail when the client can still
@@ -184,7 +216,7 @@ func (f *forwarder) end(kind engine.EndKind, upstreamErr string) {
 	if kind == engine.UpstreamFailure {
 		fault = &engine.Fault{Code: "upstream_failure"}
 	}
-	_, ok := f.finishStream(engine.StreamEnd{Kind: kind, Fault: fault}, !f.clientGone)
+	ok := f.finishStream(engine.StreamEnd{Kind: kind, Fault: fault}, !f.clientGone)
 	switch {
 	case !ok:
 		f.closeOut(execError(http.StatusBadGateway, codeStreamAborted, "the response stream was aborted"))
@@ -200,11 +232,11 @@ func (f *forwarder) end(kind engine.EndKind, upstreamErr string) {
 }
 
 // finishStream calls Stream.Finish once and, when emit is set, writes the
-// tail frames. It reports false when the engine aborted a stream that the
-// client could still have received.
-func (f *forwarder) finishStream(end engine.StreamEnd, emit bool) (engine.StreamResult, bool) {
+// tail frames. It reports false when the engine aborted (or returned an
+// invalid result for) a stream that the client could still have received.
+func (f *forwarder) finishStream(end engine.StreamEnd, emit bool) bool {
 	if f.finished {
-		return engine.StreamResult{}, true
+		return true
 	}
 	f.finished = true
 	ctx, cancel := f.p.table.cleanup()
@@ -216,29 +248,20 @@ func (f *forwarder) finishStream(end engine.StreamEnd, emit bool) (engine.Stream
 		res = f.s.Finish(ctx, end)
 		panicked = false
 	}()
-	if panicked {
-		return res, false
+	stopped := end.Kind == engine.ClientCanceled || end.Kind == engine.DeadlineExceeded
+	switch {
+	case panicked:
+		return false
+	case !validFinish(res):
+		return stopped
 	}
-	switch res.Action {
-	case engine.Deliver, engine.PassUpstream:
-		if res.Action == engine.PassUpstream || res.Partial {
-			f.p.markPartial(f.e)
-		}
-		for _, frame := range res.Output {
-			if !emit || f.clientGone {
-				break
-			}
-			if len(frame) == 0 {
-				continue
-			}
-			if _, herr := abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamEmit, streamUpdate{StreamID: f.outID, Payload: frame}); herr != nil {
-				f.clientGone = true
-			}
-		}
-		return res, true
-	default:
-		return res, end.Kind == engine.ClientCanceled || end.Kind == engine.DeadlineExceeded
+	if res.Action == engine.PassUpstream || res.Partial {
+		f.p.markPartial(f.e)
 	}
+	if emit && !stopped {
+		f.emit(res.Output)
+	}
+	return true
 }
 
 func (f *forwarder) closeOut(detail *pluginabi.Error) {
@@ -252,5 +275,5 @@ func (f *forwarder) closeOut(detail *pluginabi.Error) {
 		u.Error = detail.Message
 		f.p.counters.inc("stream_error:" + detail.Code)
 	}
-	_, _ = abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamClose, u)
+	guarded(func() { _, _ = abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamClose, u) })
 }

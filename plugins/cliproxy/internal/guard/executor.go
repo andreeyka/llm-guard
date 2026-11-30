@@ -79,13 +79,13 @@ func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]
 		if !att.selects(e.rt.cfg.ID) || att.routeID != e.routeID {
 			return nil, p.execRefusal(http.StatusForbidden, codeRouteMismatch, "executor route differs from the attested route")
 		}
-		res, outcome := bounded(ctx, limit, func(ctx context.Context) engine.RequestResult { return e.ex.Mask(ctx, doc) }, nil)
+		res, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.RequestResult { return e.ex.Mask(ctx, doc) })
 		switch {
 		case outcome == boundedTimeout:
 			return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "masking timed out")
 		case outcome == boundedPanic:
 			return nil, p.execRefusal(http.StatusInternalServerError, codeInternal, "masking failed")
-		case !forwardable(res):
+		case !forwardable(res, e.rt.cfg.Mode):
 			return nil, p.execRefusal(engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "the request could not be protected")
 		case len(res.Body) == 0:
 			return nil, p.execRefusal(http.StatusUnprocessableEntity, codeEmptyBody, "no protected body")
@@ -97,8 +97,14 @@ func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]
 	if subtle.ConstantTimeCompare(sum[:], e.digest[:]) != 1 {
 		return nil, p.execRefusal(http.StatusInternalServerError, codeDigestMismatch, "the payload differs from the protected body")
 	}
-	v, outcome := bounded(ctx, limit, func(ctx context.Context) engine.VerificationResult { return e.ex.Verify(ctx, doc) }, nil)
-	if outcome != boundedDone || !v.Verified || v.Fault != nil {
+	v, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.VerificationResult { return e.ex.Verify(ctx, doc) })
+	switch {
+	case outcome == boundedTimeout:
+		return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "verification timed out")
+	case outcome == boundedPanic:
+		return nil, p.execRefusal(http.StatusInternalServerError, codeInternal, "verification failed")
+	}
+	if !v.Verified || v.Fault != nil {
 		return nil, p.execRefusal(http.StatusInternalServerError, engineCode(v.Fault, codeDigestMismatch), "the engine did not verify the protected body")
 	}
 	p.counters.inc("reused_exchange")
@@ -145,20 +151,20 @@ func (p *Plugin) execute(ctx context.Context, r executorRequest) (executorRespon
 		return executorResponse{}, &pluginabi.Error{Code: codeUpstreamStatus, Message: string(truncate(reply.Body, maxErrorBody)), HTTPStatus: reply.StatusCode}
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: reply.StatusCode, Framing: engine.JSONDocument, MediaType: mediaType(reply.Headers)}
-	res, outcome := bounded(ctx, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
+	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
 		return e.ex.Restore(ctx, info, reply.Body)
-	}, nil)
+	})
 	switch {
 	case outcome == boundedTimeout:
 		return executorResponse{}, p.execRefusal(http.StatusGatewayTimeout, codeRestoreTimeout, "response restoration timed out")
 	case outcome == boundedPanic:
 		return executorResponse{}, p.execRefusal(http.StatusBadGateway, codeInternal, "response restoration failed")
+	case !validResponse(res):
+		return executorResponse{}, p.execRefusal(http.StatusBadGateway, engineCode(res.Fault, codeResponseAborted), "the response could not be delivered")
 	case res.Action == engine.PassUpstream:
 		// Restoration failed recoverably: the exact upstream bytes (markers,
 		// no originals) pass with the partial marker (contract "PassUpstream").
 		p.markPartial(e)
-	case res.Action != engine.Deliver || res.Fault != nil:
-		return executorResponse{}, p.execRefusal(http.StatusBadGateway, engineCode(res.Fault, codeResponseAborted), "the response could not be delivered")
 	}
 	p.counters.inc("restored_executor")
 	return executorResponse{Payload: res.Body, Headers: contentType(reply.Headers, "application/json")}, nil
