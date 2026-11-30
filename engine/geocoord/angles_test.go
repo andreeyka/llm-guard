@@ -43,8 +43,12 @@ func TestAnglesRoundTripShape(t *testing.T) {
 					t.Fatal("unstable")
 				}
 			}
-			if !strings.HasPrefix(tc.raw, "55,") && !regexp.MustCompile("^(?i:"+AngularPattern+"|"+ISOPattern+")$").MatchString(tc.raw) {
+			// The parser also reads a bare "d" unit, which the search leaves out.
+			searchable := !strings.HasPrefix(tc.raw, "55,") && !strings.Contains(tc.raw, "d4")
+			if found := regexp.MustCompile("^(?:" + AngularPattern + "|" + ISOPattern + ")$").MatchString(tc.raw); searchable && !found {
 				t.Fatal("missing from search grammar")
+			} else if strings.Contains(tc.raw, "d4") && found {
+				t.Fatal("bare d unit in search grammar")
 			}
 		})
 	}

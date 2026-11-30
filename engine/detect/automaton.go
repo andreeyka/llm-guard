@@ -7,13 +7,13 @@ import (
 
 // automaton is an ASCII-case-folding Aho–Corasick matcher. Non-ASCII bytes
 // are matched verbatim, so Unicode case conversion is a caller decision.
+// Transitions are stored per byte class: every byte that occurs in no
+// pattern shares one column, so a row stays small and hot rows stay cached.
 type automaton struct {
-	nodes []automatonNode
-}
-
-type automatonNode struct {
-	next    [256]uint32
-	outputs []int
+	classes [256]uint8
+	width   int
+	next    []uint32 // next[node*width+class]
+	outputs [][]int
 }
 
 func foldByte(b byte) byte {
@@ -24,25 +24,40 @@ func foldByte(b byte) byte {
 }
 
 func buildAutomaton(patterns []string) automaton {
-	nodes := make([]automatonNode, 1)
+	var a automaton
+	a.width = 1 // column 0: bytes outside every pattern
+	for _, pattern := range patterns {
+		for i := 0; i < len(pattern); i++ {
+			if b := foldByte(pattern[i]); a.classes[b] == 0 {
+				a.classes[b] = uint8(a.width)
+				a.width++
+			}
+		}
+	}
+	for b := byte('A'); b <= 'Z'; b++ {
+		a.classes[b] = a.classes[foldByte(b)]
+	}
+	a.next = make([]uint32, a.width)
+	a.outputs = make([][]int, 1)
 	for index, pattern := range patterns {
 		if pattern == "" {
 			continue
 		}
 		var node uint32
 		for i := 0; i < len(pattern); i++ {
-			b := foldByte(pattern[i])
-			if nodes[node].next[b] == 0 {
-				nodes[node].next[b] = uint32(len(nodes))
-				nodes = append(nodes, automatonNode{})
+			at := int(node)*a.width + int(a.classes[pattern[i]])
+			if a.next[at] == 0 {
+				a.next[at] = uint32(len(a.outputs))
+				a.next = append(a.next, make([]uint32, a.width)...)
+				a.outputs = append(a.outputs, nil)
 			}
-			node = nodes[node].next[b]
+			node = a.next[at]
 		}
-		nodes[node].outputs = append(nodes[node].outputs, index)
+		a.outputs[node] = append(a.outputs[node], index)
 	}
 	var queue []uint32
-	fallback := make([]uint32, len(nodes))
-	for _, successor := range nodes[0].next {
+	fallback := make([]uint32, len(a.outputs))
+	for _, successor := range a.next[:a.width] {
 		if successor != 0 {
 			queue = append(queue, successor)
 		}
@@ -50,31 +65,31 @@ func buildAutomaton(patterns []string) automaton {
 	for i := 0; i < len(queue); i++ {
 		current := queue[i]
 		fail := fallback[current]
-		for b, successor := range nodes[current].next {
-			next := nodes[fail].next[b]
+		row := a.next[int(current)*a.width : int(current+1)*a.width]
+		for class, successor := range row {
+			next := a.next[int(fail)*a.width+class]
 			if successor == 0 {
-				nodes[current].next[b] = next
+				row[class] = next
 				continue
 			}
 			fallback[successor] = next
-			nodes[successor].outputs = append(nodes[successor].outputs, nodes[next].outputs...)
+			a.outputs[successor] = append(a.outputs[successor], a.outputs[next]...)
 			queue = append(queue, successor)
 		}
 	}
-	// Form direct case-folded transitions once for the hot scan.
-	for i := range nodes {
-		for b := byte('A'); b <= 'Z'; b++ {
-			nodes[i].next[b] = nodes[i].next[foldByte(b)]
-		}
-	}
-	return automaton{nodes: nodes}
+	return a
+}
+
+// step follows one byte of text.
+func (a *automaton) step(node uint32, b byte) uint32 {
+	return a.next[int(node)*a.width+int(a.classes[b])]
 }
 
 func (a automaton) scan(text string, emit func(pattern, end int) error) error {
 	var node uint32
 	for i := 0; i < len(text); i++ {
-		node = a.nodes[node].next[text[i]]
-		for _, pattern := range a.nodes[node].outputs {
+		node = a.step(node, text[i])
+		for _, pattern := range a.outputs[node] {
 			if err := emit(pattern, i+1); err != nil {
 				return err
 			}
@@ -122,15 +137,15 @@ func (a automaton) scanFolded(text string, emit func(pattern, end int) error) er
 		start += width
 		folded := foldRune(r)
 		if folded < utf8.RuneSelf {
-			node = a.nodes[node].next[byte(folded)]
+			node = a.step(node, byte(folded))
 		} else {
 			var encoded [utf8.UTFMax]byte
 			n := utf8.EncodeRune(encoded[:], folded)
 			for i := 0; i < n; i++ {
-				node = a.nodes[node].next[encoded[i]]
+				node = a.step(node, encoded[i])
 			}
 		}
-		for _, pattern := range a.nodes[node].outputs {
+		for _, pattern := range a.outputs[node] {
 			if err := emit(pattern, start); err != nil {
 				return err
 			}

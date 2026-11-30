@@ -151,7 +151,10 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 	for _, k := range rule.NegativeKeywords {
 		c.negative = append(c.negative, guardedKeyword(k))
 	}
-	c.rule.Banlist = slices.Clone(rule.Banlist)
+	c.rule.Banlist = make([]string, len(rule.Banlist))
+	for i, entry := range rule.Banlist {
+		c.rule.Banlist[i] = pythonLower(entry)
+	}
 	c.rule.ContextDampeners = slices.Clone(rule.ContextDampeners)
 	c.rule.Stopwords = make([]string, len(rule.Stopwords))
 	for i, word := range rule.Stopwords {

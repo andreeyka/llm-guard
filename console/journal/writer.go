@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -93,6 +94,34 @@ func (w *Writer) TryRecord(r Record) bool {
 		w.dropped.Add(1)
 		return false
 	}
+	r = w.prepare(r)
+	select {
+	case w.queue <- r:
+		return true
+	default:
+		w.dropped.Add(1)
+		return false
+	}
+}
+
+// ErrClosed reports a durable record on a closed writer.
+var ErrClosed = errors.New("journal: writer closed")
+
+// RecordDurable stores r synchronously: it returns nil only after the
+// record's transaction committed (fully synced when the store is durable,
+// see Store.SetDurable). It is the audit path: the caller bounds it with ctx
+// and its own concurrency limit, and refuses the exchange on error.
+func (w *Writer) RecordDurable(ctx context.Context, r Record) error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.closed {
+		return ErrClosed
+	}
+	return w.store.Put(ctx, w.prepare(r))
+}
+
+// prepare applies the privacy and size limits of this writer to a record.
+func (w *Writer) prepare(r Record) Record {
 	if !w.originals {
 		r.OriginalsOmitted = true
 		r.OriginalRequest, r.ReceivedResponse, r.ClientResponse = omitted(r.OriginalRequest), omitted(r.ReceivedResponse), omitted(r.ClientResponse)
@@ -135,13 +164,7 @@ func (w *Writer) TryRecord(r Record) bool {
 		hits = append(hits, h)
 	}
 	r.Hits = hits
-	select {
-	case w.queue <- r:
-		return true
-	default:
-		w.dropped.Add(1)
-		return false
-	}
+	return r
 }
 
 // Fingerprinter keys finding values with this journal's salt.

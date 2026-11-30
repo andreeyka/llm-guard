@@ -14,6 +14,9 @@ import (
 // internal/journal); it is attached to the event fan-out like any sink.
 type Journal interface {
 	engine.EventSink
+	// EmitDurable records an event synchronously: nil means it is committed
+	// to stable storage (the audit path, failure.audit_required).
+	EmitDurable(context.Context, engine.Event) error
 	// Fingerprinter keys finding values for the journal (may be nil).
 	Fingerprinter() engine.Fingerprinter
 	Dropped() uint64
@@ -92,8 +95,18 @@ func (p *Plugin) openJournal(ctx context.Context, cfg Config) (engine.Fingerprin
 	return j.Fingerprinter(), true
 }
 
+// applyJournal follows the accepted configuration: the audit mode of the
+// event fan-out, and closing (with drain) a journal the configuration
+// turned off. It runs only after a reconfiguration was accepted.
+func (p *Plugin) applyJournal(cfg Config) {
+	p.events.setAudit(cfg.Failure.AuditRequired, cfg.Journal.AuditTimeout, cfg.Journal.AuditConcurrency)
+	if cfg.Journal.Store == journalOff {
+		p.closeJournal()
+	}
+}
+
 // closeJournal detaches the journal from the fan-out, lets its queue drain
-// and closes it. Called once the engine is closed.
+// and closes it.
 func (p *Plugin) closeJournal() {
 	p.journalMu.Lock()
 	defer p.journalMu.Unlock()

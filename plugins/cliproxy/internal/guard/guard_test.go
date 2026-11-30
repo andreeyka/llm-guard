@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -646,5 +647,27 @@ func TestObserveStrictConfig(t *testing.T) {
 	}
 	if _, err := ParseConfig([]byte("data_dir: " + dir + "\nfailure: {observe_best_effort: false}\n")); err == nil {
 		t.Fatal("removed observe_best_effort accepted silently")
+	}
+}
+
+func TestUnknownKeysAndPluginIDWarnings(t *testing.T) {
+	got := unknownKeys([]byte("data_dir: /x\nenabled: true\npriority: 1\nfailure: {audit_requird: true}\nmodee: mask\nhistory: {backend: a}\n"))
+	if strings.Join(got, ",") != "failure.audit_requird,modee" {
+		t.Fatalf("%v", got)
+	}
+	h := newHarness(t, "modee: mask\n")
+	h.register("modee: mask\n")
+	var out pluginapi.ModelRouteResponse
+	h.call(pluginabi.MethodModelRoute, routeRequest{ModelRouteRequest: pluginapi.ModelRouteRequest{PluginID: "guard-two", SourceFormat: "openai"}}, &out)
+	w := strings.Join(h.p.Status().Warnings, "\n")
+	if !strings.Contains(w, "modee") || !strings.Contains(w, "guard-two") {
+		t.Fatalf("warnings: %q", w)
+	}
+}
+
+func TestRateLimitKeepsRetryAfter(t *testing.T) {
+	e := upstreamError(429, http.Header{"Retry-After": {"7"}}, []byte(`{"error":"slow down"}`))
+	if e.Code != "transient_rate_limit" || e.RetryAfterSeconds != 7 || e.HTTPStatus != 429 {
+		t.Fatalf("%+v", e)
 	}
 }

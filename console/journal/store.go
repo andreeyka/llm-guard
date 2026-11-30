@@ -122,7 +122,16 @@ func (s *Store) migrate() error {
 	return tx.Commit()
 }
 
-func (s *Store) Close() error  { return s.db.Close() }
+func (s *Store) Close() error { return s.db.Close() }
+
+// SetDurable makes every commit wait until it is on stable storage
+// (synchronous=FULL; the default in WAL mode may lose the last commits on a
+// power failure). The store has one connection, so the setting applies to
+// all writes. Audit hosts call it once after Open.
+func (s *Store) SetDurable() error {
+	_, err := s.db.Exec("PRAGMA synchronous=FULL")
+	return err
+}
 func (s *Store) cutoff() int64 { return s.now().Add(-s.ttl).UnixNano() }
 
 // DiskBytes reports the database and its write-ahead log.

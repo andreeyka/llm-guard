@@ -23,8 +23,9 @@ const (
 	plusDigit     = `[23456789CFGHJMPQRVWX]`
 	plusPattern   = `[23456789CFGHJMPQRVWX0]{8}\+` + plusDigit + `{0,7}`
 
-	// GridPattern locates self-identifying coordinate strings. The catalog
-	// supplies case-insensitivity and identifier boundaries.
+	// GridPattern locates self-identifying coordinate strings, written as
+	// the notations define them: upper-case bands, squares and Plus Code
+	// digits. The catalog supplies identifier boundaries.
 	GridPattern = `(?:` + gridUTM + `|` + gridMGRS + `|` + plusPattern + `)`
 
 	// ShortPlusPattern identifies local codes only in an explicitly labeled field.

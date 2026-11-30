@@ -257,11 +257,16 @@ func (t *Turn) ObserveRules(ctx context.Context, observer *detect.Engine, format
 	}
 	stage := *t
 	stage.Occurrences, stage.Observed, stage.Shadowed = nil, nil, nil
-	stage.Cache, stage.pending = nil, nil
+	// Field scans of the observer go to the shared cache under its own key,
+	// in a batch of their own: a failed pass discards only its records.
+	stage.pending = nil
 	stage.Budget = budget
 	// Redaction mints nothing, so no pair is created even in the staged copy.
 	if _, err = stage.Mask(ctx, observer, domain.Redact, format, body); err != nil {
 		return nil, err
+	}
+	if stage.Cache != nil {
+		stage.PublishCache()
 	}
 	hits := stage.Occurrences
 	for i := range hits {

@@ -1,13 +1,10 @@
 package detect
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"math"
 	"regexp"
 	"regexp/syntax"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
@@ -20,10 +17,9 @@ type anchorSide struct {
 	width, minimum        int
 }
 type anchorWitness struct {
-	key               string
-	class, threshold  int
-	left, right       anchorSide
-	addressDesignator bool
+	key              string
+	class, threshold int
+	left, right      anchorSide
 }
 type anchorPlan struct {
 	id      int
@@ -213,24 +209,6 @@ func (e *Engine) buildAnchor(p *regexp.Regexp, r *compiledRule, index func(strin
 		return nil
 	}
 	w, _ := requiredWitnesses(n)
-	// The three branches of this catalog expression require respectively a
-	// street designator, a street-name suffix, or a building/apartment
-	// designator. Only its optional suffix can contain Latin office numbers.
-	// Any edit to this expression uses the syntax-derived plan above.
-	if !opaque && r.rule.ID == "address_cyrillic" && fmt.Sprintf("%x", sha256.Sum256([]byte(p.String()))) == "47db79ee81aa0f0023f620698e754cb884a9bda1b003006bc683f691a7be88f5" {
-		full := surroundingBytes(n)
-		full.minimum = 0
-		left := full
-		for ch := byte('a'); ch <= 'z'; ch++ {
-			for _, b := range [2]byte{ch, ch - 'a' + 'A'} {
-				left.alphabet[b>>6] &^= uint64(1) << (b & 63)
-			}
-		}
-		w = nil
-		for _, key := range strings.Fields("ул улица улицу пр проспект пр-т пер переулок переулке б-р бульвар набережная набережную наб шоссе ш площадь пл проезд тупик аллея мкр микрорайон пос к кв квартира квартиру корп корпус стр подъезд подьезд под") {
-			w = append(w, anchorWitness{key: key, left: left, right: full, addressDesignator: true})
-		}
-	}
 	if len(w) == 0 || len(w) > 64 {
 		return nil
 	}
@@ -286,7 +264,13 @@ const anchorWindowCap = 4096
 
 // Verifying a window can require looking past an unbounded side. When a
 // finite window cannot be proven within the cap, replay the original regexp.
+// Each byte examined costs one scan byte; the walk stops where the budget
+// does and charges its bytes at once.
 func anchorBounds(text string, at int, side anchorSide, left bool, budget *domain.WorkBudget) (int, bool, error) {
+	allowance, err := budget.RemainingScanBytes()
+	if err != nil {
+		return at, false, err
+	}
 	limit := side.width
 	if limit < 0 || limit > anchorSideCap {
 		limit = anchorSideCap
@@ -296,6 +280,7 @@ func anchorBounds(text string, at int, side anchorSide, left bool, budget *domai
 	if left {
 		step = -1
 	}
+	examined := 0
 	for distance := 0; ; distance++ {
 		index := pos
 		if left {
@@ -304,21 +289,22 @@ func anchorBounds(text string, at int, side anchorSide, left bool, budget *domai
 		if index < 0 || index >= len(text) || distance == side.width {
 			break
 		}
-		if err := budget.ChargeVerification(0, 1); err != nil {
-			return pos, false, err
+		if examined == allowance {
+			return pos, false, budget.ChargeScanBytes(examined + 1)
 		}
+		examined++
 		if !side.alphabet.has(text[index]) {
 			break
 		}
 		if distance == limit {
-			return pos, false, nil
+			return pos, false, budget.ChargeScanBytes(examined)
 		}
 		pos += step
 	}
 	for pos > 0 && pos < len(text) && !utf8.RuneStart(text[pos]) {
 		pos += step
 	}
-	return pos, true, nil
+	return pos, true, budget.ChargeScanBytes(examined)
 }
 
 func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget *domain.WorkBudget) error {
@@ -335,19 +321,6 @@ func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget 
 			return nil
 		}
 		if w.right.minimum > 0 && (end == len(text) || !w.right.first.has(text[end])) {
-			return nil
-		}
-	}
-	if w.addressDesignator {
-		if end == len(text) {
-			return nil
-		}
-		b := text[end]
-		if w.key == "к" {
-			if b < '0' || b > '9' {
-				return nil
-			}
-		} else if b < 128 && b != '.' && b != ',' && (b < '0' || b > '9') && b != ' ' && (b < 9 || b > 13) && (b < 28 || b > 31) {
 			return nil
 		}
 	}
