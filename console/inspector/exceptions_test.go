@@ -23,8 +23,8 @@ func TestExceptionEndpoints(t *testing.T) {
 	}
 	var change rulesmgr.Change
 	m.OnChange(func(c rulesmgr.Change) { change = c })
-	read := NewHandler(nil, nil, WithExceptions(m.Exceptions))
-	write := NewHandler(nil, nil, WithRuleControl(m))
+	read := legacyHandler(nil, nil, WithExceptions(m.Exceptions))
+	write := legacyHandler(nil, nil, WithRuleControl(m))
 	call := func(h http.Handler, method, body, origin, media string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/exceptions", strings.NewReader(body))

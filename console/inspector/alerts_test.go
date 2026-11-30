@@ -8,7 +8,7 @@ import (
 )
 
 func TestReadAlerts(t *testing.T) {
-	handler := NewHandler(nil, nil, WithAlerts(func() alerts.Status {
+	handler := legacyHandler(nil, nil, WithAlerts(func() alerts.Status {
 		return alerts.Status{Active: 1, Alerts: []alerts.Entry{{Alert: alerts.Alert{Kind: "drop", Rule: "email"}}}}
 	}))
 	w := httptest.NewRecorder()

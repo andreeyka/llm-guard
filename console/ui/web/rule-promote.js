@@ -20,14 +20,8 @@ function describe(error) {
 }
 
 async function getPatch(url, signal) {
-  const res = await fetch(url, { signal, cache: 'no-store', headers: { Accept: 'text/plain' } })
-  if (res.status === 401) dispatchEvent(new Event(LOCKED))
-  if (!res.ok) {
-    const err = new HTTPError(res.status)
-    err.data = await res.json().catch(() => null)
-    throw err
-  }
-  return { patch: await res.text(), etag: res.headers.get('ETag') }
+  const data = await sendJSON('GET', url, undefined, signal)
+  return { patch: data.patch, etag: data.digest }
 }
 
 function downloadPatch(target, patch) {

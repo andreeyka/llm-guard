@@ -1,4 +1,4 @@
-import { render, useEffect, useState } from './vendor/preact-htm.js'
+import { render, useEffect, useLayoutEffect, useState } from './vendor/preact-htm.js'
 import { api, html, href, useRoute, useFetch, getActor, setActor, cleanActor, formatBytes, formatCount, LOCKED } from './lib.js'
 import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
@@ -11,6 +11,8 @@ import { Stats } from './stats.js'
 import { RuleEditor } from './rule-editor.js'
 import { RuleHistory } from './history.js'
 import { RulePage, RuleReport } from './analytics.js'
+
+import { UNLOCKED, can, transport, scopes, reveal, setReveal, isAuthenticated } from './transport.js'
 
 function days(seconds) {
   const d = seconds / 86400
@@ -59,7 +61,8 @@ function Header({ section, status, alerts }) {
       <span class="chip" title="Что сохраняется в журнале">${!s.store_bodies ? 'Только метаданные' : s.store_originals ? 'Оригиналы и копии' : 'Только маскированные копии'}</span>
       <span class="chip" title="Размер базы журнала на диске">БД: ${formatBytes(s.disk_bytes)}</span>
       <span class=${'chip' + (s.dropped ? ' warn' : '')} title="Записи, не попавшие в журнал из-за переполнения очереди">Потеряно: ${formatCount(s.dropped)}</span>
-      <a class=${'chip' + (alerts.data?.active ? ' warn' : '')} href="#/alerts" aria-current=${section === 'alerts' ? 'page' : null}>Оповещения: ${formatCount(alerts.data?.active)}</a>
+      ${can('alerts.list') && html`<a class=${'chip' + (alerts.data?.active ? ' warn' : '')} href="#/alerts" aria-current=${section === 'alerts' ? 'page' : null}>Оповещения: ${formatCount(alerts.data?.active)}</a>`}
+      ${scopes().includes('reveal') && html`<label class="chip"><input type="checkbox" checked=${reveal} onChange=${e => setReveal(e.target.checked)}/> Раскрыть значения</label>`}
       ${s.rule_control && html`<${ActorSignature}/>`}
       ${s.console_auth && html`<button class="chip" type="button" onClick=${signOut} title="Забыть ключ на этом устройстве">Выйти</button>`}
     </div>`}
@@ -70,19 +73,25 @@ function App() {
   const route = useRoute()
   const { parts, query } = route
   const [section, id, tab, detail] = parts
-  const status = useFetch(api('status'), section)
-  const [locked, setLocked] = useState(false)
+  const [authTick, setAuthTick] = useState(0)
+  const [locked, setLocked] = useState(() => !isAuthenticated())
   const [tick, setTick] = useState(0)
-  const alerts = useFetch(locked ? null : api('alerts'), section + tick)
+  const status = useFetch(locked ? null : api('status'), section + ':' + authTick + ':' + tick)
+  const alerts = useFetch(locked || !can('alerts.list') ? null : api('alerts'), section + tick)
   useEffect(() => {
     if (locked) return
-    const timer = setInterval(() => setTick(n => n + 1), 30000)
+    const timer = setInterval(() => setTick(n => n + 1), Math.max(1000, transport.poll_interval_ms || 5000))
     return () => clearInterval(timer)
   }, [locked])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const lock = () => setLocked(true)
+    const unlock = () => { setLocked(false); setAuthTick(n => n + 1) }
     addEventListener(LOCKED, lock)
-    return () => removeEventListener(LOCKED, lock)
+    addEventListener(UNLOCKED, unlock)
+    // S5 keeps the iframe hidden until the exchange ACK. Deferred effects
+    // may miss that ACK's login event; reconcile with the memory credential.
+    setLocked(!isAuthenticated())
+    return () => { removeEventListener(LOCKED, lock); removeEventListener(UNLOCKED, unlock) }
   }, [])
   if (locked) return html`<${Login}/>`
   let main
@@ -114,7 +123,7 @@ function App() {
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report', 'exceptions', 'rule-packs'].includes(section) ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main>${main}</main>`
+  return html`<${Header} section=${['rule-editor', 'rule-history', 'rule-report', 'exceptions', 'rule-packs'].includes(section) ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main key=${authTick}>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

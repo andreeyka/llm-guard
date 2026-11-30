@@ -62,7 +62,7 @@ func TestPromotionCapabilities(t *testing.T) {
 			if tc.control {
 				opts = append(opts, WithRuleControl(control))
 			}
-			h := NewHandler(fixtureStore{}, nil, opts...)
+			h := legacyHandler(fixtureStore{}, nil, opts...)
 			w := promotionRequest(h, "GET", "/api/v1/status", "")
 			var status Status
 			if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.RuleControl != tc.control || status.RulePromote != tc.promote {
@@ -92,7 +92,7 @@ func TestPromotionCapabilities(t *testing.T) {
 func TestPromotionSelectionAndWriteGuards(t *testing.T) {
 	const path = "/api/v1/rule-promote"
 	control := &promotionRecorder{}
-	h := NewHandler(fixtureStore{}, nil, WithRuleControl(control))
+	h := legacyHandler(fixtureStore{}, nil, WithRuleControl(control))
 	if w := promotionRequest(h, "GET", path+"?target=project.yaml", ""); w.Code != 200 || control.ids != nil {
 		t.Fatalf("preview all %d: %+v", w.Code, control)
 	}
@@ -131,7 +131,7 @@ func TestPromotionConflictNamesFilesAndRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(fixtureStore{}, nil, WithRuleControl(manager))
+	h := legacyHandler(fixtureStore{}, nil, WithRuleControl(manager))
 	const path = "/api/v1/rule-promote"
 	for _, w := range []*httptest.ResponseRecorder{
 		promotionRequest(h, "GET", path+"?target=early.yaml", ""),

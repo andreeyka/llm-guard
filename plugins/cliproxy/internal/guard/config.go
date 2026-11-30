@@ -52,6 +52,7 @@ type Config struct {
 	History  HistoryConfig `yaml:"history"`
 	Journal  JournalConfig `yaml:"journal"`
 	Limits   Limits        `yaml:"limits"`
+	Portal   PortalConfig  `yaml:"portal"`
 
 	// Unknown lists keys the plugin does not know (status warning).
 	Unknown []string `yaml:"-"`

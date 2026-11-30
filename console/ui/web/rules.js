@@ -339,7 +339,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
     setAsking(null)
     setFailure(null)
     setBusy(b => ({ ...b, [rule.id]: action }))
-    sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/action`), { action, ...options }).then(
+    sendJSON('PUT', api(`rule-action?rule=${encodeURIComponent(rule.id)}`), { action, ...options }).then(
       () => setTick(t => t + 1),
       e => { setBusy(b => { const n = { ...b }; delete n[rule.id]; return n }); setFailure(`${rule.id}: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
@@ -450,7 +450,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
 
 export function RuleHits({ rule, query, selected }) {
   const size = 50
-  const list = useCursorList(api(`rules/${encodeURIComponent(rule)}/hits?limit=${size}`))
+  const list = useCursorList(api(`rule-hits?rule=${encodeURIComponent(rule)}&limit=${size}`))
   return html`
     <div class="toolbar"><h2 class="toolbar-title">Срабатывания правила <code>${rule}</code></h2><span class="spacer"></span>
       <a class="btn" href="#/rules">Все правила</a></div>
@@ -472,7 +472,7 @@ export function RuleHits({ rule, query, selected }) {
 }
 
 export function RuleVersion({ rule, revision, control }) {
-  const v = useFetch(api(`rules/${encodeURIComponent(rule)}/versions/${encodeURIComponent(revision || '')}`))
+  const v = useFetch(api(`rule-version?rule=${encodeURIComponent(rule)}&revision=${encodeURIComponent(revision || '')}`))
   return html`<section class="page">
     <a class="back" href="#/rules">← Все правила</a>
     <div class="editor-head"><h1>Правило <code>${rule}</code></h1><span class="spacer"></span>

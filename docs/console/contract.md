@@ -431,3 +431,30 @@ reveal_required`), примеры в исходниках правил и ист
 - метрики, которых нет в журнале (`RequestID`, `AttemptID`, фазы Timing,
   счётчики Coverage кроме Complete и ObserveSkipped), отдаются как nil или ноль
   с `complete=false`.
+
+## Реализация S13 и миграция HTTP
+
+Рабочие адаптеры L/M/S находятся в `console/portal`, общий Preact UI — в
+`console/ui`. `portal.CPA` возвращает списки точных management/resource-маршрутов
+и принимает principal, проверенный хостом. `portal.Listener` поддерживает TLS,
+drain и rebind; после неудачного drain повторный bind запрещён до завершения
+активных запросов. M использует polling через буферизующий ABI.
+`portal.Broker` реализует `TicketBroker` и `IdentityProvider` для S.
+
+Production `inspector.NewHandler` вызывает S3 Services через ContractHandler.
+Прокси :9081 и CPA отдают одни и те же файлы UI. Динамические legacy URL
+`/flows/{id}`, `/rules/{id}` и прежние JSON DTO больше не обслуживаются production
+HTTP. Используйте точные маршруты манифеста и query-параметры, `schema=1`,
+`instance_id`; для изменений обязательны revision/version CAS. Старые HTTP
+обработчики оставлены только в `_test.go` для регрессионных проверок операций.
+Acceptance-тесты прокси переведены на новый контракт.
+
+UI хранит credential только в памяти: перезагрузка требует нового входа.
+Для внешних клиентов прежнего cookie-входа L ответ POST `/api/v1/session`
+теперь содержит `X-CSRF-Token`. Мутации с cookie требуют этот заголовок,
+привязанный HMAC к сессии, и same-origin проверку; запросы с собственным Bearer
+не используют cookie/CSRF proof. Сам общий UI использует Bearer в памяти.
+Оригиналы раскрываются отдельным переключателем при наличии scope reveal.
+Public shell и каждый ассет доступны без ключа; данные требуют аутентификации,
+ответы имеют `no-store`. Root-типы `ManagementIdentity`/`ScopedIdentity` из S3
+остаются fail-closed заглушками; подключать нужно `portal.CPA` и `portal.Broker`.

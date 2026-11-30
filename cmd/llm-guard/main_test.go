@@ -218,7 +218,7 @@ func TestCADownload(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status", nil))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status?schema=1&instance_id=local", nil))
 	if w.Code != 404 {
 		t.Fatal("other paths must reach the viewer", w.Code)
 	}
@@ -277,10 +277,10 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/v1/status", nil)
+	r := httptest.NewRequest("GET", "/api/v1/status?schema=1&instance_id=local", nil)
 	r.Header.Set("Authorization", "Bearer "+shown)
 	h.ServeHTTP(w, r)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"console_auth":true`) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":1`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()

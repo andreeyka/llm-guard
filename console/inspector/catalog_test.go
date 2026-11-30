@@ -45,7 +45,7 @@ func TestPrivateViewHidesOlderOriginals(t *testing.T) {
 	m := r
 	m.Path, m.Hits = "/v1/chat", []journal.Hit{{ID: "q1", RuleID: "email", Path: "/input", Original: raw}}
 	for _, view := range []Reader{PrivateView{fixtureStore{record: r}}, MetadataView{fixtureStore{record: m}}} {
-		h := NewHandler(view, func() Status { return Status{} })
+		h := legacyHandler(view, func() Status { return Status{} })
 		for _, route := range []string{"/api/v1/flows/old", "/api/v1/flows/old/bodies/original_request", "/api/v1/flows/old/bodies/client_response",
 			"/api/v1/flows/old/conversation/original_request", "/api/v1/rules/email/hits"} {
 			w := httptest.NewRecorder()
@@ -57,7 +57,7 @@ func TestPrivateViewHidesOlderOriginals(t *testing.T) {
 	}
 	// The private view keeps the path hidden in listings as well.
 	w := httptest.NewRecorder()
-	NewHandler(PrivateView{fixtureStore{record: r}}, nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/flows", nil))
+	legacyHandler(PrivateView{fixtureStore{record: r}}, nil).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/flows", nil))
 	if w.Code != 200 || strings.Contains(w.Body.String(), raw) {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -98,7 +98,7 @@ func TestConsoleSwitchesRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
+	h := legacyHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
 	put := func(path, body string, header ...string) int {
 		r := httptest.NewRequest("PUT", path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -143,7 +143,7 @@ func TestConsoleSwitchesRule(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	// Without the option the console stays read-only.
-	plain := NewHandler(WithCatalog(fixtureStore{}, manager), nil)
+	plain := legacyHandler(WithCatalog(fixtureStore{}, manager), nil)
 	r := httptest.NewRequest("PUT", "/api/v1/rules/email/action", strings.NewReader(`{"action":"enforce"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
@@ -159,7 +159,7 @@ func TestConsoleBulkReloadAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager), WithRuleStatus(manager.Status))
+	h := legacyHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager), WithRuleStatus(manager.Status))
 	call := func(method, path, body string) (int, string) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -228,7 +228,7 @@ func TestRuleListExposesActiveDeadlines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
+	h := legacyHandler(WithCatalog(fixtureStore{}, manager), nil, WithRuleControl(manager))
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")

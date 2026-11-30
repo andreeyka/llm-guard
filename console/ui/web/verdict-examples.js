@@ -8,9 +8,9 @@ const maxBytes = 4 * 1024
 
 // Build one editor save for the entire selection, including marks outside the top list.
 async function prepareExamples(rule, mark) {
-  const path = api('rules/') + encodeURIComponent(rule)
-  const src = await sendJSON('GET', path + '/source')
-  const marks = mark ? [mark] : await sendJSON('GET', path + '/verdicts')
+  const path = api('rule?rule=') + encodeURIComponent(rule)
+  const src = await sendJSON('GET', api('rule-source?rule=') + encodeURIComponent(rule))
+  const marks = mark ? [mark] : await sendJSON('GET', api('rule-verdicts?rule=') + encodeURIComponent(rule))
   const examples = { match: [...(src.model.examples?.match || [])], skip: [...(src.model.examples?.skip || [])] }
   const added = []
   let unavailable = 0
@@ -18,7 +18,7 @@ async function prepareExamples(rule, mark) {
     let text
     if (!v.flow_id || !v.hit_id) { unavailable++; continue }
     try {
-      const snippet = await sendJSON('GET', api(`flows/${encodeURIComponent(v.flow_id)}/hits/${encodeURIComponent(v.hit_id)}/snippet`))
+      const snippet = await sendJSON('GET', api(`hit-snippet?flow=${encodeURIComponent(v.flow_id)}&hit=${encodeURIComponent(v.hit_id)}`))
       if (snippet.rule !== rule || snippet.value !== v.value) throw new Error('Срабатывание не соответствует отмеченному значению.')
       text = snippet.text
     } catch (e) {

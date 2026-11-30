@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,6 +202,11 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	browser := &http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}
 	defer browser.CloseIdleConnections()
 	get := func(path string, v any) bool {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + "schema=1&instance_id=local"
 		req, err := http.NewRequest("GET", "http://"+admin+path, nil)
 		if err != nil {
 			return false
@@ -263,21 +269,21 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	var toolCall, toolResult bool
 	for _, flow := range flows.Items {
 		var detail struct{ Hits []struct{ Direction string } }
-		var sent, received, client struct{ Text string }
-		path := "/api/v1/flows/" + flow.ID
-		if flow.Endpoint != "test-codex" || !get(path, &detail) ||
-			!get(path+"/bodies/sent_request", &sent) || !get(path+"/bodies/received_response", &received) ||
-			!get(path+"/bodies/client_response", &client) {
+		var sent, received, client struct{ Body struct{ Text string } }
+		path := "flow=" + url.QueryEscape(flow.ID) + "&reveal=true"
+		if flow.Endpoint != "test-codex" || !get("/api/v1/flow?"+path, &detail) ||
+			!get("/api/v1/flow-body?"+path+"&kind=sent_request", &sent) || !get("/api/v1/flow-body?"+path+"&kind=received_response", &received) ||
+			!get("/api/v1/flow-body?"+path+"&kind=client_response", &client) {
 			t.Fatal("wrong journal flow", flow)
 		}
-		if strings.Contains(sent.Text, reviewer) || strings.Contains(sent.Text, userAddress) {
+		if strings.Contains(sent.Body.Text, reviewer) || strings.Contains(sent.Body.Text, userAddress) {
 			t.Fatal("plaintext in sent-request journal side")
 		}
 		for _, h := range detail.Hits {
-			if h.Direction == "response" && strings.Contains(received.Text, ownerToken) && strings.Contains(client.Text, userAddress) {
+			if h.Direction == "response" && strings.Contains(received.Body.Text, ownerToken) && strings.Contains(client.Body.Text, userAddress) {
 				toolCall = true
 			}
-			if h.Direction == "request" && strings.Contains(sent.Text, newToken) {
+			if h.Direction == "request" && strings.Contains(sent.Body.Text, newToken) {
 				toolResult = true
 			}
 		}

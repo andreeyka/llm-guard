@@ -123,17 +123,17 @@ function ValueRow({ v, rule, total, control, onChanged, canBan, canPromote, whol
   const mark = verdict => {
     setBusy(true)
     setError(null)
-    sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/verdicts`), { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
+    sendJSON('PUT', api(`rule-verdicts?rule=${encodeURIComponent(rule.id)}`), { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
       .then(() => { setBusy(false); onChanged() }, e => { setBusy(false); setError(e.message) })
   }
   // The value goes to the rule's banlist through the console, like a save in the editor.
   const ban = () => {
     setBusy(true)
     setError(null)
-    sendJSON('GET', api(`rules/${encodeURIComponent(rule.id)}/source`)).then(src => {
+    sendJSON('GET', api(`rule-source?rule=${encodeURIComponent(rule.id)}`)).then(src => {
       const model = { ...src.model, banlist: [...new Set([...(src.model.banlist || []), v.example])] }
-      return sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}`), { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
-    }).then(() => sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/verdicts`), { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
+      return sendJSON('PUT', api(`rule?rule=${encodeURIComponent(rule.id)}`), { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
+    }).then(() => sendJSON('PUT', api(`rule-verdicts?rule=${encodeURIComponent(rule.id)}`), { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
       .then(() => { setBusy(false); setAction(''); setReason(''); onChanged('Значение добавлено в banlist правила и отмечено как ложное.') }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
   }
   const exclude = async () => {
@@ -193,9 +193,9 @@ const wholeValue = model => {
 function Analytics({ rule, control, onRuleChanged }) {
   const [tick, setTick] = useState(0)
   const [saved, setSaved] = useState('')
-  const a = useFetch(api(`rules/${encodeURIComponent(rule.id)}/analytics?top=20`), tick)
+  const a = useFetch(api(`rule-analytics?rule=${encodeURIComponent(rule.id)}&top=20`), tick)
   const costs = useFetch(api('rule-costs'))
-  const source = useFetch(control && rule.active ? api(`rules/${encodeURIComponent(rule.id)}/source`) : null, tick)
+  const source = useFetch(control && rule.active ? api(`rule-source?rule=${encodeURIComponent(rule.id)}`) : null, tick)
   if (a.error) return html`<${Notice} tone="danger">${a.error}<//>`
   if (!a.data) return html`<${Loading}/>`
   const d = a.data

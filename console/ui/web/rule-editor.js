@@ -542,14 +542,14 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status, onMov
     const target = isNew ? ruleId : id
     setSaving(true)
     setFailure(null)
-    sendJSON('PUT', api(`rules/${encodeURIComponent(target)}`), { source, create: isNew, reason: reason.trim() || undefined }).then(
+    sendJSON('PUT', api(`rule?rule=${encodeURIComponent(target)}`), { source, create: isNew, reason: reason.trim() || undefined }).then(
       () => { location.hash = href(['rules'], { q: target, saved: target }) },
       e => { setSaving(false); setFailure(e.data?.error ? `${label(problemLabels, e.data.error.kind, e.data.error.message)}${e.data.error.field ? ` (${fieldName(e.data.error.field)})` : ''}` : e.message) })
   }
   const remove = () => {
     setAsking(false)
     setSaving(true)
-    sendJSON('DELETE', api(`rules/${encodeURIComponent(id)}`), reason.trim() ? { reason: reason.trim() } : undefined).then(
+    sendJSON('DELETE', api(`rule?rule=${encodeURIComponent(id)}`), reason.trim() ? { reason: reason.trim() } : undefined).then(
       () => { location.hash = href(['rules'], { q: id }) },
       e => { setSaving(false); setFailure(e.data?.error ? label(problemLabels, e.data.error.kind) : e.message) })
   }
@@ -612,7 +612,7 @@ export function RuleEditor({ id, query, status }) {
   const from = query.get('from')
   const [movedTo, setMovedTo] = useState('')
   const schema = useFetch(api('rule-schema'))
-  const src = useFetch(id ? api(`rules/${encodeURIComponent(id)}/source`) : from ? api(`rules/${encodeURIComponent(from)}/source`) : null, movedTo)
+  const src = useFetch(id ? api(`rule-source?rule=${encodeURIComponent(id)}`) : from ? api(`rule-source?rule=${encodeURIComponent(from)}`) : null, movedTo)
   const [template, setTemplate] = useState(templates[0].id)
   if (status && !status.rule_control) {
     return html`<section class="page"><a class="back" href="#/rules">← Все правила</a>

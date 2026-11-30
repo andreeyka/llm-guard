@@ -1,21 +1,14 @@
 // Shared helpers: routing, data loading and formatting.
 import { html, useEffect, useState } from './vendor/preact-htm.js'
 
-export { html }
+import { request, transport, HTTPError, LOCKED } from './transport.js'
+export { html, HTTPError, LOCKED }
 
 // The transport that serves the console publishes its public bootstrap in
 // <meta name="llm-guard-transport">: same-origin mount paths, never secrets.
 // API URLs are built from its base_path; the console hardcodes no prefix, so
 // the same files work under the proxy listener, CPA management or a scoped
 // listener.
-const transport = (() => {
-  try {
-    return JSON.parse(document.querySelector('meta[name="llm-guard-transport"]')?.content || 'null')
-  } catch {
-    return null
-  }
-})()
-
 export function api(path) {
   if (typeof transport?.base_path !== 'string' || !transport.base_path.endsWith('/')) throw new Error('Транспорт консоли не передал base_path.')
   return transport.base_path + path
@@ -48,42 +41,8 @@ export function useRoute() {
   return route
 }
 
-export class HTTPError extends Error {
-  constructor(status) {
-    super(status === 404 ? 'Запись отсутствует или срок хранения истёк.' : status === 400 ? 'Неверный запрос.' : status === 401 ? 'Нужен ключ консоли.' : 'Журнал недоступен.')
-    this.status = status
-  }
-}
-
-// LOCKED fires when the console asks for its key; app.js shows the sign-in screen.
-export const LOCKED = 'llm-guard:locked'
-
-export async function getJSON(url, signal) {
-  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
-  if (res.status === 401) dispatchEvent(new Event(LOCKED))
-  if (!res.ok) throw new HTTPError(res.status)
-  return res.json()
-}
-
-// sendJSON makes a change and resolves with the parsed reply. A failed reply
-// rejects with an HTTPError whose .data holds the server's JSON, if any.
-export async function sendJSON(method, url, body, signal) {
-  const init = { method, signal, headers: { Accept: 'application/json' } }
-  if (method !== 'GET') Object.assign(init.headers, actorHeaders())
-  if (body !== undefined) {
-    init.headers['Content-Type'] = 'application/json'
-    init.body = JSON.stringify(body)
-  }
-  const res = await fetch(url, init)
-  if (res.status === 401) dispatchEvent(new Event(LOCKED))
-  const data = await res.json().catch(() => null)
-  if (!res.ok) {
-    const err = new HTTPError(res.status)
-    err.data = data
-    throw err
-  }
-  return data
-}
+export async function getJSON(url, signal) { return request('GET', url, undefined, signal) }
+export async function sendJSON(method, url, body, signal) { return request(method, url, body, signal, getActor() || '') }
 
 // useFetch loads url (null skips) and reloads when url or tick changes.
 export function useFetch(url, tick = 0) {

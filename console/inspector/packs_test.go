@@ -37,11 +37,11 @@ func TestPackChangesRequireWriteAndAudit(t *testing.T) {
 	body := `{"source":"team","digest":"reviewed","reason":" проверить "}`
 	for _, verb := range []string{"apply", "rollback"} {
 		path := "/api/v1/rule-packs/" + verb
-		read := NewHandler(fixtureStore{}, nil)
+		read := legacyHandler(fixtureStore{}, nil)
 		if w := promotionRequest(read, "POST", path, body); w.Code < 400 {
 			t.Fatal("read-only console accepted", verb)
 		}
-		h := NewHandler(fixtureStore{}, nil, WithRuleControl(p))
+		h := legacyHandler(fixtureStore{}, nil, WithRuleControl(p))
 		count := p.writes
 		for _, headers := range [][]string{{"Sec-Fetch-Site", "cross-site"}, {"Content-Type", "text/plain"}, {"X-LLM-Guard-Actor-Encoding", "bad"}} {
 			if w := promotionRequest(h, "POST", path, body, headers...); w.Code < 400 || p.writes != count {
@@ -100,7 +100,7 @@ func TestPackPreviewEffectiveRulesAndJournal(t *testing.T) {
 		{"analytics", store, false, []Option{WithAnalytics(nil, false, true)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewHandler(tc.reader, nil, append(tc.options, f, eval)...)
+			h := legacyHandler(tc.reader, nil, append(tc.options, f, eval)...)
 			w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team","rollback":true,"flows":1}`)
 			var got packPreview
 			if w.Code != 200 || strings.Contains(w.Body.String(), "INV-12345") {
@@ -164,7 +164,7 @@ func TestReplayToolArgumentFields(t *testing.T) {
 		}},
 		{PrivateView{store}, false, map[domain.RuleID]packHitDelta{}},
 	} {
-		h := NewHandler(tc.reader, nil, preview, eval)
+		h := legacyHandler(tc.reader, nil, preview, eval)
 		w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team"}`)
 		var got packPreview
 		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil || got.Replay.Available != tc.available || got.Replay.Partial ||
@@ -183,7 +183,7 @@ func TestReplayToolArgumentFields(t *testing.T) {
 	// inside the arguments string.
 	source := before.RuleYAML["coordinates_bbox"] + "\nscope: {paths: ['/input/0/arguments/bbox']}\n"
 	request := `{"source":` + mustJSON(source) + `,"replaces":"coordinates_bbox"}`
-	h := NewHandler(store, nil, WithRuleControl(manager), eval)
+	h := legacyHandler(store, nil, WithRuleControl(manager), eval)
 	w := promotionRequest(h, "POST", "/api/v1/rule-drafts/backtest", request)
 	var draft backtestResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &draft); w.Code != 200 || err != nil || draft.Partial || draft.Rule.Before != 0 || draft.Rule.After != 1 || len(draft.Added) != 1 {

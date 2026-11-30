@@ -72,6 +72,8 @@ type Catalog struct {
 }
 type RegistryEntry struct {
 	Name        string   `json:"name"`
+	Group       string   `json:"group,omitempty"`
+	Category    string   `json:"category,omitempty"`
 	Description string   `json:"description"`
 	Pattern     string   `json:"pattern,omitempty"`
 	Examples    []string `json:"examples"`
