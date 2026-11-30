@@ -1131,8 +1131,8 @@ alerts:
 | Провайдер | Операции |
 |---|---|
 | OpenAI | Chat Completions, Responses (и `compact`, `input_tokens`), Conversations (создание, элементы), Completions, Embeddings |
-| ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact` |
-| Anthropic | Messages, `count_tokens` |
+| ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/tasks`, usage, настройки, кредиты, memories, аналитика) как JSON-документы; остальной веб ChatGPT — отказ |
+| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики и отзывы Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`) как JSON-документы |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
 | Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
@@ -1154,7 +1154,12 @@ endpoints:
   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 ```
 
-Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini`. Каталог
+Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini` и `json` —
+JSON-объект без протокола модели: телеметрия, облачные задачи. В нём правила
+читают каждое строковое значение на любой глубине. Ключи не читаются, а тело,
+которое не является объектом, отклоняется. Ответ на такой запрос не
+восстанавливается, поэтому `json` требует операцию `count_tokens`, `embed` или
+`store`. Каталог
 тоже перечитывается по `SIGHUP`.
 
 ### Операции провайдера и отказ по умолчанию
@@ -1175,9 +1180,9 @@ WebSocket-upgrade к операции, которой нет в каталоге
 |---|---|---|---|
 | `generate` (по умолчанию) | генерация | маскируется | восстанавливается |
 | `count_tokens` | подсчёт токенов: Claude `count_tokens`, Responses `input_tokens`, Gemini `countTokens` | маскируется | доставляется как есть |
-| `complete` | устаревшие completions и FIM (`prompt`, `suffix`) | маскируется | доставляется как есть: маркеры в ответе клиент увидит маркерами |
+| `complete` | устаревшие completions и FIM (`prompt`, `suffix`) | маскируется | восстанавливается (`choices[].text`, в том числе в потоке) |
 | `embed` | эмбеддинги (`input`; Gemini `content`, `requests`) | маскируется | векторы, как есть |
-| `store` | элементы, которые провайдер хранит: Responses conversations | маскируется | как есть |
+| `store` | то, что провайдер хранит: Responses conversations, облачные задачи Codex, телеметрия | маскируется | как есть |
 
 Тело каждой операции читает реестр членов своего формата, как и тело
 генерации. `prompt` и `input` — строка или список строк. Список токенов
@@ -1208,6 +1213,22 @@ endpoints:
 uninspected_operations:
   - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
 ```
+
+**ChatGPT в браузере.** `chatgpt.com` — хост провайдера: на нём работает
+Codex с входом через аккаунт ChatGPT. Описаны все операции Codex CLI на этом
+хосте; остальной веб ChatGPT (`/backend-api/conversation` и прочее) получает
+отказ `unregistered_operation`. Через `intercept.bypass` исключается только
+хост целиком:
+
+```yaml
+intercept:
+  bypass: ['chatgpt.com', '*.chatgpt.com']   # ВНИМАНИЕ: снимает защиту и с Codex
+```
+
+Это выключает и защиту Codex со входом через ChatGPT. Если нужен веб ChatGPT
+без прокси, а Codex — через прокси, направьте мимо прокси только браузер
+(исключение `chatgpt.com` в его настройках прокси или в PAC-файле) или
+запустите для браузера отдельный экземпляр прокси с этим `bypass`.
 
 Хост, где наряду с AI API работают другие сервисы, после добавления записи
 становится хостом провайдера целиком. Его прочие операции с телом нужно либо
@@ -1661,6 +1682,22 @@ rules:
    сравнивается без учёта регистра, запрос с телом к защищаемой операции
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+
+### Миграция: операции Codex, телеметрия Claude Code, ответы completions (S18)
+
+1. **Формат `json`** для запросов без протокола модели: каждое строковое
+   значение читается правилами. Новые записи:
+   - Codex CLI на `chatgpt.com`: `wham/tasks` (облачные задачи и их
+     действия), usage-запросы, настройки, кредиты, проверка аккаунта,
+     сообщения workspace, security setup, `codex/memories/*`,
+     `codex/analytics-events/events`, история коннекторов, agent identity;
+   - Claude Code на `api.anthropic.com`: `api/event_logging/batch` и `v2/batch`,
+     `api/eval/*` и `api/eval-authed/*`, `api/claude_code/metrics`,
+     `api/claude_cli_feedback`.
+
+   Раньше (S17) эти запросы отклонялись, до S17 уходили как есть.
+2. **Ответы `complete`** (устаревшие completions и FIM) восстанавливаются:
+   `choices[].text` и потоковые фрагменты, как ответы `generate`.
 
 ### Миграция: операции вне каталога (S17)
 
