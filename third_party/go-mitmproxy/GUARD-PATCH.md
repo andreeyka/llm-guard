@@ -122,3 +122,28 @@ every closed proxy, its addons and their compiled rules alive: a test process
 grew by hundreds of megabytes per proxy-backed test until it was killed. The
 listener now closes (Accept returns net.ErrClosed, a late connection is closed
 rather than blocking). Test: TestCloseStopsAttacker.
+
+## PX-1: Request targets and tunnel transport
+
+`requestTarget` validates the target before HTTP and WebSocket addons at both
+entry points. It maps upgrade-only `ws`/`wss` to `http`/`https`, refuses other
+schemes with 400, and refuses a scheme or authority inconsistent with CONNECT
+with 421. Addons judge the normalized target that will be delivered.
+
+Pinned HTTP transports explicitly refuse TLS dialing, and pinned TLS transports
+refuse plain dialing, so a mismatched request cannot fall back to a fresh dial
+outside `DialControl`. `IsTls` accepts every TLS record minor version and
+SSLv2-compatible ClientHello framing, safely handles short slices, and leaves
+unsupported handshakes to the TLS parser. The unused `GetTunnelType` API and
+its constants were removed.
+
+`Options.DenyRawTunnel` closes non-HTTP/non-TLS streams instead of copying them;
+llm-guard enables it in public mode. The default remains false, and explicit
+interception bypasses retain their direct tunnel. An eager upstream certificate
+handshake may precede a refusal, but no refused HTTP request is forwarded.
+
+Regression coverage: `TestRequestTargetSchemes`,
+`TestPinnedTransportRefusesSecondDial`, `TestIsTlsRecordVersions`, and
+`TestPublicRawTunnelClosed`. Root guard tests verify absolute WebSocket targets
+and changed TLS record framing in lazy and eager certificate modes, including
+the MITM certificate, addon refusal, and absence of upstream HTTP requests.
