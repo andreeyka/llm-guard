@@ -13,30 +13,122 @@ import (
 	"time"
 )
 
-// analysisTables are kept across journal resets and retention: the salt
-// that keys value fingerprints and the verdicts people give to values.
+// Analysis metadata and verdicts are kept across journal resets and retention.
 const analysisSchema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS verdicts(rule_id TEXT NOT NULL, value TEXT NOT NULL, verdict TEXT NOT NULL,
   at INTEGER NOT NULL, flow_id TEXT NOT NULL, hit_id TEXT NOT NULL, PRIMARY KEY(rule_id, value));`
 
-func (s *Store) analysisTables() error {
-	if _, err := s.db.Exec(analysisSchema); err != nil {
+func fingerprintCheck(key []byte) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("llm-guard/journal/fingerprint-key-check/v1"))
+	return m.Sum(nil)
+}
+
+func (s *Store) initFingerprintKey(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, analysisSchema); err != nil {
 		return err
 	}
-	err := s.db.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&s.salt)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.salt = make([]byte, 32)
-		if _, err = rand.Read(s.salt); err != nil {
+	var check []byte
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='fingerprint_key_check'").Scan(&check)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	missing := errors.Is(err, sql.ErrNoRows)
+	key, keyErr := s.keys.FingerprintKey(ctx)
+	if keyErr != nil && missing {
+		if k, ok := s.keys.(FileKeys); ok {
+			key = make([]byte, 32)
+			if _, err = rand.Read(key); err != nil {
+				return err
+			}
+			if err = k.createFingerprintKey(key); err != nil {
+				return err
+			}
+			key, keyErr = k.FingerprintKey(ctx)
+		}
+	}
+	if keyErr != nil {
+		return fmt.Errorf("%w: %v", ErrKeyUnavailable, keyErr)
+	}
+	if len(key) != 32 {
+		return ErrKeyUnavailable
+	}
+	if !missing && !hmac.Equal(check, fingerprintCheck(key)) {
+		return ErrKeyUnavailable
+	}
+	if missing {
+		if _, err = s.db.ExecContext(ctx, "INSERT INTO meta VALUES('fingerprint_key_check',?)", fingerprintCheck(key)); err != nil {
 			return err
 		}
-		_, err = s.db.Exec("INSERT INTO meta(key, value) VALUES('value_salt', ?)", s.salt)
 	}
+	s.salt = key
+	return nil
+}
+
+// migrateFingerprintKey preserves all existing fingerprints and verdicts.
+func (s *Store) migrateFingerprintKey() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var salt []byte
+	if err = tx.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&salt); err != nil {
+		return err
+	}
+	if len(salt) != 32 {
+		return ErrKeyUnavailable
+	}
+	if k, ok := s.keys.(FileKeys); ok {
+		if err = k.createFingerprintKey(salt); err != nil {
+			return fmt.Errorf("journal fingerprint key in %s does not match journal %s: %w", k.Dir, s.path, err)
+		}
+	} else {
+		key, e := s.keys.FingerprintKey(context.Background())
+		if e != nil || !hmac.Equal(key, salt) {
+			return fmt.Errorf("%w: provider must supply the existing journal value_salt for migration", ErrKeyUnavailable)
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM meta WHERE key='value_salt'"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO meta VALUES('fingerprint_key_check',?)", fingerprintCheck(salt)); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("PRAGMA user_version=5"); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.finishFingerprintCheckpoint()
+}
+
+// finishFingerprintCheckpoint records completion only after the legacy salt is
+// removed from database/WAL pages. A crash or busy reader leaves no completion
+// marker, so the next Open retries even though schema 5 is already committed.
+func (s *Store) finishFingerprintCheckpoint() error {
+	var complete int
+	if err := s.db.QueryRow("SELECT count(*) FROM meta WHERE key='fingerprint_checkpoint_done'").Scan(&complete); err != nil {
+		return err
+	}
+	if complete != 0 {
+		return nil
+	}
+	var busy, frames, done int
+	if err := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return fmt.Errorf("journal schema 5 committed but fingerprint checkpoint busy; cleanup pending, stop other journal readers and retry")
+	}
+	_, err := s.db.Exec("INSERT INTO meta VALUES('fingerprint_checkpoint_done',x'01')")
 	return err
 }
 
 // Fingerprint identifies a value without revealing it: a keyed hash whose
-// key never leaves the journal database. Equal values share a fingerprint,
+// key is stored separately from the journal database. Equal values share a fingerprint,
 // so distinct values can be counted even when originals are not kept.
 func (s *Store) Fingerprint(value string) string {
 	m := hmac.New(sha256.New, s.salt)

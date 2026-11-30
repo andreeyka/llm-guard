@@ -259,7 +259,7 @@ plugins:
       journal:
         store: "off"            # off | console — журнал консоли S8 в dir
         dir: journal            # абсолютный или относительно data_dir; каталог 0700
-        key_dir: keys/journal   # ключи шифрования журнала (по умолчанию data_dir/keys/journal): абсолютный или относительно data_dir, вне dir; каталог 0700, ключи 0600
+        key_dir: keys/journal   # ключи шифрования и fingerprint.key (по умолчанию data_dir/keys/journal): абсолютный или относительно data_dir, вне dir; каталог 0700, ключи 0600
         key_epoch: "1"          # базовая эпоха ключа журнала, 1–64 символа [A-Za-z0-9_-]; смена — ротация (docs/console/journal.md)
         ttl: 720h               # хранение записей журнала (30 дней, как в прокси)
         capture: metadata       # metadata | redacted | originals

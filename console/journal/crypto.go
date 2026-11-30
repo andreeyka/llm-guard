@@ -25,6 +25,9 @@ type Key struct {
 // KeyProvider must be concurrency-safe. An epoch ID permanently identifies the
 // same key material; never replace a key while keeping its ID.
 type KeyProvider interface {
+	// FingerprintKey returns the stable 32-byte HMAC key for value fingerprints.
+	// It is independent of encryption epochs and never stored in journal.db.
+	FingerprintKey(context.Context) ([]byte, error)
 	Current(context.Context) (Key, error)
 	Lookup(context.Context, string) (Key, error)
 }
