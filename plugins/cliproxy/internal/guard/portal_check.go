@@ -3,6 +3,7 @@ package guard
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,19 +12,54 @@ import (
 	"time"
 )
 
-// Stock CPA cannot acknowledge route registration. The first verified
-// management request supplies a key transiently for a bounded self-probe.
-// It is never stored on the mount, persisted, logged or forwarded off-origin.
+type routeVerdict uint8
+
+const (
+	routesPending routeVerdict = iota
+	routesAccepted
+	routesRejected
+)
+
+const routeCheckTimeout = 15 * time.Second
+
+// verdictLocked must be called with m.checkMu held.
+func (m *portalMount) verdictLocked() routeVerdict {
+	if !m.confirmed && !m.checked {
+		return routesPending
+	}
+	if len(m.checks) == 0 {
+		return routesRejected
+	}
+	for _, outcome := range m.checks {
+		if outcome != "accepted" {
+			return routesRejected
+		}
+	}
+	return routesAccepted
+}
+
+// Credentials are used transiently and never stored, logged or sent off-origin.
+type probeCredential struct{ header, value string }
+
+func probeCredentialFrom(h http.Header) (probeCredential, bool) {
+	for _, name := range []string{"Authorization", "X-Management-Key"} {
+		if value := h.Get(name); value != "" {
+			return probeCredential{name, value}, true
+		}
+	}
+	return probeCredential{}, false
+}
+
+// Stock CPA cannot acknowledge registration. The first authenticated management
+// request supplies credentials for sequential probes of every registered route.
 // Probes bypass operations, so POST/DELETE checks have no side effects.
-func (m *portalMount) checkRoutes(parent context.Context, authorization string) error {
+func (m *portalMount) checkRoutes(parent context.Context, cred probeCredential) error {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
-	if m.checked {
-		for _, v := range m.checks {
-			if v != "accepted" {
-				return fmt.Errorf("route_conflict")
-			}
-		}
+	switch m.verdictLocked() {
+	case routesRejected:
+		return fmt.Errorf("route_conflict")
+	case routesAccepted:
 		return nil
 	}
 	if err := safeProbeOrigin(m.checkOrigin); err != nil {
@@ -32,36 +68,32 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 	if time.Now().Before(m.retryAt) {
 		return fmt.Errorf("route_check_pending")
 	}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, routeCheckTimeout)
 	defer cancel()
-	tr := &http.Transport{}
+	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 2}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	failed := false
 	transient := false
 	permanent := false
-	management := m.management
-	for i, r := range management {
-		if r.Method == "GET" && r.Path == "/v0/management/llm-guard/capabilities" {
-			management = management[i : i+1]
-			break
-		}
-	}
-	for _, route := range management[:min(1, len(management))] {
-		key := route.Method + " " + route.Path
-		req, err := http.NewRequestWithContext(ctx, route.Method, m.checkOrigin+route.Path, nil)
+	checks := make(map[string]string)
+	management, resources := m.registration()
+	for _, route := range management {
+		path := "/v0/management" + route.Path
+		key := route.Method + " " + path
+		req, err := http.NewRequestWithContext(ctx, route.Method, m.checkOrigin+path, nil)
 		if err != nil {
 			permanent = true
-			m.checks[key] = "invalid_origin"
+			checks[key] = "invalid_origin"
 			failed = true
 			continue
 		}
-		req.Header.Set("Authorization", authorization)
+		req.Header.Set(cred.header, cred.value)
 		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
 		resp, err := client.Do(req)
 		if err != nil {
 			transient = true
-			m.checks[key] = "unreachable"
+			checks[key] = "unreachable"
 			failed = true
 			continue
 		}
@@ -70,21 +102,20 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		if resp.StatusCode >= 500 || resp.StatusCode == 429 {
 			transient = true
 		}
-		if resp.StatusCode != 204 || resp.Header.Get("X-LLMGuard-Route-Probe") != m.probe {
+		if resp.StatusCode != 204 || subtle.ConstantTimeCompare([]byte(resp.Header.Get("X-LLMGuard-Route-Probe")), []byte(m.probe)) != 1 {
 			permanent = permanent || (resp.StatusCode < 500 && resp.StatusCode != 429)
-			m.checks[key] = "route_conflict"
+			checks[key] = "route_conflict"
 			failed = true
 		} else {
-			m.checks[key] = "accepted"
+			checks[key] = "accepted"
 		}
 	}
-	_, resources := m.registration()
-	for _, route := range resources[:min(1, len(resources))] {
+	for _, route := range resources {
 		key := "GET " + route.Path
 		req, err := http.NewRequestWithContext(ctx, "GET", m.checkOrigin+route.Path, nil)
 		if err != nil {
 			permanent = true
-			m.checks[key] = "invalid_origin"
+			checks[key] = "invalid_origin"
 			failed = true
 			continue
 		}
@@ -92,7 +123,7 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		resp, err := client.Do(req)
 		if err != nil {
 			transient = true
-			m.checks[key] = "unreachable"
+			checks[key] = "unreachable"
 			failed = true
 			continue
 		}
@@ -109,12 +140,13 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		}
 		if err != nil || resp.StatusCode != 200 || !bytes.Equal(body, expected.Body.Bytes()) {
 			permanent = permanent || (err == nil && resp.StatusCode < 500 && resp.StatusCode != 429)
-			m.checks[key] = "route_conflict"
+			checks[key] = "route_conflict"
 			failed = true
 		} else {
-			m.checks[key] = "accepted"
+			checks[key] = "accepted"
 		}
 	}
+	m.checks = checks
 	m.checked = permanent || !transient
 	if transient && !permanent {
 		if m.retryDelay == 0 {
@@ -143,14 +175,14 @@ func (m *portalMount) routeStatus() (string, map[string]string) {
 	defer m.checkMu.Unlock()
 	checks := map[string]string{}
 	fault := ""
-	if !m.checked {
+	switch m.verdictLocked() {
+	case routesPending:
 		fault = "route_check_pending"
+	case routesRejected:
+		fault = "route_conflict"
 	}
 	for k, v := range m.checks {
 		checks[k] = v
-		if m.checked && v != "accepted" {
-			fault = "route_conflict"
-		}
 	}
 	return fault, checks
 }
