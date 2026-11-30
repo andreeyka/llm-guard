@@ -32,3 +32,8 @@ compatible:
   - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
   - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+# Before the comparison a request path is normalized by these steps, in this
+# order, so that spelling variants a lenient gateway accepts stay protected:
+# /V1//chat/./completions/ is /v1/chat/completions. A layer that sets the
+# list replaces it as a whole.
+compatible_normalize: [decode_percent, resolve_dots, collapse_slashes, trim_trailing_slash, fold_case]
