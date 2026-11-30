@@ -140,3 +140,16 @@ Regression tests in `proxy/upstream_test.go` verify environment isolation
 (with a subprocess because Go caches environment proxy settings), direct
 dial control, constructor rejection, and use of the configured dialer for
 a local HTTP CONNECT proxy.
+
+## PX-2 review: mutable options and upstream dialer coverage
+
+`getUpstreamProxyUrl` checks `DialControl` before `Opts.Upstream`, so changing
+options after construction cannot enable an upstream that bypasses final
+destination checks. `SetUpstreamProxy` godoc identifies its trusted override
+semantics and warns against untrusted input.
+
+Tests cover mutated options and preserved trusted callback precedence,
+HTTP/HTTPS CONNECT success, and HTTP/HTTPS/SOCKS5 dialer Control refusal.
+The environment subprocess must report the exact target test passing; an
+empty test selection can no longer silently succeed. All network tests use
+loopback listeners with bounded dial operations.

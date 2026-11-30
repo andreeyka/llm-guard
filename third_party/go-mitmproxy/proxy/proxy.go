@@ -136,6 +136,10 @@ func (proxy *Proxy) SetShouldInterceptRule(rule func(req *http.Request) bool) {
 	proxy.shouldIntercept = rule
 }
 
+// SetUpstreamProxy installs a trusted programmatic choice, not a callback for
+// untrusted input. It takes precedence over DialControl's direct-only policy:
+// the chosen proxy resolves and dials the final destination, which DialControl
+// cannot validate by checking the connection to that proxy.
 func (proxy *Proxy) SetUpstreamProxy(fn func(req *http.Request) (*url.URL, error)) {
 	proxy.upstreamProxy = fn
 }
@@ -151,11 +155,11 @@ func (proxy *Proxy) getUpstreamProxyUrl(req *http.Request) (*url.URL, error) {
 	if proxy.upstreamProxy != nil {
 		return proxy.upstreamProxy(req)
 	}
-	if len(proxy.Opts.Upstream) > 0 {
-		return url.Parse(proxy.Opts.Upstream)
-	}
 	if proxy.Opts.DialControl != nil {
 		return nil, nil
+	}
+	if len(proxy.Opts.Upstream) > 0 {
+		return url.Parse(proxy.Opts.Upstream)
 	}
 	cReq := &http.Request{URL: &url.URL{Scheme: "https", Host: req.Host}}
 	return http.ProxyFromEnvironment(cReq)
