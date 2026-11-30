@@ -123,8 +123,7 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 		return nil, nil, err
 	}
 	stop := make(chan struct{})
-	go func() {
-		defer func() { _ = recover() }()
+	spawn(c.Report, "memory_prune", func() {
 		t := time.NewTicker(min(c.TTL, time.Minute))
 		defer t.Stop()
 		for {
@@ -135,7 +134,7 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 				s.Prune()
 			}
 		}
-	}()
+	})
 	return s, sync.OnceValue(func() error { close(stop); return nil }), nil
 }
 
@@ -284,22 +283,20 @@ type realEngine struct {
 func (r *realEngine) runRules() {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stop, r.done = cancel, make(chan struct{})
-	go func() {
+	spawn(r.report, "rules", func() {
 		defer close(r.done)
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() {
+		spawn(r.report, "rules_expiry", func() {
 			defer wg.Done()
-			defer func() { _ = recover() }()
 			r.rules.RunExpiry(ctx.Done())
-		}()
-		go func() {
+		})
+		spawn(r.report, "rules_sources", func() {
 			defer wg.Done()
-			defer func() { _ = recover() }()
 			r.rules.RunSources(ctx)
-		}()
+		})
 		wg.Wait()
-	}()
+	})
 }
 
 // onRules publishes a rules manager change (portal edit, pack update,

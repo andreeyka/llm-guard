@@ -1,0 +1,162 @@
+package guard
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+func waitLifecycle(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("lifecycle did not settle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestFinalizeRecoversAnnotatePanic(t *testing.T) {
+	h := newHarness(t, "")
+	h.before("finalize", "openai", nil)
+	e := h.p.table.get(keyOf(meta("finalize"), "scope-1"))
+	var calls atomic.Int32
+	e.annotate = func(ctx context.Context) context.Context {
+		if calls.Add(1) == 2 {
+			panic("annotate")
+		}
+		return ctx
+	}
+	e.ctx(context.Background())
+	h.complete("finalize", pluginapi.RequestCompletionSucceeded)
+	waitLifecycle(t, func() bool { return h.p.counters.get("panic:finalize") == 1 })
+	if e.rt.active() != 0 {
+		t.Fatal("slot leaked")
+	}
+	if _, err := h.p.quiesce(context.Background(), struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type lifecycleExchange struct {
+	Exchange
+	running  atomic.Int32
+	finished atomic.Bool
+	overlap  atomic.Bool
+	finishes atomic.Int32
+	entered  chan struct{}
+	unblock  chan struct{}
+}
+
+func (x *lifecycleExchange) BindAttempt(context.Context, string) engine.BindingResult {
+	x.running.Add(1)
+	defer x.running.Add(-1)
+	if x.finished.Load() {
+		x.overlap.Store(true)
+	}
+	if x.entered != nil {
+		close(x.entered)
+		<-x.unblock
+	}
+	return engine.BindingResult{Bound: true}
+}
+func (x *lifecycleExchange) Finish(context.Context, engine.Delivery) engine.Completion {
+	x.finished.Store(true)
+	if x.running.Load() != 0 {
+		x.overlap.Store(true)
+	}
+	time.Sleep(100 * time.Microsecond)
+	if x.running.Load() != 0 {
+		x.overlap.Store(true)
+	}
+	x.finishes.Add(1)
+	return engine.Completion{Done: true}
+}
+func afterLifecycle(h *harness, id string) {
+	h.p.interceptAfter(context.Background(), interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{RequestID: id, CallerScope: "scope-1", Metadata: meta(id, mdAttempt, "1")}})
+}
+func TestInterceptAfterNeverOverlapsFinish(t *testing.T) {
+	h := newHarness(t, "")
+	for i := 0; i < 300; i++ {
+		id := fmt.Sprint(i)
+		h.before(id, "openai", nil)
+		e := h.p.table.get(keyOf(meta(id), "scope-1"))
+		x := &lifecycleExchange{Exchange: e.ex}
+		e.ex = x
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; afterLifecycle(h, id) }()
+		go func() { defer wg.Done(); <-start; h.complete(id, pluginapi.RequestCompletionSucceeded) }()
+		close(start)
+		wg.Wait()
+		waitLifecycle(t, func() bool { return x.finishes.Load() == 1 })
+		if x.overlap.Load() {
+			t.Fatalf("iteration %d: BindAttempt overlapped/followed Finish", i)
+		}
+	}
+}
+func TestInterceptAfterBindHoldsFinish(t *testing.T) {
+	h := newHarness(t, "limits:\n  mask_timeout: 10ms\n")
+	h.before("blocked", "openai", nil)
+	e := h.p.table.get(keyOf(meta("blocked"), "scope-1"))
+	x := &lifecycleExchange{Exchange: e.ex, entered: make(chan struct{}), unblock: make(chan struct{})}
+	e.ex = x
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(x.unblock) }) }
+	defer unblock()
+	done := make(chan struct{})
+	go func() { defer close(done); afterLifecycle(h, "blocked") }()
+	select {
+	case <-x.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("BindAttempt did not start")
+	}
+	h.complete("blocked", pluginapi.RequestCompletionSucceeded)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("after hook exceeded deadline")
+	}
+	if x.finishes.Load() != 0 || e.rt.active() != 1 {
+		t.Fatal("Finish did not wait for BindAttempt")
+	}
+	unblock()
+	waitLifecycle(t, func() bool { return x.finishes.Load() == 1 && e.rt.active() == 0 })
+	if x.overlap.Load() {
+		t.Fatal("Finish overlapped BindAttempt")
+	}
+}
+
+func TestEntryOpRejectsFinishedEntry(t *testing.T) {
+	e := &entry{done: true}
+	_, outcome := entryOp(context.Background(), nil, e, "invalid", time.Second, func(context.Context) bool { t.Error("operation ran after Finish"); return true })
+	if outcome != boundedTimeout || e.refs != 0 {
+		t.Fatalf("outcome=%v refs=%d", outcome, e.refs)
+	}
+}
+
+func TestRetainRejectsTerminalEntry(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		tab := newTable(nil)
+		e := &entry{done: done, delivery: &engine.Delivery{}, owner: ownerExecutor}
+		tab.m[e.key] = e
+		if tab.retain(e.key) != nil || e.refs != 0 || e.owner != ownerExecutor {
+			t.Fatal("terminal entry retained or owner changed")
+		}
+	}
+	tab := newTable(nil)
+	e := &entry{owner: ownerFallback}
+	tab.m[e.key] = e
+	if tab.retain(e.key) != e || e.refs != 1 || e.owner != ownerFallback {
+		t.Fatal("live retain changed ownership")
+	}
+	tab.release(e)
+}

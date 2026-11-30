@@ -48,7 +48,7 @@ func bounded[T any](parent context.Context, d time.Duration, fn func(context.Con
 	}
 	var state atomic.Int32
 	ch := make(chan result, 1)
-	go func() {
+	spawn(nil, "bounded", func() {
 		defer cancel()
 		var r result
 		func() {
@@ -66,7 +66,7 @@ func bounded[T any](parent context.Context, d time.Duration, fn func(context.Con
 		if late != nil {
 			guarded(func() { late(r.v, r.panicked) })
 		}
-	}()
+	})
 	select {
 	case r := <-ch:
 		return deliver(r.v, r.panicked)
@@ -95,7 +95,11 @@ func deliver[T any](v T, panicked bool) (T, boundedOutcome) {
 // Each exchange runs its operations sequentially, so background work is
 // bounded by the admission slots.
 func entryOp[T any](ctx context.Context, t *table, e *entry, name string, d time.Duration, fn func(context.Context) T) (T, boundedOutcome) {
-	e.hold()
+	// The caller must already own a reference; false means it broke that rule.
+	if !e.tryHold() {
+		var zero T
+		return zero, boundedTimeout
+	}
 	return bounded(e.ctx(ctx), d, func(ctx context.Context) T {
 		start := time.Now()
 		defer func() {
