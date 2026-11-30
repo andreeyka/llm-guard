@@ -122,3 +122,21 @@ every closed proxy, its addons and their compiled rules alive: a test process
 grew by hundreds of megabytes per proxy-backed test until it was killed. The
 listener now closes (Accept returns net.ErrClosed, a late connection is closed
 rather than blocking). Test: TestCloseStopsAttacker.
+
+## PX-2: Preserve destination egress policy
+
+`NewProxy` rejects `Upstream` combined with `DialControl`: an upstream proxy
+resolves and dials the destination itself. With `DialControl`,
+`getUpstreamProxyUrl` skips environment proxy discovery. Explicit
+`SetUpstreamProxy` callbacks retain precedence as a trusted programmatic
+choice; local mode retains environment proxy support.
+
+`GetProxyConn` now takes the caller's `*net.Dialer` for HTTP(S) connections
+and the SOCKS5 forward dialer, preserving connection timeouts. The proxy
+passes its configured dialer; controlling a proxy socket alone does not
+validate the final destination behind that proxy.
+
+Regression tests in `proxy/upstream_test.go` verify environment isolation
+(with a subprocess because Go caches environment proxy settings), direct
+dial control, constructor rejection, and use of the configured dialer for
+a local HTTP CONNECT proxy.
