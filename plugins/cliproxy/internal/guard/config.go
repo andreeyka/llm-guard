@@ -110,6 +110,7 @@ type HistoryConfig struct {
 
 // JournalConfig maps to engine.CapturePolicy and the event fan-out.
 type JournalConfig struct {
+	KeyEpoch string `yaml:"key_epoch"`
 	// Store selects the durable journal: "off" (default) or a registered
 	// journal ("console": the S8 console journal in Dir, kept TTL).
 	Store                string        `yaml:"store"`

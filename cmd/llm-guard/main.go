@@ -55,7 +55,11 @@ func run(file string) (result error) {
 	var ruleLog *rulehistory.Store
 	var listeners []func(rulesmgr.Change)
 	if cfg.Journal.Enabled {
-		store, err = journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
+		epoch := cfg.Journal.KeyEpoch
+		if epoch == "" {
+			epoch = "1"
+		}
+		store, err = journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now, journal.FileKeys{Dir: filepath.Join(cfg.Journal.Dir, "keys"), Epoch: epoch})
 		if err != nil {
 			return fmt.Errorf("open journal: %w", err)
 		}

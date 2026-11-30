@@ -1,10 +1,12 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +21,8 @@ import (
 
 func TestJournalSafeCapture(t *testing.T) {
 	for _, originals := range []bool{true, false} {
-		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+		dir := filepath.Join(t.TempDir(), "journal")
+		store, err := journal.Open(dir, time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +101,26 @@ func TestJournalSafeCapture(t *testing.T) {
 				t.Fatal("unsafe data", string(data))
 			}
 		}
+		for _, suffix := range []string{"", "-wal"} {
+			b, e := os.ReadFile(filepath.Join(dir, "journal.db") + suffix)
+			if os.IsNotExist(e) {
+				continue
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+			if bytes.Contains(b, []byte("ada@lab.test")) {
+				t.Fatal("proxy journal contains plaintext", suffix)
+			}
+		}
 		store.Close()
+		b, e := os.ReadFile(filepath.Join(dir, "journal.db"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if bytes.Contains(b, []byte("ada@lab.test")) {
+			t.Fatal("proxy checkpoint contains plaintext")
+		}
 	}
 }
 

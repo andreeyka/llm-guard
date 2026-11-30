@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -24,13 +25,16 @@ type Store struct {
 	now  func() time.Time
 	// salt keys the value fingerprints. It survives journal resets so a
 	// value keeps its fingerprint, and verdicts keep their meaning.
-	salt []byte
+	salt        []byte
+	keys        KeyProvider
+	rewrapMu    sync.Mutex
+	rewrapAfter [2]int64
 }
 
 // schemaVersion identifies the table layout. Opening a journal written with
 // another layout fails instead of discarding its history: an older layout needs
 // an explicit migration, a newer one a newer build.
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schema = `
  CREATE TABLE flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL,
@@ -40,11 +44,13 @@ const schema = `
  CREATE INDEX flows_status ON flows(status, finished DESC, id DESC);
  CREATE INDEX flows_endpoint ON flows(endpoint, finished DESC, id DESC);
  CREATE INDEX flows_findings ON flows(finished DESC, id DESC) WHERE findings > 0;
+ CREATE TABLE secrets(owner TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE, kind TEXT NOT NULL, epoch TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(owner,kind));
+ CREATE INDEX secrets_epoch ON secrets(epoch);
  CREATE TABLE hits(flow_id TEXT REFERENCES flows(id) ON DELETE CASCADE, id TEXT NOT NULL, seq INTEGER NOT NULL, rule_id TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(flow_id,id));
  CREATE INDEX hits_by_rule ON hits(rule_id, flow_id, seq);
- CREATE TABLE versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`
+ CREATE TABLE versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml BLOB NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`
 
-func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
+func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyProvider) (*Store, error) {
 	if dir == "" || ttl <= 0 || now == nil {
 		return nil, errors.New("invalid journal directory, clock or retention")
 	}
@@ -79,7 +85,36 @@ func Open(dir string, ttl time.Duration, now func() time.Time) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: path, ttl: ttl, now: now}
+	if len(providers) > 1 {
+		db.Close()
+		return nil, errors.New("one journal key provider required")
+	}
+	if len(providers) == 1 {
+		s.keys = providers[0]
+	} else {
+		s.keys = FileKeys{Dir: filepath.Join(dir, "keys"), Epoch: "1"}
+	}
+	if s.keys == nil {
+		db.Close()
+		return nil, ErrKeyUnavailable
+	}
 	err = s.migrate()
+	if err == nil {
+		if k, ok := s.keys.(FileKeys); ok {
+			var n int
+			err = s.db.QueryRow("SELECT (SELECT count(*) FROM secrets WHERE epoch=?)+(SELECT count(*) FROM versions WHERE epoch=?)", k.Epoch, k.Epoch).Scan(&n)
+			if err == nil && n == 0 {
+				err = k.Create()
+			}
+		}
+	}
+	if err == nil {
+		var k Key
+		k, err = s.keys.Current(context.Background())
+		if err == nil {
+			_, err = aead(k)
+		}
+	}
 	if err == nil {
 		err = s.analysisTables()
 	}
@@ -106,7 +141,7 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if version != 0 || tables != 0 {
-		return fmt.Errorf("journal %s has layout %d, this build reads layout %d; move the file aside or set journal.dir to keep its history", s.path, version, schemaVersion)
+		return fmt.Errorf("journal %s has layout %d, this build reads layout %d; schema 2 needs journal-maintain --action clear-legacy --confirm-delete-plaintext; other layouts need a compatible build; no automatic reset", s.path, version, schemaVersion)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -173,8 +208,21 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 		return err
 	}
 	defer tx.Rollback()
-	hits := r.Hits
+	k, err := s.keys.Current(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err = aead(k); err != nil {
+		return err
+	}
+	secrets := map[string]string{"path": r.Path}
+	r.Path = ""
+	hits := append([]Hit(nil), r.Hits...)
 	r.Hits = nil
+	for kind, b := range map[string]*Body{"original_request": &r.OriginalRequest, "sent_request": &r.SentRequest, "received_response": &r.ReceivedResponse, "client_response": &r.ClientResponse} {
+		secrets[kind] = b.Text
+		b.Text = ""
+	}
 	bodies, err := json.Marshal([4]Body{r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse})
 	if err != nil {
 		return err
@@ -192,8 +240,17 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 	if err != nil {
 		return err
 	}
+	for kind, value := range secrets {
+		if err = s.putSecret(ctx, tx, k, r.ID, kind, value); err != nil {
+			return err
+		}
+	}
 	for id, src := range r.RuleYAML {
-		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO versions VALUES(?,?,?)", id, r.Revision, src); err != nil {
+		encrypted, e := seal(k, versionID(id, r.Revision), "rule_yaml", []byte(src))
+		if e != nil {
+			return e
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO versions VALUES(?,?,?,?)", id, r.Revision, encrypted, k.ID); err != nil {
 			return err
 		}
 	}
@@ -202,6 +259,13 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 		if h.Revision == "" {
 			h.Revision = r.Revision
 		}
+		for field, value := range map[string]string{"original": h.Original, "path": h.Path} {
+			if err = s.putSecret(ctx, tx, k, r.ID, hitKind(h.ID, field), value); err != nil {
+				return err
+			}
+		}
+		h.HasOriginal = h.Original != ""
+		h.Original, h.Path = "", ""
 		data, err := json.Marshal(h)
 		if err != nil {
 			return err
@@ -229,16 +293,35 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	if err = json.Unmarshal(summary, &r); err != nil {
 		return r, err
 	}
+	if r.ID != id {
+		return Record{}, ErrCorrupt
+	}
 	if err = json.Unmarshal(bodies, &b); err != nil {
 		return r, err
 	}
+	if r.Path, err = s.secret(ctx, tx, id, "path"); err != nil {
+		return Record{}, err
+	}
+	for i, kind := range []string{"original_request", "sent_request", "received_response", "client_response"} {
+		if b[i].Text, err = s.secret(ctx, tx, id, kind); err != nil {
+			return Record{}, err
+		}
+	}
 	r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = b[0], b[1], b[2], b[3]
-	rows, err := tx.QueryContext(ctx, "SELECT data FROM hits WHERE flow_id=? ORDER BY seq", id)
+	rows, err := tx.QueryContext(ctx, "SELECT id,data FROM hits WHERE flow_id=? ORDER BY seq", id)
 	if err != nil {
 		return r, err
 	}
-	r.Hits, err = decodeRows[Hit](rows)
-	return r, err
+	r.Hits, err = decodeHitRows(rows, id)
+	if err != nil {
+		return Record{}, err
+	}
+	for i := range r.Hits {
+		if err = s.revealHit(ctx, tx, &r.Hits[i]); err != nil {
+			return Record{}, err
+		}
+	}
+	return r, nil
 }
 
 func decodeRows[T any](rows *sql.Rows) ([]T, error) {
@@ -398,6 +481,12 @@ type HitPage struct {
 
 // Hits lists one rule's occurrences, newest exchange first.
 func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string) (HitPage, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return HitPage{}, err
+	}
+	defer tx.Rollback()
+
 	limit = pageSize(limit)
 	where := "h.rule_id=? AND f.finished>?"
 	args := []any{rule, s.cutoff()}
@@ -415,7 +504,7 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 		args = append(args, finished, finished, parts[1], parts[1], seq)
 	}
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, `SELECT f.finished, h.seq, h.data FROM hits h JOIN flows f ON f.id=h.flow_id WHERE `+where+
+	rows, err := tx.QueryContext(ctx, `SELECT f.finished, h.seq, h.flow_id, h.id, h.data FROM hits h JOIN flows f ON f.id=h.flow_id WHERE `+where+
 		` ORDER BY f.finished DESC, f.id DESC, h.seq DESC LIMIT ?`, args...)
 	if err != nil {
 		return HitPage{}, err
@@ -428,7 +517,8 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 		var finished int64
 		var seq int
 		var data []byte
-		if err := rows.Scan(&finished, &seq, &data); err != nil {
+		var flowID, hitID string
+		if err := rows.Scan(&finished, &seq, &flowID, &hitID, &data); err != nil {
 			return HitPage{}, err
 		}
 		if len(page.Items) == limit {
@@ -440,16 +530,41 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 		if err := json.Unmarshal(data, &h); err != nil {
 			return HitPage{}, err
 		}
+		if h.FlowID != flowID || h.ID != hitID {
+			return HitPage{}, ErrCorrupt
+		}
 		page.Items = append(page.Items, h)
 		lastFinished, lastSeq = finished, seq
 	}
-	return page, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return HitPage{}, err
+	}
+	for i := range page.Items {
+		if err = s.revealHit(ctx, tx, &page.Items[i]); err != nil {
+			return HitPage{}, err
+		}
+	}
+	return page, nil
 }
 
 func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error) {
-	var yaml string
-	err := s.db.QueryRowContext(ctx, `SELECT yaml FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&yaml)
-	return yaml, err
+	if !disclose(ctx) {
+		return "", ErrRevealRequired
+	}
+	var data []byte
+	var epoch string
+	err := s.db.QueryRowContext(ctx, `SELECT yaml,epoch FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&data, &epoch)
+	if err != nil {
+		return "", err
+	}
+	k, err := s.keys.Lookup(ctx, epoch)
+	if err != nil || k.ID != epoch {
+		return "", ErrKeyUnavailable
+	}
+	p, err := unseal(k, versionID(id, rev), "rule_yaml", data)
+	return string(p), err
 }
 
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
@@ -474,6 +589,27 @@ func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 			r.LastSeen = &t
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func decodeHitRows(rows *sql.Rows, flow string) ([]Hit, error) {
+	defer rows.Close()
+	out := []Hit{}
+	for rows.Next() {
+		var id string
+		var data []byte
+		var h Hit
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &h); err != nil {
+			return nil, err
+		}
+		if h.ID != id || h.FlowID != flow {
+			return nil, ErrCorrupt
+		}
+		out = append(out, h)
 	}
 	return out, rows.Err()
 }

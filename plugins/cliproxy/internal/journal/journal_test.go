@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,10 +65,18 @@ func call(t *testing.T, p *guard.Plugin, method string, req, out any) *pluginabi
 }
 
 func TestConsoleJournalRecordsExchanges(t *testing.T) {
+	for _, audit := range []bool{false, true} {
+		t.Run(fmt.Sprint(audit), func(t *testing.T) { testEncryptedExchanges(t, audit) })
+	}
+}
+func testEncryptedExchanges(t *testing.T, audit bool) {
 	dir := t.TempDir()
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
-	cfg := "data_dir: " + dir + "\njournal: {store: console}\n"
+	cfg := "data_dir: " + dir + "\njournal: {store: console, capture: originals, include_finding_values: true, max_body_bytes: 131072, max_findings: 512}\n"
+	if audit {
+		cfg += "failure: {audit_required: true}\n"
+	}
 	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	if st := p.Status(); !st.Ready || !st.Journal.Open {
 		t.Fatalf("journal not open: %+v", st)
@@ -99,12 +108,27 @@ func TestConsoleJournalRecordsExchanges(t *testing.T) {
 		t.Fatalf("flows: %+v %v", page, err)
 	}
 	r := page.Items[0]
+	full, e := store.Flow(context.Background(), r.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(full.OriginalRequest.Text, secret) || len(full.Hits) == 0 || full.Hits[0].Original == "" {
+		t.Fatalf("original capture did not roundtrip: request=%q hits=%+v", full.OriginalRequest.Text, full.Hits)
+	}
 	if r.Endpoint != "openai-chat" || r.Format != "openai-chat" || r.RequestFindings == nil || *r.RequestFindings == 0 || r.Started.IsZero() {
 		t.Fatalf("record: %+v", r)
 	}
-	db, _ := os.ReadFile(filepath.Join(dir, "journal", "journal.db"))
-	if bytes.Contains(db, []byte(secret)) {
-		t.Fatal("metadata capture stored the secret")
+	for _, suffix := range []string{"", "-wal"} {
+		db, e := os.ReadFile(filepath.Join(dir, "journal", "journal.db") + suffix)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		if bytes.Contains(db, []byte(secret)) {
+			t.Fatal("plugin stored plaintext", suffix)
+		}
 	}
 }
 

@@ -114,6 +114,9 @@ func (s *Services) RuleAnalytics(ctx context.Context, req console.AnalyticsReque
 	if top == 0 {
 		top = 20
 	}
+	if !req.Reveal {
+		ctx = journal.WithoutOriginals(ctx)
+	}
 	a, err := s.h.analytics.RuleAnalytics(ctx, req.Rule, top)
 	if err != nil {
 		return console.RuleAnalytics{}, mapped(err)
