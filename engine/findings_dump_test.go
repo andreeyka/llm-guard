@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -62,6 +63,15 @@ func TestDumpFindings(t *testing.T) {
 			}
 		}
 	}
+	prose := russianProse(400 << 10)
+	for i := 0; len(prose) > 0; i++ {
+		n := min(len(prose), 8<<10)
+		if j := strings.LastIndexByte(prose[:n], '\n'); j > 0 && n < len(prose) {
+			n = j + 1
+		}
+		dump("prose-ru/400KiB", fmt.Sprintf("%d", i), prose[:n], detect.FieldContext{Endpoint: "anthropic-messages", Path: "messages.0.content"}, nil)
+		prose = prose[n:]
+	}
 	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
 		for _, kib := range []int{100, 1600} {
 			source := fmt.Sprintf("%s/%dKiB", kind, kib)
@@ -78,8 +88,11 @@ func TestDumpFindings(t *testing.T) {
 			fmt.Fprintf(out, "%s|masked|%x|%v\n", source, sha256.Sum256(masked), err)
 		}
 	}
-	r := rand.New(rand.NewPCG(14, 0x5eed))
 	for _, rule := range p.set.Catalog.Rules {
+		// Each rule draws its own texts: a change to one expression leaves
+		// the texts of every other rule as they were.
+		seed := sha256.Sum256([]byte(rule.ID))
+		r := rand.New(rand.NewPCG(14, binary.BigEndian.Uint64(seed[:])))
 		source := "rule/" + string(rule.ID)
 		if rule.Examples != nil {
 			for i, text := range append(append([]string{}, rule.Examples.Match...), rule.Examples.Skip...) {
@@ -121,6 +134,32 @@ func TestDumpFindings(t *testing.T) {
 			dump(source, "generated", b.String(), detect.FieldContext{Endpoint: "anthropic-messages", Path: "messages.0.content"}, nil)
 		}
 	}
+}
+
+// russianProse is Russian text with delivery addresses, apartment and
+// building numbers and Latin office codes: the input of the Cyrillic rules.
+func russianProse(size int) string {
+	words := strings.Fields("и в не на что он с по это к как из у за от о так мы для же когда уже вы был она если только его или бы при до этот который время человек дело жизнь день рука раз работа слово место вопрос сторона дом ответ город система проект сервис запрос клиент заказ доставка данные пользователь Иван Петров Анна")
+	streets := []string{"ул. Лесная", "улица Ленина", "пр. Мира", "проспект Вернадского", "пер. Сивцев Вражек", "б-р Строителей", "наб. Фонтанки", "шоссе Энтузиастов", "пл. Победы", "мкр. Южный"}
+	r := rand.New(rand.NewPCG(7, 7))
+	var b strings.Builder
+	for b.Len() < size {
+		for range 8 + r.IntN(20) {
+			b.WriteString(words[r.IntN(len(words))])
+			b.WriteByte(' ')
+		}
+		switch r.IntN(6) {
+		case 0:
+			fmt.Fprintf(&b, "адрес доставки: г. Москва, %s, д. %d, кв. %d. ", streets[r.IntN(len(streets))], 1+r.IntN(200), 1+r.IntN(300))
+		case 1:
+			fmt.Fprintf(&b, "проживает: Садовая улица, %dк%d, подъезд %d. ", 1+r.IntN(99), 1+r.IntN(5), 1+r.IntN(9))
+		case 2:
+			fmt.Fprintf(&b, "заказ %d, код ABC%d, офис %d, тел. +7 916 %03d-%02d-%02d.\n", r.IntN(100000), r.IntN(99), r.IntN(500), r.IntN(1000), r.IntN(100), r.IntN(100))
+		default:
+			b.WriteString(".\n")
+		}
+	}
+	return b.String()
 }
 
 // generate writes a random string that the expression probably matches.
