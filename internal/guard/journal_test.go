@@ -206,8 +206,9 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 }
 
 // Without originals a sent request is kept only when no rule finds anything
-// in any JSON name or value, metadata the walker does not mask included.
-func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
+// in any JSON name or value of what was sent. Metadata is masked, names and
+// values; metadata that is not an object of strings is refused and not sent.
+func TestPrivateCopyChecksKeysAndMaskedMetadata(t *testing.T) {
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +217,20 @@ func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
 	w := journal.NewWriter(store, false, true)
 	a := journaled(t, nil, w, false, true)
 	ids := map[string]string{}
-	const clean = `{"input":"ok","metadata":{"n":1}}`
-	for _, text := range []string{clean, `{"input":"ok","metadata":{"geohash":"u4pruydqqvj"}}`, `{"input":"ok","metadata":{"coords":"55, 37"}}`, `{"input":"ok","metadata":{"lat":55.7,"lon":37.61}}`, `{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"input":"ok","metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
+	// kept: the request was sent, and nothing a rule finds is left in it.
+	kept := map[string]bool{
+		`{"input":"ok","metadata":{"n":"1"}}`:                              true,
+		`{"input":"ok","metadata":{"owner":"leo@other.test"}}`:             true,
+		`{"input":"ok","metadata":{"leo\u0040other.test":"x"}}`:            true,
+		`{"input":"ok","metadata":{"geohash":"u4pruydqqvj"}}`:              false, // sent as is: the rules find it only by its JSON name
+		`{"input":"ok","metadata":{"coords":"55, 37"}}`:                    false, // as above
+		`{"input":"ok","metadata":{"n":1}}`:                                false,
+		`{"input":"ok","metadata":{"lat":55.7,"lon":37.61}}`:               false,
+		`{"input":"ok","metadata":{"leo\u0040other.test":true}}`:           false,
+		`{"input":"ok","metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`: false,
+		`{"input":"ok","tools_hint":{"leo\u0040other.test":1}}`:            false,
+	}
+	for text := range kept {
 		f := startTurn(a, "/v1/responses", text)
 		ids[text] = f.Id.String()
 		a.FlowFinished(f, 0, true)
@@ -230,8 +243,8 @@ func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rec.SentRequest.Available != (text == clean) {
-			t.Errorf("%s: sent copy kept %v (status %s)", text, rec.SentRequest.Available, rec.Status)
+		if rec.SentRequest.Available != kept[text] || strings.Contains(rec.SentRequest.Text, "other.test") {
+			t.Errorf("%s: sent copy kept %v (status %s): %s", text, rec.SentRequest.Available, rec.Status, rec.SentRequest.Text)
 		}
 	}
 }

@@ -97,3 +97,13 @@ waits for the other one. Without a relay the upstream WebSocketMessage
 callbacks run as before. Guard tests: TestWebSocketResponsesMasked,
 TestWebSocketRefusesUnknownMessages, TestWebSocketFramesAndCompression,
 TestWebSocketAbsoluteFormRelayed.
+
+S16 review: a close the handler makes for a message over MaxMessageBytes is a
+*WebSocketClose with Client set when the client sent it, so the relay's End
+can journal it (gorilla itself sends the 1009 frame, without reason text).
+attacker.ServeHTTP refuses an HTTP/2 extended CONNECT (RFC 8441, a CONNECT
+with :protocol) with 501 {"reason":"extended_connect_unsupported"} before any
+addon or upstream write: the WebSocket handler serves HTTP/1.1 upgrades only.
+x/net's h2 server advertises extended CONNECT only under
+GODEBUG=http2xconnect=1 and resets such a stream otherwise; the proxy test
+TestExtendedConnectRefused checks both, the second in a child process.

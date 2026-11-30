@@ -4,7 +4,9 @@ import (
 	"github.com/andreeyka/llm-guard/engine/domain"
 
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +90,17 @@ func stringValue(v any) (string, bool) {
 }
 
 func (r *redaction) payload(m map[string]any, path string) bool {
+	changed := false
+	for _, key := range slices.Sorted(maps.Keys(providerMembers[r.format])) {
+		if m[key] != nil {
+			changed = providerMembers[r.format][key](r, m, path) || changed
+		}
+	}
+	return r.modelPayload(m, path) || changed
+}
+
+// modelPayload walks the members the model reads.
+func (r *redaction) modelPayload(m map[string]any, path string) bool {
 	r.descriptions(m["tools"], joinPath(path, "tools"))
 	switch r.format {
 	case domain.WireFormatOpenAIChat:

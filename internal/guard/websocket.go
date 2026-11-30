@@ -3,7 +3,9 @@ package guard
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strconv"
@@ -64,7 +66,8 @@ type socket struct {
 type turn struct {
 	fl      *flow
 	stream  *engine.Stream
-	written uint64 // engine output bytes the client accepted
+	written uint64        // engine output bytes the client accepted
+	done    chan struct{} // closed when the answer ends
 }
 
 func (s *socket) MaxMessageBytes() int64 { return s.a.cfg.MaxBodyBytes }
@@ -75,9 +78,12 @@ func (s *socket) Client(kind int, data []byte, send proxy.WebSocketSend) error {
 	fl := s.message(len(data))
 	typ, reason := s.messageType(kind, data)
 	if reason == "" {
-		switch s.proto.Client[typ] {
+		switch s.proto.Client[typ].Action {
 		case endpoints.WebSocketForward:
-			return send(kind, data)
+			if s.proto.Forwardable(typ, data) {
+				return send(kind, data)
+			}
+			reason = "websocket_unexpected_member"
 		case endpoints.WebSocketMask:
 			return s.mask(fl, data, false, send)
 		case endpoints.WebSocketContinue:
@@ -113,19 +119,27 @@ func (s *socket) message(size int) *flow {
 const websocketMethod = "WEBSOCKET"
 
 // refused applies on_unsupported to a client message: pass forwards it as
-// is, block closes the session with the reason before any of it is sent.
+// is and journals it as passed, a whole turn included; block closes the
+// session with the reason before any of it is sent.
 func (s *socket) refused(fl *flow, kind int, data []byte, reason string, send proxy.WebSocketSend) error {
-	pass := s.a.refuse(fl, reason)
-	s.a.complete(fl, engine.Delivery{Outcome: engine.DeliveryRejected})
-	if pass {
-		if a := s.proto.Client[s.typeOf(kind, data)]; a == endpoints.WebSocketMask || a == endpoints.WebSocketContinue {
-			s.mu.Lock()
-			s.last, s.lost = "", true
-			s.mu.Unlock()
-		}
-		return send(kind, data)
+	if !s.a.refuse(fl, reason) {
+		s.a.complete(fl, engine.Delivery{Outcome: engine.DeliveryRejected})
+		return &proxy.WebSocketClose{Code: websocket.ClosePolicyViolation, Reason: reason}
 	}
-	return &proxy.WebSocketClose{Code: websocket.ClosePolicyViolation, Reason: reason}
+	if a := s.proto.Client[s.typeOf(kind, data)].Action; a == endpoints.WebSocketMask || a == endpoints.WebSocketContinue {
+		s.mu.Lock()
+		s.last, s.lost = "", true
+		s.mu.Unlock()
+	}
+	err := send(kind, data)
+	outcome := engine.DeliverySucceeded
+	if err != nil {
+		outcome = engine.DeliveryFailed
+	} else {
+		fl.forwarded = true
+	}
+	s.a.complete(fl, engine.Delivery{Outcome: outcome})
+	return err
 }
 
 // mask runs one client message through an exchange and sends exactly the
@@ -134,9 +148,9 @@ func (s *socket) refused(fl *flow, kind int, data []byte, reason string, send pr
 // unless it names its parent itself.
 func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocketSend) error {
 	s.mu.Lock()
-	if s.turn != nil {
-		// The protocol answers one message at a time; an overlapping
-		// message has no stream of its own.
+	if !s.await(fl.ctx) {
+		// The protocol answers one message at a time; a message that
+		// arrives while the answer before it does not end has no stream.
 		s.mu.Unlock()
 		return s.refused(fl, websocket.TextMessage, data, "websocket_overlapping_message", send)
 	}
@@ -168,7 +182,7 @@ func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocke
 		return s.refused(fl, websocket.TextMessage, data, reason, send)
 	}
 	fl.forwarded, fl.identity = true, true
-	t := &turn{fl: fl, stream: start.Stream}
+	t := &turn{fl: fl, stream: start.Stream, done: make(chan struct{})}
 	s.turn = t
 	s.mu.Unlock()
 	if err := send(websocket.TextMessage, res.Body); err != nil {
@@ -178,6 +192,32 @@ func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocke
 		return err
 	}
 	return nil
+}
+
+// await waits, for at most the protocol's turn_wait, until the answer in
+// progress ends, as a create sent right after an interrupt waits for the
+// interrupted response to end. The caller holds mu, and holds it again on
+// return. The client direction reads nothing meanwhile, so at most one
+// message waits; the answer goes on streaming to the client.
+func (s *socket) await(ctx context.Context) bool {
+	if s.turn == nil {
+		return true
+	}
+	if s.proto.TurnWait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(s.proto.TurnWait)
+	defer timer.Stop()
+	// Only this direction starts answers, so none begins while it waits.
+	done := s.turn.done
+	s.mu.Unlock()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	return s.turn == nil
 }
 
 // Server streams the events of the current answer through the engine and
@@ -241,6 +281,7 @@ func (s *socket) end(t *turn, outcome engine.Outcome) {
 		return
 	}
 	s.turn = nil
+	close(t.done)
 	// The provider keeps the response whether or not its history was
 	// published: the engine refuses a continuation of one it has no history
 	// for (backend_required without a credential, missing_parent otherwise).
@@ -251,11 +292,25 @@ func (s *socket) end(t *turn, outcome engine.Outcome) {
 // End closes the session: an answer still open is canceled by a normal
 // close and failed by anything else; it publishes nothing.
 func (s *socket) End(err error) {
+	// A message over max_body_bytes closed the session before the relay
+	// read it: body_limit, as for HTTP. A client message is journaled as
+	// blocked on its own; a server event fails the answer in progress.
+	var closed *proxy.WebSocketClose
+	tooBig := errors.As(err, &closed) && closed.Code == websocket.CloseMessageTooBig
+	if tooBig && closed.Client {
+		fl := s.message(0)
+		fl.requestBytes = nil
+		fl.status, fl.reason, fl.forwarded = statusBlocked, "body_limit", false
+		s.a.complete(fl, engine.Delivery{Outcome: engine.DeliveryRejected})
+	}
 	s.mu.Lock()
 	if t := s.turn; t != nil {
 		outcome := engine.DeliveryFailed
 		if err == nil {
 			outcome = engine.DeliveryCanceled
+		}
+		if tooBig && !closed.Client {
+			t.fl.reason = cmp.Or(t.fl.reason, "body_limit")
 		}
 		t.fl.reason = cmp.Or(t.fl.reason, "websocket_closed")
 		s.end(t, outcome)

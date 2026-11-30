@@ -32,6 +32,7 @@ type jsonNumber struct {
 // without rewriting any existing field or whitespace.
 type jsonObject struct {
 	keys   []string
+	names  []*jsonString // the key literals, in the order of keys
 	fields map[string]any
 	close  int
 }
@@ -186,6 +187,7 @@ func (p *spanParser) object(depth int) (*jsonObject, error) {
 			return nil, err
 		}
 		object.keys = append(object.keys, key.value)
+		object.names = append(object.names, key)
 		object.fields[key.value] = v
 		p.skipSpace()
 		if p.data[p.pos] != ',' {

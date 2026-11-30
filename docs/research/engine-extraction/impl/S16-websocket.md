@@ -142,11 +142,49 @@ go test -p 1 -count=1 ./...  (engine, console, корень)      → см. ни
 - WebSocket в абсолютной форме обслуживает тот же обработчик.
 - В движке только добавлены поля, прежние вызовы не меняются.
 
+## Рецензия S16 (Claude): находка → решение → тест
+
+Рецензия: `impl/S16-review-claude.md`, пробы `/home/user/llmguard-research/s16-review-claude/`. Интеграционная ветка влита (`8b153e9`): S11 уже связал WS с политикой `credentials` и добавил `Completion.Completed`. Исправления — коммит `d4420d8`.
+
+| Находка | Решение | Тест |
+|---|---|---|
+| **W1** `forward` пересылал сообщение целиком | Действие клиента — объект `{action, members}`. У `forward` есть allowlist членов с видом значения (`id`, `boolean`, `number`; свободного текста нет). `WebSocket.Forwardable` проверяет каждый член, повторы (в том числе в другом регистре), вложенные объекты и хвост после объекта. Иначе отказ `websocket_unexpected_member` по `on_unsupported`. Встроенно: `response.interrupt: {action: forward, members: {response_id: id, event_id: id}}` | `TestWebSocketForwardable`, ошибки конфигурации в `TestWebSocketProtocols` (console); пробы `interrupt with text`, `interrupt with text id` в `TestWebSocketReviewProbes` |
+| **W2** `metadata` уходила провайдеру открытой | Реестр формата `providerMembers` в `engine/protocol/registry.go` (члены «провайдеру, не модели»): `metadata` для `openai-responses` и `openai-chat`, `stringMapOf`. Каждое строковое значение и каждый ключ (их провайдер тоже хранит) читаются правилами как поле `/metadata/<ключ>`, другая форма — `unsupported_input`. Для ключей парсер хранит литерал ключа (`jsonObject.names`). Скорость на корпусе code 1600 KiB до и после правки в пределах шума: 255–270 и 256–270 мс/оп. Тест `TestPrivateCopyChecksKeysAndUntouchedMetadata` переписан в `TestPrivateCopyChecksKeysAndMaskedMetadata`: metadata теперь маскируется, а не-строковая отклоняется. Значения, которые правила находят только по имени ключа (geohash, coords), уходят как есть, и частная копия журнала их не хранит. Один walker для HTTP и WS. `user`, `safety_identifier`, `prompt_cache_key` не добавлены: координатор решил только по `metadata` | `TestRegistryCoversEveryFormat` (engine/protocol); `TestResponsesMetadataMasked/{websocket,http}`; пробы `metadata member`, `metadata not strings` |
+| **W3** create после interrupt закрывал сессию | Сообщение `mask`/`continue` при открытом ответе ждёт его конца (`turn.done`) не дольше `turn_wait` протокола (встроенно 30s, `0` — отказ сразу), затем обрабатывается обычно. По таймауту — `websocket_overlapping_message`. Очередь ограничена одним сообщением: пока оно ждёт, направление клиента не читает | `TestWebSocketCreateAfterInterruptWaits`, `TestWebSocketTurnWaitTimesOut` |
+| **W4** 1009 не попадал в журнал | `WebSocketClose.Client` (go-mitmproxy) сообщает, чьё сообщение превысило лимит. `End` пишет запись «blocked» с причиной `body_limit`, как HTTP. Событие сервера больше лимита обрывает ответ с той же причиной. Текст причины 1009 пустой: кадр закрытия шлёт сам gorilla | `TestWebSocketOversizedMessageJournaled` |
+| **W5** события вне хода не восстанавливаются | Задокументировано (`configuration.md`, WebSocket). Утечки к провайдеру нет | — |
+| **W6** `pass` пропускает целые ходы | Отказанное по `pass` сообщение журналируется после отправки: «passed», причина, `partial`, `Delivery` = `Succeeded`/`Failed` по факту отправки (раньше `Rejected`). Цена `pass` для WS описана в документации | `TestWebSocketPassJournalsPassedTurns` |
+| HTTP/2 extended CONNECT (RFC 8441) не проверен | Не поддерживается, отказ явный. h2-сервер x/net по умолчанию не объявляет `ENABLE_CONNECT_PROTOCOL` и сбрасывает такой поток. С `GODEBUG=http2xconnect=1` `attacker.ServeHTTP` отвечает 501 `{"reason":"extended_connect_unsupported"}` до аддонов и апстрима | `TestExtendedConnectRefused` (go-mitmproxy/proxy, оба режима, второй — дочерним процессом) |
+| Пробы рецензента | Все 13 стали регрессией с ожидаемым исходом. У каждой проверяется код и причина закрытия или ответ, число сообщений у провайдера и отсутствие канарейки в открытом виде | `TestWebSocketReviewProbes` (13 + 2 новых: `interrupt with text id`, `metadata not strings`) |
+
+Ломающие изменения рецензии:
+- строковая форма действия (`response.create: mask`) не загружается, нужен объект `{action: mask}`;
+- `response.interrupt` с лишними членами закрывает сессию;
+- `metadata` маскируется, а не-строковая отклоняется.
+
+Всё это описано в `docs/configuration.md` («Миграция: WebSocket Responses»), реестр `providerMembers` — в `docs/engine/contract.md`.
+
+Проверки после рецензии (все с `-p 1`; `internal/guard` с `-timeout 40m`):
+
+```
+gofmt -l (корень, engine, console)                → пусто
+go vet ./... (корень, engine, console), go vet …/go-mitmproxy/proxy → чисто
+go test ./... engine                              → ok (11 пакетов)
+go test ./... console                             → ok (10 пакетов)
+go test github.com/lqqyt2423/go-mitmproxy/proxy   → ok
+go test ./internal/guard -timeout 40m             → ok (32 s)
+go test -count=3 ./internal/guard -run 'TestWebSocket|TestResponsesMetadata' → ok
+```
+
+Первый полный прогон корня упал на `TestPrivateCopyChecksKeysAndUntouchedMetadata`. Тест фиксировал прежнее поведение (metadata не маскируется). После решения W2 он переписан, см. таблицу. Остальные пакеты корня (`cmd/llm-guard`, `internal/*`) прошли в том же прогоне. `-race` в этом цикле не гонялся: целевой прогон одним процессом ранее убивал OOM.
+
 ## Не сделано и открытые вопросы
 
-1. **`response.interrupt: forward`** пропускает сообщение целиком. Решение о том, что в нём нет модельного текста, принято в YAML, и содержимое сообщения не проверяется. Если такой гарантии мало, нужно действие «пропустить, только если других членов нет» или отказ (тогда отмена в Codex закроет сессию).
-2. **Перекрывающиеся ответы.** Протокол отвечает на одно сообщение за раз. Сообщение `mask` до конца предыдущего ответа получает отказ `websocket_overlapping_message`. Codex так не делает, но клиент, который шлёт `response.create` до `response.completed`, потеряет сессию.
-3. **События вне ответа** (сервер прислал событие, пока ни один обмен не открыт) уходят клиенту как есть. Утечки нет, но маркер в таком событии не восстанавливается.
-4. **Сообщение больше `max_body_bytes`** закрывает сессию кодом 1009, но в журнал не попадает: обработчик go-mitmproxy отказывает до релея.
-5. **`Sec-WebSocket-Protocol`** по-прежнему не пересылается провайдеру (так было до S16). Если провайдеру нужен подпротокол, это отдельная правка.
-6. **Плагин CPA** (S12/S7) не затронут. Там WebSocket Responses идёт через обычные интерсепторы CPA.
+1. ~~`response.interrupt: forward` пропускает сообщение целиком~~ — закрыто W1.
+2. ~~Перекрывающиеся ответы закрывают сессию~~ — закрыто W3 (ожидание с `turn_wait`).
+3. **События вне ответа** уходят клиенту как есть (W5, задокументировано). Утечки нет, но маркер в таком событии не восстанавливается.
+4. ~~1009 не в журнале~~ — закрыто W4.
+5. **`Sec-WebSocket-Protocol`** по-прежнему не пересылается провайдеру (так было до S16).
+6. **Плагин CPA** (S12/S7) не затронут.
+7. **`user`, `safety_identifier`, `prompt_cache_key`** тоже уходят провайдеру, не модели. Их можно добавить в `providerMembers` одной строкой каждый, если владелец решит.
+8. **Маркеры в `metadata` ответа** (`response.completed.response.metadata`) не восстанавливаются: walker ответа читает только текст модели.

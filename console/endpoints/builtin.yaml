@@ -37,7 +37,9 @@ compatible:
 # upgrade to any other protected operation is refused (websocket_unsupported)
 # under on_unsupported. Within a session, a client message whose type the
 # protocol does not list, a binary or unreadable message, closes the session
-# under block: nothing of it reaches the provider.
+# under block: nothing of it reaches the provider. A forward message passes
+# as is only when every member besides the type is one its allowlist names,
+# of its kind (id, boolean, number): none of them holds free text.
 websocket:
   # OpenAI Responses over WebSocket (Codex): every response.create is one
   # Responses request, masked as a streaming generation; the events up to
@@ -51,10 +53,14 @@ websocket:
     format: openai-responses
     type_field: type
     client:
-      response.create: mask
-      response.append: continue
-      response.interrupt: forward
+      response.create: {action: mask}
+      response.append: {action: continue}
+      # Forwarded as is only when it holds nothing but these members.
+      response.interrupt: {action: forward, members: {response_id: id, event_id: id}}
     end: [response.completed, response.failed, response.incomplete, error]
+    # A create sent while the previous response still streams (right after
+    # response.interrupt) waits this long for it to end, then is refused.
+    turn_wait: 30s
     retains_responses: true
 # Before it is compared with any route above, registered or compatible, a
 # request path is normalized by these steps, in this order, so that spelling
