@@ -33,10 +33,9 @@ import (
 
 const acceptanceWorkProfile = `
 work:
-  accounting: measured
-  max_scan_bytes: 1073741824
+  max_scan_bytes: {base: 1073741824, per_kib: 0, hard_cap: 1073741824}
   max_input_tokens: 4096
-  max_candidates: 262144
+  max_candidates: {base: 262144, per_kib: 0, hard_cap: 262144}
   max_item_hash_bytes: 33554432
   max_field_hash_bytes: 2097152
   max_new_text_bytes: 2097152

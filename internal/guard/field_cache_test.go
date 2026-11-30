@@ -24,7 +24,7 @@ func TestFieldCacheReplay(t *testing.T) {
 	defer c.close()
 	run := func(rev string, project byte) (domain.WorkLimits, int) {
 		t.Helper()
-		l := domain.WorkLimits{Accounting: "measured", ScanBytes: 1000000, Tokens: 4096, Candidates: 8192, ItemHashBytes: 4096, FieldHashBytes: 4096, NewTextBytes: 4096, Occurrences: 4096, OutputBytes: 4096}
+		l := domain.WorkLimits{ScanBytes: 1000000, Tokens: 4096, Candidates: 8192, ItemHashBytes: 4096, FieldHashBytes: 4096, NewTextBytes: 4096, Occurrences: 4096, OutputBytes: 4096}
 		b, e := domain.NewWorkBudget(l)
 		if e != nil {
 			t.Fatal(e)

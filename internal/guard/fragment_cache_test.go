@@ -167,7 +167,7 @@ func TestFragmentSignedRequestDiscards(t *testing.T) {
 func TestFragmentMeasuredLimits(t *testing.T) {
 	engine := testEngine(t)
 	c := cacheForFragments(t)
-	limits := domain.WorkLimits{Accounting: "measured", ScanBytes: 1 << 20, Tokens: 100, Candidates: 1000, ItemHashBytes: 1 << 20, FieldHashBytes: 1 << 20, NewTextBytes: 1 << 20, Occurrences: 1000, OutputBytes: 1 << 20}
+	limits := domain.WorkLimits{ScanBytes: 1 << 20, Tokens: 100, Candidates: 1000, ItemHashBytes: 1 << 20, FieldHashBytes: 1 << 20, NewTextBytes: 1 << 20, Occurrences: 1000, OutputBytes: 1 << 20}
 	fresh := func(l domain.WorkLimits) Turn {
 		t.Helper()
 		b, err := domain.NewWorkBudget(l)
@@ -267,12 +267,12 @@ func TestFragmentErrorPrecedence(t *testing.T) {
 		`{"tools":[],"instructions":[{"type":"text","signature":"s","text":"a@lab.test"}],"input":[3]}`,
 		`{"input":[{"content":"a@lab.test"}]}`,
 	} {
-		for _, limit := range []int{1, domain.DefaultMaxScanBytes} {
+		for _, limit := range []int{1, domain.DefaultWorkLimits().ScanBytes} {
 			limits := domain.DefaultWorkLimits()
 			limits.ScanBytes = limit
-			legacy, _ := domain.NewWorkBudget(limits)
+			full, _ := domain.NewWorkBudget(limits)
 			fastBudget, _ := domain.NewWorkBudget(limits)
-			stock := Turn{budget: legacy}
+			stock := Turn{budget: full}
 			fast := Turn{budget: fastBudget, cache: c, revision: "test"}
 			_, ref := stock.Mask(t.Context(), eng, domain.Mask, format, []byte(raw))
 			_, err := fast.Mask(t.Context(), eng, domain.Mask, format, []byte(raw))
@@ -287,7 +287,7 @@ func TestFragmentErrorPrecedence(t *testing.T) {
 	}
 	// The item budget is charged before a new value is decoded. Its wire
 	// keys must still be checked before returning that accounting error.
-	limited := domain.WorkLimits{Accounting: "measured", ScanBytes: 100, Tokens: 100, Candidates: 100, ItemHashBytes: 1, FieldHashBytes: 100, NewTextBytes: 100, Occurrences: 100, OutputBytes: 100}
+	limited := domain.WorkLimits{ScanBytes: 100, Tokens: 100, Candidates: 100, ItemHashBytes: 1, FieldHashBytes: 100, NewTextBytes: 100, Occurrences: 100, OutputBytes: 100}
 	for _, raw := range []string{`{"input":[{"k":0,"k":1}]}`, `{"input":[{}]}`} {
 		b, _ := domain.NewWorkBudget(limited)
 		fast := Turn{budget: b, cache: c}

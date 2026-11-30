@@ -154,7 +154,10 @@ func TestAnchorParity(t *testing.T) {
 	t.Logf("%d verified raw-index comparisons, %d successful rules", count, len(positive))
 }
 
-func TestAnchorLegacyBudgetParity(t *testing.T) {
+// Anchor plans read fewer bytes than the stock matcher, so the scanned bytes
+// differ by design. Findings, errors and every other counter must agree
+// whenever neither side ran out of scan budget.
+func TestAnchorBudgetParity(t *testing.T) {
 	c, _ := catalog.Load()
 	opt, err := New(c)
 	if err != nil {
@@ -171,12 +174,18 @@ func TestAnchorLegacyBudgetParity(t *testing.T) {
 	count := 0
 	for _, v := range []string{"дом: адрес ул. Длинная 12, офис A4, кв 2. foo@bar.xyz host:443", "[dlp:login:abcdefgh]@host.org ~gDabcdefgh~:80; 010.09.18.42/24", string([]byte{255}) + "@a.co", "#" + strings.Repeat("x", 8100) + ":443"} {
 		for _, q := range [][3]int{{1, 1, 1}, {(len(v) + 1) * 3, 1, 3}, {(len(v) + 1) * 9, 25, 500}, {1 << 26, 4096, 1}, {1 << 26, 4096, 8}, {1 << 26, 4096, 8192}} {
-			l := domain.WorkLimits{ScanBytes: q[0], Tokens: q[1], Candidates: q[2]}
+			l := domain.DefaultWorkLimits()
+			l.ScanBytes, l.Tokens, l.Candidates = q[0], q[1], q[2]
 			a, _ := domain.NewWorkBudget(l)
 			b, _ := domain.NewWorkBudget(l)
 			x, xe := stock.DetectWithBudget(context.Background(), v, a)
 			y, ye := opt.DetectWithBudget(context.Background(), v, b)
-			if !reflect.DeepEqual(x, y) || !reflect.DeepEqual(xe, ye) || !reflect.DeepEqual(a, b) {
+			if a.Failure().Counter == "max_scan_bytes" || b.Failure().Counter == "max_scan_bytes" {
+				continue
+			}
+			ua, ub := a.Used(), b.Used()
+			ua.ScanBytes, ub.ScanBytes = 0, 0
+			if !reflect.DeepEqual(x, y) || !reflect.DeepEqual(xe, ye) || ua != ub || a.Failure() != b.Failure() {
 				t.Fatal("integrated budget mismatch", l)
 			}
 			count++
@@ -219,10 +228,7 @@ func TestAnchorFallback(t *testing.T) {
 func measuredBudget(t *testing.T, verification int) *domain.WorkBudget {
 	t.Helper()
 	limits := domain.DefaultWorkLimits()
-	limits.Accounting = "measured"
 	limits.ScanBytes = verification
-	limits.ItemHashBytes, limits.FieldHashBytes, limits.NewTextBytes = 1<<20, 1<<20, 1<<20
-	limits.Occurrences, limits.OutputBytes = 8192, 1<<20
 	b, err := domain.NewWorkBudget(limits)
 	if err != nil {
 		t.Fatal(err)
@@ -232,23 +238,34 @@ func measuredBudget(t *testing.T, verification int) *domain.WorkBudget {
 
 func TestAnchorFallbackChargesWork(t *testing.T) {
 	pattern := regexp.MustCompile("xx")
-	rule := compiledRule{pattern: pattern, anchorPlan: &anchorPlan{id: 0, pattern: pattern}}
+	matcher, err := compileMatcher(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := compiledRule{pattern: pattern, matcher: matcher, anchorPlan: &anchorPlan{id: 0, pattern: pattern}}
 	text := "a xx b ::xx::"
 	// The first window contains a complete match. The second touches an
-	// artificial boundary, requiring a retry over the entire original field.
+	// artificial boundary, so the fast matcher retries the original field
+	// and pays for the bytes it examines there.
 	const firstEnd, secondStart, secondEnd = 5, 9, 12
 	windowCost := firstEnd + 1 + secondEnd - secondStart + 1
-	needed := windowCost + len(text) + 1
+	probe := &scratch{validUTF8: true}
+	want := rule.matcher.find(text, probe, 100)
+	retryCost := probe.examined + 1
+	if !reflect.DeepEqual(want, pattern.FindAllStringSubmatchIndex(text, -1)) || probe.examined == 0 || probe.examined > len(text) {
+		t.Fatalf("fixture matcher: %v, examined %d", want, probe.examined)
+	}
+	needed := windowCost + retryCost
 	for _, limit := range []int{needed - 1, needed} {
 		b := measuredBudget(t, limit)
 		s := &scratch{validUTF8: true, anchored: []anchorHits{{windows: []searchWindow{{0, firstEnd}, {secondStart, secondEnd}}}}}
 		got, err := rule.findMatches(text, false, s, 100, b)
 		if limit < needed {
 			f := b.Failure()
-			if err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used != windowCost || f.Requested != len(text)+1 {
+			if err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used != windowCost || f.Requested != retryCost {
 				t.Fatalf("fallback at limit %d: %+v, err %v, got %v", limit, f, err, got)
 			}
-		} else if err != nil || !reflect.DeepEqual(got, pattern.FindAllStringSubmatchIndex(text, -1)) || b.Used().ScanBytes != needed {
+		} else if err != nil || !reflect.DeepEqual(got, want) || b.Used().ScanBytes != needed {
 			t.Fatalf("exact budget %d: used %d, got %v, err %v", needed, b.Used().ScanBytes, got, err)
 		}
 	}
