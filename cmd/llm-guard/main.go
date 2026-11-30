@@ -5,9 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/alerts"
-	"github.com/andreeyka/llm-guard/console/inspector"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
@@ -115,33 +113,7 @@ func run(file string) (result error) {
 		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
-		reader := inspector.WithCatalog(store, rules)
-		if !cfg.Journal.StoreOriginals {
-			reader = inspector.PrivateView{Reader: reader}
-		}
-		if !cfg.Journal.StoreBodies {
-			reader = inspector.MetadataView{Reader: reader}
-		}
-		status := func() inspector.Status {
-			return inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
-				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: pub != nil}
-		}
-		if pub != nil && pub.acme != nil {
-			base := status
-			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
-		}
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
-			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
-		if cfg.Rules.Console == config.RulesConsoleWrite {
-			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
-		}
-		portal := inspector.NewHandler(reader, status, opts...)
-		var handler http.Handler = portal
-		if pub != nil {
-			handler = inspector.RequireKey(portal, pub.adminKey, time.Now, console.SessionPolicy{})
-			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
-		}
+		handler := consolePortal(cfg, pub, consoleParts{store: store, writer: writer, history: ruleLog, rules: rules, detector: detector})
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 		if pub != nil {
 			viewer.TLSConfig = pub.certs.Config()
