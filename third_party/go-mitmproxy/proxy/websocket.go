@@ -206,7 +206,7 @@ func (h *webSocketHandler) pump(from, to, client *websocket.Conn, fromClient boo
 			case websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway):
 				return nil
 			case errors.Is(err, websocket.ErrReadLimit):
-				return &WebSocketClose{Code: websocket.CloseMessageTooBig, Reason: "message_too_big"}
+				return &WebSocketClose{Code: websocket.CloseMessageTooBig, Reason: "message_too_big", Client: fromClient}
 			}
 			return err
 		}

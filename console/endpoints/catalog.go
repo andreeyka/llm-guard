@@ -4,12 +4,14 @@ package endpoints
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"gopkg.in/yaml.v3"
@@ -52,17 +54,28 @@ type WebSocket struct {
 	// TypeField is the top-level JSON member that names the type of every
 	// message, in both directions.
 	TypeField string `yaml:"type_field"`
-	// Client maps a client message type to its action: WebSocketMask (the
-	// message is one request of Format, masked as a streaming generation),
-	// WebSocketContinue (masked the same way, and when it names no parent it
-	// continues the last response of the session) or WebSocketForward (it
-	// carries no model text and passes as is).
-	Client map[string]string `yaml:"client"`
+	// Client maps a client message type to what the relay does with it.
+	Client map[string]ClientMessage `yaml:"client"`
 	// End lists the server event types that end the answer to a masked message.
 	End []string `yaml:"end"`
+	// TurnWait bounds how long a masked message that arrives while the
+	// answer before it is still streaming waits for that answer to end
+	// (a create right after an interrupt); zero refuses it at once.
+	TurnWait time.Duration `yaml:"turn_wait,omitempty"`
 	// RetainsResponses states that the provider keeps every response of the
 	// session for a continuation, whatever the request's store member says.
 	RetainsResponses bool `yaml:"retains_responses,omitempty"`
+}
+
+// ClientMessage is the action for one client message type: WebSocketMask
+// (the message is one request of the protocol's format, masked as a
+// streaming generation), WebSocketContinue (masked the same way, and when it
+// names no parent it continues the last response of the session) or
+// WebSocketForward (it carries no model text and passes as is, but only when
+// every member besides the type is one Members admits, of its kind).
+type ClientMessage struct {
+	Action  string            `yaml:"action"`
+	Members map[string]string `yaml:"members,omitempty"`
 }
 
 // Client message actions of a WebSocket protocol.
@@ -71,6 +84,68 @@ const (
 	WebSocketContinue = "continue"
 	WebSocketForward  = "forward"
 )
+
+// Kinds of a member a forwarded message may carry. None holds free text:
+// an id is a short token of letters, digits and . _ : -.
+const (
+	MemberID      = "id"
+	MemberBoolean = "boolean"
+	MemberNumber  = "number"
+)
+
+// Forwardable reports whether a forwarded message of type typ consists only
+// of the type member and members its allowlist admits, each once and of its
+// kind. The message is one JSON object, as the relay read it.
+func (w WebSocket) Forwardable(typ string, data []byte) bool {
+	m, ok := w.Client[typ]
+	if !ok || m.Action != WebSocketForward {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		key, _ := t.(string)
+		if err != nil || seen[strings.ToLower(key)] {
+			return false
+		}
+		seen[strings.ToLower(key)] = true
+		v, err := d.Token()
+		if err != nil {
+			return false
+		}
+		kind := m.Members[key]
+		if key == w.TypeField {
+			kind = MemberID
+		}
+		if !memberOfKind(kind, v) {
+			return false
+		}
+	}
+	_, err := d.Token()
+	return err == nil && !d.More()
+}
+
+// memberOfKind reports whether a scalar JSON token is of a member kind; an
+// object or array is of none.
+func memberOfKind(kind string, v json.Token) bool {
+	switch kind {
+	case MemberID:
+		s, ok := v.(string)
+		return ok && len(s) > 0 && len(s) <= 128 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-") == ""
+	case MemberBoolean:
+		_, ok := v.(bool)
+		return ok
+	case MemberNumber:
+		_, ok := v.(json.Number)
+		return ok
+	}
+	return false
+}
 
 // Ends reports whether a server event type ends the answer to a masked message.
 func (w WebSocket) Ends(typ string) bool { return slices.Contains(w.End, typ) }
@@ -259,6 +334,8 @@ func (w WebSocket) validate() error {
 		return errors.New("missing type_field")
 	case len(w.Client) == 0:
 		return errors.New("no client messages")
+	case w.TurnWait < 0:
+		return errors.New("negative turn_wait")
 	}
 	switch w.Format {
 	case domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
@@ -266,14 +343,25 @@ func (w WebSocket) validate() error {
 		return fmt.Errorf("unknown format %q", w.Format)
 	}
 	masks := false
-	for typ, action := range w.Client {
+	for typ, m := range w.Client {
 		switch {
 		case typ == "":
 			return errors.New("empty client message type")
-		case action == WebSocketMask || action == WebSocketContinue:
+		case m.Action == WebSocketMask || m.Action == WebSocketContinue:
 			masks = true
-		case action != WebSocketForward:
-			return fmt.Errorf("client message %q: unknown action %q", typ, action)
+			if m.Members != nil {
+				return fmt.Errorf("client message %q: members apply only to forward", typ)
+			}
+		case m.Action != WebSocketForward:
+			return fmt.Errorf("client message %q: unknown action %q", typ, m.Action)
+		}
+		for name, kind := range m.Members {
+			if name == "" || strings.EqualFold(name, w.TypeField) {
+				return fmt.Errorf("client message %q: invalid member %q", typ, name)
+			}
+			if kind != MemberID && kind != MemberBoolean && kind != MemberNumber {
+				return fmt.Errorf("client message %q: member %q: unknown kind %q", typ, name, kind)
+			}
 		}
 	}
 	if masks && len(w.End) == 0 {

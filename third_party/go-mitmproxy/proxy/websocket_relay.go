@@ -40,6 +40,9 @@ type WebSocketSend func(kind int, data []byte) error
 type WebSocketClose struct {
 	Code   int
 	Reason string
+	// Client is set by the handler when a client message caused the close,
+	// such as one over MaxMessageBytes; End reports it to the relay.
+	Client bool
 }
 
 func (e *WebSocketClose) Error() string { return "websocket closed by relay: " + e.Reason }

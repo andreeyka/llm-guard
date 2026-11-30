@@ -191,6 +191,17 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 		}
 		check(t, domain.WireFormatOpenAIResponses, name, f)
 	}
+	// Members sent to the provider but not to the model.
+	for format := range providerMembers {
+		messages := map[domain.WireFormat]string{domain.WireFormatOpenAIChat: "messages", domain.WireFormatOpenAIResponses: "input"}[format]
+		check(t, format, "metadata", fixture{body: `{"` + messages + `":[],"metadata":{"ticket":"@@","owner":"@@","a/b":"@@"}}`})
+		check(t, format, "null metadata", fixture{body: `{"` + messages + `":[],"metadata":null}`, media: true})
+		for _, body := range []string{`{"metadata":{"n":1}}`, `{"metadata":{"o":{"t":"@@"}}}`, `{"metadata":"@@"}`, `{"metadata":["@@"]}`} {
+			if _, _, err := walkMasked(t, format, strings.ReplaceAll(body, "@@", secret)); err == nil {
+				t.Errorf("%s accepted %s", format, body)
+			}
+		}
+	}
 	// Members of a message besides content.
 	check(t, domain.WireFormatOpenAIChat, "message members", fixture{body: `{"messages":[{"role":"assistant","content":null,"refusal":"@@",` +
 		`"function_call":{"name":"f","arguments":"{\"a\":\"@@\"}"},"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"b\":\"@@\"}"}}]}]}`})

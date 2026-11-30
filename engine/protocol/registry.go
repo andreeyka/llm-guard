@@ -255,6 +255,39 @@ func geminiMember(member, field string) partHandler {
 	}
 }
 
+// providerMembers is the registry of top-level request members a format
+// sends to the provider but not to the model. The provider stores them and
+// shows them to whoever reads its logs or dashboard, so their text is read
+// like model text: a value the rules match is masked, and a member of an
+// unexpected shape is refused.
+var providerMembers = map[domain.WireFormat]map[string]partHandler{
+	domain.WireFormatOpenAIResponses: {"metadata": stringMapOf("metadata")},
+	domain.WireFormatOpenAIChat:      {"metadata": stringMapOf("metadata")},
+}
+
+// stringMapOf walks a member holding an object of string values, such as
+// OpenAI metadata; null stands for no map.
+func stringMapOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		path = joinPath(path, key)
+		switch v := m[key].(type) {
+		case jsonNull:
+			return false
+		case *jsonObject:
+			changed := false
+			for _, name := range v.keys {
+				changed = r.stringField(v.fields, name, joinPath(path, name)) || changed
+				if _, ok := v.fields[name].(*jsonString); !ok {
+					r.invalid()
+				}
+			}
+			return changed
+		}
+		r.invalid()
+		return false
+	}
+}
+
 // responsesItems is the registry of OpenAI Responses input item types. An
 // item without type is an input message.
 var responsesItems = map[string]partHandler{

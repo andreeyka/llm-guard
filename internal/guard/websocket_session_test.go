@@ -116,6 +116,15 @@ func (p *responsesSocket) answer(c *websocket.Conn, msg []byte) error {
 // real proxy listener.
 func socketGuard(t *testing.T, source string, provider *httptest.Server) (string, *x509.CertPool, *recorder) {
 	t.Helper()
+	rec := &recorder{}
+	addr, roots := socketGuardWith(t, source, provider, "", Services{Journal: rec})
+	return addr, roots, rec
+}
+
+// socketGuardWith adds extra to the registry layer of the provider and
+// journals to the services' journal.
+func socketGuardWith(t *testing.T, source string, provider *httptest.Server, extra string, s Services) (string, *x509.CertPool) {
+	t.Helper()
 	cfg, err := config.Read(strings.NewReader(source))
 	if err != nil {
 		t.Fatal(err)
@@ -126,12 +135,17 @@ func socketGuard(t *testing.T, source string, provider *httptest.Server) (string
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if extra != "" {
+		if err := os.WriteFile(filepath.Join(dir, "extra.yaml"), []byte(strings.ReplaceAll(extra, "$PROVIDER", provider.URL)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &recorder{}
-	a := newAddon(t, cfg, m, Services{State: memoryStore(t, nil), Journal: rec, Capture: JournalCapture(true, true)})
+	s.State, s.Capture = memoryStore(t, nil), JournalCapture(true, true)
+	a := newAddon(t, cfg, m, s)
 	ca := t.TempDir()
 	addr := startGuardProxyCA(t, a, a.cfg.MaxBodyBytes, ca)
 	raw, err := os.ReadFile(filepath.Join(ca, "mitmproxy-ca-cert.pem"))
@@ -149,7 +163,7 @@ func socketGuard(t *testing.T, source string, provider *httptest.Server) (string
 	if provider.TLS != nil {
 		trustForTest(provider.Certificate())
 	}
-	return addr, roots, rec
+	return addr, roots
 }
 
 // socketURL is the provider's Responses socket over ws or wss.

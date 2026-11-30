@@ -142,6 +142,17 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 }
 
 func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	// An HTTP/2 extended CONNECT (RFC 8441) opens a WebSocket inside a stream.
+	// The WebSocket handler serves only HTTP/1.1 upgrades, so such a request
+	// is refused before any addon or upstream write instead of reaching the
+	// HTTP path as an unknown CONNECT. The h2 server advertises the protocol
+	// only under GODEBUG=http2xconnect=1; without it the stream is reset.
+	if req.Method == http.MethodConnect && req.Header.Get(":protocol") != "" {
+		res.Header().Set("Content-Type", "application/json")
+		res.WriteHeader(http.StatusNotImplemented)
+		_, _ = res.Write([]byte(`{"reason":"extended_connect_unsupported"}`))
+		return
+	}
 	if req.URL.Scheme == "" {
 		connCtx := req.Context().Value(connContextKey).(*ConnContext)
 		req.URL.Scheme = "https"

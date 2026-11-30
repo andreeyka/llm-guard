@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -235,8 +236,8 @@ func TestWebSocketProtocols(t *testing.T) {
 	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
 	e, _ := c.Match(codex)
 	w, ok := c.WebSocket(e)
-	if !ok || w.Format != "openai-responses" || w.Client["response.create"] != WebSocketMask || w.Client["response.append"] != WebSocketContinue ||
-		w.Client["response.interrupt"] != WebSocketForward || !w.Ends("response.completed") || !w.RetainsResponses {
+	if !ok || w.Format != "openai-responses" || w.Client["response.create"].Action != WebSocketMask || w.Client["response.append"].Action != WebSocketContinue ||
+		w.Client["response.interrupt"].Action != WebSocketForward || !w.Ends("response.completed") || !w.RetainsResponses {
 		t.Fatalf("codex websocket: %+v %v", w, ok)
 	}
 	compatible, _ := url.Parse("https://gateway.test/v1/responses")
@@ -248,7 +249,7 @@ func TestWebSocketProtocols(t *testing.T) {
 		t.Fatal("chat completions has a websocket protocol")
 	}
 
-	proto := "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {response.create: mask}, end: [done]}\n"
+	proto := "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {response.create: {action: mask}}, end: [done]}\n"
 	if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte("endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: p}\n")},
 		"b.yaml": {Data: []byte(proto)}}); err != nil {
 		t.Fatalf("protocol from a later file: %v", err)
@@ -256,15 +257,54 @@ func TestWebSocketProtocols(t *testing.T) {
 	for name, doc := range map[string]string{
 		"unknown protocol": "endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: q}\n" + proto,
 		"format mismatch":  "endpoints:\n  - {id: x, url: 'https://x.test/r', format: claude, websocket: p}\n" + proto,
-		"unknown action":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: open}, end: [done]}\n",
-		"no end":           "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: mask}}\n",
-		"no type field":    "websocket:\n  - {id: p, format: openai-responses, client: {a: mask}, end: [done]}\n",
+		"unknown action":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: open}}, end: [done]}\n",
+		"no end":           "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask}}}\n",
+		"no type field":    "websocket:\n  - {id: p, format: openai-responses, client: {a: {action: mask}}, end: [done]}\n",
 		"no messages":      "websocket:\n  - {id: p, format: openai-responses, type_field: type, end: [done]}\n",
-		"unknown format":   "websocket:\n  - {id: p, format: soap, type_field: type, client: {a: mask}, end: [done]}\n",
-		"duplicate":        proto + "  - {id: p, format: openai-responses, type_field: type, client: {a: forward}}\n",
+		"unknown format":   "websocket:\n  - {id: p, format: soap, type_field: type, client: {a: {action: mask}}, end: [done]}\n",
+		"members on mask":  "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask, members: {x: id}}}, end: [done]}\n",
+		"text member kind": "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward, members: {x: string}}}}\n",
+		"type as member":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward, members: {Type: id}}}}\n",
+		"bare action":      "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: forward}}\n",
+		"duplicate":        proto + "  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward}}}\n",
 	} {
 		if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte(doc)}}); err == nil {
 			t.Errorf("%s: loaded", name)
+		}
+	}
+}
+
+// A forwarded message passes only with allowlisted members of their kind,
+// each once: no free text, no object, no other member.
+func TestWebSocketForwardable(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
+	e, _ := c.Match(codex)
+	w, _ := c.WebSocket(e)
+	for msg, want := range map[string]bool{
+		`{"type":"response.interrupt"}`:                                                  true,
+		`{"type":"response.interrupt","response_id":"resp_1a2B","event_id":"ev-3"}`:      true,
+		` { "response_id" : "r1" , "type":"response.interrupt" } `:                       true,
+		`{"type":"response.interrupt","input":"mail me"}`:                                false,
+		`{"type":"response.interrupt","response_id":"mail me at a@b.c"}`:                 false,
+		`{"type":"response.interrupt","response_id":""}`:                                 false,
+		`{"type":"response.interrupt","response_id":{"t":"x"}}`:                          false,
+		`{"type":"response.interrupt","response_id":["r"]}`:                              false,
+		`{"type":"response.interrupt","response_id":"r1","response_id":"secret text"}`:   false,
+		`{"type":"response.interrupt","response_id":"r1","Response_id":"r2"}`:            false,
+		`{"type":"response.interrupt","response_id":"` + strings.Repeat("a", 129) + `"}`: false,
+		`{"type":"response.interrupt"} {}`:                                               false,
+		`{"type":"response.create"}`:                                                     false,
+	} {
+		typ := "response.interrupt"
+		if strings.Contains(msg, "response.create") {
+			typ = "response.create"
+		}
+		if got := w.Forwardable(typ, []byte(msg)); got != want {
+			t.Errorf("%s: forwardable %v", msg, got)
 		}
 	}
 }
