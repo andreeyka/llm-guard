@@ -266,7 +266,8 @@ var providerMembers = map[domain.WireFormat]map[string]partHandler{
 }
 
 // stringMapOf walks a member holding an object of string values, such as
-// OpenAI metadata; null stands for no map.
+// OpenAI metadata: the provider keeps the keys as well as the values, so
+// both are read. Null stands for no map.
 func stringMapOf(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
 		path = joinPath(path, key)
@@ -275,7 +276,8 @@ func stringMapOf(key string) partHandler {
 			return false
 		case *jsonObject:
 			changed := false
-			for _, name := range v.keys {
+			for i, name := range v.keys {
+				changed = r.text(v.names[i], joinPath(path, name)) || changed
 				changed = r.stringField(v.fields, name, joinPath(path, name)) || changed
 				if _, ok := v.fields[name].(*jsonString); !ok {
 					r.invalid()

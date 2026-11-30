@@ -173,7 +173,7 @@ WebSocket (см. [WebSocket](#websocket)):
 |---|---|
 | `work_budget_exceeded` | исчерпан бюджет детектора, см. [Бюджет работы](#бюджет-работы) |
 | `websocket_unsupported` | WebSocket-upgrade к эндпоинту из каталога или к совместимому пути, для которых каталог не называет протокол WebSocket |
-| `websocket_unknown_message`, `websocket_binary_message`, `websocket_overlapping_message` | сообщение внутри WebSocket-сессии, которое протокол не маскирует и не пропускает, см. [WebSocket](#websocket) |
+| `websocket_unknown_message`, `websocket_unexpected_member`, `websocket_binary_message`, `websocket_overlapping_message` | сообщение внутри WebSocket-сессии, которое протокол не маскирует и не пропускает, см. [WebSocket](#websocket) |
 | `unsupported_operation` | эндпоинт с `support: unsupported` (Bedrock, Cohere) |
 | `format_conflict` | JSON не той формы, которую задаёт эндпоинт или совместимый путь, например `messages` в `/v1/responses` |
 | `unsupported_media_type`, `invalid_json`, `unsupported_encoding`, `invalid_encoding` | тело не JSON или не распаковывается |
@@ -1171,12 +1171,21 @@ websocket:
     format: openai-responses     # формат тела маскируемого сообщения
     type_field: type             # член JSON, который называет тип сообщения
     client:                      # что делать с сообщением клиента по типу
-      response.create: mask      # отдельный запрос формата, маскируется
-      response.append: continue  # то же, и продолжает последний ответ сессии
-      response.interrupt: forward  # модельного текста нет, проходит как есть
+      response.create: {action: mask}      # отдельный запрос формата, маскируется
+      response.append: {action: continue}  # то же, и продолжает последний ответ сессии
+      # проходит как есть, только если в нём нет ничего, кроме этих членов
+      response.interrupt: {action: forward, members: {response_id: id, event_id: id}}
     end: [response.completed, response.failed, response.incomplete, error]
+    turn_wait: 30s               # сколько create ждёт конца текущего ответа
     retains_responses: true      # провайдер хранит ответы соединения при store: false
 ```
+
+`members` у `forward` — allowlist членов сообщения, кроме члена типа, с видом
+значения: `id` (строка до 128 символов из букв, цифр и `._:-`), `boolean`,
+`number`. Свободного текста нет ни в одном виде. Сообщение с другим членом,
+с повтором члена (в том числе в другом регистре), с объектом, массивом или
+значением не того вида — отказ `websocket_unexpected_member`. У `mask` и
+`continue` списка членов нет: их тело целиком читает реестр формата движка.
 
 Встроенный протокол `openai-responses` назначен эндпоинтам Responses
 (OpenAI, Azure, xAI, ChatGPT Codex) и совместимым путям `/v1/responses`,
@@ -1205,17 +1214,45 @@ websocket:
   `credentials`, что и у HTTP. Без учётных данных `continue` и
   `previous_response_id` отклоняются (`backend_required`); чужие учётные
   данные не продолжают ответы другой сессии (`missing_parent`).
+- Сообщение `mask` или `continue`, пришедшее, пока предыдущий ответ ещё
+  идёт (типичный случай — `response.create` сразу после
+  `response.interrupt`), ждёт конца этого ответа не дольше `turn_wait`. Пока
+  оно ждёт, прокси не читает следующих сообщений клиента, поэтому в очереди
+  не больше одного сообщения, а события ответа идут клиенту дальше. Когда
+  ответ заканчивается (`response.incomplete` после interrupt), сообщение
+  маскируется как обычно. Если ответ не закончился за `turn_wait` —
+  отказ `websocket_overlapping_message`. При `turn_wait: 0` отказ сразу.
 - Сообщение, тип которого протокол не называет, без типа или с двумя членами
-  типа (в том числе отличающимися регистром), двоичное, не JSON, не
-  маскируемое движком или пришедшее, пока предыдущий ответ не закончился, —
-  отказ по `on_unsupported`. При `block` прокси закрывает сессию кодом 1008
-  с причиной (`websocket_unknown_message`, `websocket_binary_message`,
-  `invalid_json`, `unsupported_input`…), провайдер не получает ни байта
-  сообщения. При `pass` сообщение уходит как есть, журнал отмечает его
-  «passed».
-- Сообщение больше `max_body_bytes` закрывает сессию кодом 1009
-  (`message_too_big`) до того, как его часть уйдёт дальше. Фрагментированные
-  кадры собираются в сообщение до маскирования.
+  типа (в том числе отличающимися регистром), `forward` с членом вне
+  allowlist, двоичное, не JSON или не маскируемое движком — отказ по
+  `on_unsupported`. При `block` прокси закрывает сессию кодом 1008 с
+  причиной (`websocket_unknown_message`, `websocket_unexpected_member`,
+  `websocket_binary_message`, `invalid_json`, `unsupported_input`…),
+  провайдер не получает ни байта сообщения.
+- При `pass` такое сообщение уходит провайдеру как есть — **вместе с целым
+  ходом**: `response.create` неподдерживаемой формы уходит без маскирования,
+  и его ответ не восстанавливается. Для WebSocket это дороже, чем для HTTP:
+  одна сессия — много ходов. Каждое такое сообщение журнал записывает со
+  статусом «passed», причиной и признаком `partial`.
+- Сообщение больше `max_body_bytes` закрывает сессию кодом 1009 до того,
+  как его часть уйдёт дальше; журнал записывает его как «blocked» с причиной
+  `body_limit`, как HTTP. Событие сервера больше лимита обрывает текущий
+  ответ с той же причиной. Фрагментированные кадры собираются в сообщение
+  до маскирования.
+- События сервера вне ответа (до первого `response.create` или после
+  события из `end`) уходят клиенту как есть, без восстановления. Утечки
+  к провайдеру тут нет, но маркер в таком событии клиент увидит маркером.
+- `metadata` в `response.create`, как и в HTTP-запросе Responses и Chat
+  Completions, уходит провайдеру (он хранит её и показывает в журналах и
+  дашборде), поэтому её строковые значения правила читают как поля
+  документа: найденное маскируется. Metadata не из строковых значений —
+  отказ `unsupported_input`. Маркеры в `metadata` ответа не восстанавливаются.
+- WebSocket поверх HTTP/2 (extended CONNECT, RFC 8441) не поддерживается.
+  По умолчанию HTTP/2-сервер прокси не объявляет `ENABLE_CONNECT_PROTOCOL`,
+  и клиент открывает WebSocket по HTTP/1.1. Такой поток сбрасывается
+  (`PROTOCOL_ERROR`). Если процесс запущен с `GODEBUG=http2xconnect=1`,
+  extended CONNECT получает ответ 501 `{"reason":"extended_connect_unsupported"}`;
+  ни аддоны, ни провайдер его не видят.
 - Сжатие (permessage-deflate) не согласуется ни с клиентом, ни с провайдером;
   сжатый кадр — ошибка протокола, сессия закрывается.
 - Если движок не может восстановить ответ, сессия закрывается кодом 1011 с
@@ -1529,14 +1566,20 @@ rules:
 2. **Внутри сессии неизвестное сообщение закрывает сессию** (1008) при
    `block`. Клиент, который шлёт типы сверх `response.create`,
    `response.append`, `response.interrupt`, добавляет их в свой протокол в
-   `endpoints.d/`.
-3. **Каталог.** Новые ключи `websocket:` у записей и раздел `websocket`.
+   `endpoints.d/`. `response.interrupt` с членами сверх `response_id` и
+   `event_id` тоже закрывает сессию (`websocket_unexpected_member`).
+   Действие сообщения задаётся объектом (`{action: mask}`), а не строкой:
+   строковая форма `response.create: mask` не загружается.
+3. **`metadata` маскируется** в Responses и Chat Completions, по HTTP и по
+   WebSocket: найденные правилами значения уходят провайдеру маркерами.
+   Metadata, у которой значение не строка, отклоняется (`unsupported_input`).
+4. **Каталог.** Новые ключи `websocket:` у записей и раздел `websocket`.
    Ссылка на неизвестный протокол или протокол другого формата — ошибка
    загрузки.
-4. **Движок.** `BeginRequest.ProviderRetains`, `BeginRequest.Continues`,
+5. **Движок.** `BeginRequest.ProviderRetains`, `BeginRequest.Continues`,
    `Completion.ResponseID`, `Completion.Completed` — новые поля; прежние
    вызовы не меняются.
-5. **Абсолютная форма.** WebSocket-upgrade, отправленный прокси без CONNECT
+6. **Абсолютная форма.** WebSocket-upgrade, отправленный прокси без CONNECT
    (`GET http://…` в абсолютной форме), обслуживает тот же обработчик
    WebSocket, что и upgrade внутри туннеля, с теми же проверками.
 
