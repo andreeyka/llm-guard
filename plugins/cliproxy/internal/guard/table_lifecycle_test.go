@@ -208,3 +208,42 @@ func TestEntryOpAnnotatePanicReleasesAdmission(t *testing.T) {
 		t.Fatalf("Finish calls = %d, want 1", len(x.finished()))
 	}
 }
+
+func TestInterceptAfterSkipsTerminalReferencedCredential(t *testing.T) {
+	h := newHarness(t, "")
+	h.before("terminal-credential", "openai", nil)
+	e := h.p.table.retain(keyOf(meta("terminal-credential"), "scope-1"))
+	if e == nil {
+		t.Fatal("missing prepared exchange")
+	}
+	defer h.p.table.release(e) // Keep the terminal entry published throughout the hook.
+	e.serve("original-backend", identityHost)
+	original := e.route()
+	h.complete("terminal-credential", pluginapi.RequestCompletionSucceeded)
+	e.mu.Lock()
+	terminal, done, refs := e.delivery != nil, e.done, e.refs
+	e.mu.Unlock()
+	if !terminal || done || refs != 1 {
+		t.Fatalf("invalid fixture: terminal=%v done=%v refs=%d", terminal, done, refs)
+	}
+	_, err := h.p.interceptAfter(context.Background(), interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+		RequestID: "terminal-credential", CallerScope: "scope-1",
+		Metadata: meta("terminal-credential", mdAttempt, "late-attempt", mdCredentialID, "new-credential", mdCredentialNamespace, "provider"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.route(); got != original {
+		t.Errorf("terminal credential changed: got %+v, want %+v", got, original)
+	}
+	if h.p.attestedCredential.Load() {
+		t.Error("serveCredential ran on a terminal entry")
+	}
+	x := h.eng.all()[0]
+	x.mu.Lock()
+	attempt := x.attempt
+	x.mu.Unlock()
+	if attempt != "" {
+		t.Errorf("BindAttempt ran on a terminal entry: %q", attempt)
+	}
+}
