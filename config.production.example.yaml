@@ -25,6 +25,7 @@ listen: 0.0.0.0:8080
 admin: {listen: '0.0.0.0:443'}
 tls:
   acme_ip:
+    # Replace with the server's public IP; documentation-range addresses are rejected.
     ip: 203.0.113.10            # public IP for the certificate
 mode: mask
 mask_style: classic

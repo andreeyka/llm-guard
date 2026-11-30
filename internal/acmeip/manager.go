@@ -28,11 +28,9 @@ import (
 	"log"
 	"math/big"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -83,14 +81,13 @@ type Manager struct {
 
 // New prepares the cache directory and loads a cached certificate, if any.
 func New(cfg config.ACMEIPConfig) (*Manager, error) {
-	u, err := url.Parse(cfg.Directory)
-	if err != nil || u.Scheme != "https" || u.User != nil ||
-		u.Hostname() == "" || u.Hostname() == "." || u.Hostname() == ".." || strings.ContainsAny(u.Host, `/\`) {
-		return nil, errors.New("acme directory must be a valid https URL")
+	host, err := config.ACMEDirectoryHost(cfg.Directory)
+	if err != nil {
+		return nil, err
 	}
 	// Certificates and the account key are per CA, so staging and
 	// production never shadow each other.
-	dir := filepath.Join(cfg.CacheDir, u.Host)
+	dir := filepath.Join(cfg.CacheDir, host)
 	for _, d := range []string{cfg.CacheDir, dir} {
 		if err := securefs.OwnerDir(d); err != nil {
 			return nil, err

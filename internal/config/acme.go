@@ -71,9 +71,8 @@ func (c *Config) validateACMEIP() error {
 	if err != nil || !egress.Public(ip) {
 		return errors.New("tls.acme_ip.ip must be a public IP address")
 	}
-	if u, err := url.Parse(a.Directory); err != nil || u.Scheme != "https" || u.User != nil ||
-		u.Hostname() == "" || u.Hostname() == "." || u.Hostname() == ".." || strings.ContainsAny(u.Host, `/\`) {
-		return errors.New("tls.acme_ip.directory must be a valid https URL")
+	if _, err := ACMEDirectoryHost(a.Directory); err != nil {
+		return err
 	}
 	if a.RenewBefore <= 0 || a.RetryMin <= 0 || a.RetryMax < a.RetryMin {
 		return errors.New("tls.acme_ip requires positive renew_before and 0 < retry_min <= retry_max")
@@ -82,6 +81,17 @@ func (c *Config) validateACMEIP() error {
 		return errors.New("tls.acme_ip answers the tls-alpn-01 challenge on port 443: set listen or admin.listen (with the journal enabled) to port 443")
 	}
 	return nil
+}
+
+// ACMEDirectoryHost validates an HTTPS ACME directory URL and returns its host,
+// including any port, suitable for use as one cache directory component.
+func ACMEDirectoryHost(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil ||
+		u.Hostname() == "" || u.Hostname() == "." || u.Hostname() == ".." || strings.ContainsAny(u.Host, `/\`) {
+		return "", errors.New("tls.acme_ip.directory must be a valid https URL")
+	}
+	return u.Host, nil
 }
 
 func port(addr string) string {

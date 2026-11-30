@@ -10,6 +10,9 @@ import (
 
 // OwnerDir creates dir with mode 0700 when missing and fails unless it is
 // a directory that only its owner can access. Existing permissions are not changed.
+// Relative paths are resolved from the working directory: passing "." checks
+// that directory itself and rejects it if group or other permissions are set.
+// In particular, filepath.Dir("history.sqlite") is ".", not a new private directory.
 func OwnerDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/store"
 	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/config"
+	"llm-guard/internal/config/configtest"
 )
 
 func encodedKey(b byte) string {
@@ -100,12 +101,11 @@ func TestOpenHistory(t *testing.T) {
 // keeps the memory default.
 func TestProductionProfileRequiresKeys(t *testing.T) {
 	read := func(name string) config.Config {
-		f, err := os.Open(filepath.Join("..", "..", name))
+		data, err := os.ReadFile(filepath.Join("..", "..", name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
-		cfg, err := config.Read(f)
+		cfg, err := config.Read(strings.NewReader(configtest.WithPublicIP(string(data))))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
