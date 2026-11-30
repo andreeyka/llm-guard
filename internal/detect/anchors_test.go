@@ -154,7 +154,10 @@ func TestAnchorParity(t *testing.T) {
 	t.Logf("%d verified raw-index comparisons, %d successful rules", count, len(positive))
 }
 
-func TestAnchorLegacyBudgetParity(t *testing.T) {
+// Anchor plans read fewer bytes than the stock matcher, so the scanned bytes
+// differ by design. Findings, errors and every other counter must agree
+// whenever neither side ran out of scan budget.
+func TestAnchorBudgetParity(t *testing.T) {
 	c, _ := catalog.Load()
 	opt, err := New(c)
 	if err != nil {
@@ -171,12 +174,18 @@ func TestAnchorLegacyBudgetParity(t *testing.T) {
 	count := 0
 	for _, v := range []string{"дом: адрес ул. Длинная 12, офис A4, кв 2. foo@bar.xyz host:443", "[dlp:login:abcdefgh]@host.org ~gDabcdefgh~:80; 010.09.18.42/24", string([]byte{255}) + "@a.co", "#" + strings.Repeat("x", 8100) + ":443"} {
 		for _, q := range [][3]int{{1, 1, 1}, {(len(v) + 1) * 3, 1, 3}, {(len(v) + 1) * 9, 25, 500}, {1 << 26, 4096, 1}, {1 << 26, 4096, 8}, {1 << 26, 4096, 8192}} {
-			l := domain.WorkLimits{ScanBytes: q[0], Tokens: q[1], Candidates: q[2]}
+			l := domain.DefaultWorkLimits()
+			l.ScanBytes, l.Tokens, l.Candidates = q[0], q[1], q[2]
 			a, _ := domain.NewWorkBudget(l)
 			b, _ := domain.NewWorkBudget(l)
 			x, xe := stock.DetectWithBudget(context.Background(), v, a)
 			y, ye := opt.DetectWithBudget(context.Background(), v, b)
-			if !reflect.DeepEqual(x, y) || !reflect.DeepEqual(xe, ye) || !reflect.DeepEqual(a, b) {
+			if a.Failure().Counter == "max_scan_bytes" || b.Failure().Counter == "max_scan_bytes" {
+				continue
+			}
+			ua, ub := a.Used(), b.Used()
+			ua.ScanBytes, ub.ScanBytes = 0, 0
+			if !reflect.DeepEqual(x, y) || !reflect.DeepEqual(xe, ye) || ua != ub || a.Failure() != b.Failure() {
 				t.Fatal("integrated budget mismatch", l)
 			}
 			count++
@@ -219,10 +228,7 @@ func TestAnchorFallback(t *testing.T) {
 func measuredBudget(t *testing.T, verification int) *domain.WorkBudget {
 	t.Helper()
 	limits := domain.DefaultWorkLimits()
-	limits.Accounting = "measured"
 	limits.ScanBytes = verification
-	limits.ItemHashBytes, limits.FieldHashBytes, limits.NewTextBytes = 1<<20, 1<<20, 1<<20
-	limits.Occurrences, limits.OutputBytes = 8192, 1<<20
 	b, err := domain.NewWorkBudget(limits)
 	if err != nil {
 		t.Fatal(err)

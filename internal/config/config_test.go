@@ -1,6 +1,7 @@
 package config
 
 import (
+	"llm-guard/internal/domain"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,9 @@ func TestConfig(t *testing.T) {
 }
 
 func TestUnsupportedPolicy(t *testing.T) {
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.Unsupported != UnsupportedBlock {
+		t.Fatalf("default policy %q, err %v", c.Unsupported, err)
+	}
 	for _, p := range []string{"pass", "block", "other"} {
 		c, err := Read(strings.NewReader("on_unsupported: " + p))
 		if (err == nil) != (p != "other") || err == nil && c.Unsupported != p {
@@ -51,13 +55,34 @@ func TestJournalConfiguration(t *testing.T) {
 }
 
 func TestWorkConfigDefaultsAndOverrides(t *testing.T) {
-	c, err := Read(strings.NewReader("work: {max_candidates: 12000}"))
-	if err != nil || c.Work.ScanBytes != 32<<20 || c.Work.Tokens != 4096 || c.Work.Candidates != 12000 {
+	c, err := Read(strings.NewReader("work: {max_candidates: {per_kib: 300}, max_occurrences: 1000}"))
+	want := domain.DefaultWorkPolicy()
+	want.Candidates.PerKiB, want.Occurrences = 300, 1000
+	if err != nil || c.Work != want {
 		t.Fatal(c.Work, err)
 	}
-	for _, bad := range []string{"work: {max_scan_bytes: 0}", "work: {max_input_tokens: -1}", "work: {max_candidates: 999999999999999999999}", "work: {extra: 1}", "work: {accounting: measured}", "cache: {max_bytes: 1}"} {
+	for _, bad := range []string{
+		"work: {max_scan_bytes: {base: 0}}", "work: {max_candidates: {hard_cap: 1}}", "work: {max_candidates: {per_kib: -1}}",
+		"work: {max_input_tokens: -1}", "work: {max_occurrences: 0}", "work: {max_new_text_bytes: 999999999999999999999}",
+		"work: {extra: 1}", "work: {max_scan_bytes: {extra: 1}}", "cache: {max_bytes: 1}",
+	} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+// Keys of the removed absolute and legacy budget explain their replacement.
+func TestRemovedWorkKeys(t *testing.T) {
+	for bad, hint := range map[string]string{
+		"work: {accounting: measured}":    "work.accounting was removed",
+		"work: {accounting: legacy}":      "work.accounting was removed",
+		"work: {max_scan_bytes: 1048576}": "work.max_scan_bytes is now a size-scaled limit",
+		"work:\n  max_candidates: 16384":  "work.max_candidates is now a size-scaled limit",
+	} {
+		_, err := Read(strings.NewReader(bad))
+		if err == nil || !strings.Contains(err.Error(), hint) {
+			t.Errorf("%s: %v", bad, err)
 		}
 	}
 }

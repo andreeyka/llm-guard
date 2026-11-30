@@ -304,10 +304,8 @@ func anchorBounds(text string, at int, side anchorSide, left bool, budget *domai
 		if index < 0 || index >= len(text) || distance == side.width {
 			break
 		}
-		if budget.Measured() {
-			if err := budget.ChargeVerification(0, 1); err != nil {
-				return pos, false, err
-			}
+		if err := budget.ChargeVerification(0, 1); err != nil {
+			return pos, false, err
 		}
 		if !side.alphabet.has(text[index]) {
 			break

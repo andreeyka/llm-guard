@@ -7,6 +7,7 @@ import (
 	"errors"
 	"index/suffixarray"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,7 +199,7 @@ func maskedBytes(body []byte, edits []domain.BodyEdit, hits []domain.Occurrence,
 		hits[i].Result = domain.Span{End: domain.ByteOffset(len(e.Replacement))}
 	}
 	if size < 0 || size > math.MaxInt {
-		return nil, outputOverflow(budget)
+		return nil, budget.CheckOutput(math.MaxInt)
 	}
 	if err := budget.CheckOutput(int(size)); err != nil {
 		return nil, err
@@ -207,13 +208,6 @@ func maskedBytes(body []byte, edits []domain.BodyEdit, hits []domain.Occurrence,
 		return body, nil
 	}
 	return protocol.ApplyBodyEdits(body, edits)
-}
-
-func outputOverflow(budget *domain.WorkBudget) error {
-	if budget.Measured() {
-		return budget.CheckOutput(math.MaxInt)
-	}
-	return &domain.Error{Code: domain.ErrorCodeInvalidInput}
 }
 
 func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Occurrence) {
@@ -265,14 +259,34 @@ func (t *Turn) ObserveRules(ctx context.Context, observer *detect.Engine, format
 		o.Observed = true
 		o.Replacement = ""
 		o.Result = domain.Span{}
-		for _, m := range t.Occurrences {
-			if m.Direction == o.Direction && m.Source.Start < o.Source.End && o.Source.Start < m.Source.End {
-				o.CoveredBy = m.RuleID
-				break
-			}
+	}
+	coverObserved(hits, t.Occurrences)
+	return hits, nil
+}
+
+// coverObserved names, for every observed hit, the first applied occurrence
+// of the same direction that overlaps it. Applied occurrences are sorted by
+// source start (finishOccurrences), so visiting the hits by start lets one
+// cursor per direction skip, for good, every occurrence that ends before the
+// hit: it ends before every later hit too.
+func coverObserved(observed, applied []domain.Occurrence) {
+	order := make([]int, len(observed))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(observed[a].Source.Start, observed[b].Source.Start) })
+	cursors := map[string]int{}
+	for _, i := range order {
+		o := &observed[i]
+		j := cursors[o.Direction]
+		for j < len(applied) && (applied[j].Direction != o.Direction || applied[j].Source.End <= o.Source.Start) {
+			j++
+		}
+		cursors[o.Direction] = j
+		if j < len(applied) && applied[j].Source.Start < o.Source.End {
+			o.CoveredBy = applied[j].RuleID
 		}
 	}
-	return hits, nil
 }
 
 func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityType, *domain.Origin) {

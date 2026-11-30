@@ -140,6 +140,12 @@ func (a *Audited) Requestheaders(f *proxy.Flow) {
 	c.captureOriginals = a.keepOriginals()
 	x.audit = c
 	a.pending.Store(f, c)
+	if x.websocket {
+		// The upgrade was decided with the headers and no request or
+		// delivery callback follows it. A passed session is never inspected.
+		c.record.Partial = x.status == "passed"
+		a.FlowFinished(f, 0, true)
+	}
 }
 func (a *Audited) Request(f *proxy.Flow) {
 	c := a.capture(f)

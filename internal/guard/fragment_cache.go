@@ -92,7 +92,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 			n = len(r.masked)
 		}
 		if n > math.MaxInt-processed {
-			return outputOverflow(budget)
+			return budget.CheckOutput(math.MaxInt)
 		}
 		processed += n
 		if err := budget.CheckOutput(processed); err != nil {
@@ -118,7 +118,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 	}
 	overhead := len(body) - source
 	if overhead > math.MaxInt-processed {
-		return nil, nil, true, outputOverflow(budget)
+		return nil, nil, true, budget.CheckOutput(math.MaxInt)
 	}
 	size := overhead + processed
 	if err := budget.CheckOutput(size); err != nil {

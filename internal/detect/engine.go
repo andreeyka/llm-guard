@@ -151,9 +151,6 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 	if err := budget.ChargeNewText(len(text)); err != nil {
 		return domain.ScanResult{}, err
 	}
-	if err := budget.ChargeScans(len(text), 1); err != nil {
-		return domain.ScanResult{}, err
-	}
 	if err := budget.ChargeVerification(len(text), 1); err != nil {
 		return domain.ScanResult{}, err
 	}
@@ -201,15 +198,10 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 		}
 		s.selected = selected
 	}
-	ruleScans := len(s.selected)
 	if needsURIContext {
-		ruleScans++
 		if err := budget.ChargeVerification(len(text), 1); err != nil {
 			return domain.ScanResult{}, err
 		}
-	}
-	if err := budget.ChargeScans(len(text), ruleScans); err != nil {
-		return domain.ScanResult{}, err
 	}
 	boundaries := textBoundaries{text: text, protected: protected}
 	var candidates []candidate
