@@ -118,3 +118,80 @@ RESULT ws Upgrade token list        status=422 provider_requests=0
 | 4 | Регрессии | По R1–R3 тесты проверяют отсутствие дефекта: независимые границы, 0 запросов к провайдеру, отсутствие канарейки. Не хватает регрессий N1 и N5 (CONNECT с неполным или большим заголовком, варианты заголовков внутри CONNECT) |
 
 **Что сделать перед слиянием:** исправить N1 в `third_party/go-mitmproxy` по варианту А или Б, добавить мой сценарий как регрессию и дописать раздел в `GUARD-PATCH.md`. N2 желательно сделать в том же потоке, потому что это тоже путь отправки оригинала, хотя и при нестандартном пути.
+
+## Повторная проверка 2 (Claude)
+
+Дата: 2026-11-30. Проверены коммиты `bde4abb` (туннель), `277050f` (нормализация пути и N3) и `53aa2af` (документация). Рабочая копия не менялась. Воспроизводители лежат в `/home/user/llmguard-research/s1-review-claude/` (`tunnel_test.go` дополнен вариантами обхода, `norm_test.go`), подключаются через overlay `overlay.json` и `overlay2.json`. Логи: `recheck2.log`, `recheck2-bypass.log`.
+
+```sh
+GOCACHE=/home/user/llmguard-research/gocache-review-s1-claude GOTMPDIR=/home/user/llmguard-research/gotmp-review-s1-claude
+go test ./internal/endpoints ./internal/guard ./internal/detect -count=1          # ok, ok (35.2s), ok
+(cd third_party/go-mitmproxy && go test ./proxy/ -run 'TestPlainHTTP|TestCopyStopsOnFlushError')   # ok
+go test -overlay /home/user/llmguard-research/s1-review-claude/overlay2.json ./internal/endpoints ./internal/guard -run TestClaudeReview -v -count=1
+```
+
+**Вердикт:**
+- **N1 закрыт, блокеров больше нет.** Мой исходный воспроизводитель теперь чистый: заголовок больше 4 KiB и разрез в первой записи дают маскирование (`canary_in_clear=false`), варианты WebSocket — 422 и 0 upgrade.
+- **N2 закрыт для `compatible:`, но не для зарегистрированных адресов** (N2b, важно).
+- **N3–N5 закрыты.**
+- Остались два важных замечания про классификацию и метод (C1, C2). Они не затрагивают честного клиента и не блокируют слияние.
+
+### N1: попытки обойти `plainHTTP` (настоящий прокси, `block`, зарегистрированный `/v1/responses`, канарейка в теле)
+
+```
+RESULT control: one write           status=200 provider_requests=1 canary_in_clear=false
+RESULT header > 4096 bytes          status=200 provider_requests=1 canary_in_clear=false
+RESULT header split in two writes   status=200 provider_requests=1 canary_in_clear=false
+RESULT ws header > 4096             status=422 provider_requests=0
+RESULT ws split in two writes       status=422 provider_requests=0
+RESULT tab after method             status=400 provider_requests=0 canary_in_clear=false
+RESULT leading space                status=400 provider_requests=0 canary_in_clear=false
+RESULT lowercase method             status=200 provider_requests=1 canary_in_clear=true
+RESULT PUT method                   status=200 provider_requests=1 canary_in_clear=true
+RESULT h2c prior knowledge          status=200 provider_requests=1 canary_in_clear=false
+RESULT pipelined second POST        status=200 provider_requests=2 canary_in_clear=false
+```
+
+| Вектор | Результат |
+|---|---|
+| Медленная отправка по байту | `Peek(n)` ждёт следующий байт, поэтому решение не зависит от того, как клиент разбил записи. Покрыто `TestPlainHTTP` (`"P","O","ST …"`). Мой длинный побайтовый сценарий упёрся в собственный таймаут теста и до провайдера ничего не дошло |
+| Огромная строка запроса или метод | Решение принимается на первом пробеле. Токен длиннее буфера (`ErrBufferFull`) считается HTTP (`TestPlainHTTP`, 5000 × `A`), дальше `http.Server` с `MaxHeaderBytes`. Обхода нет |
+| Нестандартные методы | `M-SEARCH`, `PRI` и любые токены классифицируются как HTTP. Но см. C2: аддон защищает только точный `POST` |
+| HTTP/2 prior knowledge | Преамбула `PRI * HTTP/2.0` попадает в HTTP/1-сервер. Он форвардит псевдозапрос `PRI *` без тела, а кадры h2 провайдеру не уходят: дальше идёт разбор как HTTP/1 и 400. Это безопасно, но лишний запрос к провайдеру выглядит странно (мелочь) |
+| Пайплайнинг | Первый запрос делает туннель HTTP. Оба запроса проходят через `http.Server` и аддоны, второй POST маскирован |
+| Отказ от варианта «весь не-TLS в HTTP-сервер» | Обоснование в `GUARD-PATCH.md` разумное: перехват действует для всех хостов вне bypass, и SSH и другие протоколы сломались бы. Хвост: протоколы, где сервер говорит первым (SMTP, FTP), по-прежнему висят на `Peek`. Это унаследовано от `Peek(3)` и к S1 не относится |
+
+### N2: нормализация против того, как путь видит провайдер
+
+`compatible_normalize` применяется только для решения о защите, а провайдер получает путь как есть. Шаги работают в безопасную сторону: лишняя нормализация даёт лишний отказ, а не утечку. Порядок `decode_percent → resolve_dots` правильный: `%2e%2e` сначала декодируется, потом разрешается. Декодируется один раз, как это делает большинство серверов.
+
+Сопоставление по реестру (`TestClaudeReviewNormalization`):
+
+```
+http://gw.local/v1/chat/completions/            compatible=true
+http://gw.local/V1//chat/./completions          compatible=true
+http://gw.local/v1/chat%2Fcompletions           compatible=true
+http://gw.local/v1/chat/completions;x=1         compatible=false
+http://gw.local/v1%5Cchat%5Ccompletions         compatible=false
+http://gw.local/api/v1/chat/completions         compatible=false   (граница реестра, задокументирована)
+https://chatgpt.com/backend-api/codex/responses/   registered=false compatible=false
+https://chatgpt.com/Backend-api/codex/responses    registered=false compatible=false
+https://api.deepseek.com/chat/completions/         registered=false compatible=false
+```
+
+### Находки
+
+| ID | Важность | file:line | Суть | Предложение |
+|---|---|---|---|---|
+| N2b | важно | `internal/endpoints/match.go` (`Catalog.Match`: `splitURL` + точный `compareParts`) | Нормализация применяется только к `compatible:`. Зарегистрированные endpoint с собственными путями — `chatgpt-codex` (`/backend-api/codex/responses`, основной путь Codex CLI) и `deepseek-chat` (`/chat/completions`) — с хвостовым слэшем, `//` или другим регистром не считаются защищаемыми и уходят как есть | Применять ту же политику нормализации пути в `Match` (хост уже сравнивается без регистра). Регрессия — строки выше |
+| C1 | важно | `third_party/go-mitmproxy/proxy/tunnel.go` (`plainHTTP`: `b[j] == ' '`, ведущие только `\r`/`\n`) | Только для не-TLS CONNECT. После метода табуляция, или ведущий пробел, дают «не HTTP», и поток идёт сырым туннелем. RFC 9112 §3 разрешает получателю разбирать строку запроса по любому пробельному символу. Строгий Go-провайдер ответил 400, но мягкий сервер (например, Apache с `HttpProtocolOptions Unsafe`) примет такой запрос, и защита будет обойдена. Честный агент так не пишет, это вектор только для злонамеренного клиента | Считать HTTP и токен, за которым идёт любой пробельный символ (SP, HTAB, VT, FF), и поток с ведущим пробелом. `http.Server` ответит 400 — это fail-closed. В сырой туннель — только если первый значимый байт не токен и не пробел. Обновить `TestPlainHTTP` (сейчас он закрепляет `" GET"` → raw) |
+| C2 | важно | `internal/guard/addon.go:90` (`r.Method != http.MethodPost`) | Не зависит от транспорта. `post`, `Post`, `PUT` с телом на защищаемый путь проходят без маскирования: Go-провайдер принял `post` и `PUT`, канарейка открыта. Обычные провайдеры ответят 405, но совместимый шлюз с нестрогой маршрутизацией по методу примет. Это унаследованное поведение | Для защищаемых путей: метод сравнивать без регистра; любой метод, кроме `GET`/`HEAD`/`OPTIONS` без тела, — либо маскировать как POST, либо `unsupported` (`unsupported_method`) |
+| — | мелочь | `third_party/go-mitmproxy/proxy/tunnel.go` (`plainHTTP` без дедлайна) | Клиент, открывший CONNECT и молчащий, держит горутину бесконечно; так было и с `Peek(3)` | Дедлайн чтения (`ReadHeaderTimeout`) на время классификации |
+
+### N3–N5
+
+- **N3.** Продолжение Responses без `input` (`previous_response_id`, `prompt`, `conversation`) и Gemini с `cachedContent` больше не дают `format_conflict`; `TestRoute…` в `admission_test.go` проходят.
+- **N4.** Ограничение «байты, не CPU» описано в отчёте.
+- **N5.** Варианты заголовков внутри CONNECT покрыты новыми `TestTunnelHeaderNeverBypassesGuard`/`TestTunnelKeepsOtherProtocols` и подтверждены моим воспроизводителем: 422, 0 upgrade.
+
+**К слиянию:** блокеров нет. N2b и C1 рекомендую исправить в этом же потоке: это дешёвые правки в сторону защиты. C2 — отдельной задачей, если владелец решит, что нестандартные методы на защищаемых путях нужно отклонять.
