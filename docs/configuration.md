@@ -299,6 +299,8 @@ state:
 `{"reason":"unsupported_scheme"}`. Внутри `CONNECT` схема должна совпадать
 с транспортом: `https` поверх TLS, `http` в незашифрованном туннеле. Иначе
 ответ — HTTP 421 `{"reason":"misdirected_request"}`.
+Явный порт в Host и URL должен быть числом от 1 до 65535 без ведущих нулей;
+неверный или пустой порт (`host:`) получает HTTP 400 `invalid_authority`.
 
 ## Перехват
 

@@ -147,3 +147,9 @@ Regression coverage: `TestRequestTargetSchemes`,
 `TestPublicRawTunnelClosed`. Root guard tests verify absolute WebSocket targets
 and changed TLS record framing in lazy and eager certificate modes, including
 the MITM certificate, addon refusal, and absence of upstream HTTP requests.
+
+PX-1 review follow-up: requestTarget rejects noncanonical, empty, and
+out-of-range explicit ports with 400 invalid_authority, for both Host and
+URL.Host. The endpoint catalog also compares numeric ports defensively.
+TestRequestTargetAuthorities and TestTargetNoncanonicalPort cover authority
+variants and leading-zero CONNECT/absolute-form targets on loopback providers.

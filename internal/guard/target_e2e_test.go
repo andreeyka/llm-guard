@@ -64,7 +64,9 @@ func targetGuard(t *testing.T, provider *httptest.Server, eager bool) (string, *
 	if !roots.AppendCertsFromPEM(raw) {
 		t.Fatal("missing MITM CA")
 	}
-	trustForTest(provider.Certificate())
+	if provider.TLS != nil {
+		trustForTest(provider.Certificate())
+	}
 	return addr, roots
 }
 
@@ -168,6 +170,49 @@ func TestTLSRecordVersionStillIntercepted(t *testing.T) {
 			}
 			if requests.Load() != 0 || (!eager && accepted.Load() != 0) {
 				t.Fatal("refused request reached upstream")
+			}
+		})
+	}
+}
+
+func TestTargetNoncanonicalPort(t *testing.T) {
+	for _, tunnel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tunnel=%v", tunnel), func(t *testing.T) {
+			p, _, _, requests := targetProvider(t)
+			if !tunnel {
+				p.Close()
+				p = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(204) }))
+				t.Cleanup(p.Close)
+			}
+			addr, roots := targetGuard(t, p, false)
+			host := strings.TrimPrefix(strings.TrimPrefix(p.URL, "https://"), "http://")
+			h, port, _ := net.SplitHostPort(host)
+			padded := net.JoinHostPort(h, "0"+port)
+			var c net.Conn
+			target := "http://" + padded + "/v1/unlisted"
+			if tunnel {
+				tc := tls.Client(targetConnect(t, addr, padded), &tls.Config{RootCAs: roots, ServerName: h})
+				if err := tc.HandshakeContext(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				c, target = tc, "/v1/unlisted"
+			} else {
+				c = dialTest(t, addr)
+			}
+			defer c.Close()
+			body := `{"input":"secret"}`
+			fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", target, padded, len(body), body)
+			r, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			if r.StatusCode != 400 || !strings.Contains(string(b), "invalid_authority") {
+				t.Errorf("response %d %s", r.StatusCode, b)
+			}
+			if requests.Load() != 0 {
+				t.Errorf("upstream got %d requests", requests.Load())
 			}
 		})
 	}

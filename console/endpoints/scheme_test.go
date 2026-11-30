@@ -16,7 +16,7 @@ func TestCatalogSchemesWebSocket(t *testing.T) {
 	if !ok {
 		t.Fatal("missing HTTP endpoint")
 	}
-	for _, target := range []string{"wss://api.openai.com/v1/responses", "wss://api.openai.com:443/v1/responses"} {
+	for _, target := range []string{"wss://api.openai.com/v1/responses", "wss://api.openai.com:443/v1/responses", "https://api.openai.com:0443/v1/responses", "wss://api.openai.com:00443/v1/responses"} {
 		u, _ := url.Parse(target)
 		got, ok := c.Match(u)
 		if !ok || !reflect.DeepEqual(got, want) {

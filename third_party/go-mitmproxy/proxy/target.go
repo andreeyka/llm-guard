@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 )
 
 // requestTarget makes req.URL the absolute target the proxy delivers to,
@@ -49,10 +52,32 @@ func requestTarget(res http.ResponseWriter, req *http.Request) bool {
 	if req.URL.Host == "" {
 		req.URL.Host = req.Host
 	}
+	if !validAuthority(req.Host) || !validAuthority(req.URL.Host) {
+		return refuse(http.StatusBadRequest, "invalid_authority")
+	}
 	if misdirected(req) {
 		return refuse(http.StatusMisdirectedRequest, "misdirected_request")
 	}
 	return true
+}
+
+// validAuthority rejects port spellings that a dialer would interpret
+// differently from the endpoint registry. An omitted port keeps its default;
+// an explicit port must be a canonical decimal number in the TCP range.
+func validAuthority(authority string) bool {
+	u, err := url.Parse("//" + authority)
+	if err != nil || u.Host != authority || u.Hostname() == "" || u.User != nil || strings.HasSuffix(authority, ":") {
+		return false
+	}
+	port := u.Port()
+	if port == "" {
+		return true
+	}
+	if _, _, err := net.SplitHostPort(authority); err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 // A per-connection client may only reuse its pinned connection; a request

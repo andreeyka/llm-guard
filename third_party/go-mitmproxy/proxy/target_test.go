@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,5 +88,46 @@ func TestPinnedTransportRefusesSecondDial(t *testing.T) {
 	}
 	if pinnedCalls.Load() != 0 || requests.Load() != 0 {
 		t.Fatal("wrong transport reached upstream")
+	}
+}
+
+func TestRequestTargetAuthorities(t *testing.T) {
+	for _, tc := range []struct {
+		authority string
+		valid     bool
+	}{
+		{"API.example.com.:443", true}, {"api.example.com", true},
+		{"[::1]:443", true}, {"[::1]", true}, {"[2001:db8::1]:65535", true},
+		{"h:1", true}, {"h:0443", false}, {"h:080", false}, {"h:0", false},
+		{"h:65536", false}, {"h:", false}, {"h:abc", false}, {"h:+443", false},
+		{"[::1]:0443", false}, {"[::1]:", false},
+	} {
+		for _, tunnel := range []bool{false, true} {
+			for _, field := range []string{"Host", "URL.Host"} {
+				t.Run(fmt.Sprintf("%s/tunnel=%v/%s", tc.authority, tunnel, field), func(t *testing.T) {
+					r := httptest.NewRequest("GET", "https://h/", nil)
+					r.Host, r.URL.Host = tc.authority, tc.authority
+					if !tc.valid {
+						if field == "Host" {
+							r.URL.Host = "h"
+						} else {
+							r.Host = "h"
+						}
+					}
+					cc := &ConnContext{ClientConn: &ClientConn{Tls: true}}
+					if tunnel {
+						cc.Authority = tc.authority
+					}
+					r = r.WithContext(context.WithValue(r.Context(), connContextKey, cc))
+					w := httptest.NewRecorder()
+					if ok := requestTarget(w, r); ok != tc.valid {
+						t.Errorf("allowed=%v status=%d body=%s", ok, w.Code, w.Body)
+					}
+					if !tc.valid && (w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_authority")) {
+						t.Errorf("status=%d body=%s", w.Code, w.Body)
+					}
+				})
+			}
+		}
 	}
 }
