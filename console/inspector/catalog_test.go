@@ -18,7 +18,7 @@ func TestCurrentRuleBeforeFirstExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := WithCatalog(fixtureStore{}, manager)
-	rules, err := view.Rules(context.Background())
+	rules, err := view.Rules(journal.WithOriginals(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestCurrentRuleBeforeFirstExchange(t *testing.T) {
 			if r.Category != "PII" || r.Action != "enforce" || r.Set != "pii" || r.Version == "" || len(r.Types) == 0 || !r.Active {
 				t.Fatalf("catalog attributes missing: %+v", r)
 			}
-			yaml, e := view.RuleVersion(context.Background(), r.ID, r.Revision)
+			yaml, e := view.RuleVersion(journal.WithOriginals(context.Background()), r.ID, r.Revision)
 			if e != nil || !strings.Contains(yaml, "email") {
 				t.Fatal(e, yaml)
 			}
@@ -78,7 +78,7 @@ func TestRemovedRuleKeepsLastAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rules, err := WithCatalog(removedRule{}, manager).Rules(context.Background())
+	rules, err := WithCatalog(removedRule{}, manager).Rules(journal.WithOriginals(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestConsoleSwitchesRule(t *testing.T) {
 	if code := put("/api/v1/rules/email/action", `{"action":"disabled"}`, "Sec-Fetch-Site", "same-origin", "Origin", "http://example.com"); code != 200 {
 		t.Fatal(code)
 	}
-	rules, _ := WithCatalog(fixtureStore{}, manager).Rules(context.Background())
+	rules, _ := WithCatalog(fixtureStore{}, manager).Rules(journal.WithOriginals(context.Background()))
 	for _, r := range rules {
 		if r.ID == "email" && (r.Action != "disabled" || r.Configured != "enforce") {
 			t.Fatalf("%+v", r)

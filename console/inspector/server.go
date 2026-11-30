@@ -35,12 +35,13 @@ type Reader interface {
 
 // Status describes the journal configuration and its health to the viewer.
 type Status struct {
-	StoreOriginals   bool   `json:"store_originals"`
-	StoreBodies      bool   `json:"store_bodies"`
-	RetentionSeconds int64  `json:"retention_seconds"`
-	BodyLimitBytes   int    `json:"body_limit_bytes"`
-	Dropped          uint64 `json:"dropped"`
-	DiskBytes        int64  `json:"disk_bytes"`
+	JournalMaintenanceError string `json:"journal_maintenance_error,omitempty"`
+	StoreOriginals          bool   `json:"store_originals"`
+	StoreBodies             bool   `json:"store_bodies"`
+	RetentionSeconds        int64  `json:"retention_seconds"`
+	BodyLimitBytes          int    `json:"body_limit_bytes"`
+	Dropped                 uint64 `json:"dropped"`
+	DiskBytes               int64  `json:"disk_bytes"`
 	// PolicyRevision is the engine policy revision new exchanges use, set by
 	// the host from the same publication as the rule snapshot.
 	PolicyRevision string `json:"policy_revision,omitempty"`

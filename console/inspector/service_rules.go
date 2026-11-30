@@ -527,7 +527,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	id := string(d.Rule.ID)
 	before, after, observed := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	out := console.BacktestResult{Meta: s.meta(), Revision: s.revision(), SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
-	counts, err := s.h.replay(ctx, limit, current, candidate, req.IncludeObserve || d.Rule.Action == rules.Observe,
+	counts, err := s.h.replay(journal.WithOriginals(ctx), limit, current, candidate, req.IncludeObserve || d.Rule.Action == rules.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
 				before[f.RuleID]++
@@ -786,7 +786,8 @@ func (s *Services) controlRemoveException(e rules.Exception, a rulesmgr.Audit) e
 }
 
 func (s *Services) PackPreview(ctx context.Context, req console.PackPreviewRequest) (console.PackPreview, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpRulesPackPreview); err != nil {
+	principal, err := s.authorize(ctx, req.Meta, console.OpRulesPackPreview)
+	if err != nil {
 		return console.PackPreview{}, err
 	}
 	if s.h.previewPack == nil {
@@ -800,7 +801,14 @@ func (s *Services) PackPreview(ctx context.Context, req console.PackPreviewReque
 	}
 	ctx, cancel := context.WithTimeout(ctx, backtestTimeout)
 	defer cancel()
-	p, revision, err := s.h.packPreviewResult(ctx, req.Source, req.Rollback, req.Flows)
+	h := s.h
+	if has(principal, console.ScopeReveal) {
+		ctx = journal.WithOriginals(ctx)
+	} else {
+		ctx = journal.WithoutOriginals(ctx)
+		h.hideReplay = true
+	}
+	p, revision, err := h.packPreviewResult(ctx, req.Source, req.Rollback, req.Flows)
 	if err != nil {
 		return console.PackPreview{}, mapped(err)
 	}

@@ -720,7 +720,11 @@ func TestServicesPackPreviewParity(t *testing.T) {
 		WithAnalytics(f.store, true, true), WithPackPreview(func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error) {
 			return before, after, "digest", nil
 		}))
-	p, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
+	public, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
+	if err != nil || public.Replay.Available || public.Replay.Flows != 0 {
+		t.Fatalf("replay without reveal: %+v %v", public, err)
+	}
+	p, err := svc.PackPreview(as(t, console.ScopeRead, console.ScopeReveal), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

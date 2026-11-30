@@ -328,3 +328,8 @@ reader, status, opts…)`; плагин может заменить их `guard.
 маршрутизацию, перенос query-параметров, наличие методов сервисов, fail-closed
 заглушек, отсутствие credentials в generic JSON и CAS мутаций. Браузерные
 проверки — [browser-tests.md](browser-tests.md).
+
+Журнал: Store возвращает метаданные по умолчанию; сервис добавляет WithOriginals
+только после проверки reveal. Replay журнала в PackPreview также требует reveal;
+с одним read доступен diff каталога. Ошибка обслуживания журнала отражается в
+HealthStatus: healthy=false и problems[].code=journal_maintenance_error.

@@ -13,7 +13,7 @@ import (
 )
 
 func TestSinkRecordsEngineEventWithHostFields(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	store, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestSinkUnscannedEventHasNoCounts(t *testing.T) {
 		t.Fatalf("unknown metrics reported as zero: %+v", r)
 	}
 	// Without host fields the record keeps engine data only.
-	r = Translate(engine.Event{Correlation: engine.Correlation{ExchangeID: "y"}}, exchangeFrom(context.Background()))
+	r = Translate(engine.Event{Correlation: engine.Correlation{ExchangeID: "y"}}, exchangeFrom(WithOriginals(context.Background())))
 	if r.ID != "y" || r.Method != "" {
 		t.Fatalf("%+v", r)
 	}
@@ -105,7 +105,7 @@ func TestSinkReportsDropWhenClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := NewSink(w)
-	if err := sink.Emit(context.Background(), engine.Event{Correlation: engine.Correlation{ExchangeID: "late"}}); !errors.Is(err, ErrDropped) || sink.Dropped() != 1 {
+	if err := sink.Emit(WithOriginals(context.Background()), engine.Event{Correlation: engine.Correlation{ExchangeID: "late"}}); !errors.Is(err, ErrDropped) || sink.Dropped() != 1 {
 		t.Fatalf("err=%v dropped=%d", err, sink.Dropped())
 	}
 }

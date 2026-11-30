@@ -22,17 +22,17 @@ func TestRecordDurableIsVisibleOnReturn(t *testing.T) {
 	w := NewWriter(s, false, false)
 	sink := NewSink(w)
 	ev := engine.Event{Kind: "request", At: time.Now(), Correlation: engine.Correlation{ExchangeID: "x1"}}
-	if err := sink.EmitDurable(context.Background(), ev); err != nil {
+	if err := sink.EmitDurable(WithOriginals(context.Background()), ev); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Flow(context.Background(), "x1"); err != nil {
+	if _, err := s.Flow(WithOriginals(context.Background()), "x1"); err != nil {
 		t.Fatalf("record not stored on return: %v", err)
 	}
 	w.Close()
-	if err := sink.EmitDurable(context.Background(), ev); err == nil {
+	if err := sink.EmitDurable(WithOriginals(context.Background()), ev); err == nil {
 		t.Fatal("closed writer accepted an audit record")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithOriginals(context.Background()))
 	cancel()
 	w2 := NewWriter(s, false, false)
 	defer w2.Close()

@@ -72,10 +72,10 @@ func TestJournalSafeCapture(t *testing.T) {
 		if err != nil || len(list.Items) != 2 {
 			t.Fatalf("journal size %d %v", len(list.Items), err)
 		}
-		if rec, err := store.Flow(context.Background(), refused.Id.String()); err != nil || rec.Status != "blocked" || rec.Reason != "format_conflict" || rec.SentRequest.Available {
+		if rec, err := store.Flow(journal.WithOriginals(context.Background()), refused.Id.String()); err != nil || rec.Status != "blocked" || rec.Reason != "format_conflict" || rec.SentRequest.Available {
 			t.Fatalf("refusal record %+v err=%v", rec, err)
 		}
-		rec, err := store.Flow(context.Background(), f.Id.String())
+		rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 		if err != nil || rec.Status != "masked" || len(rec.Hits) != 4 || !rec.SentRequest.Available {
 			t.Fatalf("record %+v err=%v", rec, err)
 		}
@@ -143,7 +143,7 @@ func TestJournalRecordsMaskStyle(t *testing.T) {
 		if err = w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		rec, err := store.Flow(context.Background(), f.Id.String())
+		rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 		if err != nil || rec.Mode != tc.mode || rec.MaskStyle != tc.want {
 			t.Fatalf("%s/%s: mode %q style %q, %v", tc.mode, tc.style, rec.Mode, rec.MaskStyle, err)
 		}
@@ -203,7 +203,7 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		r, err := store.Flow(context.Background(), ids[tc.id])
+		r, err := store.Flow(journal.WithOriginals(context.Background()), ids[tc.id])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +261,7 @@ func TestPrivateCopyChecksKeysAndMaskedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text, id := range ids {
-		rec, err := store.Flow(t.Context(), id)
+		rec, err := store.Flow(journal.WithOriginals(t.Context()), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,7 +304,7 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 		if err = w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		rec, err := store.Flow(context.Background(), f.Id.String())
+		rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +353,7 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := store.Flow(t.Context(), f.Id.String())
+	r, err := store.Flow(journal.WithOriginals(t.Context()), f.Id.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(context.Background(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 ||
 		rec.OriginalRequest.Available || rec.SentRequest.Available || rec.ReceivedResponse.Available || rec.ClientResponse.Available {
 		t.Fatalf("record %+v err=%v", rec, err)
@@ -434,7 +434,7 @@ func TestJournalUninspectedResponse(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(t.Context(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(t.Context()), f.Id.String())
 	if err != nil || rec.Status != "masked" || !rec.Partial || rec.Reason != "uninspected_response" || rec.ConfirmedThrough != nil {
 		t.Fatalf("record %+v err=%v", rec, err)
 	}

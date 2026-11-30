@@ -39,4 +39,6 @@ state:
   tenant: production
   store: sqlite
   path: /var/lib/llm-guard/history/history.sqlite
-journal: {enabled: true, dir: /var/lib/llm-guard/journal, ttl: 30d, store_originals: true, store_bodies: true}
+# Journal keys are independent of history/marker keys; back them up separately
+# from the journal directory. Directory/file permissions must be 0700/0600.
+journal: {key_dir: /var/lib/llm-guard/keys/journal, enabled: true, dir: /var/lib/llm-guard/journal, ttl: 30d, store_originals: true, store_bodies: true}

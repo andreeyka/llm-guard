@@ -47,7 +47,7 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(context.Background(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil {
 		t.Fatal(err)
 	}

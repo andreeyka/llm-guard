@@ -184,7 +184,7 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 	}
 	store := journal.Store()
 	status := func() inspector.Status {
-		st := inspector.Status{StoreOriginals: cfg.Journal.Capture == "originals", StoreBodies: cfg.Journal.Capture != "metadata", RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: true}
+		st := inspector.Status{StoreOriginals: cfg.Journal.Capture == "originals", StoreBodies: cfg.Journal.Capture != "metadata", RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
 		if c, ok := p.runtime().eng.(controlled); ok {
 			revision, _ := c.ControlStatus()
 			st.PolicyRevision = string(revision)

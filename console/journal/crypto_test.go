@@ -59,7 +59,7 @@ func encryptedFixture(t *testing.T) (*Store, *testKeys, string) {
 
 func TestEncryptedJournalOnDiskAndReveal(t *testing.T) {
 	s, k, dir := encryptedFixture(t)
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	canary := "ORIGINAL_CANARY_4f9e823be765"
 	r := Record{ID: "f", Path: canary, Revision: "r", Hits: []Hit{{ID: "h", RuleID: "rule", Original: canary, Path: canary}}, RuleYAML: map[string]string{"rule": "examples: [" + canary + "]"}}
 	b := Body{Text: canary, Available: true}
@@ -108,7 +108,7 @@ func TestEncryptedJournalOnDiskAndReveal(t *testing.T) {
 }
 
 func TestRotationRestartAndRetirement(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	s, k, dir := encryptedFixture(t)
 	for i := 0; i < 40; i++ {
 		must(t, s.Put(ctx, Record{ID: string(rune('a' + i)), OriginalRequest: Body{Text: "secret"}, Revision: "r", RuleYAML: map[string]string{"rule": "secret rule"}}))
@@ -151,7 +151,7 @@ func TestRotationRestartAndRetirement(t *testing.T) {
 
 func TestAuthenticationAndMaintenanceIsolation(t *testing.T) {
 	s, k, _ := encryptedFixture(t)
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	for _, id := range []string{"a", "b"} {
 		must(t, s.Put(ctx, Record{ID: id, OriginalRequest: Body{Text: id}}))
 	}
@@ -184,12 +184,12 @@ func TestAuthenticationAndMaintenanceIsolation(t *testing.T) {
 
 func TestMissingFileKeyNeverRegenerated(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "journal")
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	s, e := Open(dir, time.Hour, time.Now)
 	must(t, e)
 	must(t, s.Put(ctx, Record{ID: "f"}))
 	must(t, s.Close())
-	path := filepath.Join(dir, "keys", "journal-1.key")
+	path := filepath.Join(DefaultKeyDir(dir), "journal-1.key")
 	must(t, os.Remove(path))
 	if _, e = Open(dir, time.Hour, time.Now); !errors.Is(e, ErrKeyUnavailable) {
 		t.Fatal(e)
@@ -257,7 +257,7 @@ func BenchmarkPut128KiB(b *testing.B) {
 
 func TestConcurrentJournalRotation(t *testing.T) {
 	s, k, _ := encryptedFixture(t)
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	var wg sync.WaitGroup
 	for n := 0; n < 4; n++ {
 		wg.Go(func() {
@@ -300,7 +300,7 @@ func TestConcurrentJournalRotation(t *testing.T) {
 
 func TestAuditRejectsUnavailableKeyAndExpiryNeedsNoKey(t *testing.T) {
 	s, k, _ := encryptedFixture(t)
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	w := NewWriter(s, true, true)
 	defer w.Close()
 	must(t, w.RecordDurable(ctx, Record{ID: "old", OriginalRequest: Body{Text: "secret"}}))

@@ -217,7 +217,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(context.Background(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil || rec.Status != "passed" || rec.Reason != "websocket_unsupported" || !rec.Partial {
 		t.Fatalf("record %+v err=%v", rec, err)
 	}
