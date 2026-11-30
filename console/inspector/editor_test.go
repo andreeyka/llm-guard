@@ -5,7 +5,10 @@ import (
 	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,7 +74,7 @@ func TestEditorDraftPreviewsSample(t *testing.T) {
 }
 
 func TestEditorSavesAndResets(t *testing.T) {
-	do, manager := editorHandler(t, journal.Record{})
+	do, manager := editorHandler(t, journal.Record{}, WithEvaluation(evaluationtest.Service(t)))
 	if code, _ := do("PUT", "/api/v1/rules/inventory", map[string]any{"source": inventoryRule, "create": true}, "Sec-Fetch-Site", "cross-site"); code != 403 {
 		t.Fatal(code)
 	}
@@ -189,5 +192,53 @@ func TestEditorBacktestScope(t *testing.T) {
 	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": source, "replaces": "inventory", "sample": "INV-12345"})
 	if code != 200 || out["segments"].([]any)[0].(map[string]any)["rule"] != "inventory" {
 		t.Fatal(code, out)
+	}
+}
+
+// The editor schema now comes from the engine's registries; it keeps the
+// shape the form relies on: type categories, check groups, macro patterns
+// and the layout grammars with their field roles.
+func TestEditorSchemaFromEngineRegistries(t *testing.T) {
+	do, _ := editorHandler(t, journal.Record{}, WithEvaluation(evaluationtest.Service(t)))
+	code, out := do("GET", "/api/v1/rule-schema", nil)
+	if code != 200 {
+		t.Fatal(code, out)
+	}
+	var s ruleSchema
+	b, _ := json.Marshal(out)
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	categories := map[string]bool{}
+	for _, c := range s.Categories {
+		categories[c.ID] = true
+	}
+	for _, ty := range s.Types {
+		if !categories[ty.Category] {
+			t.Fatalf("type %s has category %q", ty.ID, ty.Category)
+		}
+	}
+	groups := map[string]int{}
+	for _, c := range s.Checks {
+		groups[c.Group]++
+	}
+	if groups["value"] == 0 || groups["context"] == 0 || groups["recover"] == 0 || len(groups) != 3 {
+		t.Fatalf("check groups %v", groups)
+	}
+	for _, m := range s.Macros {
+		if !strings.HasPrefix(m.ID, "{{") || !strings.HasSuffix(m.ID, "}}") {
+			t.Fatalf("macro %q", m.ID)
+		}
+	}
+	if !reflect.DeepEqual(s.Formats, catalog.LayoutFormatFields) {
+		t.Fatalf("formats %v, want %v", s.Formats, catalog.LayoutFormatFields)
+	}
+	if !slices.Contains(s.Endpoints, "compatible") || s.RulesFile == "" {
+		t.Fatal(s.Endpoints, s.RulesFile)
+	}
+	// Without an engine the schema is unavailable, not empty.
+	plain, _ := editorHandler(t, journal.Record{})
+	if code, _ := plain("GET", "/api/v1/rule-schema", nil); code != 501 {
+		t.Fatal("schema without engine:", code)
 	}
 }

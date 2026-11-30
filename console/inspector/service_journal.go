@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"context"
+	"github.com/andreeyka/llm-guard/engine"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,29 @@ func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool
 		c.Text = b.Text
 	}
 	return c
+}
+
+// capture applies the privacy policy to a body. A masked sent request shown
+// without reveal must also pass the engine's all-member privateCopy check:
+// the status alone does not prove that nothing sensitive remained (metadata,
+// unknown members, enhanced aliases that look real). A failed check hides it.
+func (s *Services) capture(ctx context.Context, r journal.Record, kind console.BodyKind, text, revealed bool) console.Capture {
+	c := captureOf(r, kind, true, revealed)
+	if c.Available && kind == console.SentRequest && !revealed && !s.privateCopyClean(ctx, r, c.Text) {
+		c.Available, c.Complete, c.Truncated, c.Text, c.OmissionReason = false, false, false, "", "reveal_required"
+	}
+	if !text {
+		c.Text = ""
+	}
+	return c
+}
+
+func (s *Services) privateCopyClean(ctx context.Context, r journal.Record, body string) bool {
+	doc, endpoint := requestDocument(r)
+	doc.Body = []byte(body)
+	res, err := s.h.eval.Evaluate(ctx, nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy,
+		PrivateCopy: &engine.PrivateCopyRequest{Document: doc, EndpointID: endpoint, ContainsOnly: true}})
+	return err == nil && res.PrivateCopy != nil && !res.PrivateCopy.Contains
 }
 
 func spanOf(start, end int, present bool) *console.Span {
@@ -177,7 +201,7 @@ func (s *Services) Flow(ctx context.Context, req console.FlowRequest) (console.F
 		d.Path = r.Path
 	}
 	for _, k := range captureKinds {
-		d.Captures = append(d.Captures, captureOf(r, k, false, req.Reveal))
+		d.Captures = append(d.Captures, s.capture(ctx, r, k, false, req.Reveal))
 	}
 	for _, h := range r.Hits {
 		d.Hits = append(d.Hits, hitOf(r.ID, h, req.Reveal))
@@ -208,7 +232,7 @@ func (s *Services) Body(ctx context.Context, req console.BodyRequest) (console.B
 	if err != nil {
 		return console.BodyResponse{}, err
 	}
-	return console.BodyResponse{Meta: s.meta(), Body: captureOf(r, req.Kind, true, req.Reveal)}, nil
+	return console.BodyResponse{Meta: s.meta(), Body: s.capture(ctx, r, req.Kind, true, req.Reveal)}, nil
 }
 
 // Conversation pages request messages from the end: nil before is the end,
@@ -232,7 +256,7 @@ func (s *Services) Conversation(ctx context.Context, req console.ConversationReq
 		return console.ConversationPage{}, err
 	}
 	scope := "conversation\x00" + req.Flow + "\x00" + string(req.Kind)
-	c := captureOf(r, req.Kind, true, req.Reveal)
+	c := s.capture(ctx, r, req.Kind, true, req.Reveal)
 	out := console.ConversationPage{Page: console.Page[console.Message]{Meta: s.meta(), Items: []console.Message{}}, Available: c.Available, Truncated: c.Truncated}
 	if !c.Available {
 		return out, nil

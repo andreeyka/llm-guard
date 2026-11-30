@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +58,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		return Status{StoreOriginals: true, StoreBodies: true, BodyLimitBytes: journal.BodyLimit, RetentionSeconds: 3600}
 	}
 	svc := NewServices(instance, "proxy", WithCatalog(store, manager), status, WithRuleControl(manager), WithRuleStatus(manager.Status),
-		WithAnalytics(store, true, true), WithRuleCosts(manager.Costs), WithPackPreview(manager.PreviewPack))
+		WithAnalytics(store, true, true), WithRuleCosts(manager.Costs), WithPackPreview(manager.PreviewPack), WithEvaluation(evaluationtest.Service(t)))
 	return &serviceFixture{t: t, svc: svc, store: store, manager: manager}
 }
 
@@ -102,8 +104,12 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 			t.Fatalf("read principal offered %s", op)
 		}
 	}
-	if caps.Replay {
-		t.Fatal("replay offered without an evaluation engine")
+	if !caps.Replay {
+		t.Fatal("replay not offered with an evaluation engine and originals")
+	}
+	bare := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
+	if caps, err := bare.Capabilities(read, console.Request{Meta: meta}); err != nil || caps.Replay {
+		t.Fatal("replay offered without an evaluation engine", err)
 	}
 }
 
@@ -247,23 +253,133 @@ func TestServicesReadViewOfSourcesHidesExamples(t *testing.T) {
 	}
 }
 
-func TestServicesEvaluationWaitsForEngine(t *testing.T) {
+func findingRules(e console.Evaluation) []string {
+	var out []string
+	for _, f := range e.Findings {
+		if !f.Observed {
+			out = append(out, f.Rule)
+		}
+	}
+	return out
+}
+
+// Draft, Validate and Examples run on the real engine: the three draft
+// evaluations, shadowed/lost findings and explicit field samples.
+func TestServicesEvaluateOnEngine(t *testing.T) {
 	f := newServiceFixture(t)
 	edit := as(t, console.ScopeRead, console.ScopeEdit)
 	v, err := f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: inventoryRule})
-	if err != nil || !v.Valid {
-		t.Fatalf("validation without the engine: %+v %v", v, err)
+	if err != nil || !v.Valid || v.ExpandedPattern == "" {
+		t.Fatalf("validation: %+v %v", v, err)
 	}
 	v, err = f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: `{"id":"x"}`})
 	if err != nil || v.Valid || len(v.Problems) == 0 {
 		t.Fatalf("invalid rule: %+v %v", v, err)
 	}
-	_, err = f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345"})
-	if p, status := console.ProblemFor(err); status != http.StatusNotImplemented || p.Code != console.CodeNotImplemented {
-		t.Fatalf("draft before S9: %d %+v", status, p)
+	const sample = "ticket INV-12345 for ada@lab.example.org"
+	d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: sample})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(findingRules(d.Candidate), "inventory") || !slices.Contains(findingRules(d.Alone), "inventory") || slices.Contains(findingRules(d.Current), "inventory") {
+		t.Fatalf("draft evaluations: candidate %v alone %v current %v", d.Candidate.Findings, d.Alone.Findings, d.Current.Findings)
+	}
+	if slices.Contains(findingRules(d.Alone), "email") || !slices.Contains(findingRules(d.Candidate), "email") {
+		t.Fatal("alone policy must hold only the draft", d.Alone.Findings)
+	}
+	for _, fd := range d.Candidate.Findings {
+		if fd.Rule == "inventory" && sample[fd.Span.Start:fd.Span.End] != "INV-12345" {
+			t.Fatalf("span %+v", fd.Span)
+		}
+	}
+	// Contextual samples apply the rule's endpoint scope literally.
+	scoped := strings.Replace(inventoryRule, `"layout":`, `"scope":{"endpoints":["team"]},"layout":`, 1)
+	for endpoint, want := range map[string]bool{"team": true, "other": false} {
+		d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: scoped, Sample: "INV-12345", Endpoint: endpoint, Path: "/messages/0/content"})
+		if err != nil || slices.Contains(findingRules(d.Candidate), "inventory") != want {
+			t.Fatalf("endpoint %s: %+v %v", endpoint, d.Candidate, err)
+		}
+	}
+	ex, err := f.svc.Examples(edit, console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
+		Examples: []console.Example{{Text: "INV-12345", Expected: true}, {Text: "INV-12", Expected: false}, {Text: "nothing", Expected: true}}})
+	if err != nil || len(ex.Results) != 3 || !ex.Results[0].Passed || !ex.Results[1].Passed || ex.Results[2].Passed {
+		t.Fatalf("examples %+v %v", ex, err)
 	}
 	if _, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "x", Document: &console.EvaluationDocument{Format: "openai-chat", Operation: "generate"}}); !errors.Is(err, console.ErrInvalid) {
 		t.Fatal("document and sample together:", err)
+	}
+	// A host without an evaluation engine answers not implemented, never an empty result.
+	bare := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
+	_, err = bare.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345"})
+	if p, status := console.ProblemFor(err); status != http.StatusNotImplemented || p.Code != console.CodeNotImplemented {
+		t.Fatalf("draft without engine: %d %+v", status, p)
+	}
+}
+
+// Backtest replays saved originals; a record the engine walker refuses (an
+// unknown content part type, accepted by older versions) is skipped with the
+// engine's reason instead of failing the whole run or counting as clean.
+func TestServicesBacktestSkipsUnknownParts(t *testing.T) {
+	f := newServiceFixture(t)
+	now := time.Now()
+	old := `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"INV-77777"},{"type":"future_part","text":"INV-88888"}]}]}`
+	if err := f.store.Put(context.Background(), journal.Record{ID: "legacy", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
+		OriginalRequest: journal.Body{Text: old, Available: true}}); err != nil {
+		t.Fatal(err)
+	}
+	all := as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal)
+	res, err := f.svc.Backtest(all, console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Available || res.Flows != 1 || res.SkipReasons["unsupported_input"] != 1 || res.SkipReasons["original_unavailable"] != 1 || res.Skipped != 2 {
+		t.Fatalf("backtest %+v", res)
+	}
+	for _, e := range res.Added {
+		if strings.Contains(e.Text, "INV-88888") || strings.Contains(e.Text, "INV-77777") {
+			t.Fatal("a refused record produced findings", e)
+		}
+	}
+	if _, err := f.svc.Backtest(as(t, console.ScopeRead, console.ScopeEdit), console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule}}); !errors.Is(err, console.ErrForbidden) {
+		t.Fatal("backtest without reveal:", err)
+	}
+}
+
+// A sent request is shown without reveal only when the engine's privateCopy
+// finds nothing sensitive in all its members, whatever the recorded status.
+func TestServicesSentRequestNeedsPrivateCopy(t *testing.T) {
+	f := newServiceFixture(t)
+	now := time.Now()
+	if err := f.store.Put(context.Background(), journal.Record{ID: "leaky", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
+		RequestFindings: new(int64(1)), SentRequest: journal.Body{Text: `{"messages":[{"role":"user","content":"x"}],"metadata":{"owner":"leo@other.test"}}`, Available: true}}); err != nil {
+		t.Fatal(err)
+	}
+	read := as(t, console.ScopeRead)
+	b, err := f.svc.Body(read, console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "leaky"}, Kind: console.SentRequest})
+	if err != nil || b.Body.Available || b.Body.Text != "" || b.Body.OmissionReason != "reveal_required" {
+		t.Fatalf("sensitive sent request without reveal: %+v %v", b, err)
+	}
+	b, err = f.svc.Body(read, console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "masked"}, Kind: console.SentRequest})
+	if err != nil || !strings.Contains(b.Body.Text, "<EMAIL_1>") {
+		t.Fatalf("clean masked view hidden: %+v %v", b, err)
+	}
+}
+
+// A snippet through the service layer uses EvaluateExamples.Hit: the hit is
+// one hidden component (the local part), the snippet the whole match.
+func TestServicesSnippet(t *testing.T) {
+	f := newServiceFixture(t)
+	now := time.Now()
+	body := `{"messages":[{"role":"user","content":"mail ada@lab.test"}]}`
+	hit := journal.Hit{ID: "q1", RuleID: "email", Revision: f.manager.Snapshot().Revision, Direction: "request", Type: "email_local_part", Original: "ada",
+		Path: "/messages/0/content", Start: strings.Index(body, "ada"), End: strings.Index(body, "ada") + 3, DecodedStart: 5, DecodedEnd: 8, Value: "0123456789abcdef"}
+	if err := f.store.Put(context.Background(), journal.Record{ID: "snip", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
+		Revision: hit.Revision, OriginalRequest: journal.Body{Text: body, Available: true}, Hits: []journal.Hit{hit}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.svc.HitSnippet(as(t, console.ScopeRead, console.ScopeReveal), console.SnippetRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "snip"}, Hit: "q1"})
+	if err != nil || s.Text != "ada@lab.test" || s.Rule != "email" || s.Fingerprint == "" {
+		t.Fatalf("%+v %v", s, err)
 	}
 }
 

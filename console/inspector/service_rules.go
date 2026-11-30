@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -158,8 +159,15 @@ func (s *Services) Schema(ctx context.Context, req console.Request) (console.Reg
 	if err := s.requireControl(); err != nil {
 		return console.RegistrySchema{}, err
 	}
-	sc := s.h.schema()
-	return console.RegistrySchema{Meta: s.meta(), Revision: s.revision(), Templates: []console.RegistryEntry{}, Layouts: []console.RegistryEntry{},
+	sc, err := s.h.schema(ctx)
+	if err != nil {
+		return console.RegistrySchema{}, mapped(err)
+	}
+	templates := make([]console.RegistryEntry, 0, len(sc.Formats))
+	for _, name := range slices.Sorted(maps.Keys(sc.Formats)) {
+		templates = append(templates, console.RegistryEntry{Name: name, Description: "layout grammar", Examples: sc.Formats[name]})
+	}
+	return console.RegistrySchema{Meta: s.meta(), Revision: s.revision(), Templates: templates, Layouts: templates,
 		Checks: entries(sc.Checks), Boundaries: entries(sc.Boundaries), Macros: entries(sc.Macros), Structures: entries(sc.Structures),
 		Categories: entries(sc.Categories), Actions: entries(sc.Actions), EntityTypes: entries(sc.Types), Specificities: entries(sc.Specificity),
 		Flags: entries(sc.Flags), Keywords: entries(sc.Keywords), Endpoints: sc.Endpoints, Formats: sc.Formats, RulesFile: sc.RulesFile}, nil
@@ -464,8 +472,8 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 		return console.BacktestResult{}, mapped(err)
 	}
 	out.Available, out.Flows, out.Fields, out.Skipped, out.Partial = counts.Available, counts.Flows, counts.Fields, counts.Skipped, counts.Partial
-	if counts.Skipped > 0 {
-		out.SkipReasons["original_unavailable"] = counts.Skipped
+	for reason, n := range counts.SkipReasons {
+		out.SkipReasons[reason] = n
 	}
 	if s.h.hideReplay {
 		out.Reason = "originals_not_stored"

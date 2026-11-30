@@ -45,7 +45,7 @@ func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code || strings.Contains(w.Body.String(), "other.test") || strings.Contains(w.Body.String(), "unrelated secret") {
-			t.Fatalf("unexpected snippet response: %d", w.Code)
+			t.Fatalf("unexpected snippet response: %d %s", w.Code, w.Body)
 		}
 		var v struct {
 			Text, Rule, Value string
@@ -63,9 +63,13 @@ func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
 	rec.Hits[0].Revision = "old"
 	check(fixtureStore{rec}, true, true, 200, "ada@lab.test")
 	rec.Hits[0].Revision = hit.Revision
+	// A record without decoded offsets cannot name its field span: the engine
+	// derives snippets from decoded coordinates only and never guesses.
 	rec.Hits[0].DecodedStart, rec.Hits[0].DecodedEnd = 0, 0
-	check(fixtureStore{rec}, true, true, 200, "ada@lab.test")
-	rec.Hits[0].Start--
+	check(fixtureStore{rec}, true, true, 404, "")
+	// A decoded span that is not the recorded value is refused, not widened.
+	rec.Hits[0] = hit
+	rec.Hits[0].DecodedStart++
 	check(fixtureStore{rec}, true, true, 404, "")
 	rec.Hits[0] = hit
 	check(PrivateView{fixtureStore{rec}}, true, true, 404, "")

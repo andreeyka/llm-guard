@@ -16,6 +16,18 @@ type replayCounts struct {
 	Fields    int  `json:"fields"`
 	Skipped   int  `json:"skipped"`
 	Partial   bool `json:"partial"`
+	// SkipReasons counts skipped flows by cause: original_unavailable for a
+	// missing or truncated original, else the engine's refusal code, such as
+	// invalid_input for a request whose parts the walker does not know.
+	SkipReasons map[string]int `json:"skip_reasons,omitempty"`
+}
+
+func (c *replayCounts) skip(reason string) {
+	c.Skipped++
+	if c.SkipReasons == nil {
+		c.SkipReasons = map[string]int{}
+	}
+	c.SkipReasons[reason]++
 }
 
 type replayFindings struct {
@@ -108,13 +120,13 @@ func (h handlers) replay(ctx context.Context, limit int, current, against *engin
 			}
 			body := rec.OriginalRequest
 			if err != nil || !body.Available || body.Truncated || body.Text == "" {
-				out.Skipped++
+				out.skip("original_unavailable")
 				continue
 			}
 			if err := h.compareReplay(ctx, rec, current, against, observe, &out, visit); err != nil {
 				if f := evaluation.Fault(err); f != nil && f.Code != "not_implemented" && ctx.Err() == nil {
 					// A body the engine cannot parse or finish within budget.
-					out.Skipped++
+					out.skip(f.Code)
 					continue
 				}
 				if ctx.Err() != nil {

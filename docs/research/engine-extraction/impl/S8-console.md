@@ -225,3 +225,42 @@ console: go vet, go test ./... — ok (endpoints: TestCompatiblePaths PASS)
 engine:  go vet, go test ./... — ok
 plugins/cliproxy: go vet, go test ./... — ok
 ```
+
+## Связка с настоящим Evaluate (после S9)
+
+Влита интеграционная ветка @ `6f79b17`: API движка S9 и правки S1 (единая `path_normalize`, `uninspected_methods`, классификатор туннеля). Правки S1 в endpoints легли в `console/endpoints` по переименованию; файлы побайтно совпадают с `internal/endpoints` интеграционной ветки. Конфликт был только в импортах `internal/guard/admission_test.go`. Импорты новых тестов S1 переведены на `console/*`.
+
+**Почему падал draft.** `engine.Compile` по контракту v1 требует полный бюджет, а консоль его не передавала. Ответ `invalid_policy` сопоставлялся с «evaluation refused» (503). Исправления:
+- `evaluation.Service` подставляет `engine.DefaultBudget()`, если хост не задал бюджет; то же в `cmd/llm-guard` и `evaluationtest`;
+- `PolicySpec.Builtins=nil` теперь означает встроенный каталог, поэтому политика «правило в одиночку» (`rulesmgr.aloneSpec`) несёт правило как собственный `Builtins` (однофайловая `fs.FS`), а исключения — отдельным слоем. Тест `TestIsolatedDraftAndExamplesApplyExceptions` проверяет через публичный `engine.Compile`/`Evaluate`, что в такой политике нет email и действуют исключения.
+
+**Функции на Evaluate:**
+
+| Функция | Что изменилось | Тест |
+|---|---|---|
+| editor: схема | `rule-schema` и `Services.Schema` строятся из реестров `EvaluateEditor`. `RegistryEntry.Group` даёт группу check и категорию entity type, `Templates[].Examples` — роли полей `layout.format`. Ушли последние импорты `engine/detect` в console вне тестов | `TestEditorSchemaFromEngineRegistries` (паритет с `catalog.LayoutFormatFields`; без движка — 501) |
+| editor: черновик | Alone/Current/Candidate, shadowed/lost, captures | `TestEditorDraftPreviewsSample`, `TestEditorDraftInObserveMode`, `TestServicesEvaluateOnEngine` |
+| FieldSample | selector-only без контекста, contextual с endpoint/path (scope применяется буквально) | `TestServicesEvaluateOnEngine` (`team` против `other`) |
+| examples | `EvaluateExamples.Cases` на политике «правило в одиночку» | `TestServicesEvaluateOnEngine` |
+| snippets | `EvaluateExamples.Hit`; Hit — span компонента (например, `email_local_part`), результат — всё совпадение | `TestSnippetUsesVerifiedNestedFieldAndWireCoordinates`, `TestServicesSnippet` |
+| replay/backtest | `EvaluateReplay`; отказ движка на записи — пропуск с причиной | `TestEditorBacktestReplaysJournal`, `TestEditorBacktestScope`, `TestPackPreviewEffectiveRulesAndJournal`, `TestReplayToolArgumentFields`, `TestServicesBacktestSkipsUnknownParts` |
+| privateCopy | `sent_request` без reveal показывается только после `EvaluatePrivateCopy{ContainsOnly}` по всем членам JSON; отказ или находка — `reveal_required` | `TestServicesSentRequestNeedsPrivateCopy` |
+
+Все 7 ранее пропускавшихся тестов проходят на настоящем движке. `evaluationtest.Service` теперь **падает**, а не пропускает тест, если движок не стартует. «Тест ожидания S9» заменён на `TestServicesEvaluateOnEngine`. Хост без движка по-прежнему отвечает 501: это проверяется отдельно, на `Services` без `WithEvaluation`.
+
+**Старые записи журнала и неизвестные типы частей.** Обходчик S9 отклоняет неизвестный тип части содержимого с кодом `unsupported_input`. Backtest и прогон пакетов теперь пропускают такую запись и считают причину: `skip_reasons` в прежнем `/api/v1` (поле добавлено) и `SkipReasons` в контракте. Запись не роняет весь прогон и не считается «чистой». Проверено записью с частью `future_part`: `skip_reasons = {unsupported_input: 1, original_unavailable: 1}`, находок из неё нет. Ограничение: записи старше S9 с такими частями в backtest больше не попадают.
+
+**Ломающее изменение (фрагменты).** Для записи без декодированных координат находки (`decoded_start/end` = 0, старые журналы) пример больше не восстанавливается из wire-смещений: движок строит сниппет только по декодированному span и не угадывает. Ответ — 404 `snippet_unavailable`.
+
+**Решения по вопросам к S9:**
+- **Group/Category.** Есть в контракте как `RegistryEntry.Group`, используется.
+- **ObservedFindings nil.** В контракте признака «наблюдатели не запускались» нет; оставлено решение S8. У просканированного запроса счётчик известен, 0 тоже, а nil только у запроса без сканирования.
+- **Builtins=nil.** Решено в S9 как встроенный каталог; консоль задаёт свой `Builtins` для политики «правило в одиночку».
+
+**Проверки:** gofmt пуст.
+- корень: `go vet`, `go test ./...` — ok; acceptance — ok;
+- регрессии S1 зелёные: admission e2e, tunnel e2e (`TestTunnel*`), WebSocket, budget e2e;
+- console: vet ok, `go test ./...` — ok, 0 SKIP;
+- engine и плагин: vet и test — ok.
+
+Под нагрузкой машины (load average около 50 на 4 CPU, параллельные исполнители) один прогон дал `TestServicesEvaluateOnEngine` (лимит draft 5 с) и таймаут `rulesmgr` 10 мин. При обычной нагрузке оба зелёные: inspector 43 с, rulesmgr 124 с. `TestWebSocketTransport` S1 однажды упал в комбинированном прогоне и прошёл 5 из 5 при повторе. Это нестабильность под нагрузкой; к S8 тест не относится.

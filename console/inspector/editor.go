@@ -19,7 +19,6 @@ import (
 	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
@@ -58,69 +57,41 @@ type ruleSchema struct {
 	RulesFile   string              `json:"rules_file"`
 }
 
-// allChecks lists every check the loader accepts, in declaration order.
-var allChecks = []catalog.CheckID{
-	catalog.ValidatorLuhn, catalog.ValidatorSNILS, catalog.ValidatorINNPerson, catalog.ValidatorINNOrg, catalog.ValidatorOGRN,
-	catalog.ValidatorOGRNIP, catalog.ValidatorIBANMod97, catalog.ValidatorEmailASCII, catalog.ValidatorPaymentCard, catalog.ValidatorIPv4,
-	catalog.ValidatorIPv6, catalog.ValidatorUserHostDNS, catalog.ValidatorUserHostIPv4, catalog.ValidatorUserHostIPv6,
-	catalog.ValidatorEmailPersonal, catalog.ValidatorNameWithPatronymic, catalog.ValidatorFIOInitials, catalog.ValidatorDNI,
-	catalog.ValidatorSSN, catalog.ValidatorSocialSecurity, catalog.ValidatorPhoneFormattedTenDigit, catalog.ValidatorPhoneE164,
-	catalog.ValidatorMixedChars, catalog.ValidatorNotFQCN, catalog.ValidatorDomainName, catalog.ValidatorTimezone, catalog.ValidatorISOOffsetTimestamp, catalog.ValidatorCoordinates, catalog.ValidatorGridCoordinates,
-	catalog.SecretExcludeAnthropic, catalog.SecretExcludeNumericURLPassword, catalog.SecretExcludeReference,
-	catalog.SecretASCIILetterLead, catalog.SecretExcludeFunctionCall, catalog.SecretEntropyTokenBoundaries,
-	catalog.SecretUnicodeWordLead, catalog.SecretUnicodeWordEnd, catalog.SecretUnicodeValueEnd, catalog.SecretCurlWordPrefix,
-	catalog.SecretContextPhraseLead, catalog.SecretCLIArgumentLead, catalog.SecretAzureStorageAccountKey,
-	catalog.SecretAzureStorageAccountSAS, catalog.ContextOutsideNumberRow, catalog.CheckAssignmentValue, catalog.CheckQuotedBase64Continuation,
-}
-
-func options[T ~string](values []T, describe func(T) string) []option {
-	out := make([]option, 0, len(values))
-	for _, v := range values {
-		out = append(out, option{ID: string(v), Description: describe(v)})
+func registryOptions(entries []engine.RegistryEntry, id func(engine.RegistryEntry) string) []option {
+	out := make([]option, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, option{ID: id(e), Description: e.Description, Group: e.Group})
 	}
 	return out
 }
 
-func checkOptions() []option {
-	out := options(allChecks, catalog.CheckID.Description)
-	for i := range out {
-		switch {
-		case i < slices.Index(allChecks, catalog.SecretExcludeAnthropic):
-			out[i].Group = "value"
-		case catalog.CheckID(out[i].ID) == catalog.CheckAssignmentValue || catalog.CheckID(out[i].ID) == catalog.CheckQuotedBase64Continuation:
-			out[i].Group = "recover"
-		default:
-			out[i].Group = "context"
-		}
-	}
-	return out
-}
+func byName(e engine.RegistryEntry) string { return e.Name }
 
-func macroOptions() []option {
-	var out []option
-	for _, m := range detect.Macros() {
-		out = append(out, option{ID: "{{" + m.Name + "}}", Description: m.Description})
+// schema describes the rule language to the editor. The registries come from
+// the engine's editor evaluation; endpoints and the console file from control.
+func (h handlers) schema(ctx context.Context) (ruleSchema, error) {
+	res, err := h.eval.Evaluate(ctx, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{IncludeRegistries: true}})
+	if err != nil {
+		return ruleSchema{}, err
 	}
-	return out
-}
-
-// schema describes the rule language to the editor.
-func (h handlers) schema() ruleSchema {
+	ed := res.Editor
 	s := ruleSchema{
-		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
-		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
-		Boundaries: options([]catalog.Boundary{catalog.BoundaryNone, catalog.BoundaryWord, catalog.BoundaryDigits, catalog.BoundaryAlnum,
-			catalog.BoundaryPhone, catalog.BoundaryAddress, catalog.BoundaryIP, catalog.BoundaryIdentifier, catalog.BoundaryDNS, catalog.BoundaryCoordinate, catalog.BoundaryAuthority, catalog.BoundaryUserHost},
-			catalog.Boundary.Description),
-		Specificity: options([]catalog.Specificity{catalog.SpecificityDefault, catalog.SpecificityExplicitContext}, catalog.Specificity.Description),
-		Flags:       options([]catalog.RegexFlag{catalog.RegexFlagIgnoreCase, catalog.RegexFlagMultiline}, catalog.RegexFlag.Description),
-		Keywords: options([]catalog.KeywordBoundary{catalog.KeywordBoth, catalog.KeywordLeading, catalog.KeywordTrailing, catalog.KeywordNone},
-			catalog.KeywordBoundary.Description),
-		Checks:     checkOptions(),
-		Structures: options(domain.Structures(), domain.Structure.Description),
-		Macros:     macroOptions(),
-		Formats:    catalog.LayoutFormatFields,
-		RulesFile:  rulesmgr.RulesFile,
+		Categories: registryOptions(ed.Categories, byName), Actions: registryOptions(ed.Actions, byName),
+		Boundaries: registryOptions(ed.Boundaries, byName), Specificity: registryOptions(ed.Specificities, byName),
+		Flags: registryOptions(ed.Flags, byName), Keywords: registryOptions(ed.Keywords, byName),
+		Checks: registryOptions(ed.Checks, byName), Structures: registryOptions(ed.Structures, byName),
+		// The editor inserts a macro by its pattern, {{name}}.
+		Macros:    registryOptions(ed.Macros, func(e engine.RegistryEntry) string { return e.Pattern }),
+		Formats:   map[string][]string{},
+		RulesFile: rulesmgr.RulesFile,
+	}
+	// An entity type's group is its category; the form filters types by it.
+	for _, t := range ed.EntityTypes {
+		s.Types = append(s.Types, option{ID: t.Name, Description: t.Description, Category: t.Group})
+	}
+	// Each layout grammar lists the roles of its fields as examples.
+	for _, t := range ed.Templates {
+		s.Formats[t.Name] = slices.Clone(t.Examples)
 	}
 	s.Endpoints = []string{endpoints.CompatibleID}
 	for _, e := range h.control.Snapshot().Endpoints.Entries() {
@@ -128,13 +99,17 @@ func (h handlers) schema() ruleSchema {
 	}
 	slices.Sort(s.Endpoints)
 	s.Endpoints = slices.Compact(s.Endpoints)
-	for _, t := range domain.EntityTypes() {
-		s.Types = append(s.Types, option{ID: string(t), Description: t.Description(), Category: string(t.Category())})
-	}
-	return s
+	return s, nil
 }
 
-func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) { send(w, h.schema(), nil) }
+func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
+	s, err := h.schema(r.Context())
+	if err != nil {
+		sendEvaluationError(w, err)
+		return
+	}
+	send(w, s, nil)
+}
 
 func (h handlers) ruleSource(w http.ResponseWriter, r *http.Request) {
 	src, err := h.control.Source(domain.RuleID(r.PathValue("rule")))

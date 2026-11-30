@@ -64,11 +64,12 @@ func consolePortal(cfg config.Config, pub *public, c consoleParts) http.Handler 
 
 // evaluationService gives the console an engine for its isolated analyses
 // (editor samples, examples, snippets, backtests). Evaluate takes the policy
-// per call, so this engine's own policy is only a placeholder. Until the
-// engine's public API is implemented (S9) the analyses report not implemented.
+// per call, so this engine's own policy is only a placeholder; observe mode
+// needs no marker keys. If the engine cannot start, the analyses report not
+// implemented and the rest of the console keeps working.
 func evaluationService() *evaluation.Service {
 	ctx := context.Background()
-	policy, err := engine.Compile(ctx, engine.PolicySpec{Builtins: rules.FS, Mode: engine.ObserveMode})
+	policy, err := engine.Compile(ctx, engine.PolicySpec{Builtins: rules.FS, Mode: engine.ObserveMode, Budget: engine.DefaultBudget()})
 	var e *engine.Engine
 	if err == nil {
 		e, err = engine.New(policy, engine.Options{}, engine.Dependencies{})
