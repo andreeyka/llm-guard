@@ -178,6 +178,55 @@ go test -count=3 ./internal/guard -run 'TestWebSocket|TestResponsesMetadata' →
 
 Первый полный прогон корня упал на `TestPrivateCopyChecksKeysAndUntouchedMetadata`. Тест фиксировал прежнее поведение (metadata не маскируется). После решения W2 он переписан, см. таблицу. Остальные пакеты корня (`cmd/llm-guard`, `internal/*`) прошли в том же прогоне. `-race` в этом цикле не гонялся: целевой прогон одним процессом ранее убивал OOM.
 
+## Реестр членов верхнего уровня (решение координатора по `user`, `safety_identifier`, `prompt_cache_key`)
+
+Интеграционная ветка влита (`0ba3e4d`). `providerMembers` заменён реестром `requestMembers` в `engine/protocol/registry.go`. Он объявляет каждый документированный член верхнего уровня OpenAI Responses и Chat, общий для HTTP и WS. Каждому члену назначен один вид:
+- **разговор** — обходится как текст модели, как и раньше;
+- **текст** — правила читают его как поле документа, найденное маскируется детерминированным маркером;
+- **идентификатор** — проверяется форма, член не переписывается;
+- **опция** — не читается.
+
+Член, которого нет в реестре, читается целиком, ключи и значения. Новое или опечатанное поле не пронесёт текст мимо правил.
+
+| Член | Формат | Вид | Обоснование |
+|---|---|---|---|
+| `input`, `instructions`, `tools`, `text` (`format.json_schema`) | Responses | разговор | видит модель; обходились и раньше |
+| `messages`, `tools` | Chat | разговор | то же |
+| `metadata` | оба | текст: ключи и строковые значения, другая форма — отказ | провайдер хранит и показывает в дашборде |
+| `user` | оба | текст | часто e-mail или ID пользователя |
+| `safety_identifier` | оба | текст | ID конечного пользователя, его выбирает клиент |
+| `prompt_cache_key` | оба | текст | строка клиента: может содержать e-mail или путь. Маркер детерминирован, поэтому ключ стабилен и кеш провайдера работает (тест) |
+| `client_metadata` | Responses | текст: все строки и ключи | расширение Codex/CPA, произвольная карта |
+| `prompt` | Responses | `id`, `version` — идентификаторы; `variables` — текст или input-часть по реестру частей; прочее — отказ | переменные подставляются в промпт модели |
+| `stop` | Chat | текст (строка или список строк) | произвольные строки клиента |
+| `prediction` | Chat | текст (`content` как содержимое сообщения) | предсказанный вывод — обычно код пользователя |
+| `web_search_options` | Chat | текст: все строки | `user_location` — город, регион, часовой пояс |
+| `response_format` | Chat | текст: `description` в JSON-схеме | описания видит модель (как `text.format` в Responses) |
+| `functions` | Chat | текст: `description` | устаревший аналог `tools` |
+| `previous_response_id` | Responses | идентификатор (токен `[A-Za-z0-9._:-]`, ≤256) | по нему движок ищет историю: маскирование сломало бы продолжение, а текст внутри — отказ |
+| `conversation` | Responses | идентификатор или `{id}` | ссылка на объект провайдера |
+| `model` | оба | опция | имя модели, не данные пользователя |
+| `stream`, `store`, `background`, `parallel_tool_calls`, `logprobs` | — | опция | флаги |
+| `max_output_tokens`, `max_tool_calls`, `temperature`, `top_p`, `top_logprobs`, `max_tokens`, `max_completion_tokens`, `n`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias` | — | опция | числа (у `logit_bias` ключи — ID токенов) |
+| `include`, `service_tier`, `truncation`, `prompt_cache_retention`, `reasoning`, `reasoning_effort`, `verbosity`, `modalities`, `stream_options`, `tool_choice`, `function_call`, `audio` | — | опция | перечисления и объекты из перечислений. `tool_choice` и `function_call` называют функцию по имени из `tools` |
+
+Тесты:
+- `checkRequestMembers` в `TestRegistryCoversEveryFormat`. Для каждого члена реестра нужна фикстура, иначе тест падает. Текст маскируется, идентификатор и опция остаются как есть. Член вне реестра читается целиком. Проверяется null у текстовых членов и 20 отказов на неверную форму.
+- `TestIdentityMembersMaskedAndStable/{http,websocket}`: `user`, `safety_identifier`, `prompt_cache_key` с e-mail в Responses и Chat у провайдера маскированы. `prompt_cache_key` даёт один и тот же маркер в разных запросах, форматах и WS-сессиях.
+
+Проверки (`-p 1`, `internal/guard` с `-timeout 40m`):
+- `gofmt -l` пуст, `go vet ./...` чисто в корне, engine и console;
+- `go test ./...`: engine ok (11 пакетов), console ok (11), корень ok.
+
+Первый прогон корня упал на `TestPrivateCopyChecksKeysAndMaskedMetadata`. Случай `tools_hint` (член вне реестра с e-mail в ключе) теперь уходит маскированным, и копия хранится. Ожидание обновлено, после этого `internal/guard` ok.
+
+Ломающие изменения (`docs/configuration.md`, миграция, п. 3):
+- найденные правилами значения перечисленных членов уходят маркерами;
+- `previous_response_id`, `conversation` и `prompt.id`, которые не являются токеном, отклоняются;
+- текстовый член неожиданной формы отклоняется (`unsupported_input`).
+
+Claude и Gemini верхнеуровневого реестра пока не имеют (`metadata.user_id` Claude, `labels` Gemini) — открытый вопрос ниже.
+
 ## Не сделано и открытые вопросы
 
 1. ~~`response.interrupt: forward` пропускает сообщение целиком~~ — закрыто W1.
@@ -186,5 +235,6 @@ go test -count=3 ./internal/guard -run 'TestWebSocket|TestResponsesMetadata' →
 4. ~~1009 не в журнале~~ — закрыто W4.
 5. **`Sec-WebSocket-Protocol`** по-прежнему не пересылается провайдеру (так было до S16).
 6. **Плагин CPA** (S12/S7) не затронут.
-7. **`user`, `safety_identifier`, `prompt_cache_key`** тоже уходят провайдеру, не модели. Их можно добавить в `providerMembers` одной строкой каждый, если владелец решит.
+7. ~~`user`, `safety_identifier`, `prompt_cache_key`~~ — закрыто реестром `requestMembers`.
+9. **Claude и Gemini.** Верхнего уровня в реестре нет: `metadata.user_id` (Claude), `labels` (Gemini) и прочие члены не читаются. Это тот же механизм, одна запись на формат.
 8. **Маркеры в `metadata` ответа** (`response.completed.response.metadata`) не восстанавливаются: walker ответа читает только текст модели.

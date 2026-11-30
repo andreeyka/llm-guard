@@ -164,10 +164,12 @@ Cache hit списывает фактические hash/output и replayable lo
 
 Coverage.Complete относится к полям, определённым format walker registry.
 Неизвестный item type внутри model-visible content/parts/input контейнеров —
-непокрытый input, отказ. Незнакомые scalar config members вне этих контейнеров —
-не поля; metadata/cache config сами по себе не дают отказ. Проверка — реальные
+непокрытый input, отказ. Члены верхнего уровня OpenAI Responses и Chat
+описывает реестр `requestMembers` (см. «Запрос»): текст читается, идентификаторы
+проверяются по форме, опции не читаются, а член вне реестра читается целиком.
+У Claude и Gemini верхнеуровневого реестра пока нет. Проверка — реальные
 provider fixtures плюс unknown item mutations. PrivateCopy намеренно строже:
-он сканирует все JSON names/values, включая metadata.
+он сканирует все JSON names/values.
 
 ## Evaluate: пять операций без утечки walker в консоль
 
@@ -505,11 +507,25 @@ Reason — безопасная деталь (имя счётчика бюдже
   каждый ответ), берёт его как следующий `Continues`: продолжение ответа без
   истории тогда отклоняется (`backend_required`/`missing_parent`), а не
   начинает новый разговор.
-- Кроме видимого модели, walker читает члены, которые уходят провайдеру, но
-  не модели: реестр `providerMembers` формата (`engine/protocol/registry.go`).
-  Сейчас это `metadata` в OpenAI Responses и Chat: каждое значение — строка,
-  её правила читают как поле `/metadata/<ключ>`. Другая форма — отказ
-  `unsupported_input`. Реестр общий для HTTP и WebSocket.
+- Верхний уровень OpenAI Responses и Chat описывает реестр `requestMembers`
+  (`engine/protocol/registry.go`), общий для HTTP и WebSocket. Каждый член —
+  одно из четырёх:
+  - разговор (`input`, `instructions`, `tools`, `text` / `messages`,
+    `tools`) — обходится как текст модели;
+  - текст — правила читают его как поле документа: `metadata` (ключи и
+    строковые значения), `user`, `safety_identifier`, `prompt_cache_key`, в
+    Responses `client_metadata` и переменные `prompt`, в Chat `stop`,
+    `prediction`, `web_search_options`, описания в `response_format` и
+    `functions`;
+  - идентификатор — `previous_response_id`, `conversation`, `prompt.id` /
+    `version`: токен из букв, цифр и `._:-` до 256 байт, иначе отказ; не
+    переписывается;
+  - опция — числа, флаги, перечисления, имя модели; не читается.
+
+  Член вне реестра читается целиком, ключи и значения. Неверная форма
+  текстового члена — отказ `unsupported_input`. Маркеры детерминированы в
+  scope, поэтому `prompt_cache_key` с найденным значением остаётся
+  стабильным, и кеш промптов провайдера продолжает работать.
 - Поток считается заявленным, если `BeginRequest.Streaming` или `"stream": true`.
   Для заявленного потока в mask-режиме Mask проверяет, что потоковый ответ можно
   восстановить (`unsupported_stream` иначе). StartStream на обмене, поток которого
