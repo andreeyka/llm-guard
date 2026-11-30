@@ -3,7 +3,7 @@
 Дата: 2026-11-30. Ветка llm-guard: `andreeyka/s3-console-contract`.
 Постоянный клон MC: `/home/user/llmguard-research/mc-patches`.
 База MC: `3866a16`, ветка `llmguard/portal-s-bridge`, коммит
-`0e29477f438adec830a04c3c833c01bc8e5de2f9`.
+`51df7f4dd72743f4419415b8b41bd73d2a4ddfeb`.
 
 ## Результат
 
@@ -55,10 +55,10 @@ server-derived subject, pinned к issuing connection. Это может отоз
 
 - Экспорт: `/home/user/llmguard-research/mc-patches-export/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`.
 - Копия: [0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch](../mc-patches/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch).
-- Размер: **198339 bytes**, 8 файлов, **5475 additions / 2 deletions**.
-- Из них 4732 строки — новый npm package-lock для воспроизводимости установки;
-  функциональный patch/тесты/config/package.json — 743 добавленных строки.
-- SHA-256: `878af6420e2a24c963f9cddae169c062370c15eeffbf2d2e3b14439928285610`.
+- Размер после поправки координатора: **29545 bytes**, 7 файлов,
+  **743 additions / 2 deletions**; package-lock.json исключён из MC-коммита.
+- Dev dependencies jsdom/vitest и скрипт test:portal-s сохранены.
+- SHA-256: `1192cdb695f75a1907afac6a1fcc4c053042c6087df5337c0f877a9ee808c4e2`.
 
 Затронутые файлы MC:
 
@@ -71,10 +71,11 @@ server-derived subject, pinned к issuing connection. Это может отоз
 | tests/portalSPage.test.tsx | 8 React/jsdom component-тестов |
 | vitest.portal-s.config.ts | Изолированный runner без bun |
 | package.json | test:portal-s, dev dependencies vitest/jsdom |
-| package-lock.json | npm lockfile |
 
-Build output dist не коммитился. Bun lock и существующие экраны/сервисы auth
-не переписывались. Снимки в общих каталогах не изменялись и не удалялись.
+Build output dist и npm lockfile не коммитились. MC использует bun.lock;
+он не обновлён для новых devDependencies, потому что bun недоступен.
+Перед frozen-lockfile установкой через bun потребуется обновить bun.lock
+в среде с bun. Существующие экраны/сервисы auth не переписывались. Снимки в общих каталогах не изменялись и не удалялись.
 
 ## Проверки
 
@@ -149,20 +150,31 @@ git -C /home/user/llmguard-research/Cli-Proxy-API-Management-Center apply --chec
 
 ## Интеграционные ограничения и риск обновления
 
-**Блокер настоящего e2e на двух указанных снимках:** MC `3866a16` использует
-`/v8/management` для login/list/config (src/utils/constants.ts), а CPA `dbe641f`
-регистрирует `/v0/management` (internal/api/server_management.go). Патч моста
-намеренно строит абсолютные fixed v0 URL на configured CPA origin, но не
-переводит весь MC на другой API. До стенда нужен совместимый baseline MC/CPA
-или отдельное решение координатора о compatibility-слое. Нельзя объявлять SSO
-проверенным только по mock-тестам компонента. Runtime listener также ещё S13.
+Прежний вывод о несовместимости v8/v0 был ошибочным и снят после повторной
+проверки снимка CPA dbe641f. internal/api/server_management.go:24 вызывает
+registerManagementV8Routes; internal/api/server_management_v8.go:13 задаёт
+/v8/management, строки 21–27 регистрируют config, строки 65–71 — plugins.
+Одновременно существуют v0-маршруты. Поэтому login/config/list MC 3866a16
+имеют соответствующие v8 endpoints на этой паре снимков; compatibility-слой
+для них не требуется. Plugin-owned management routes остаются только под
+/v0/management (internal/pluginhost/management.go:19,121–147), и fixed v0 URL
+моста корректны. Это проверка исходного кода, не новый runtime e2e тест: для
+полного SSO всё ещё необходим listener S13 и браузерные проверки TLS/CSP.
 
 Риск при обновлении MC: hooks PluginResourcePage, API captureConnection/revision,
 auth-store persist/subscribe и формат menus могут измениться; rebase сопровождается
 повторным выполнением 14 тестов, tsc/build и проверкой actual routes.
 Metadata marker использует существующее description поле; если CPA введёт native
-portal metadata, migration требует явного protocol version. npm lock и upstream
-bun.lock имеют разные workflows: этот patch проверен именно через npm, bun
-reproducibility не обещается. Новый dev runner не попадает в production bundle.
+portal metadata, migration требует явного protocol version. Этот patch проверен
+через npm; bun.lock не обновлён из-за отсутствия bun, frozen bun install для
+новых devDependencies не проверен. Новый dev runner не попадает в production bundle.
 
 Коммиты локальные с идентичностью владельца; push, fork и PR не выполнялись.
+
+## Повторная сдача после поправок координатора
+
+MC-коммит пересобран через commit --amend, экспорт и копия заменены.
+Повторный git apply --check на 3866a16 прошёл; размеры, SHA-256 и состав
+файлов выше относятся к новому экспорту. Production-код, tests и package.json
+не менялись относительно проверенной версии; повторная сборка не требовалась.
+Ошибочный блокер также удалён из docs/console/session-s.md.

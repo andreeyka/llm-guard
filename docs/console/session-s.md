@@ -129,7 +129,9 @@ Replay/expiry/nonce обязательно проверяет listener, MC — �
   TLS и собственную Origin/CORS policy. MC deployment должен разрешить listener
   в CSP frame-src. S bearer не требует cookie CSRF, L cookie-путь требует.
 - В текущем патче выбран iframe; альтернативная вкладка не реализована.
-- MC snapshot 3866a16 использует /v8/management для остальных экранов/login,
-  CPA snapshot dbe641f — /v0/management. Bridge фиксирует v0 для своих маршрутов,
-  но не решает несовместимость всего MC; deployment должен обеспечить совместимый
-  MC/CPA baseline. Это явная интеграционная зависимость, не доказанный e2e вход.
+- MC snapshot 3866a16 использует /v8/management для остальных экранов/login.
+  CPA dbe641f регистрирует и v8 (server_management_v8.go:13–71, включая config
+  и plugins), и v0; registerManagementV8Routes вызывается из server_management.go:24.
+  Несовместимости baseline по этому признаку нет. Plugin-owned routes доступны
+  только под v0 (pluginhost/management.go), поэтому bridge фиксирует v0 для
+  своих маршрутов. Полный e2e всё ещё требует listener S13 и browser tests.
