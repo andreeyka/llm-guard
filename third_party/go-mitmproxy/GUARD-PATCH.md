@@ -41,3 +41,26 @@ its own refusal (guard uses it for the proxy key, CONNECT-only and port policy).
 Options.DialControl vets each upstream connection after name resolution, both in
 getUpstreamConn and in the attacker's shared client.
 Regression: `go test ./cmd/llm-guard -run TestPublicMode` in the guard module.
+
+Plain (non-TLS) traffic inside a CONNECT tunnel is classified by plainHTTP
+(proxy/tunnel.go) instead of helper.GetTunnelType. Upstream parsed only the
+first buffered read (at most 4096 bytes): a request header that was larger
+or arrived in two writes failed to parse, was classed as "other" and copied
+by the raw transfer, past every addon. plainHTTP reads ahead until the bytes
+leave the shape of an HTTP request line (optional empty lines, a method
+token, a space), so the client's write boundaries and the header size no
+longer matter, and a stream that may still be HTTP counts as HTTP. As RFC
+9112 allows a lenient server, leading whitespace and SP, HTAB, VT, FF or a
+bare CR after the method are accepted; only a stream whose first significant
+byte is not a token byte, or whose first token ends the line (an SSH banner),
+is not HTTP. Such a
+tunnel is served by the attacker's HTTP server, which reads headers of any
+length (up to MaxHeaderBytes) and routes WebSocket upgrades through
+ServeHTTP and the addons' Requestheaders. Only a stream that cannot be HTTP,
+such as SSH, keeps the raw transfer. Sending every non-TLS tunnel to the HTTP
+server was rejected: interception applies to all hosts outside the bypass
+list, and it would break other protocols tunneled through the proxy.
+handleWSS dials ws:// for a plain tunnel instead of always wss://. The guard
+tests TestTunnelHeaderNeverBypassesGuard, TestTunnelKeepsOtherProtocols and
+TestWebSocketTransport cover large and split headers, WebSocket upgrades and
+raw tunnels through CONNECT; TestPlainHTTP covers the classification.

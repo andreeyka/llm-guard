@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
-	"llm-guard/internal/domain"
 )
 
 // Each case traverses the real proxy listener and an independent HTTP server.
@@ -104,9 +104,9 @@ func TestProxyEndToEnd(t *testing.T) {
 	roots.AddCert(secure.Certificate())
 	ca := p.GetCertificate()
 	roots.AddCert(&ca)
-	// Isolated test process trusts exactly the two fixture CAs on both TLS legs.
+	// Isolated test process trusts only fixture CAs on both TLS legs.
 	t.Setenv("GODEBUG", "x509usefallbackroots=1")
-	setTestRoots(roots)
+	trustForTest(secure.Certificate(), &ca)
 	done := make(chan error, 1)
 	go func() { done <- p.Start() }()
 	defer func() {
@@ -208,7 +208,16 @@ func TestProxyEndToEnd(t *testing.T) {
 
 var fixtureRootsOnce sync.Once
 
-func setTestRoots(roots *x509.CertPool) { fixtureRootsOnce.Do(func() { x509.SetFallbackRoots(roots) }) }
+// fixtureRoots is the process fallback root pool; tests add their fixture
+// certificates to it, since the fallback can be installed only once.
+var fixtureRoots = x509.NewCertPool()
+
+func trustForTest(certs ...*x509.Certificate) {
+	for _, c := range certs {
+		fixtureRoots.AddCert(c)
+	}
+	fixtureRootsOnce.Do(func() { x509.SetFallbackRoots(fixtureRoots) })
+}
 
 func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 	// Check configuration even on runners that cannot create a TCP listener.

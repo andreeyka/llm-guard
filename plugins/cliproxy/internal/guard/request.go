@@ -1,0 +1,286 @@
+package guard
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"strconv"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+type routeRequest struct {
+	pluginapi.ModelRouteRequest
+	HostCallbackID string `json:"host_callback_id,omitempty"`
+}
+
+// route sends supported generation requests to our own executor. Everything
+// else is left to the host (Handled=false) and is still masked or refused by
+// intercept_before, which re-evaluates the same predicate: the before-hook
+// cannot see the router decision (07 §3.1). count_tokens is never routed to
+// self because CPA has no host.model.count_tokens callback (06 §2.3).
+func (p *Plugin) route(_ context.Context, r routeRequest) (pluginapi.ModelRouteResponse, *pluginabi.Error) {
+	if _, ok := formatBySDK(r.SourceFormat); !ok {
+		return pluginapi.ModelRouteResponse{}, nil
+	}
+	if op, ok := operationOf(r.Metadata); !ok || op != engine.Generate {
+		return pluginapi.ModelRouteResponse{}, nil
+	}
+	p.counters.inc("routed")
+	return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetSelf}, nil
+}
+
+type interceptRequest struct {
+	pluginapi.RequestInterceptRequest
+	HostCallbackID string `json:"host_callback_id,omitempty"`
+}
+
+// interceptBefore admits every protected request. In the conservative
+// scheme it masks here, so a request that never reaches our executor (our
+// Handled=false, a router failure, a foreign router) still leaves masked
+// (07 §1в). In strict mode it only verifies the host attestation and pins
+// the policy; the executor masks.
+//
+// Trust boundary (review V5): masking here protects the body as it leaves
+// this hook. Hooks of other trusted plugins that run later may still change
+// it; only our own executor re-checks the payload (digest + Verify).
+func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
+	wf, ok := formatBySDK(r.SourceFormat)
+	if !ok {
+		return p.refuse(genericRefusal, http.StatusUnsupportedMediaType, codeUnsupportedFmt, "llm-guard does not support this request protocol"), nil
+	}
+	att := attestationOf(r.Metadata)
+	if att.present {
+		p.attested.Store(true)
+	}
+	op, ok := operationOf(r.Metadata)
+	if !ok {
+		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeUnsupportedOp, "llm-guard does not support this operation"), nil
+	}
+	key := keyOf(r.Metadata, r.CallerScope)
+	if r.RequestID != "" {
+		key.requestID = r.RequestID
+	}
+	if key.requestID == "" {
+		return p.refuse(wf.refusalBody, http.StatusInternalServerError, codeNoRequestID, "llm-guard cannot correlate the request"), nil
+	}
+
+	rt, code := p.admit()
+	switch code {
+	case codeDraining:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeDraining, "llm-guard is shutting down"), nil
+	case codeNotReady:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeNotReady, "llm-guard is not ready: "+rt.fault), nil
+	case codeOverloaded:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeOverloaded, "llm-guard is at its exchange limit"), nil
+	}
+	// From here this call owns the slot until it is handed to an entry.
+	cfg := rt.cfg
+	strict := op == engine.Generate && (cfg.Strict == StrictRequired || cfg.Strict == StrictAuto && att.present)
+	if strict && !att.selects(cfg.ID) {
+		code := codeBypass
+		if !att.present {
+			code = codeNotAttested
+		}
+		rt.release()
+		return p.refuse(wf.refusalBody, http.StatusForbidden, code, "the request is not routed through the llm-guard executor"), nil
+	}
+	if !strict && cfg.Strict == StrictRequired {
+		// count_tokens in strict-required mode: the host omits the body.
+		rt.release()
+		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeStrictCountToken, "count_tokens needs the conservative scheme"), nil
+	}
+
+	ex, refusal := p.begin(ctx, rt, wf, engine.BeginRequest{
+		Scope:       engine.Scope{Tenant: cfg.Tenant, Client: clientOf(key)},
+		Correlation: engine.Correlation{ExchangeID: newExchangeID(), HostRequestID: key.requestID, TraceID: r.TraceID, AttemptID: attemptOf(r.Metadata)},
+		Format:      wf.Engine,
+		Operation:   op,
+		EndpointID:  endpointID(wf, r.Metadata),
+		Streaming:   r.Stream,
+	})
+	if refusal != nil {
+		return *refusal, nil
+	}
+	// The entry now owns the slot; this call holds its first reference.
+	e := newEntry(rt, ex, key, wf, op, p.clock())
+	e.strict, e.routeID = strict, att.routeID
+	defer p.table.release(e)
+
+	var out pluginapi.RequestInterceptResponse
+	if !strict {
+		masked, refusal := p.mask(ctx, e, r.Body)
+		if refusal != nil {
+			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
+			return *refusal, nil
+		}
+		e.digest = sha256.Sum256(masked)
+		out.Body = masked
+	}
+	if !p.table.insert(e) {
+		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
+		return p.refuse(wf.refusalBody, http.StatusConflict, codeDuplicate, "llm-guard already holds an exchange for this request"), nil
+	}
+	p.counters.inc(map[bool]string{true: "admitted_strict", false: "masked_before"}[strict])
+	return out, nil
+}
+
+type begun struct {
+	ex    Exchange
+	fault *engine.Fault
+}
+
+// begin runs Begin under mask_timeout. The caller's slot moves to the
+// returned exchange; on any refusal the slot is released exactly once,
+// here or, after a deadline, by the worker when Begin finally returns.
+func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, req engine.BeginRequest) (Exchange, *pluginapi.RequestInterceptResponse) {
+	res, outcome := bounded(ctx, rt.cfg.Limits.MaskTimeout, func(ctx context.Context) begun {
+		ex, f := rt.eng.Begin(ctx, req)
+		return begun{ex, f}
+	}, func(b begun, _ bool) {
+		if b.ex != nil {
+			c, cancel := p.table.cleanup()
+			defer cancel()
+			guarded(func() { b.ex.Finish(c, engine.Delivery{Outcome: engine.DeliveryRejected}) })
+		}
+		rt.release()
+	})
+	var r pluginapi.RequestInterceptResponse
+	switch {
+	case outcome == boundedTimeout:
+		r = p.refuse(wf.refusalBody, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard admission timed out")
+	case outcome == boundedPanic:
+		rt.release()
+		r = p.refuse(wf.refusalBody, http.StatusInternalServerError, codeInternal, "llm-guard admission failed")
+	case res.fault != nil || res.ex == nil:
+		rt.release()
+		f := faultOr(res.fault, "begin_refused")
+		r = p.refuse(wf.refusalBody, engineRefusalStatus(f), engineCode(f, "begin_refused"), "llm-guard refused the request")
+	default:
+		return res.ex, nil
+	}
+	return nil, &r
+}
+
+// mask runs Mask once under the plugin deadline. The operation keeps the
+// entry referenced until it really returns, so a deadline refusal never
+// lets Exchange.Finish run concurrently with it.
+func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *pluginapi.RequestInterceptResponse) {
+	render := e.format.refusalBody
+	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.RequestResult {
+		return e.ex.Mask(ctx, engine.Document{Format: e.format.Engine, Operation: e.op, Body: body})
+	})
+	var r pluginapi.RequestInterceptResponse
+	switch {
+	case outcome == boundedTimeout:
+		r = p.refuse(render, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard masking timed out")
+	case outcome == boundedPanic:
+		r = p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
+	case !forwardable(res, e.rt.cfg.Mode):
+		r = p.refuse(render, engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "llm-guard could not protect the request")
+	case len(res.Body) == 0:
+		r = p.refuse(render, http.StatusUnprocessableEntity, codeEmptyBody, "llm-guard produced no protected body")
+	default:
+		if res.Action == engine.ForwardObserved {
+			p.counters.inc("observed")
+		}
+		return res.Body, nil
+	}
+	return nil, &r
+}
+
+// forwardable is the only request result that may leave the plugin. The
+// permitting action must match the pinned mode (review V9): ForwardObserved
+// only in an explicitly configured observe mode, ForwardProtected only in
+// mask/redact.
+func forwardable(r engine.RequestResult, mode engine.Mode) bool {
+	if r.Fault != nil || !r.Coverage.Complete {
+		return false
+	}
+	switch r.Action {
+	case engine.ForwardProtected:
+		return mode != engine.ObserveMode
+	case engine.ForwardObserved:
+		return mode == engine.ObserveMode
+	}
+	return false
+}
+
+func (p *Plugin) refuse(render func(int, string, string) []byte, status int, code, message string) pluginapi.RequestInterceptResponse {
+	p.counters.inc("refused:" + code)
+	return terminate(render, status, code, message)
+}
+
+// interceptAfter never needs the body (omit_body_after): foreign body edits
+// are caught by the executor's digest check (07 §1в D).
+func (p *Plugin) interceptAfter(context.Context, interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
+	return pluginapi.RequestInterceptResponse{}, nil
+}
+
+type completionRequest struct {
+	pluginapi.RequestCompletion
+	HostCallbackID string `json:"host_callback_id,omitempty"`
+}
+
+var outcomes = map[pluginapi.RequestCompletionOutcome]engine.Outcome{
+	pluginapi.RequestCompletionSucceeded: engine.DeliverySucceeded,
+	pluginapi.RequestCompletionFailed:    engine.DeliveryFailed,
+	pluginapi.RequestCompletionRejected:  engine.DeliveryRejected,
+	pluginapi.RequestCompletionCanceled:  engine.DeliveryCanceled,
+}
+
+// requestComplete records the host outcome; the exchange finishes once no
+// executor stream or hook still uses it. CPA reports no written bytes.
+func (p *Plugin) requestComplete(_ context.Context, c completionRequest) (struct{}, *pluginabi.Error) {
+	key := keyOf(c.Metadata, "")
+	key.requestID = c.RequestID
+	outcome, ok := outcomes[c.Outcome]
+	if !ok {
+		outcome = engine.DeliveryFailed
+	}
+	if p.table.complete(key, engine.Delivery{Outcome: outcome, StatusCode: c.StatusCode}) {
+		p.counters.inc("completed")
+	}
+	return struct{}{}, nil
+}
+
+// clientOf maps the opaque caller scope to the engine client identity.
+// Requests without a downstream API key share one unauthenticated client.
+func clientOf(k exchangeKey) string {
+	if k.scope == "" {
+		return "unauthenticated"
+	}
+	return k.scope
+}
+
+// endpointID names the host route for rule selectors: the route template of
+// the request, or the protocol when the host gave no path.
+func endpointID(wf wireFormat, md map[string]any) string {
+	if path := mdString(md, mdRequestPath); path != "" {
+		return path
+	}
+	return wf.SDK
+}
+
+func newExchangeID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// attemptOf passes the host execution attempt through unchanged. Patch (b)
+// stamps execution_attempt only on after-auth hooks, so the before-hook
+// normally has none and AttemptID stays empty (unknown).
+func attemptOf(md map[string]any) string {
+	switch v := md[mdAttempt].(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return ""
+}

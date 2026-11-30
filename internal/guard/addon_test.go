@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
+	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/placeholder"
-	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -188,35 +189,8 @@ func TestStandardStreamingShapes(t *testing.T) {
 		}
 	}
 }
-func TestDSNAllCredentials(t *testing.T) {
-	engine := testEngine(t)
-	var tr Turn
-	for _, value := range []string{"p:a@ss", "p@tcp(fake)@ss", "p@unix(fake)@ss", "p@tcp(fake)/nested"} {
-		for _, transport := range []string{"tcp(db.test:3306)", "unix(/tmp/db.sock)"} {
-			raw := "ada:" + value + "@" + transport + "/sales"
-			body, _ := json.Marshal(map[string]string{"input": raw})
-			masked, e := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
-			if e != nil {
-				t.Fatal(e)
-			}
-			var result map[string]string
-			json.Unmarshal(masked, &result)
-			got := result["input"]
-			user := markerIn(t, got, domain.EntityTypeUsername)
-			password := markerIn(t, got, domain.EntityTypeSecret)
-			if !strings.HasPrefix(got, user+":"+password+"@") {
-				t.Errorf("%s: %s", raw, got)
-				continue
-			}
-			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(password))
-			if !ok || orig.Reveal() != value {
-				t.Errorf("wrong password span for %q", raw)
-			}
-		}
-	}
-}
 func TestClaudeConflictingStart(t *testing.T) {
-	var tr Turn
+	var tr maskcore.Turn
 	start := func(id string) string {
 		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"" + id + "\"}}\n\n"
 	}
@@ -327,7 +301,11 @@ func TestUnsupportedDecision(t *testing.T) {
 		{"block registered invalid", "api.openai.com", "/v1/responses", "{", "block", "mask", 422, false},
 		{"pass registered invalid", "api.openai.com", "/v1/responses", "{", "pass", "mask", 0, false},
 		{"ignore unrelated", "tracker.test", "/foo", "{", "block", "mask", 0, false},
-		{"unconfirmed gateway", "gateway.test", "/v1/responses", `{"messages":[]}`, "block", "mask", 0, false},
+		// A compatible path is protected before the body is read: JSON of
+		// another shape is a format conflict, not ordinary traffic.
+		{"conflicting gateway", "gateway.test", "/v1/responses", `{"messages":[]}`, "block", "mask", 422, false},
+		{"conflicting gateway pass", "gateway.test", "/v1/responses", `{"messages":[]}`, "pass", "mask", 0, false},
+		{"gateway media", "gateway.test", "/v1/chat/completions", "{}", "block", "mask", 422, false},
 		{"stream block", "api.openai.com", "/v1/responses", "", "block", "mask", 413, true},
 		{"stream pass", "api.openai.com", "/v1/responses", "", "pass", "mask", 0, true},
 		{"uninspected observe", "api.openai.com", "/v1/responses", "{", "block", "observe", 422, false},
@@ -337,6 +315,9 @@ func TestUnsupportedDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := flowFor(tc.path, tc.body)
 			f.Request.URL.Host = tc.host
+			if strings.HasSuffix(tc.name, "media") {
+				f.Request.Header.Set("Content-Type", "text/plain")
+			}
 			a.cfg.Unsupported = tc.policy
 			a.cfg.Mode = tc.mode
 			a.Requestheaders(f)

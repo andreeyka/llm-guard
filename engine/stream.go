@@ -1,0 +1,309 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
+)
+
+// Stream is the sequential streaming half of an Exchange; it never owns transport.
+// It shares the Exchange mutex.
+type Stream struct {
+	x *Exchange
+	// mode is how input becomes output.
+	mode      streamMode
+	framing   Framing
+	ws        *protocol.WireStream
+	undecided []byte // Auto framing input before its first significant byte
+	reported  bool   // the pass-through fault was returned once
+	progress  time.Time
+	finished  bool
+	final     StreamResult
+}
+
+type streamMode uint8
+
+const (
+	streamRestore     streamMode = iota // restore markers
+	streamTransparent                   // nothing to restore: deliver input as is
+	streamPass                          // pass upstream bytes, partial
+)
+
+// StreamStart refuses streaming when Stream is nil or Fault is non-nil.
+type StreamStart struct {
+	Stream *Stream
+	Fault  *Fault
+}
+
+// StartStream chooses the streaming response path after successful Mask. Non-2xx
+// and non-SSE/non-JSON media types start in PassUpstream mode; metadata validation
+// (including explicit framing and matching format) still precedes this decision.
+// A masked request whose streaming the request did not declare (Begin.Streaming
+// or "stream": true) was not checked for restorable streaming and refuses.
+func (x *Exchange) StartStream(ctx context.Context, info ResponseInfo) StreamStart {
+	if !x.usable() {
+		return StreamStart{Fault: fault(CodeUnavailable, StageStream)}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.restores() && x.masked && !x.streaming {
+		return StreamStart{Fault: fault(CodeUnsupportedStream, StageStream)}
+	}
+	if f := x.respond(ctx, info, StageStream); f != nil {
+		return StreamStart{Fault: f}
+	}
+	s := &Stream{x: x, framing: info.Framing, progress: x.e.deps.Clock()}
+	kind := mediaOf(info.MediaType)
+	switch {
+	case info.StatusCode < 200 || info.StatusCode > 299 || kind == mediaOther:
+		s.mode = streamPass
+	case !x.restores():
+		s.mode = streamTransparent
+	case info.Framing == RawSSE:
+		s.ws = x.wireStream(ctx, false)
+	case info.Framing == JSONDocument:
+		s.ws = x.wireStream(ctx, true)
+	}
+	x.stream = s
+	return StreamStart{Stream: s}
+}
+
+// StreamResult carries zero to many ordered frames. Deliver may have zero frames
+// at clean terminal completion. Hold has no output and no fault; Abort has a fault
+// and no output. PassUpstream has Partial=true and may carry a diagnostic Fault;
+// it flushes exact retained upstream bytes from the first un-emitted input byte,
+// then stays in pass-through for subsequent Push calls. Never duplicate an emitted
+// prefix or reconstruct raw bytes from restored text. PendingBytes is all lanes.
+type StreamResult struct {
+	Action       ResponseAction
+	Output       [][]byte
+	PendingBytes uint64
+	Partial      bool
+	Fault        *Fault
+}
+
+// Push consumes a chunk; raw SSE may split at any UTF-8, JSON or marker byte.
+// Choice/tool lanes remain isolated. A Hold result is explicit, never zero action.
+// Under JSONDocument each Push is one complete JSON event. Cancellation and an
+// expired StreamIdleTimeout abort the stream for good; keep-alive comments and
+// blank lines are not progress.
+func (s *Stream) Push(ctx context.Context, chunk []byte) StreamResult {
+	if s == nil || !s.x.usable() {
+		return StreamResult{Fault: fault(CodeUnavailable, StageStream)}
+	}
+	x := s.x
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	switch {
+	case s.finished || x.finished:
+		return StreamResult{Fault: fault(CodeInvalidState, StageStream)}
+	case x.terminal != nil:
+		return s.abort(x.terminal)
+	case ctx.Err() != nil:
+		return s.abort(contextFault(StageStream, ctx.Err()))
+	}
+	now := x.e.deps.Clock()
+	if idle := x.p.budget.StreamIdleTimeout; idle > 0 && now.Sub(s.progress) > idle {
+		return s.abort(fault(CodeIdleTimeout, StageStream))
+	}
+	if useful(chunk) {
+		s.progress = now
+	}
+	x.capture[stageReceivedResponse].add(chunk)
+	if s.framing == Auto && s.mode == streamRestore && s.ws == nil {
+		if r, decided := s.decide(ctx, chunk); !decided {
+			return r
+		}
+		chunk = s.undecided
+		s.undecided = nil
+	}
+	var out [][]byte
+	switch s.mode {
+	case streamPass, streamTransparent:
+		if len(chunk) > 0 {
+			out = [][]byte{bytes.Clone(chunk)}
+		}
+	default:
+		s.ws.Feed(ctx, chunk)
+		out = s.ws.Take()
+	}
+	return s.result(out)
+}
+
+// decide resolves Auto framing from the first significant byte: '{' or '['
+// starts bare JSON events, an SSE field or comment starts raw SSE, anything
+// else passes upstream. Leading whitespace is held within pending limits.
+func (s *Stream) decide(ctx context.Context, chunk []byte) (StreamResult, bool) {
+	s.undecided = append(s.undecided, chunk...)
+	trimmed := bytes.TrimLeft(bytes.TrimPrefix(s.undecided, []byte("\xef\xbb\xbf")), " \t\r\n")
+	if len(trimmed) == 0 {
+		if uint64(len(s.undecided)) > s.x.p.budget.MaxPendingStreamBytes {
+			s.mode = streamPass
+			return StreamResult{}, true
+		}
+		return StreamResult{Action: Hold, PendingBytes: uint64(len(s.undecided))}, false
+	}
+	switch c := trimmed[0]; {
+	case c == '{' || c == '[':
+		s.ws = s.x.wireStream(ctx, true)
+	case c == ':' || c >= 'a' && c <= 'z':
+		s.ws = s.x.wireStream(ctx, false)
+	default:
+		s.mode = streamPass
+	}
+	return StreamResult{}, true
+}
+
+// useful reports a chunk with more than keep-alive comments and blank lines.
+func useful(chunk []byte) bool {
+	for line := range bytes.Lines(chunk) {
+		line = bytes.TrimRight(line, "\r\n")
+		if len(bytes.TrimSpace(line)) != 0 && line[0] != ':' {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Stream) result(out [][]byte) StreamResult {
+	x := s.x
+	for _, b := range out {
+		x.capture[stageClientResponse].add(b)
+	}
+	r := StreamResult{Output: out}
+	if s.ws != nil {
+		pending, _ := s.ws.Pending()
+		r.PendingBytes = uint64(pending)
+	}
+	switch {
+	case s.mode == streamPass:
+		r.Action, r.Partial = PassUpstream, true
+	case s.ws != nil && s.ws.PassThrough():
+		r.Action, r.Partial = PassUpstream, true
+		if !s.reported {
+			s.reported = true
+			r.Fault = &Fault{Code: CodeRestoreFailed, Stage: StageStream, Reason: passReason(s.ws.Cause())}
+		}
+	case len(out) == 0:
+		r.Action = Hold
+	default:
+		r.Action = Deliver
+	}
+	return r
+}
+
+// passReason names why a stream fell back to pass-through, without payload.
+func passReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, protocol.ErrSSEFrameTooLarge):
+		return "pending_limit"
+	case errors.Is(err, protocol.ErrSSEInvalidUTF8), errors.Is(err, protocol.ErrSSEIncompleteFrame):
+		return "invalid_framing"
+	case errors.Is(err, errUpstreamFailure):
+		return CodeUpstreamFailure
+	}
+	return "unrestorable_stream"
+}
+
+var errUpstreamFailure = errors.New("upstream failure")
+
+func (s *Stream) abort(f *Fault) StreamResult {
+	s.finished = true
+	s.final = StreamResult{Fault: f}
+	s.x.resp = response{done: true, partial: true}
+	return s.final
+}
+
+// EndKind states why no further upstream input will arrive; zero is failure.
+type EndKind uint8
+
+const (
+	UpstreamFailure EndKind = iota
+	CleanEOF
+	ClientCanceled
+	DeadlineExceeded
+)
+
+// StreamEnd carries a safe cause; final upstream payload must be Push-ed first.
+type StreamEnd struct {
+	Kind  EndKind
+	Fault *Fault
+}
+
+// Finish flushes a valid clean tail before transport closes. Incomplete markers,
+// parse failures, provider refusal/error events and pending-limit failures switch
+// to PassUpstream with the exact retained upstream bytes, Partial=true. Upstream
+// failure may flush that retained prefix but never synthesizes a successful EOF.
+// Client cancellation/deadline aborts without output. No partial/pass-through
+// response publishes child history. Repeated Finish emits no frames: it repeats
+// the first action without output.
+func (s *Stream) Finish(ctx context.Context, end StreamEnd) StreamResult {
+	if s == nil || !s.x.usable() {
+		return StreamResult{Fault: fault(CodeUnavailable, StageStream)}
+	}
+	x := s.x
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if s.finished {
+		r := s.final
+		r.Output, r.PendingBytes = nil, 0
+		return r
+	}
+	switch {
+	case end.Kind == ClientCanceled:
+		return s.abort(fault(CodeClientCanceled, StageStream))
+	case end.Kind == DeadlineExceeded:
+		return s.abort(fault(CodeDeadline, StageStream))
+	case end.Kind > DeadlineExceeded:
+		return s.abort(&Fault{Code: CodeInvalidInput, Stage: StageStream, Reason: "unknown end kind"})
+	case x.terminal != nil:
+		return s.abort(x.terminal)
+	case ctx.Err() != nil:
+		return s.abort(contextFault(StageStream, ctx.Err()))
+	}
+	var out [][]byte
+	if len(s.undecided) > 0 {
+		out = [][]byte{s.undecided}
+		s.undecided = nil
+		s.mode = streamPass
+	}
+	if s.ws != nil {
+		cause := io.EOF
+		if end.Kind == UpstreamFailure {
+			cause = errUpstreamFailure
+		}
+		s.ws.End(ctx, cause)
+		out = append(out, s.ws.Take()...)
+	}
+	r := s.result(out)
+	if r.Action == Hold {
+		r.Action = Deliver
+	}
+	if end.Kind == UpstreamFailure {
+		r.Action, r.Partial = PassUpstream, true
+		r.Fault = end.Fault
+		if r.Fault == nil {
+			r.Fault = fault(CodeUpstreamFailure, StageStream)
+		}
+	}
+	x.resp = response{done: true, delivered: r.Action == Deliver, partial: r.Partial}
+	if s.ws != nil && r.Action == Deliver {
+		ws := s.ws
+		x.resp.hits, x.resp.truncated, x.resp.completedID = ws.Restored(), ws.Truncated(), ws.CompletedID()
+		x.resp.confirmed = func(written int) []domain.Occurrence { return ws.ConfirmedThrough(written) }
+	}
+	s.finished = true
+	if err := x.emit(ctx, EventResponse, StageStream, time.Time{}); err != nil {
+		x.resp.delivered = false
+		return s.abort(fault(CodeAuditFailed, StageStream))
+	}
+	s.final = r
+	return r
+}

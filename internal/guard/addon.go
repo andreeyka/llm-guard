@@ -6,16 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
+	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
-	"llm-guard/internal/protocol"
 	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +23,7 @@ import (
 )
 
 type Addon struct {
-	cache *maskCache
+	cache *maskcore.Cache
 	proxy.BaseAddon
 	cfg     config.Config
 	rules   *rulesmgr.Manager
@@ -37,10 +37,9 @@ type activeFlow struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	streamType     string
-	turn           Turn
+	turn           maskcore.Turn
 	policy         *rulesmgr.Snapshot
 	endpoint       endpoints.Entry
-	known          bool
 	scope          state.Scope
 	format         domain.WireFormat
 	keep           bool
@@ -55,13 +54,18 @@ type activeFlow struct {
 	websocket bool
 }
 
+// StyleFor is the replacement style the configuration asks for.
+func StyleFor(cfg config.Config) maskcore.Style {
+	return maskcore.Style{Aliases: cfg.MaskStyle == config.MaskStyleEnhanced, AliasDomain: cfg.MaskDomain}
+}
+
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
 	a := &Addon{cfg: cfg, rules: rules, history: h, key: key}
 	if cfg.Unsupported == config.UnsupportedPass {
 		slog.Warn("on_unsupported: pass forwards every request that cannot be masked to the provider unmasked")
 	}
 	if cfg.Cache != nil && cfg.Mode == "mask" {
-		a.cache = newMaskCache(*cfg.Cache, time.Now)
+		a.cache = maskcore.NewCache(maskcore.CacheLimits(*cfg.Cache), time.Now)
 	}
 	return a
 }
@@ -69,7 +73,7 @@ func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain
 // Close releases the in-memory performance cache when the proxy shuts down.
 func (a *Addon) Close() {
 	if a.cache != nil {
-		a.cache.close()
+		a.cache.Close()
 	}
 }
 func (a *Addon) flow(f *proxy.Flow) *activeFlow {
@@ -87,18 +91,27 @@ func flowContext(f *proxy.Flow) context.Context {
 }
 func (a *Addon) Requestheaders(f *proxy.Flow) {
 	r := f.Request
-	upgrade := websocketUpgrade(r.Header)
-	if r.Method != http.MethodPost && !upgrade || a.cfg.Bypassed(r.URL.Hostname()) {
+	if a.cfg.Bypassed(r.URL.Hostname()) {
 		return
 	}
+	// Whether an operation is protected is decided here, before the body is
+	// read: a registered endpoint, or a compatible AI path on any host, and a
+	// method the registry inspects. From now on every failure goes through
+	// unsupported.
+	upgrade := websocketUpgrade(r.Header)
 	policy := a.rules.Snapshot()
 	endpoint, known := policy.Endpoints.Match(r.URL)
-	if !known && (upgrade || !jsonMedia(r.Header) || pathFormat(r.URL.EscapedPath()) == "") {
+	if path, compatible := policy.Endpoints.Compatible(r.URL); !known && compatible {
+		endpoint, known = path, true
+	} else if known && endpoint.Format == "auto" && compatible {
+		endpoint.Format = path.Format
+	}
+	if !known || !upgrade && !policy.Endpoints.Inspects(r.Method, requestHasBody(r)) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	turn := Turn{Key: a.key, endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), Style: StyleFor(a.cfg)}
-	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: turn, ctx: ctx, cancel: cancel, websocket: upgrade})
+	turn := maskcore.Turn{Key: a.key, Endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), Style: StyleFor(a.cfg)}
+	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, turn: turn, ctx: ctx, cancel: cancel, websocket: upgrade})
 	if done := f.Done(); done != nil {
 		go func() {
 			select {
@@ -165,7 +178,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "invalid_json")
 		return
 	}
-	format, reason := route(active.endpoint, req.URL.EscapedPath(), req.Header, meta, a.cfg.Intercept.Sniff)
+	format, reason := route(active.endpoint, req.Header, meta, a.cfg.Intercept.Sniff)
 	if format == "" {
 		a.unsupported(f, reason)
 		return
@@ -195,9 +208,9 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "invalid_work_limits")
 		return
 	}
-	active.turn.budget = budget
-	active.turn.cache = a.cache
-	active.turn.revision = active.policy.Revision
+	active.turn.Budget = budget
+	active.turn.Cache = a.cache
+	active.turn.Revision = active.policy.Revision
 	active.scope = a.scope(f, format)
 	parent := ""
 	if active.scope.Client != "" && a.cfg.Mode == "mask" {
@@ -244,7 +257,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	stage := active.turn
-	defer stage.discardCache()
+	defer stage.DiscardCache()
 	masked, e := stage.Mask(ctx, active.policy.Engine, domain.Mode(a.cfg.Mode), format, body)
 	if e != nil {
 		reason := "unsupported_or_mask_failed"
@@ -281,7 +294,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		req.Body = wire
 		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
-	stage.publishCache()
+	stage.PublishCache()
 	active.turn = stage
 	active.admitted = true
 	a.observeRules(ctx, active, format, body, limits)

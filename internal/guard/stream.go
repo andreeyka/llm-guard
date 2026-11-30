@@ -2,9 +2,9 @@ package guard
 
 import (
 	"bytes"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/protocol"
 	"mime"
 	"sync"
 )

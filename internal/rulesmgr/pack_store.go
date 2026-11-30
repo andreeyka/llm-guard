@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"llm-guard/internal/config"
 	"llm-guard/internal/rulebundle"
 )

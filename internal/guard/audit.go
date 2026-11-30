@@ -2,11 +2,14 @@ package guard
 
 import (
 	"bytes"
+	"context"
+	"github.com/andreeyka/llm-guard/engine/detect"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
-	"llm-guard/internal/protocol"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,6 +101,15 @@ func textBody(b []byte, truncated bool) journal.Body {
 	}
 	return journal.Body{Text: string(b), Available: true, Truncated: truncated}
 }
+
+// privateCopy keeps a sent body in a journal that stores no originals only
+// when no rule finds anything in it. A truncated body is never kept.
+func privateCopy(ctx context.Context, engine *detect.Engine, b journal.Body, turn *maskcore.Turn) journal.Body {
+	if !b.Available || b.Truncated || !maskcore.RevealsNothing(ctx, engine, []byte(b.Text), turn, 2*journal.BodyLimit) {
+		return journal.Body{}
+	}
+	return b
+}
 func bufferedBody(b []byte, enc string) journal.Body {
 	if enc == "" || enc == "identity" {
 		return textBody(b, false)
@@ -129,7 +141,7 @@ func (a *Audited) Requestheaders(f *proxy.Flow) {
 	id := f.Id.String()
 	x.turn.ExchangeID = id
 	x.turn.RuleVersion = x.policy.Revision
-	r := journal.Record{ID: id, Started: f.StartTime, Mode: a.cfg.Mode, Method: f.Request.Method, Revision: x.policy.Revision, Endpoint: x.turn.endpoint}
+	r := journal.Record{ID: id, Started: f.StartTime, Mode: a.cfg.Mode, Method: f.Request.Method, Revision: x.policy.Revision, Endpoint: x.turn.Endpoint}
 	if a.cfg.Mode == "mask" {
 		r.MaskStyle = a.cfg.MaskStyle
 	}
@@ -158,9 +170,6 @@ func (a *Audited) Request(f *proxy.Flow) {
 	start := time.Now()
 	a.Addon.Request(f)
 	elapsed := time.Since(start).Nanoseconds()
-	if !c.x.known && c.x.format == "" {
-		return
-	}
 	c.record.RequestProcessingNS = &elapsed
 	// Unsupported operations can be decided before the decoder is called.
 	if c.record.RequestBodyBytes == nil && (enc == "" || enc == "identity") {
@@ -179,7 +188,7 @@ func (a *Audited) Request(f *proxy.Flow) {
 func (a *Audited) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	r = a.Addon.StreamRequestModifier(f, r)
 	c := a.capture(f)
-	if c == nil || !f.Stream || r == nil || !c.x.known || c.x.status == "blocked" {
+	if c == nil || !f.Stream || r == nil || c.x.status == "blocked" {
 		return r
 	}
 	enc := f.Request.Header.Get("Content-Encoding")
@@ -201,7 +210,7 @@ func (a *Audited) Responseheaders(f *proxy.Flow) {
 }
 func (a *Audited) Response(f *proxy.Flow) {
 	c := a.capture(f)
-	if c == nil || (!c.x.known && c.x.format == "") {
+	if c == nil {
 		a.Addon.Response(f)
 		return
 	}
@@ -217,7 +226,7 @@ func (a *Audited) Response(f *proxy.Flow) {
 }
 func (a *Audited) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	c := a.capture(f)
-	if c == nil || (!c.x.known && c.x.format == "") || !f.Stream {
+	if c == nil || !f.Stream {
 		return a.Addon.StreamResponseModifier(f, r)
 	}
 	restoring := c.x.streamType != ""
@@ -285,9 +294,6 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	}
 	c := v.(*capturedFlow)
 	x := c.x
-	if !x.known && x.format == "" {
-		return
-	}
 	r := c.record
 	r.Finished = time.Now()
 	r.Format = string(x.format)

@@ -14,9 +14,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"llm-guard/internal/catalog"
-	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/detect"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/endpoints"
 	"llm-guard/internal/rulesmgr"
 )

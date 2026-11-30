@@ -3,8 +3,8 @@ package journal
 import (
 	"time"
 
-	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 type Body struct {

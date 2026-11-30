@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/rulesmgr"
 )
 

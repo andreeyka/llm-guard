@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"llm-guard/internal/rulesmgr"
 )
 

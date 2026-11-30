@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func TestRuleAnalytics(t *testing.T) {

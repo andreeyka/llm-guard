@@ -9,19 +9,15 @@ import (
 	"strings"
 )
 
-// unsupported finalizes an outbound decision before the transport sends headers.
-// A guessed gateway path only becomes an AI operation once its JSON agrees.
+// unsupported finalizes an outbound decision before the transport sends
+// headers. Every flow it sees is protected: admission happened at the headers.
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	x := a.flow(f)
 	if x == nil {
 		return
 	}
-	if !x.known && x.format == "" {
-		a.release(f)
-		return
-	}
-	if x.turn.budget != nil {
-		if d := x.turn.budget.Failure(); d.Counter != "" {
+	if x.turn.Budget != nil {
+		if d := x.turn.Budget.Failure(); d.Counter != "" {
 			slog.Info("masking work limit reached", "counter", d.Counter, "used", d.Used, "requested", d.Requested, "limit", d.Limit)
 		}
 	}
@@ -70,4 +66,13 @@ func headerHasToken(h http.Header, name, token string) bool {
 		}
 	}
 	return false
+}
+
+// requestHasBody reports a request that declares a body: a nonzero or
+// unknown length, or a transfer coding. Headers decide, before any read.
+func requestHasBody(r *proxy.Request) bool {
+	if raw := r.Raw(); raw != nil {
+		return raw.ContentLength != 0 || len(raw.TransferEncoding) > 0
+	}
+	return len(r.Body) > 0 || r.Header.Get("Transfer-Encoding") != "" || r.Header.Get("Content-Length") != "" && r.Header.Get("Content-Length") != "0"
 }

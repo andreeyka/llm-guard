@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 const fixture = `[allowlist]

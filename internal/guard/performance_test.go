@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 )
 
 // Each history replays a finite set of previously seen JSON items plus a

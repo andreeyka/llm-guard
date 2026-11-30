@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 
-	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/detect"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/endpoints"
 	"llm-guard/internal/journal"
-	"llm-guard/internal/protocol"
 )
 
 type replayCounts struct {

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"gopkg.in/yaml.v3"
-	"llm-guard/internal/domain"
 )
 
 //go:embed builtin.yaml
@@ -28,7 +28,25 @@ type Entry struct {
 	Support string            `yaml:"support,omitempty"`
 }
 
-type Catalog struct{ routes []route }
+// Compatible is a path that AI gateways serve on any host, such as an
+// OpenAI-compatible /v1/chat/completions. A POST to it is protected like a
+// registered endpoint: it is masked, or refused under on_unsupported.
+type Compatible struct {
+	ID     string            `yaml:"id"`
+	Path   string            `yaml:"path"`
+	Format domain.WireFormat `yaml:"format"`
+}
+
+type Catalog struct {
+	routes     []route
+	compatible []route
+	// normalize is the path_normalize policy: the steps a request path goes
+	// through before it is compared with any route of the registry.
+	normalize []string
+	// uninspected is the uninspected_methods policy: methods that leave a
+	// protected operation uninspected when the request has no body.
+	uninspected []string
+}
 
 func (c *Catalog) Entries() []Entry {
 	entries := make([]Entry, len(c.routes))
@@ -58,15 +76,59 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				return nil, err
 			}
 			var doc struct {
-				Endpoints []Entry `yaml:"endpoints"`
+				Endpoints  []Entry      `yaml:"endpoints"`
+				Compatible []Compatible `yaml:"compatible"`
+				Normalize  []string     `yaml:"path_normalize"`
+				Methods    []string     `yaml:"uninspected_methods"`
 			}
 			d := yaml.NewDecoder(bytes.NewReader(raw))
 			d.KnownFields(true)
 			if err = d.Decode(&doc); err != nil {
 				return nil, fmt.Errorf("%s: %w", file.Name(), err)
 			}
-			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil {
+			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil && doc.Methods == nil {
 				return nil, fmt.Errorf("%s: expected one endpoints document", file.Name())
+			}
+			if doc.Normalize != nil {
+				for _, step := range doc.Normalize {
+					if _, ok := pathSteps[step]; !ok {
+						return nil, fmt.Errorf("%s: unknown path_normalize step %q", file.Name(), step)
+					}
+				}
+				// A later layer states the whole policy, never a part of it.
+				c.normalize = doc.Normalize
+			}
+			if doc.Methods != nil {
+				for _, m := range doc.Methods {
+					if m == "" || strings.ContainsFunc(m, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+						return nil, fmt.Errorf("%s: invalid uninspected method %q", file.Name(), m)
+					}
+				}
+				c.uninspected = doc.Methods
+			}
+			for _, p := range doc.Compatible {
+				if p.ID == "" || ids[p.ID] {
+					return nil, fmt.Errorf("missing or duplicate endpoint id %q", p.ID)
+				}
+				ids[p.ID] = true
+				switch p.Format {
+				case domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
+				default:
+					return nil, fmt.Errorf("%s: compatible paths need a known format, not %q", p.ID, p.Format)
+				}
+				if !strings.HasPrefix(p.Path, "/") || strings.ContainsAny(p.Path, "?#") {
+					return nil, fmt.Errorf("%s: expected an absolute path without query or fragment", p.ID)
+				}
+				r, err := compile(Entry{ID: p.ID, URL: "http://compatible.invalid" + p.Path, Format: p.Format, Support: "supported"})
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", p.ID, err)
+				}
+				for _, old := range c.compatible {
+					if old.overlaps(r) {
+						return nil, fmt.Errorf("overlapping compatible paths %s and %s", old.entry.ID, r.entry.ID)
+					}
+				}
+				c.compatible = append(c.compatible, r)
 			}
 			for _, e := range doc.Endpoints {
 				if e.ID == "" || ids[e.ID] {

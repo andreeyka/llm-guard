@@ -154,6 +154,9 @@ type TicketExchangeRequest struct {
 // Revoke affects this ticket or session only; AllForSubject is restricted to
 // the verified management principal; the server derives its subject and instance.
 // No caller-selected subject or cross-instance revocation is supported.
+// Revoking TicketID also revokes any session issued from that ticket. The server
+// retains this association through session expiry, including after consumption.
+// AllForSubject is an explicit administrative action, never implicit UI cleanup.
 type RevokeRequest struct {
 	Meta
 	TicketID      string `json:"ticket_id,omitempty"`

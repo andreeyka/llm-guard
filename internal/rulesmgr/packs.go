@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"llm-guard/internal/rulebundle"
 )
 

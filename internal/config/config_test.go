@@ -1,7 +1,7 @@
 package config
 
 import (
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"strings"
 	"testing"
 	"time"
