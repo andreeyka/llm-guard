@@ -864,6 +864,11 @@ var chatMessageShape shape
 var claudeMessageShape shape
 var geminiContent shape
 var geminiToolConfig = shape{"functionCallingConfig": token("functionCallingConfig"), "function_calling_config": token("function_calling_config")}
+var prebuiltVoiceShape = shape{"voiceName": optionString("voiceName"), "voice_name": optionString("voice_name")}
+var voiceConfigShape = shape{"prebuiltVoiceConfig": objectOf("prebuiltVoiceConfig", prebuiltVoiceShape), "prebuilt_voice_config": objectOf("prebuilt_voice_config", prebuiltVoiceShape)}
+var speakerVoiceShape = shape{"speaker": optionString("speaker"), "voiceConfig": objectOf("voiceConfig", voiceConfigShape), "voice_config": objectOf("voice_config", voiceConfigShape)}
+var multiSpeakerShape = shape{"speakerVoiceConfigs": listOf("speakerVoiceConfigs", speakerVoiceShape), "speaker_voice_configs": listOf("speaker_voice_configs", speakerVoiceShape)}
+var speechConfigShape = shape{"voiceConfig": objectOf("voiceConfig", voiceConfigShape), "voice_config": objectOf("voice_config", voiceConfigShape), "multiSpeakerVoiceConfig": objectOf("multiSpeakerVoiceConfig", multiSpeakerShape), "multi_speaker_voice_config": objectOf("multi_speaker_voice_config", multiSpeakerShape), "languageCode": token("languageCode"), "language_code": token("language_code")}
 var generationConfig = generationShape()
 
 func generationShape() shape {
@@ -877,8 +882,11 @@ func generationShape() shape {
 	for _, key := range []string{"temperature", "topP", "top_p", "topK", "top_k", "candidateCount", "candidate_count", "maxOutputTokens", "max_output_tokens", "seed", "presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty", "responseLogprobs", "response_logprobs", "logprobs", "audioTimestamp", "audio_timestamp"} {
 		s[key] = scalar(key)
 	}
-	for _, key := range []string{"responseMimeType", "response_mime_type", "responseModalities", "response_modalities", "thinkingConfig", "thinking_config", "speechConfig", "speech_config", "mediaResolution", "media_resolution"} {
+	for _, key := range []string{"responseMimeType", "response_mime_type", "responseModalities", "response_modalities", "thinkingConfig", "thinking_config", "mediaResolution", "media_resolution"} {
 		s[key] = token(key)
+	}
+	for _, key := range []string{"speechConfig", "speech_config"} {
+		s[key] = objectOf(key, speechConfigShape)
 	}
 	return s
 }

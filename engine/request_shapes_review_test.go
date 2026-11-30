@@ -32,6 +32,7 @@ func TestReviewEN2Protection(t *testing.T) {
 		{"chat-image-detail", engine.OpenAIChat, `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/a.png","note":"ada@lab.test"}}]}]}`},
 		{"gemini-part-thoughtsig", engine.Gemini, `{"contents":[{"role":"user","parts":[{"text":"hi","thoughtSignature":"ada@lab.test"}]}]}`},
 
+		{"gemini-speaker", engine.Gemini, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"speechConfig":{"multiSpeakerVoiceConfig":{"speakerVoiceConfigs":[{"speaker":"Dr Smith","voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"Kore"}}}]}}}}`},
 		{"claude-store-fast", engine.Claude, `{"model":"m","store":true,"max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`},
 	} {
 		body := strings.ReplaceAll(tc.body, "KEY", probeKey)
@@ -55,6 +56,26 @@ func TestReviewEN2Protection(t *testing.T) {
 		default:
 			if r.Action == engine.Reject || strings.Contains(string(r.Body), "ada@lab.test") || strings.Contains(string(r.Body), probeKey) {
 				t.Errorf("%s: text not masked: fault=%v body=%s", tc.name, r.Fault, r.Body)
+			}
+		}
+	}
+}
+
+func TestReviewEN2SpeechOptions(t *testing.T) {
+	for _, snake := range []bool{false, true} {
+		for _, speaker := range []string{"Dr Smith", "ada@lab.test", probeKey} {
+			body := `{"contents":[{"parts":[{"text":"hi"}]}],"generationConfig":{"speechConfig":{"multiSpeakerVoiceConfig":{"speakerVoiceConfigs":[{"speaker":"` + speaker + `","voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"Kore"}}}]}}}}`
+			if snake {
+				body = strings.NewReplacer("generationConfig", "generation_config", "speechConfig", "speech_config", "multiSpeakerVoiceConfig", "multi_speaker_voice_config", "speakerVoiceConfigs", "speaker_voice_configs", "voiceConfig", "voice_config", "prebuiltVoiceConfig", "prebuilt_voice_config", "voiceName", "voice_name").Replace(body)
+			}
+			w := newWorld(t)
+			r := w.begin(engine.Gemini, false).Mask(bg, doc(engine.Gemini, body))
+			if speaker == "Dr Smith" {
+				if r.Action == engine.Reject || string(r.Body) != body {
+					t.Errorf("valid voice name rejected or changed: %v", r.Fault)
+				}
+			} else if r.Action != engine.Reject || r.Body != nil {
+				t.Error("secret in voice option forwarded")
 			}
 		}
 	}
