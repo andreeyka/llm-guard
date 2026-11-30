@@ -17,11 +17,7 @@ package history
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
@@ -29,6 +25,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/store"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/guard"
+	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/keyfile"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/safego"
 )
 
@@ -146,71 +143,13 @@ func (k *fileKeys) file(name string, create bool) ([]byte, error) {
 	if b, ok := k.cache[name]; ok {
 		return append([]byte(nil), b...), nil
 	}
-	path := filepath.Join(k.dir, name)
-	if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("history key %s: permissions %v are wider than 0600", name, st.Mode().Perm())
-	}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) && create {
-		b, err = createKey(k.dir, path)
-	}
+	b, err := keyfile.LoadOrCreate(k.dir, name, ".history-*.key", keySize, create)
 	if err != nil {
 		return nil, fmt.Errorf("history key %s: %w", name, err)
-	}
-	if len(b) != keySize {
-		return nil, fmt.Errorf("history key %s: want %d bytes, have %d", name, keySize, len(b))
 	}
 	if k.cache == nil {
 		k.cache = map[string][]byte{}
 	}
 	k.cache[name] = b
 	return append([]byte(nil), b...), nil
-}
-
-func createKey(dir, path string) ([]byte, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	key := make([]byte, keySize)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	tmp, err := os.CreateTemp(dir, ".history-*.key")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if _, err := tmp.Write(key); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Link(tmp.Name(), path); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return os.ReadFile(path)
-		}
-		return nil, err
-	}
-	return key, syncDir(dir)
-}
-
-// syncDir makes a new key's directory entry durable: without it a power
-// failure can leave a missing or empty key and unreadable history.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
