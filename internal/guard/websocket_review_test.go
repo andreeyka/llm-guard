@@ -291,26 +291,54 @@ func records(t *testing.T, store *journal.Store) []journal.Record {
 // of it is relayed, and the journal records it as blocked by body_limit.
 func TestWebSocketOversizedMessageJournaled(t *testing.T) {
 	provider := newResponsesSocket(t, false)
-	store, s := openJournal(t)
-	addr, roots := socketGuardWith(t, "max_body_bytes: 4096", provider.Server, "", s)
-	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
-	if err := c.WriteMessage(websocket.TextMessage, create(strings.Repeat("x", 8192)+canaryEmail)); err != nil {
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// gorilla closes with 1009 itself, without a reason text.
-	if code, reason := closeReason(t, c); code != websocket.CloseMessageTooBig {
-		t.Fatalf("closed %d %q", code, reason)
+	t.Cleanup(func() { store.Close() })
+	w := journal.NewWriter(store, true, true)
+	sink := &notifySink{Sink: journal.NewSink(w), emitted: make(chan struct{}, 8)}
+	addr, roots := socketGuardWith(t, "max_body_bytes: 4096", provider.Server, "", Services{Journal: sink, Fingerprinter: w.Fingerprinter()})
+	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
+	// The proxy stops reading at the frame header and closes the session
+	// with 1009 (gorilla sends the frame, without a reason text). The rest
+	// of the payload stays unread, so the client may instead see the
+	// connection reset, while writing or before the close frame: both mean
+	// the session ended.
+	if err := c.WriteMessage(websocket.TextMessage, create(strings.Repeat("x", 8192)+canaryEmail)); err == nil {
+		if code, reason := closeReason(t, c); code != websocket.CloseMessageTooBig && code != 0 {
+			t.Fatalf("closed %d %q", code, reason)
+		}
+	}
+	// The record leaves when the session has ended (relay End): wait for
+	// it, then flush the writer, instead of polling the store on a clock.
+	select {
+	case <-sink.emitted:
+	case <-time.After(30 * time.Second): // reached only when the record never comes
+		t.Fatal("the oversized message was never journaled")
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if got := provider.messages(); len(got) != 0 {
 		t.Fatalf("provider read %d messages", len(got))
 	}
-	var recs []journal.Record
-	for deadline := time.Now().Add(5 * time.Second); len(recs) == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		recs = records(t, store)
-	}
-	if len(recs) != 1 || recs[0].Status != "blocked" || recs[0].Reason != "body_limit" {
+	if recs := records(t, store); len(recs) != 1 || recs[0].Status != "blocked" || recs[0].Reason != "body_limit" {
 		t.Fatalf("journal: %+v", recs)
 	}
+}
+
+// notifySink is a journal sink that signals every event it has handed to
+// the writer.
+type notifySink struct {
+	*journal.Sink
+	emitted chan struct{}
+}
+
+func (s *notifySink) Emit(ctx context.Context, ev engine.Event) error {
+	err := s.Sink.Emit(ctx, ev)
+	s.emitted <- struct{}{}
+	return err
 }
 
 // W6: under on_unsupported: pass, a message forwarded unmasked, a whole

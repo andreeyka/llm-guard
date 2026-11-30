@@ -175,13 +175,28 @@ func (h *webSocketHandler) forwardMessages(clientWS, serverWS *websocket.Conn, f
 
 	// The first direction to stop ends the session; closing both connections
 	// stops the other one, even inside a blocked write.
-	err := <-errChan
+	first := <-errChan
 	clientWS.Close()
 	serverWS.Close()
-	if second := <-errChan; err == nil {
-		err = second
+	return sessionError(first, <-errChan)
+}
+
+// sessionError is the error that ended a session, from the errors of its two
+// directions. A close the relay or the handler decided (*WebSocketClose)
+// wins: the direction that returns it closes the other connection before it
+// returns, so the other direction may report its broken read first.
+// Otherwise the first error stands, nil for a normal close of both.
+func sessionError(first, second error) error {
+	var closed *WebSocketClose
+	switch {
+	case errors.As(first, &closed):
+		return first
+	case errors.As(second, &closed):
+		return second
+	case first != nil:
+		return first
 	}
-	return err
+	return second
 }
 
 // pump copies the messages of one direction. On return it closes the

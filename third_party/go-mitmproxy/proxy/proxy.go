@@ -101,12 +101,23 @@ func (proxy *Proxy) Serve(ln net.Listener) error {
 	return proxy.entry.serve(ln)
 }
 
+// Close stops the entry and the attacker that serves intercepted
+// connections: no goroutine of the proxy outlives it.
 func (proxy *Proxy) Close() error {
-	return proxy.entry.close()
+	err := proxy.entry.close()
+	if e := proxy.attacker.server.Close(); err == nil {
+		err = e
+	}
+	return err
 }
 
+// Shutdown stops the entry and the attacker gracefully.
 func (proxy *Proxy) Shutdown(ctx context.Context) error {
-	return proxy.entry.shutdown(ctx)
+	err := proxy.entry.shutdown(ctx)
+	if e := proxy.attacker.server.Shutdown(ctx); err == nil {
+		err = e
+	}
+	return err
 }
 
 func (proxy *Proxy) GetCertificate() x509.Certificate {
