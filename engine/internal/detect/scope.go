@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // FieldContext describes the value a scan reads. Endpoint and Path are the

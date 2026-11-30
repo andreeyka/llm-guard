@@ -3,7 +3,7 @@ package protocol
 import (
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // A content part the walker does not read must be a registered media part;

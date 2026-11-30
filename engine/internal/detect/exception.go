@@ -4,8 +4,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 type exceptionScope struct {

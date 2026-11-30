@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // quadraticCoveredBy is the pairwise comparison coverObserved replaced.

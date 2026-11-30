@@ -12,14 +12,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/alias"
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/geocoord"
-	"github.com/andreeyka/llm-guard/engine/payload"
-	"github.com/andreeyka/llm-guard/engine/placeholder"
-	"github.com/andreeyka/llm-guard/engine/protocol"
-	"github.com/andreeyka/llm-guard/engine/state"
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/internal/payload"
+	"github.com/andreeyka/llm-guard/engine/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/state"
 )
 
 // Turn is one request and its response. It owns the pairs that let the

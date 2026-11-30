@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/payload"
-	"github.com/andreeyka/llm-guard/engine/placeholder"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/payload"
+	"github.com/andreeyka/llm-guard/engine/internal/placeholder"
 )
 
 type heldFrame struct {

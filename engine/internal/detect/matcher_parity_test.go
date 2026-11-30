@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // matcherTexts mixes generated matches of every built-in rule, with and

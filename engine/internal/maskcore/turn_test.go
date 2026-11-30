@@ -3,11 +3,11 @@ package maskcore
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/placeholder"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 	"io"
 	"strings"
 

@@ -3,7 +3,7 @@ package detect
 import (
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 )
 
 func TestExceptionsAcrossEngines(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // Fault is a safe diagnostic without secrets, raw payloads or dependency errors.

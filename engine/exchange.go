@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/maskcore"
-	"github.com/andreeyka/llm-guard/engine/protocol"
-	"github.com/andreeyka/llm-guard/engine/state"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/state"
 )
 
 // Format binds a payload to a protocol; unknown formats are rejected.

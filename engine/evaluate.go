@@ -8,12 +8,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/maskcore"
-	"github.com/andreeyka/llm-guard/engine/protocol"
-	"github.com/andreeyka/llm-guard/engine/ruleset"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/ruleset"
 )
 
 // EvaluationKind selects exactly one of the five isolated portal operations.

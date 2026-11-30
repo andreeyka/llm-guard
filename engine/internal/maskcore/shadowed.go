@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // ShadowedLimit bounds the shadowed-rule pairs a turn keeps.

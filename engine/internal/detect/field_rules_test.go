@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 func fieldEngine(t *testing.T) *Engine {

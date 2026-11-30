@@ -2,8 +2,8 @@ package detect
 
 import (
 	"fmt"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/rules"
+	"github.com/andreeyka/llm-guard/engine/internal/builtin"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -51,7 +51,7 @@ rules:
   pattern: '[a-z.]+:[0-9]+'
   layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, port: {type: port, allow: ["443"]}}}
 `
-	c, err := catalog.LoadLayers(rules.FS, fstest.MapFS{"port.yaml": &fstest.MapFile{Data: []byte(text)}})
+	c, err := catalog.LoadLayers(builtin.FS, fstest.MapFS{"port.yaml": &fstest.MapFile{Data: []byte(text)}})
 	if err != nil {
 		t.Fatal(err)
 	}

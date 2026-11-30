@@ -5,9 +5,9 @@ import (
 	"encoding/binary"
 	"slices"
 
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
 
 type fieldRecord struct {

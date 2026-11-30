@@ -12,11 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/maskcore"
-	"github.com/andreeyka/llm-guard/engine/rules"
-	"github.com/andreeyka/llm-guard/engine/ruleset"
+	"github.com/andreeyka/llm-guard/engine/internal/builtin"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
+	"github.com/andreeyka/llm-guard/engine/internal/ruleset"
 )
 
 // Revision identifies an immutable compiled policy including all its settings.
@@ -219,7 +219,7 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	}
 	builtins := spec.Builtins
 	if builtins == nil {
-		builtins = rules.FS
+		builtins = builtin.FS
 	}
 	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
 	set, err := ruleset.Compile(ruleset.Input{Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})

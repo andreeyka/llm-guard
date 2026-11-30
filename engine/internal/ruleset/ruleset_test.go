@@ -5,16 +5,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/rules"
+	"github.com/andreeyka/llm-guard/engine/internal/builtin"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 const inventory = "version: 2\nrules:\n  - id: inventory\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
 
 func compile(t *testing.T, in Input) *Set {
 	t.Helper()
-	in.Builtins = rules.FS
+	in.Builtins = builtin.FS
 	s, err := Compile(in)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestConsoleLayerAppliesLast(t *testing.T) {
 
 func TestExamplesGateTheSet(t *testing.T) {
 	bad := strings.Replace(inventory, "    layout:", "    examples: {match: [see INV-1], skip: [INV-2]}\n    layout:", 1)
-	_, err := Compile(Input{Builtins: rules.FS, Layers: []catalog.LayerFile{{Name: "local.yaml", Data: []byte(bad)}}})
+	_, err := Compile(Input{Builtins: builtin.FS, Layers: []catalog.LayerFile{{Name: "local.yaml", Data: []byte(bad)}}})
 	var le *catalog.LayerError
 	var ce *catalog.ConfigError
 	if !errors.As(err, &le) || le.File != "local.yaml" || !errors.As(err, &ce) || ce.Kind != catalog.ConfigErrorExample || ce.Field != "examples.skip[0]" {

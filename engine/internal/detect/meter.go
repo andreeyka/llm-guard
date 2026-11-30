@@ -1,6 +1,6 @@
 package detect
 
-import "github.com/andreeyka/llm-guard/engine/domain"
+import "github.com/andreeyka/llm-guard/engine/internal/domain"
 
 // scanChunk is the largest number of bytes the fast matcher reads before it
 // charges them. A search therefore stops at most one chunk past the scan

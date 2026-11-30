@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
 
 // TestRuleCostProfile prints what each rule costs on the masking corpora,

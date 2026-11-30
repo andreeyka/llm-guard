@@ -2,9 +2,9 @@ package protocol
 
 import (
 	"context"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/geocoord"
-	"github.com/andreeyka/llm-guard/engine/payload"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/internal/payload"
 
 	"errors"
 	"sort"

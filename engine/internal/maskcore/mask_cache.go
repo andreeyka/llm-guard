@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // CacheLimits bounds the cache: its retained bytes, its record count and how

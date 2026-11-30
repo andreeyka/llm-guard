@@ -7,8 +7,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
 
 // Stream is the sequential streaming half of an Exchange; it never owns transport.

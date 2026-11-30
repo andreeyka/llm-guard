@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 func (r *redaction) invalid() { r.err = &domain.Error{Code: domain.ErrorCodeInvalidInput} }

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 func TestEnhancedCityCapacityAndSnapshot(t *testing.T) {

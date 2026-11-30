@@ -2,8 +2,8 @@ package alias
 
 import (
 	"fmt"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/geocoord"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
 	"strconv"
 	"strings"
 	"testing"

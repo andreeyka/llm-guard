@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/state"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/state"
 )
 
 // Origin identifies the request occurrence that established a reversible pair.

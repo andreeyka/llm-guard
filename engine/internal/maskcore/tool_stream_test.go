@@ -3,8 +3,8 @@ package maskcore
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 	"io"
 	"strings"
 	"testing"

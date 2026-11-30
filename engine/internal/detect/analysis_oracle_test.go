@@ -7,7 +7,7 @@ import (
 	"regexp/syntax"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // The matcher derives anchors, literal sets, alphabets and branch filters

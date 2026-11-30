@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 func TestToolChoiceAndSearchHistory(t *testing.T) {

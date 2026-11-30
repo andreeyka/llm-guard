@@ -1,7 +1,7 @@
 package detect
 
 import (
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"reflect"
 	"regexp"
 	"regexp/syntax"

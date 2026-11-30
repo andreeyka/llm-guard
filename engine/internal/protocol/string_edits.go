@@ -3,7 +3,7 @@ package protocol
 import (
 	"cmp"
 	"errors"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"slices"
 	"unicode/utf8"
 )

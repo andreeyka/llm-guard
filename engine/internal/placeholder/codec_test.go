@@ -1,7 +1,7 @@
 package placeholder
 
 import (
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"regexp"
 	"slices"
 	"strings"

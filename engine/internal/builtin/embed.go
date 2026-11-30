@@ -1,5 +1,5 @@
-// Package rules exposes only the embedded, versioned policy data.
-package rules
+// Package builtin holds only the embedded, versioned policy data.
+package builtin
 
 import "embed"
 

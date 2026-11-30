@@ -1,7 +1,7 @@
 package detect
 
 import (
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"math"
 	"net/netip"
 	"regexp"

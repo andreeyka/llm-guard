@@ -4,10 +4,10 @@ import (
 	"context"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/payload"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine/internal/detect"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/payload"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
 
 // Style is how a turn replaces what the rules find. It never changes what

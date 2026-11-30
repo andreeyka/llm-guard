@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 type testAliases map[domain.Placeholder]domain.EntityType

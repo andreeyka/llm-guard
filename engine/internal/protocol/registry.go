@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 // The format registries name every item and part type the request walker

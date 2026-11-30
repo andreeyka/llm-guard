@@ -1,6 +1,6 @@
 package engine
 
-import "github.com/andreeyka/llm-guard/engine/detect"
+import "github.com/andreeyka/llm-guard/engine/internal/detect"
 
 // RuleCost is the sampled scanning cost of one rule. Observe marks a rule in
 // observe mode: those run in their own pass.

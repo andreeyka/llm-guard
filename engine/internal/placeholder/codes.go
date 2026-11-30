@@ -1,6 +1,6 @@
 package placeholder
 
-import "github.com/andreeyka/llm-guard/engine/domain"
+import "github.com/andreeyka/llm-guard/engine/internal/domain"
 
 type wireNames struct {
 	legacyCode string

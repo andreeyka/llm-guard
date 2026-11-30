@@ -2,7 +2,7 @@ package protocol
 
 import (
 	"errors"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"strconv"
 	"strings"
 )
