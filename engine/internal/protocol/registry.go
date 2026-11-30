@@ -11,24 +11,13 @@ import (
 // The format registries name every item and part type the request walker
 // accepts. A text-bearing entry walks each place where the type carries text
 // the model reads; a media or opaque entry declares that the type carries
-// none (images, audio, files, encrypted reasoning, references). Anything not
-// registered is refused, so a payload never reaches the provider with text
-// the rules did not read while Coverage claims Complete. Which text is
+// none (images, audio, files, encrypted reasoning, references). Unknown
+// discriminators are refused; unlisted members are read whole, so no text
+// bypasses the rules while Coverage claims Complete. Which text is
 // sensitive is still decided by the YAML rules, not by these tables.
 
 // partHandler walks one registered part or item and reports an edit.
 type partHandler func(r *redaction, m map[string]any, path string) bool
-
-// textOf walks the string members key of a part.
-func textOf(keys ...string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		changed := false
-		for _, key := range keys {
-			changed = r.stringField(m, key, joinPath(path, key)) || changed
-		}
-		return changed
-	}
-}
 
 // contentOf walks members holding text or a list of parts.
 func contentOf(keys ...string) partHandler {
@@ -47,6 +36,9 @@ func argumentsOf(key string) partHandler {
 		if m[key] == nil {
 			return false
 		}
+		if _, null := m[key].(jsonNull); null {
+			return false
+		}
 		if _, ok := m[key].(*jsonObject); !ok {
 			r.invalid()
 			return false
@@ -61,6 +53,9 @@ func encodedArgumentsOf(key string) partHandler {
 		if m[key] == nil {
 			return false
 		}
+		if _, null := m[key].(jsonNull); null {
+			return false
+		}
 		return r.toolArguments(m[key], joinPath(path, key))
 	}
 }
@@ -68,85 +63,42 @@ func encodedArgumentsOf(key string) partHandler {
 // media declares a type without model-readable text.
 func media(*redaction, map[string]any, string) bool { return false }
 
-// both walks two handlers over one value.
-func both(a, b partHandler) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		x := a(r, m, path)
-		return b(r, m, path) || x
-	}
+// partRegistry holds the closed shapes selected by each format's type.
+var partRegistry map[domain.WireFormat]map[string]shape
+
+func init() {
+	chatMessageShape = shape{"role": token("role"), "content": contentOf("content"), "name": stringOf("name"), "refusal": stringOf("refusal"), "function_call": objectOf("function_call", chatFunctionCall), "tool_calls": listHandler("tool_calls", (*redaction).chatToolCall), "tool_call_id": identifierOf("tool_call_id"), "audio": token("audio")}
+	claudeMessageShape = shape{"role": token("role"), "content": contentOf("content")}
+	geminiContent = shape{"role": token("role"), "parts": listHandler("parts", (*redaction).part)}
+	partRegistry = formatParts()
 }
 
-// technical members are identifiers and discriminators, never model text.
-var technical = map[string]bool{
-	"id": true, "type": true, "call_id": true, "status": true, "item_id": true, "tool_use_id": true,
-	"container_id": true, "approval_request_id": true, "server_label": true, "name": true,
-	"encrypted_content": true, "signature": true, "file_id": true,
-}
-
-// stringsOf walks every string leaf of an item except technical members.
-func stringsOf(skip ...string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		changed := false
-		for _, key := range slices.Sorted(maps.Keys(m)) {
-			value := m[key]
-			if technical[key] || slices.Contains(skip, key) {
-				continue
-			}
-			err := visitStrings(value, func(n *jsonString) error {
-				if technical[n.location.key] {
-					return nil
-				}
-				changed = r.text(n, n.location.pointer()) || changed
-				return r.err
-			})
-			if err != nil && r.err == nil {
-				r.err = err
-			}
-		}
-		return changed
-	}
-}
-
-// partRegistry holds the content part types of each format, keyed by "type".
-// Gemini parts are unions keyed by member name: see geminiPart. It is set in
-// init because Claude parts nest parts (documents, tool results).
-var partRegistry map[domain.WireFormat]map[string]partHandler
-
-func init() { partRegistry = formatParts() }
-
-func formatParts() map[domain.WireFormat]map[string]partHandler {
-	return map[domain.WireFormat]map[string]partHandler{
+func formatParts() map[domain.WireFormat]map[string]shape {
+	base := shape{"type": token("type"), "cache_control": token("cache_control"), "signature": media}
+	part := func(s shape) shape { return extended(base, s) }
+	tool := part(shape{"id": identifierOf("id"), "name": token("name"), "input": requiredArguments("input")})
+	result := part(shape{"tool_use_id": identifierOf("tool_use_id"), "is_error": scalar("is_error"), "content": contentOf("content")})
+	return map[domain.WireFormat]map[string]shape{
 		domain.WireFormatOpenAIChat: {
-			"text":        textOf("text"),
-			"refusal":     textOf("refusal"),
-			"image_url":   media,
-			"input_audio": media,
-			"file":        media,
+			"text": part(shape{"text": stringOf("text")}), "refusal": part(shape{"refusal": stringOf("refusal")}),
+			"image_url": part(shape{"image_url": media}), "input_audio": part(shape{"input_audio": media}), "file": part(shape{"file": media}),
 		},
 		domain.WireFormatOpenAIResponses: {
-			"input_text":     textOf("text"),
-			"output_text":    textOf("text"),
-			"summary_text":   textOf("text"),
-			"reasoning_text": textOf("text"),
-			"refusal":        textOf("refusal"),
-			"input_image":    media,
-			"input_file":     media,
-			"input_audio":    media,
+			"input_text": part(shape{"text": stringOf("text")}), "output_text": part(shape{"text": stringOf("text")}),
+			"summary_text": part(shape{"text": stringOf("text")}), "reasoning_text": part(shape{"text": stringOf("text")}), "refusal": part(shape{"refusal": stringOf("refusal")}),
+			"input_image": part(shape{"image_url": media, "file_id": identifierOf("file_id"), "detail": token("detail")}),
+			"input_file":  part(shape{"file_id": identifierOf("file_id"), "file_data": media, "file_url": media, "filename": stringOf("filename")}),
+			"input_audio": part(shape{"input_audio": media, "data": media, "format": token("format")}),
 		},
 		domain.WireFormatClaude: {
-			"text":                   textOf("text"),
-			"thinking":               textOf("thinking"),
-			"redacted_thinking":      media,
-			"image":                  media,
-			"container_upload":       media,
-			"tool_use":               requiredArguments("input"),
-			"server_tool_use":        requiredArguments("input"),
-			"mcp_tool_use":           requiredArguments("input"),
-			"tool_result":            contentOf("content"),
-			"mcp_tool_result":        contentOf("content"),
-			"document":               claudeDocument,
-			"search_result":          both(textOf("title", "source"), contentOf("content")),
-			"web_search_tool_result": stringsOf("url"),
+			"text": part(shape{"text": stringOf("text")}), "thinking": part(shape{"thinking": stringOf("thinking")}),
+			"redacted_thinking": part(shape{"data": media}), "image": part(shape{"source": media}),
+			"container_upload": part(shape{"file_id": identifierOf("file_id")}),
+			"tool_use":         tool, "server_tool_use": tool, "mcp_tool_use": extended(tool, shape{"server_name": token("server_name")}),
+			"tool_result": result, "mcp_tool_result": result,
+			"document":               part(shape{"title": stringOf("title"), "context": stringOf("context"), "source": objectHandler("source", (*redaction).documentSource)}),
+			"search_result":          part(shape{"title": stringOf("title"), "source": stringOf("source"), "content": contentOf("content")}),
+			"web_search_tool_result": part(shape{"tool_use_id": identifierOf("tool_use_id"), "url": media}),
 		},
 	}
 }
@@ -162,139 +114,74 @@ func requiredArguments(key string) partHandler {
 	}
 }
 
-// claudeDocument walks a document's text sources, title and context. Binary
-// sources (base64, URL, uploaded file) carry no text the walker can read.
-func claudeDocument(r *redaction, m map[string]any, path string) bool {
-	changed := textOf("title", "context")(r, m, path)
-	source, ok := m["source"].(*jsonObject)
+var documentSources = map[string]shape{
+	"text":    {"type": token("type"), "media_type": token("media_type"), "data": stringOf("data")},
+	"content": {"type": token("type"), "content": contentOf("content")},
+	"base64":  {"type": token("type"), "media_type": token("media_type"), "data": media},
+	"url":     {"type": token("type"), "url": media},
+	"file":    {"type": token("type"), "file_id": identifierOf("file_id")},
+}
+
+func (r *redaction) documentSource(o *jsonObject, p string) bool {
+	s, ok := documentSources[str(o.field("type"))]
 	if !ok {
 		r.invalid()
 		return false
 	}
-	sourcePath := joinPath(path, "source")
-	typ, _ := stringValue(source.field("type"))
-	switch typ {
-	case "text":
-		return r.stringField(source.fields, "data", joinPath(sourcePath, "data")) || changed
-	case "content":
-		return r.contentField(source.fields, "content", sourcePath) || changed
-	case "base64", "url", "file":
-		return changed
+	return r.object(s, o, p)
+}
+
+// geminiMembers is a closed union; each object alternative has a shape.
+var geminiObjectShapes = map[string]shape{
+	"functionCall":          {"name": token("name"), "id": identifierOf("id"), "args": argumentsOf("args")},
+	"function_call":         {"name": token("name"), "id": identifierOf("id"), "args": argumentsOf("args")},
+	"functionResponse":      {"name": token("name"), "id": identifierOf("id"), "response": argumentsOf("response")},
+	"function_response":     {"name": token("name"), "id": identifierOf("id"), "response": argumentsOf("response")},
+	"executableCode":        {"language": token("language"), "code": stringOf("code")},
+	"executable_code":       {"language": token("language"), "code": stringOf("code")},
+	"codeExecutionResult":   {"outcome": token("outcome"), "output": stringOf("output")},
+	"code_execution_result": {"outcome": token("outcome"), "output": stringOf("output")},
+}
+var geminiMembers = geminiUnion()
+
+func geminiUnion() map[string]partHandler {
+	members := map[string]partHandler{
+		"text": stringOf("text"), "inlineData": media, "inline_data": media, "fileData": media, "file_data": media,
+		"videoMetadata": token("videoMetadata"), "video_metadata": token("video_metadata"), "thought": scalar("thought"),
+		"thoughtSignature": media, "thought_signature": media, "partMetadata": readWhole("partMetadata"), "part_metadata": readWhole("part_metadata"),
 	}
-	r.invalid()
-	return false
+	for name, s := range geminiObjectShapes {
+		members[name] = objectOf(name, s)
+	}
+	return members
 }
 
-// geminiMembers is the Gemini Part union. Each member is text-bearing or
-// media; parts with any other member are refused.
-var geminiMembers = map[string]partHandler{
-	"text":                  textOf("text"),
-	"functionCall":          geminiCall("functionCall", "args"),
-	"function_call":         geminiCall("function_call", "args"),
-	"functionResponse":      geminiCall("functionResponse", "response"),
-	"function_response":     geminiCall("function_response", "response"),
-	"executableCode":        geminiMember("executableCode", "code"),
-	"executable_code":       geminiMember("executable_code", "code"),
-	"codeExecutionResult":   geminiMember("codeExecutionResult", "output"),
-	"code_execution_result": geminiMember("code_execution_result", "output"),
-	"inlineData":            media,
-	"inline_data":           media,
-	"fileData":              media,
-	"file_data":             media,
-	"videoMetadata":         media,
-	"video_metadata":        media,
-	"thought":               media,
-	"thoughtSignature":      media,
-	"thought_signature":     media,
-	"partMetadata":          media,
-	"part_metadata":         media,
-}
-
-func (r *redaction) geminiPart(m map[string]any, path string) bool {
-	changed := false
-	for _, key := range slices.Sorted(maps.Keys(m)) {
-		handler, ok := geminiMembers[key]
-		if !ok {
+func (r *redaction) geminiPart(o *jsonObject, path string) bool {
+	for _, key := range o.keys {
+		if _, ok := geminiMembers[key]; !ok {
 			r.invalid()
 			return false
 		}
-		changed = handler(r, m, path) || changed
 	}
-	return changed
+	return r.object(geminiMembers, o, path)
 }
 
-// geminiCall walks the arguments or response object of a function member.
-func geminiCall(member, field string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		obj, ok := m[member].(*jsonObject)
-		if !ok {
-			r.invalid()
-			return false
-		}
-		value := obj.field(field)
-		if value == nil {
-			return false
-		}
-		if _, ok := value.(*jsonObject); !ok {
-			r.invalid()
-			return false
-		}
-		return r.argumentValues(value, joinPath(joinPath(path, member), field))
-	}
-}
-
-// geminiMember walks one text member of an object member.
-func geminiMember(member, field string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		obj, ok := m[member].(*jsonObject)
-		if !ok {
-			r.invalid()
-			return false
-		}
-		return r.stringField(obj.fields, field, joinPath(joinPath(path, member), field))
-	}
-}
-
-// requestMembers is the registry of top-level request members of a format,
-// one entry per member the provider documents. Each member is one of:
-//
-//   - conversation (nil): the messages, instructions and tools that
-//     modelPayload walks as model text;
-//   - text: a value the provider keeps or acts on that a client may fill with
-//     user data (metadata, user, safety_identifier, prompt_cache_key, stop
-//     sequences, predicted output, prompt variables, search location, Gemini
-//     labels, MCP server settings). The rules read it like model text, so a
-//     match is masked with the same deterministic marker as anywhere else in
-//     the scope;
-//   - identifier: a reference the engine or the provider resolves
-//     (previous_response_id, conversation, cachedContent, a Claude container
-//     or thread). It must be a short token; text there is refused, never
-//     read, since masking it would break the reference;
-//   - option: a number, boolean, enumeration or model name that carries no
-//     user data; it is not read;
-//   - provider credential: a value addressed to the provider itself, such as
-//     the token of an MCP server it calls (providerCredentials). It is sent as
-//     is, never read, and never journaled.
-//
-// A member the registry does not list is read whole, keys and values, so a
-// new or misspelled member never carries text past the rules.
-//
-// It is set in init because a member may hold a nested request of its format
-// (Gemini countTokens, batchEmbedContents), walked by the same registry.
-var requestMembers map[domain.WireFormat]map[string]partHandler
+// requestMembers holds one closed shape per request format. Conversation
+// members use the same constructors, but are visited in cache evaluation order.
+var requestMembers map[domain.WireFormat]shape
 
 func init() { requestMembers = requestMemberRegistry() }
 
-func requestMemberRegistry() map[domain.WireFormat]map[string]partHandler {
-	return map[domain.WireFormat]map[string]partHandler{
+func requestMemberRegistry() map[domain.WireFormat]shape {
+	return map[domain.WireFormat]shape{
 		domain.WireFormatOpenAIResponses: {
-			"input": nil, "instructions": nil, "tools": nil, "text": nil,
+			"input": itemsOf("input"), "instructions": contentOf("instructions"), "tools": descriptionsOf("tools"), "text": responsesText,
 			// The items of a conversation (POST /v1/conversations and its
 			// /items) are input items.
-			"items": nil,
+			"items": itemsOf("items"),
 
 			"metadata":          stringMapOf("metadata"),
-			"client_metadata":   everyString("client_metadata"),
+			"client_metadata":   readWhole("client_metadata"),
 			"user":              stringOf("user"),
 			"safety_identifier": stringOf("safety_identifier"),
 			"prompt_cache_key":  stringOf("prompt_cache_key"),
@@ -303,20 +190,20 @@ func requestMemberRegistry() map[domain.WireFormat]map[string]partHandler {
 			"previous_response_id": identifierOf("previous_response_id"),
 			"conversation":         conversationOf("conversation"),
 
-			"model": option, "stream": option, "store": option, "background": option, "include": option,
-			"max_output_tokens": option, "max_tool_calls": option, "parallel_tool_calls": option,
-			"prompt_cache_retention": option, "reasoning": option, "service_tier": option, "stream_options": option,
-			"temperature": option, "tool_choice": option, "top_logprobs": option, "top_p": option, "truncation": option,
+			"model": token("model"), "stream": scalar("stream"), "store": scalar("store"), "background": scalar("background"), "include": token("include"),
+			"max_output_tokens": scalar("max_output_tokens"), "max_tool_calls": scalar("max_tool_calls"), "parallel_tool_calls": scalar("parallel_tool_calls"),
+			"prompt_cache_retention": token("prompt_cache_retention"), "reasoning": token("reasoning"), "service_tier": token("service_tier"), "stream_options": token("stream_options"),
+			"temperature": scalar("temperature"), "tool_choice": token("tool_choice"), "top_logprobs": scalar("top_logprobs"), "top_p": scalar("top_p"), "truncation": token("truncation"),
 		},
 		domain.WireFormatOpenAIChat: {
-			"messages": nil, "tools": nil,
+			"messages": itemsOf("messages"), "tools": descriptionsOf("tools"),
 
 			// Legacy completions (prompt, suffix) and embeddings (input) share
 			// the members of this format.
 			"prompt": promptTextOf("prompt"),
 			"suffix": stringOf("suffix"),
 			"input":  promptTextOf("input"),
-			"echo":   option, "best_of": option, "dimensions": option, "encoding_format": option,
+			"echo":   scalar("echo"), "best_of": scalar("best_of"), "dimensions": scalar("dimensions"), "encoding_format": token("encoding_format"),
 
 			"metadata":           stringMapOf("metadata"),
 			"user":               stringOf("user"),
@@ -324,32 +211,32 @@ func requestMemberRegistry() map[domain.WireFormat]map[string]partHandler {
 			"prompt_cache_key":   stringOf("prompt_cache_key"),
 			"stop":               stopOf("stop"),
 			"prediction":         predictionOf("prediction"),
-			"web_search_options": everyString("web_search_options"),
+			"web_search_options": readWhole("web_search_options"),
 			"response_format":    descriptionsOf("response_format"),
 			"functions":          descriptionsOf("functions"),
 
-			"model": option, "audio": option, "frequency_penalty": option, "function_call": option, "logit_bias": option,
-			"logprobs": option, "max_completion_tokens": option, "max_tokens": option, "modalities": option, "n": option,
-			"parallel_tool_calls": option, "presence_penalty": option, "prompt_cache_retention": option,
-			"reasoning_effort": option, "seed": option, "service_tier": option, "store": option, "stream": option,
-			"stream_options": option, "temperature": option, "tool_choice": option, "top_logprobs": option,
-			"top_p": option, "verbosity": option,
+			"model": token("model"), "audio": token("audio"), "frequency_penalty": scalar("frequency_penalty"), "function_call": token("function_call"), "logit_bias": token("logit_bias"),
+			"logprobs": scalar("logprobs"), "max_completion_tokens": scalar("max_completion_tokens"), "max_tokens": scalar("max_tokens"), "modalities": token("modalities"), "n": scalar("n"),
+			"parallel_tool_calls": scalar("parallel_tool_calls"), "presence_penalty": scalar("presence_penalty"), "prompt_cache_retention": token("prompt_cache_retention"),
+			"reasoning_effort": token("reasoning_effort"), "seed": scalar("seed"), "service_tier": token("service_tier"), "store": scalar("store"), "stream": scalar("stream"),
+			"stream_options": token("stream_options"), "temperature": scalar("temperature"), "tool_choice": token("tool_choice"), "top_logprobs": scalar("top_logprobs"),
+			"top_p": scalar("top_p"), "verbosity": token("verbosity"),
 		},
 		domain.WireFormatClaude: {
-			"messages": nil, "system": nil, "tools": nil,
+			"messages": itemsOf("messages"), "system": contentOf("system"), "tools": descriptionsOf("tools"),
 
 			"metadata":       stringMapOf("metadata"),
 			"stop_sequences": stopOf("stop_sequences"),
-			"mcp_servers":    exceptCredentials(everyString("mcp_servers")),
+			"mcp_servers":    exceptCredentials(readWhole("mcp_servers")),
 			"output_format":  descriptionsOf("output_format"),
 			"output_config":  descriptionsOf("output_config"),
 
-			"container": identifiersOf("container"),
-			"thread":    identifiersOf("thread"),
+			"container": token("container"),
+			"thread":    token("thread"),
 
-			"model": option, "max_tokens": option, "stream": option, "temperature": option, "top_k": option,
-			"top_p": option, "tool_choice": option, "thinking": option, "service_tier": option,
-			"context_management": option, "cache_control": option, "inference_geo": option, "anthropic_version": option,
+			"model": token("model"), "max_tokens": scalar("max_tokens"), "stream": scalar("stream"), "temperature": scalar("temperature"), "top_k": scalar("top_k"),
+			"top_p": scalar("top_p"), "tool_choice": token("tool_choice"), "thinking": token("thinking"), "service_tier": token("service_tier"),
+			"context_management": token("context_management"), "cache_control": token("cache_control"), "inference_geo": token("inference_geo"), "anthropic_version": token("anthropic_version"),
 		},
 		domain.WireFormatGemini: geminiRequestMembers(),
 	}
@@ -358,40 +245,48 @@ func requestMemberRegistry() map[domain.WireFormat]map[string]partHandler {
 // geminiRequestMembers lists the top-level members of a Gemini or Vertex AI request in both
 // spellings the JSON mapping of its protocol accepts.
 func geminiRequestMembers() map[string]partHandler {
-	m := map[string]partHandler{"contents": nil, "tools": nil, "model": option, "title": stringOf("title")}
+	m := map[string]partHandler{"contents": itemsOf("contents"), "tools": descriptionsOf("tools"), "model": token("model"), "title": stringOf("title")}
 	for _, names := range [][2]string{
 		{"systemInstruction", "system_instruction"}, {"generationConfig", "generation_config"},
 		{"cachedContent", "cached_content"}, {"labels", "labels"}, {"toolConfig", "tool_config"},
 		{"safetySettings", "safety_settings"}, {"modelArmorConfig", "model_armor_config"},
-		{"generateContentRequest", "generate_content_request"}, {"content", "content"}, {"requests", "requests"},
+		{"content", "content"},
 		{"taskType", "task_type"}, {"outputDimensionality", "output_dimensionality"},
 	} {
 		for _, name := range names {
 			switch names[0] {
 			case "systemInstruction":
-				m[name] = nil
+				m[name] = contentItemOf(name)
 			case "generationConfig":
 				m[name] = generationConfigOf(name)
 			case "cachedContent":
 				m[name] = identifierOf(name)
 			case "labels":
 				m[name] = stringMapOf(name)
+			case "toolConfig":
+				m[name] = objectOf(name, geminiToolConfig)
+			case "outputDimensionality":
+				m[name] = scalar(name)
 			case "modelArmorConfig":
-				m[name] = identifiersOf(name)
-			case "generateContentRequest":
-				// countTokens may wrap a whole generate request.
-				m[name] = nestedRequest(name)
+				m[name] = token(name)
 			case "content":
 				// embedContent embeds one content.
 				m[name] = contentItemOf(name)
-			case "requests":
-				// batchEmbedContents: a list of embedContent requests.
-				m[name] = nestedRequests(name)
 			default:
-				m[name] = option
+				m[name] = token(name)
 			}
 		}
 	}
+	for names, list := range nestedRequests[domain.WireFormatGemini] {
+		for name := range strings.SplitSeq(names, "|") {
+			if list {
+				m[name] = nestedRequestList(name)
+			} else {
+				m[name] = nestedRequest(name)
+			}
+		}
+	}
+
 	return m
 }
 
@@ -422,116 +317,59 @@ func promptTextOf(key string) partHandler {
 	}
 }
 
-// nestedRequest walks a member holding a whole request of the format.
-func nestedRequest(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		o, ok := m[key].(*jsonObject)
-		if !ok {
-			r.invalid()
-			return false
-		}
-		return r.payload(o.fields, joinPath(path, key))
-	}
-}
+// nestedRequest walks a whole request of the enclosing format.
+func nestedRequest(key string) partHandler { return objectHandler(key, (*redaction).payload) }
 
-// nestedRequests walks a member holding a list of requests of the format.
-func nestedRequests(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		items, ok := jsonArrayItems(m[key])
-		if !ok {
-			r.invalid()
-			return false
-		}
-		changed := false
-		for i, item := range items {
-			o, ok := item.(*jsonObject)
-			if !ok {
-				r.invalid()
-				return false
-			}
-			changed = r.payload(o.fields, indexPath(joinPath(path, key), i)) || changed
-		}
-		return changed
-	}
-}
+// nestedRequestList walks a list of requests of the enclosing format.
+func nestedRequestList(key string) partHandler { return listHandler(key, (*redaction).payload) }
 
-// contentItemOf walks a member holding one conversation entry of the
-// format, such as the content of a Gemini embedContent request.
-func contentItemOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		o, ok := m[key].(*jsonObject)
-		if !ok {
-			r.invalid()
-			return false
-		}
-		return r.item(o.fields, joinPath(path, key))
-	}
-}
+// contentItemOf walks one conversation entry, including system instructions.
+func contentItemOf(key string) partHandler { return objectHandler(key, (*redaction).item) }
 
-// generationConfigOf walks a Gemini generation config: stop sequences are
-// text, the descriptions of a response schema are model text, every other
-// member is an option.
-func generationConfigOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		config, ok := m[key].(*jsonObject)
-		if !ok {
-			if _, null := m[key].(jsonNull); !null {
-				r.invalid()
-			}
-			return false
-		}
-		path = joinPath(path, key)
-		changed := false
-		for _, name := range config.keys {
-			switch name {
-			case "stopSequences", "stop_sequences":
-				changed = stopOf(name)(r, config.fields, path) || changed
-			case "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema":
-				changed = descriptionsOf(name)(r, config.fields, path) || changed
-			}
-		}
-		return changed
-	}
-}
+// generationConfigOf uses the same closed shape for both wire spellings.
+func generationConfigOf(key string) partHandler { return objectOf(key, generationConfig) }
 
-// identifiersOf checks a member made of references only: every string in it
-// is an identifier, at any depth; numbers, booleans and keys are free.
-func identifiersOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, _ string) bool {
-		if err := visitStrings(m[key], func(n *jsonString) error {
-			if !identifier(n) {
-				r.invalid()
-			}
-			return nil
-		}); err != nil {
-			r.invalid()
-		}
-		return false
-	}
-}
-
-// members walks the top-level members of a format with a registry, except
-// the conversation, in key order.
-func (r *redaction) members(m map[string]any, path string) bool {
+// members visits non-conversation members in stable key order.
+func (r *redaction) members(o *jsonObject, path string) bool {
 	registry, ok := requestMembers[r.format]
 	if !ok {
 		return false
 	}
 	changed := false
-	for _, key := range slices.Sorted(maps.Keys(m)) {
-		handler, listed := registry[key]
+	for _, key := range slices.Sorted(maps.Keys(o.fields)) {
+		if slices.Contains(conversationOrder[r.format], key) {
+			continue
+		}
+		h, listed := registry[key]
 		if !listed {
-			handler = everyString(key)
+			if !opaqueTokens[key] {
+				for i, k := range o.keys {
+					if k == key {
+						changed = r.text(o.names[i], joinPath(path, key)) || changed
+						break
+					}
+				}
+			}
+			h = readWhole(key)
 		}
-		if handler != nil {
-			changed = handler(r, m, path) || changed
-		}
+		changed = h(r, o.fields, path) || changed
 	}
 	return changed
 }
 
-// option declares a member without user data.
-func option(*redaction, map[string]any, string) bool { return false }
+func itemsOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool { return r.itemsField(m, key, path) }
+}
+
+// responsesText retains the schema selection until the tools/schema stream.
+func responsesText(r *redaction, m map[string]any, path string) bool {
+	f := object(m["text"]).field("format")
+	before := len(r.edits)
+	if str(object(f).field("type")) == "json_schema" {
+		r.descriptions(f, joinPath(joinPath(path, "text"), "format"))
+	}
+	return len(r.edits) > before
+}
 
 // stringOf reads a member holding one string; null stands for none.
 func stringOf(key string) partHandler {
@@ -549,7 +387,7 @@ func exceptCredentials(h partHandler) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
 		saved := r.skip
 		for key := range m {
-			for _, n := range credentialNodes(providerCredentials[r.format], key, m[key]) {
+			for _, n := range credentialNodes(r.format, providerCredentials[r.format], key, m[key]) {
 				if r.skip == nil {
 					r.skip = map[*jsonString]bool{}
 				}
@@ -561,29 +399,67 @@ func exceptCredentials(h partHandler) partHandler {
 	}
 }
 
-// everyString reads every string of a member, object keys included.
-func everyString(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		before := len(r.edits)
-		r.everyString(m[key], joinPath(path, key))
-		return len(r.edits) > before
+// opaqueTokens are provider-owned envelopes at every depth.
+var opaqueTokens = map[string]bool{"encrypted_content": true, "signature": true}
+
+func opaquePath(path string) bool {
+	for key := range strings.SplitSeq(path, "/") {
+		if opaqueTokens[key] {
+			return true
+		}
 	}
+	return false
 }
 
-func (r *redaction) everyString(v any, path string) {
-	switch v := v.(type) {
-	case *jsonString:
-		r.text(v, path)
-	case *jsonObject:
-		for i, name := range v.keys {
-			p := joinPath(path, name)
-			r.text(v.names[i], p)
-			r.everyString(v.fields[name], p)
+// readWhole reads keys, string values and coordinate structures. The key
+// index supplies original key nodes to fieldWalker without rewriting JSON.
+func readWhole(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		if r.err != nil || opaqueTokens[key] {
+			return false
 		}
-	case *jsonArray:
-		for i, item := range v.items {
-			r.everyString(item, indexPath(path, i))
+		path = joinPath(path, key)
+		names := map[string]*jsonString{}
+		var collect func(any, string)
+		collect = func(v any, p string) {
+			switch v := v.(type) {
+			case *jsonObject:
+				for i, k := range v.keys {
+					at := joinPath(p, k)
+					if !opaqueTokens[k] {
+						names[at] = v.names[i]
+						collect(v.fields[k], at)
+					}
+				}
+			case *jsonArray:
+				for i, item := range v.items {
+					collect(item, indexPath(p, i))
+				}
+			}
 		}
+		collect(m[key], path)
+		before := len(r.edits)
+		r.err = (fieldWalker{
+			text: func(n *jsonString, f Field) error {
+				if !r.skip[n] && !opaquePath(f.Path) {
+					return r.field(n, f)
+				}
+				return nil
+			},
+			structure: func(f Field) error {
+				if !opaquePath(f.Path) {
+					return r.structure(f)
+				}
+				return nil
+			},
+			member: func(p, k string) error {
+				if n := names[p]; n != nil {
+					r.text(n, p)
+				}
+				return r.err
+			},
+		}).walk(m[key], path, key)
+		return len(r.edits) > before
 	}
 }
 
@@ -600,7 +476,10 @@ func identifierOf(key string) partHandler {
 
 func identifier(v any) bool {
 	s, ok := stringValue(v)
-	return ok && s != "" && len(s) <= 256 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-/") == ""
+	return ok && identifierText(s)
+}
+func identifierText(s string) bool {
+	return s != "" && len(s) <= 256 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-/") == ""
 }
 
 // conversationOf checks a Responses conversation: an identifier or an
@@ -670,7 +549,7 @@ func (r *redaction) promptVariables(v any, path string) bool {
 		case *jsonString:
 			changed = r.text(value, p) || changed
 		case *jsonObject:
-			changed = r.part(value.fields, p) || changed
+			changed = r.part(value, p) || changed
 		default:
 			r.invalid()
 		}
@@ -749,34 +628,30 @@ func stringMapOf(key string) partHandler {
 
 // responsesItems is the registry of OpenAI Responses input item types. An
 // item without type is an input message.
-var responsesItems = map[string]partHandler{
-	"":                        contentOf("content"),
-	"message":                 contentOf("content"),
-	"function_call":           encodedArgumentsOf("arguments"),
-	"function_call_output":    contentOf("output"),
-	"custom_tool_call":        textOf("input"),
-	"custom_tool_call_output": contentOf("output"),
-	"reasoning":               contentOf("summary", "content"),
-	"web_search_call":         stringsOf(),
-	"computer_call":           stringsOf(),
-	"local_shell_call":        stringsOf(),
-	"local_shell_call_output": stringsOf(),
-	"shell_call":              stringsOf(),
-	"shell_call_output":       stringsOf(),
-	"apply_patch_call":        stringsOf(),
-	"apply_patch_call_output": stringsOf(),
-	"file_search_call":        stringsOf(),
-	"code_interpreter_call":   stringsOf(),
-	"mcp_call":                both(encodedArgumentsOf("arguments"), stringsOf("arguments")),
-	"mcp_approval_request":    encodedArgumentsOf("arguments"),
-	"mcp_approval_response":   textOf("reason"),
-	"mcp_list_tools":          both(descriptionsOf("tools"), textOf("error")),
-	"additional_tools":        descriptionsOf("tools"),
-	"image_generation_call":   media,
-	"computer_call_output":    media,
-	"item_reference":          media,
-	"compaction":              media,
-	"configuration_update":    media,
+var responsesItems map[string]shape
+
+func init() {
+	message := extended(hostedCall, shape{"role": token("role"), "content": contentOf("content")})
+	responsesItems = map[string]shape{
+		"": message, "message": message,
+		"function_call":           extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
+		"function_call_output":    extended(hostedCall, shape{"output": contentOf("output")}),
+		"custom_tool_call":        extended(hostedCall, shape{"input": stringOf("input")}),
+		"custom_tool_call_output": extended(hostedCall, shape{"output": contentOf("output")}),
+		"reasoning":               extended(hostedCall, shape{"summary": contentOf("summary"), "content": contentOf("content")}),
+		"mcp_call":                extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
+		"mcp_approval_request":    extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
+		"mcp_approval_response":   extended(hostedCall, shape{"approve": scalar("approve"), "reason": stringOf("reason")}),
+		"mcp_list_tools":          extended(hostedCall, shape{"tools": descriptionsOf("tools"), "error": stringOf("error")}),
+		"additional_tools":        extended(hostedCall, shape{"role": token("role"), "tools": descriptionsOf("tools")}),
+		"image_generation_call":   extended(hostedCall, shape{"result": media}),
+		"computer_call_output":    extended(hostedCall, shape{"output": media}),
+		"item_reference":          hostedCall, "compaction": hostedCall,
+		"configuration_update": extended(hostedCall, shape{"reasoning": token("reasoning")}),
+	}
+	for _, typ := range []string{"web_search_call", "computer_call", "local_shell_call", "local_shell_call_output", "shell_call", "shell_call_output", "apply_patch_call", "apply_patch_call_output", "file_search_call", "code_interpreter_call"} {
+		responsesItems[typ] = hostedCall
+	}
 }
 
 func descriptionsOf(key string) partHandler {
@@ -787,48 +662,182 @@ func descriptionsOf(key string) partHandler {
 	}
 }
 
-func (r *redaction) responsesItem(m map[string]any, path string) bool {
-	typ, _ := stringValue(m["type"])
-	handler, ok := responsesItems[typ]
-	if !ok && strings.HasSuffix(typ, "_call") && object(m["action"]) != nil {
-		// A hosted tool call keeps its payload in strings beside an action
-		// object; every string of the item is read, whatever the tool.
-		handler, ok = stringsOf(), true
+// shape declares every syntactic member of an object. Unlisted members
+// are model data, read whole, including their keys and structures.
+type shape map[string]partHandler
+
+func (r *redaction) object(s shape, o *jsonObject, path string) bool {
+	changed := false
+	for i, key := range o.keys {
+		h, listed := s[key]
+		if !listed {
+			if !opaqueTokens[key] {
+				changed = r.text(o.names[i], joinPath(path, key)) || changed
+			}
+			h = readWhole(key)
+		}
+		if h != nil {
+			changed = h(r, o.fields, path) || changed
+		}
+	}
+	return changed
+}
+
+func objectOf(key string, s shape) partHandler {
+	return objectHandler(key, func(r *redaction, o *jsonObject, p string) bool { return r.object(s, o, p) })
+}
+func objectHandler(key string, h func(*redaction, *jsonObject, string) bool) partHandler {
+	return func(r *redaction, m map[string]any, p string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+			return false
+		case *jsonObject:
+			return h(r, v, joinPath(p, key))
+		default:
+			r.invalid()
+			return false
+		}
+	}
+}
+func listOf(key string, s shape) partHandler {
+	return listHandler(key, func(r *redaction, o *jsonObject, p string) bool { return r.object(s, o, p) })
+}
+func listHandler(key string, h func(*redaction, *jsonObject, string) bool) partHandler {
+	return func(r *redaction, m map[string]any, p string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+			return false
+		case *jsonArray:
+			changed := false
+			for i, item := range v.items {
+				o, ok := item.(*jsonObject)
+				if !ok {
+					r.invalid()
+					continue
+				}
+				changed = h(r, o, indexPath(joinPath(p, key), i)) || changed
+			}
+			return changed
+		default:
+			r.invalid()
+			return false
+		}
+	}
+}
+func scalar(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		switch m[key].(type) {
+		case nil, jsonNull, bool, *jsonNumber:
+		default:
+			r.invalid()
+		}
+		return false
+	}
+}
+func token(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		if !tokenValue(m[key]) {
+			r.invalid()
+		}
+		return false
+	}
+}
+func tokenValue(v any) bool {
+	switch v := v.(type) {
+	case nil, jsonNull, bool, *jsonNumber:
+		return true
+	case *jsonString:
+		return identifier(v)
+	case *jsonArray:
+		for _, x := range v.items {
+			if !tokenValue(x) {
+				return false
+			}
+		}
+		return true
+	case *jsonObject:
+		for i, k := range v.keys {
+			if !identifier(v.names[i]) || !tokenValue(v.fields[k]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+var chatFunctionCall = shape{"name": token("name"), "arguments": encodedArgumentsOf("arguments")}
+var chatCustomCall = shape{"name": token("name"), "input": stringOf("input")}
+var chatToolCalls = map[string]shape{
+	"function": {"id": identifierOf("id"), "type": token("type"), "function": objectOf("function", chatFunctionCall)},
+	"custom":   {"id": identifierOf("id"), "type": token("type"), "custom": objectOf("custom", chatCustomCall)},
+}
+var chatMessageShape shape
+var claudeMessageShape shape
+var geminiContent shape
+var geminiToolConfig = shape{"functionCallingConfig": token("functionCallingConfig"), "function_calling_config": token("function_calling_config")}
+var generationConfig = generationShape()
+
+func generationShape() shape {
+	s := shape{}
+	for _, key := range []string{"stopSequences", "stop_sequences"} {
+		s[key] = stopOf(key)
+	}
+	for _, key := range []string{"responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema"} {
+		s[key] = descriptionsOf(key)
+	}
+	for _, key := range []string{"temperature", "topP", "top_p", "topK", "top_k", "candidateCount", "candidate_count", "maxOutputTokens", "max_output_tokens", "seed", "presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty", "responseLogprobs", "response_logprobs", "logprobs", "audioTimestamp", "audio_timestamp"} {
+		s[key] = scalar(key)
+	}
+	for _, key := range []string{"responseMimeType", "response_mime_type", "responseModalities", "response_modalities", "thinkingConfig", "thinking_config", "speechConfig", "speech_config", "mediaResolution", "media_resolution"} {
+		s[key] = token(key)
+	}
+	return s
+}
+
+// extended copies a shape once, while the registries are initialized.
+func extended(base shape, extra shape) shape {
+	s := shape{}
+	for k, h := range base {
+		s[k] = h
+	}
+	for k, h := range extra {
+		s[k] = h
+	}
+	return s
+}
+
+var hostedCall = shape{
+	"id": identifierOf("id"), "type": token("type"), "call_id": identifierOf("call_id"), "status": token("status"),
+	"server_label": token("server_label"), "name": token("name"), "container_id": identifierOf("container_id"),
+	"approval_request_id": identifierOf("approval_request_id"), "encrypted_content": media,
+}
+
+func (r *redaction) responsesItem(o *jsonObject, path string) bool {
+	value := o.field("type")
+	if _, null := value.(jsonNull); value != nil && !null {
+		if _, ok := value.(*jsonString); !ok {
+			r.invalid()
+			return false
+		}
+	}
+	typ := str(value)
+	s, ok := responsesItems[typ]
+	if !ok && strings.HasSuffix(typ, "_call") && object(o.field("action")) != nil {
+		s, ok = hostedCall, true
 	}
 	if !ok {
 		r.invalid()
 		return false
 	}
-	return handler(r, m, path)
+	return r.object(s, o, path)
 }
-
-// chatMessage walks the Chat message members besides content: tool calls,
-// the deprecated function_call and an assistant refusal.
-func (r *redaction) chatMessage(m map[string]any, path string) bool {
-	changed := r.stringField(m, "refusal", joinPath(path, "refusal"))
-	if call, ok := m["function_call"].(*jsonObject); ok {
-		changed = r.toolArguments(call.field("arguments"), joinPath(path, "function_call/arguments")) || changed
-	} else if _, null := m["function_call"].(jsonNull); m["function_call"] != nil && !null {
+func (r *redaction) chatToolCall(o *jsonObject, path string) bool {
+	s, ok := chatToolCalls[str(o.field("type"))]
+	if !ok {
 		r.invalid()
+		return false
 	}
-	calls, ok := jsonArrayItems(m["tool_calls"])
-	if _, null := m["tool_calls"].(jsonNull); m["tool_calls"] != nil && !null && !ok {
-		r.invalid()
-	}
-	for i, v := range calls {
-		call := object(v)
-		p := indexPath(joinPath(path, "tool_calls"), i)
-		if str(call.field("type")) == "custom" {
-			custom := object(call.field("custom"))
-			if text, ok := custom.field("input").(*jsonString); ok {
-				changed = r.text(text, p+"/custom/input") || changed
-			} else {
-				r.invalid()
-			}
-			continue
-		}
-		fn := object(call.field("function"))
-		changed = r.toolArguments(fn.field("arguments"), p+"/function/arguments") || changed
-	}
-	return changed
+	return r.object(s, o, path)
 }

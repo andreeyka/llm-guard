@@ -34,6 +34,26 @@ var providerCredentials = map[domain.WireFormat][]credentialPath{
 	domain.WireFormatGemini: {{member: "tools", path: []string{"retrieval", "externalApi|external_api", "apiAuth|api_auth", "apiKeyConfig|api_key_config", "apiKeyString|api_key_string"}}},
 }
 
+// nestedRequests declares request envelopes once for both traversal and
+// credential discovery. True denotes a list of requests.
+var nestedRequests = map[domain.WireFormat]map[string]bool{
+	domain.WireFormatGemini: {"generateContentRequest|generate_content_request": false, "requests": true},
+}
+
+func nestedMember(format domain.WireFormat, key string) (bool, bool) {
+	for f, members := range nestedRequests {
+		if format != "" && f != format {
+			continue
+		}
+		for names, list := range members {
+			if segmentNames(names, key) {
+				return list, true
+			}
+		}
+	}
+	return false, false
+}
+
 // credentialPath locates credentials in the elements of a top-level member
 // that holds a list of objects: path from each element whose member when[0]
 // is the string when[1] (every element when unset). A segment lists its
@@ -63,8 +83,24 @@ func credentialPaths(format domain.WireFormat) []credentialPath {
 // credentialNodes returns the credential strings in the value of a
 // top-level member. A credential that is not a string is returned as every
 // string inside it, so nothing of it escapes the mark.
-func credentialNodes(paths []credentialPath, member string, value any) []*jsonString {
+func credentialNodes(format domain.WireFormat, paths []credentialPath, member string, value any) []*jsonString {
 	var nodes []*jsonString
+	if list, nested := nestedMember(format, member); nested {
+		var values []any
+		if list {
+			values, _ = jsonArrayItems(value)
+		} else {
+			values = []any{value}
+		}
+		for _, v := range values {
+			if o, ok := v.(*jsonObject); ok {
+				for _, key := range o.keys {
+					nodes = append(nodes, credentialNodes(format, paths, key, o.fields[key])...)
+				}
+			}
+		}
+		return nodes
+	}
 	for _, p := range paths {
 		if p.member != member {
 			continue
@@ -147,12 +183,12 @@ func ProviderCredentials(format domain.WireFormat, body []byte) (spans []Credent
 		p.skipSpace()
 		valueStart := p.pos
 		p.pos = fragmentValueEnd(body, valueStart)
-		if credentialMember(paths, key) {
+		if credentialMember(format, paths, key) {
 			value, err := parseJSONSpansAtDepth(body[valueStart:p.pos], 1)
 			if err != nil {
 				return nil, false
 			}
-			for _, n := range credentialNodes(paths, key, value) {
+			for _, n := range credentialNodes(format, paths, key, value) {
 				spans = append(spans, CredentialSpan{valueStart + n.start, valueStart + n.end})
 			}
 		}
@@ -184,7 +220,10 @@ func mentionsCredential(paths []credentialPath, body []byte) bool {
 	return false
 }
 
-func credentialMember(paths []credentialPath, key string) bool {
+func credentialMember(format domain.WireFormat, paths []credentialPath, key string) bool {
+	if _, ok := nestedMember(format, key); ok {
+		return true
+	}
 	for _, p := range paths {
 		if p.member == key {
 			return true

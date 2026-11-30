@@ -192,42 +192,53 @@ ID реестра совпадают со встроенной таблицей 
 
 ### Реестр форматов и Coverage
 
-Верхний уровень всех четырёх форматов описывает реестр `requestMembers`
-(`engine/internal/protocol/registry.go`), общий для HTTP и WebSocket. Член —
-одно из пяти:
+Четыре формата описаны закрытыми формами (`shape`) в
+`engine/internal/protocol/registry.go`, общими для HTTP и WebSocket. Формы
+задают виды членов запросов, сообщений, частей, элементов Responses и
+настроек Gemini. Каждый член выбирается ровно одним обработчиком:
 
-- **разговор** — обходится как текст модели (Responses `input`, `instructions`,
-  `tools`, `text`, `items`; Chat `messages`, `tools`, `prompt`, `input`;
-  Claude `messages`, `system`, `tools`; Gemini `contents`, `systemInstruction`,
-  `tools`, `content`, `requests`, `generateContentRequest`);
-- **текст** — правила читают его как поле документа: `metadata`, `user`,
-  `safety_identifier`, `prompt_cache_key`, `stop`/`stop_sequences`/`stopSequences`,
-  описания схем вывода и функций, Gemini `labels` и т. п.;
-- **идентификатор** — токен из букв, цифр и `._:-/` до 256 байт, иначе отказ;
-  не переписывается (`previous_response_id`, `conversation`, `prompt.id`, Claude
-  `container` и `thread`, Gemini `cachedContent`);
-- **опция** — числа, флаги, перечисления, имя модели; не читается;
+- **текст** — строка, содержимое (строка или список частей), аргументы
+  (JSON-объект либо JSON в строке); правила читают текст и структуры координат;
+- **идентификатор** — непустой токен из ASCII-букв, цифр и `._:-/` до 256 байт,
+  иначе отказ; ссылки не переписываются;
+- **scalar** — только число, флаг или `null` (`temperature`, `max_tokens`,
+  `stream` и другие числовые/булевы опции);
+- **token** — рекурсивно только такие токены, числа, флаги и `null`; ключи
+  объектов тоже должны быть токенами (`model`, `reasoning`, `tool_choice`,
+  `safetySettings` и другие перечисления или структурные опции);
+- **вложенная форма / список форм** — объект или список объектов, которые
+  проверяются и читаются по своим формам; `null` означает отсутствие значения;
+- **opaque** — медиа или подпись, которые не читаются и не переписываются;
 - **учётные данные провайдера** (`provider_credential`, реестр
-  `providerCredentials`) — значение, которым провайдер пользуется сам: Claude
+  `providerCredentials`) — значение для самого провайдера: Claude
   `mcp_servers[].authorization_token`; Responses `tools[type=mcp].authorization`
   и `.headers.*`; Gemini/Vertex `…apiKeyConfig.apiKeyString`. Не читается и не
-  переписывается; во всех захваченных телах на его месте `"[provider_credential]"`.
-  При `ProviderCredentials: block` Mask отказывает с кодом `provider_credential`.
-  `RedactProviderCredentials(format, body)` ставит ту же отметку в теле, которое
-  хост сохраняет сам.
+  переписывается; в захваченных телах заменяется на `"[provider_credential]"`.
+  `ProviderCredentials: block` отказывает с кодом `provider_credential`.
+  Вложенные Gemini-запросы `generateContentRequest`, `generate_content_request`
+  и элементы `requests` наследуют тот же реестр, включая дальнейшее вложение.
+  `RedactProviderCredentials(format, body)` использует эти же пути.
 
-Член вне реестра читается целиком, ключи и значения. Члены Gemini объявлены в
-обоих написаниях (camelCase и snake_case). Неверная форма текстового члена —
-`unsupported_input`.
+Необъявленный член формы читается целиком: ключи, строки и структуры
+`GeoPoint`/`GeoBox`, на любой глубине. Например, читаются Chat `messages[].name`,
+Claude `citations[].cited_text`, Responses `results[].name` и Gemini
+`toolConfig.retrievalConfig.latLng`. Имена `encrypted_content` и `signature`
+в этом обходе обозначают непрозрачные значения на любой глубине.
+Инструменты и JSON Schema пока читаются прежним обходчиком описаний;
+переход этих членов на формы выполняется отдельно.
 
-Внутри контейнеров разговора обходчик знает каждый тип элемента и части. Запись
-реестра либо **текстовая** (обходит все места, где тип несёт текст модели), либо
-**медиа/opaque** (явно объявляет, что текста нет). Незарегистрированный тип —
-отказ `unsupported_input`. Подписанные части (`thought`, `thoughtSignature`,
-`signature`) читаются, но не переписываются: находка в них —
-`invalid_opaque_component`. Полный перечень типов — в
-`engine/internal/protocol/registry.go`; тест `TestRegistryCoversEveryFormat`
-требует фикстуру на каждую запись.
+Члены Gemini объявлены в camelCase и snake_case. Неверная форма члена или
+нетокенное значение опции — `unsupported_input`; `systemInstruction` принимает
+только объект или `null`. Имя функции — токен; Chat `tool_calls` требует
+`type: function` либо `type: custom`. Неизвестный тип части/элемента или член
+union Gemini также даёт отказ. Подписанные части (`thought`,
+`thoughtSignature`, `signature`) читаются, но не переписываются: находка в них —
+`invalid_opaque_component`.
+
+Внутри объектов поля обходятся в порядке JSON. Верхний уровень сохраняет
+порядок вычислений фрагментного кеша; полный и фрагментный обходы выбирают
+одинаковые поля в одинаковом порядке. Реестры покрыты фикстурами
+`TestRegistryCoversEveryFormat` и тестами форм.
 
 `Coverage`: `Complete` ставится, только если обойдено всё текстовое в формате;
 `FieldsVisited` — поля, прочитанные правилами (включая кешированные фрагменты);

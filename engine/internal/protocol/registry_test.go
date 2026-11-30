@@ -164,6 +164,7 @@ func check(t *testing.T, format domain.WireFormat, name string, f fixture) {
 // type needs a fixture, so a new entry cannot skip this test; and a type
 // outside the registries is refused.
 func TestRegistryCoversEveryFormat(t *testing.T) {
+	checkAuxiliaryShapeFixtures(t)
 	for format, parts := range partRegistry {
 		fixtures := registryFixtures[format]
 		for _, name := range slices.Sorted(maps.Keys(parts)) {
@@ -173,6 +174,7 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 				continue
 			}
 			check(t, format, name, f)
+			checkRegisteredShapeMembers(t, format, parts[name], f.body, false)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(geminiMembers)) {
@@ -183,6 +185,21 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 		}
 		check(t, domain.WireFormatGemini, name, f)
 	}
+	for name, s := range geminiObjectShapes {
+		f, ok := geminiFixtures[name]
+		if !ok {
+			t.Errorf("Gemini shape %s has no fixture", name)
+			continue
+		}
+		doc, err := PrepareRequestDocument([]byte(f.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, _ := jsonArrayItems(doc.object.field("contents"))
+		parts, _ := jsonArrayItems(object(items[0]).field("parts"))
+		checkShapeMemberValues(t, domain.WireFormatGemini, s, object(object(parts[0]).field(name)), f.body)
+	}
+
 	for _, name := range slices.Sorted(maps.Keys(responsesItems)) {
 		f, ok := responsesItemFixtures[name]
 		if !ok {
@@ -190,6 +207,7 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 			continue
 		}
 		check(t, domain.WireFormatOpenAIResponses, name, f)
+		checkRegisteredShapeMembers(t, domain.WireFormatOpenAIResponses, responsesItems[name], f.body, true)
 	}
 	checkRequestMembers(t)
 	// Members of a message besides content.
@@ -220,6 +238,10 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 // does not read. Conversation members are covered by the fixtures above.
 var memberFixtures = map[domain.WireFormat]map[string]string{
 	domain.WireFormatOpenAIResponses: {
+		"input":             `{"input":"@@"}`,
+		"instructions":      `{"instructions":"@@"}`,
+		"tools":             `{"tools":[{"description":"@@"}]}`,
+		"text":              `{"text":{"format":{"type":"json_schema","description":"@@"}}}`,
 		"metadata":          `{"metadata":{"ticket":"@@","owner":"@@","a/b":"@@","@@":"x"}}`,
 		"client_metadata":   `{"client_metadata":{"session":"@@","nested":{"@@":["@@"]},"n":1}}`,
 		"user":              `{"user":"@@"}`,
@@ -237,6 +259,8 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 		"temperature": `0.2`, "tool_choice": `"auto"`, "top_logprobs": `0`, "top_p": `1`, "truncation": `"auto"`,
 	},
 	domain.WireFormatOpenAIChat: {
+		"messages":          `{"messages":[{"content":"@@"}]}`,
+		"tools":             `{"tools":[{"description":"@@"}]}`,
 		"metadata":          `{"metadata":{"ticket":"@@","@@":"x"}}`,
 		"user":              `{"user":"@@"}`,
 		"safety_identifier": `{"safety_identifier":"@@"}`,
@@ -259,6 +283,9 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 		"top_p": `1`, "verbosity": `"low"`,
 	},
 	domain.WireFormatClaude: {
+		"messages":       `{"messages":[{"content":"@@"}]}`,
+		"system":         `{"system":"@@"}`,
+		"tools":          `{"tools":[{"description":"@@"}]}`,
 		"metadata":       `{"metadata":{"user_id":"@@"}}`,
 		"stop_sequences": `{"stop_sequences":["@@","END"]}`,
 		"mcp_servers":    `{"mcp_servers":[{"type":"url","url":"https://mcp.test/@@","name":"n","authorization_token":"tok-1","tool_configuration":{"enabled":true,"allowed_tools":["t"]}}]}`,
@@ -274,6 +301,10 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 		"cache_control": `{"type":"ephemeral"}`, "inference_geo": `"us"`, "anthropic_version": `"vertex-2023-10-16"`,
 	},
 	domain.WireFormatGemini: {
+		"contents":                 `{"contents":[{"parts":[{"text":"@@"}]}]}`,
+		"tools":                    `{"tools":[{"description":"@@"}]}`,
+		"systemInstruction":        `{"systemInstruction":{"parts":[{"text":"@@"}]}}`,
+		"system_instruction":       `{"system_instruction":{"parts":[{"text":"@@"}]}}`,
 		"generationConfig":         `{"generationConfig":{"temperature":0.2,"stopSequences":["@@"],"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","description":"@@"},"thinkingConfig":{"thinkingBudget":0}}}`,
 		"generation_config":        `{"generation_config":{"stop_sequences":["@@"],"response_json_schema":{"type":"object","properties":{"a":{"description":"@@"}}}}}`,
 		"labels":                   `{"labels":{"team":"@@","@@":"x"}}`,
@@ -314,7 +345,7 @@ func checkRequestMembers(t *testing.T) {
 				continue
 			}
 			if strings.HasPrefix(body, `{"`+name+`"`) {
-				check(t, format, name, fixture{body: `{` + conversation + `,` + body[1:]})
+				check(t, format, name, fixture{body: body})
 				continue
 			}
 			out, edits, err := walkMasked(t, format, `{`+conversation+`,"`+name+`":`+body+`}`)

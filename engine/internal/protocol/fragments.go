@@ -93,6 +93,9 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 		}
 		seen |= bit
 		p.pos = fragmentValueEnd(body, start)
+		if key == "model" && !identifierText(string(body[start+1:p.pos-1])) {
+			return false, nil
+		}
 		if dst != nil {
 			*dst = RequestFragment{Field: key, Index: -1, Start: start, End: p.pos}
 		}
@@ -219,7 +222,7 @@ func (f RequestFragment) walk(raw []byte, r *redaction) error {
 		if !ok {
 			return &domain.Error{Code: domain.ErrorCodeInvalidInput}
 		}
-		r.item(item.fields, "")
+		r.item(item, "")
 	case f.Field == "tools":
 		r.descriptions(value, "")
 	case f.Field == "instructions", f.Field == "system":
