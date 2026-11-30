@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"context"
@@ -20,7 +20,7 @@ type fieldRecord struct {
 // cache key; the path is too when a rule has a scope.
 func (t *Turn) detect(ctx context.Context, engine *detect.Engine, mode domain.Mode, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
 	var id [32]byte
-	useCache := t.cache != nil && mode == domain.Mask
+	useCache := t.Cache != nil && mode == domain.Mask
 	if useCache {
 		scoped := engine.HasScope()
 		selectors := []string{f.Key, string(f.Structure)}
@@ -38,9 +38,9 @@ func (t *Turn) detect(ctx context.Context, engine *detect.Engine, mode domain.Mo
 		if batch.fieldHasher == nil {
 			selector := "field"
 			if scoped {
-				selector = "scoped-field:" + t.endpoint
+				selector = "scoped-field:" + t.Endpoint
 			}
-			batch.fieldHasher = t.cache.hasher(t.Key, t.revision, t.cacheFormat, selector)
+			batch.fieldHasher = t.Cache.hasher(t.Key, t.Revision, t.cacheFormat, selector)
 		}
 		h := batch.fieldHasher
 		h.Reset()
@@ -67,7 +67,7 @@ func (t *Turn) detect(ctx context.Context, engine *detect.Engine, mode domain.Mo
 		for _, f := range result.Findings {
 			size += int64(len(f.RuleID))
 		}
-		if size > int64(t.cache.limits.MaxBytes) {
+		if size > int64(t.Cache.limits.MaxBytes) {
 			return result, nil
 		}
 		record := &fieldRecord{cost: b.Used().Delta(before)}

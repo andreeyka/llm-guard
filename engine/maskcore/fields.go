@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/payload"
 	"github.com/andreeyka/llm-guard/engine/protocol"
-	"llm-guard/internal/config"
 )
 
 // Style is how a turn replaces what the rules find. It never changes what
@@ -20,10 +19,6 @@ type Style struct {
 	Aliases bool
 	// AliasDomain is the DNS suffix of fictional domain names.
 	AliasDomain string
-}
-
-func StyleFor(cfg config.Config) Style {
-	return Style{Aliases: cfg.MaskStyle == config.MaskStyleEnhanced, AliasDomain: cfg.MaskDomain}
 }
 
 // pass is one walk over a request with one engine and mode.
@@ -112,7 +107,7 @@ func (t *Turn) read(ctx context.Context, engine *detect.Engine, mode domain.Mode
 }
 
 func (t *Turn) fieldContext(f protocol.Field) detect.FieldContext {
-	return detect.FieldContext{Endpoint: t.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
+	return detect.FieldContext{Endpoint: t.Endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
 }
 
 // protectAliasSpans removes issued aliases from the findings, keeping both

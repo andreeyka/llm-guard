@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"encoding/json"
@@ -9,7 +9,6 @@ import (
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/protocol"
-	"llm-guard/internal/journal"
 )
 
 // rulesFrom builds an engine from the built-in rules that keep returns true
@@ -104,13 +103,13 @@ func TestFieldRulesInClassicRedactAndCache(t *testing.T) {
 		}
 		cache := cacheForFragments(t)
 		for repeat := range 2 {
-			warm := Turn{cache: cache, revision: "fixture"}
+			warm := Turn{Cache: cache, Revision: "fixture"}
 			out, err := warm.Mask(ctx, engine, mode, domain.WireFormatOpenAIResponses, body)
 			if err != nil || string(out) != string(got) || len(warm.Occurrences) != 4 {
 				t.Fatalf("cache run %d: %s %v", repeat, out, err)
 			}
-			warm.publishCache()
-			key := fragmentKey(cache, warm.Key, warm.revision, domain.WireFormatOpenAIResponses, "input", []byte(item))
+			warm.PublishCache()
+			key := fragmentKey(cache, warm.Key, warm.Revision, domain.WireFormatOpenAIResponses, "input", []byte(item))
 			if publishedFragment(cache, key) == nil {
 				t.Fatal("item not cached")
 			}
@@ -138,7 +137,7 @@ func TestFieldRulePolicy(t *testing.T) {
 	})
 	const body = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"f","input":{"user":"ivan","tz":"PST","public":{"user":"GUEST","tz":"EST"},"excluded":{"user":"anna","tz":"CET"}}}]}]}`
 	for _, endpoint := range []string{"claude", "compatible"} {
-		tr := Turn{Style: Style{Aliases: true}, endpoint: endpoint}
+		tr := Turn{Style: Style{Aliases: true}, Endpoint: endpoint}
 		out, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatClaude, []byte(body))
 		if err != nil {
 			t.Fatal(err)
@@ -160,12 +159,12 @@ func TestFieldRulePolicy(t *testing.T) {
 			t.Fatalf("observed %+v", observed)
 		}
 		for _, raw := range []string{`{"metadata":{"user_name":"sensitive"}}`, `{"metadata":{"tz":"PST"}}`} {
-			if privateCopy(t.Context(), engine, journal.LimitedBody(raw), &tr).Available {
+			if RevealsNothing(t.Context(), engine, []byte(raw), &tr, 1<<20) {
 				t.Fatalf("retained original argument in private journal: %s", raw)
 			}
 		}
 		masked := `{"metadata":{"user_name":"` + string(tr.Occurrences[0].Replacement) + `","tz":"EST"}}`
-		if !privateCopy(t.Context(), engine, journal.LimitedBody(masked), &tr).Available {
+		if !RevealsNothing(t.Context(), engine, []byte(masked), &tr, 1<<20) {
 			t.Fatalf("missing safe masked copy: %s", masked)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
 	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -28,7 +29,7 @@ func wireDelta(f domain.WireFormat, idx int, s string) string {
 	}
 }
 func TestStreamWire(t *testing.T) {
-	var tr Turn
+	var tr maskcore.Turn
 	v, _ := domain.NewSecretText("lab.test")
 	token, _ := tr.Mint(t.Context(), domain.Value{Type: "domain_name", Category: "PII", Original: v})
 	for _, f := range []domain.WireFormat{domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini} {
@@ -93,7 +94,7 @@ func TestContinuationStreamAdmission(t *testing.T) {
 	}
 }
 func TestStreamRollback(t *testing.T) {
-	var tr Turn
+	var tr maskcore.Turn
 	v, _ := domain.NewSecretText("lab.test")
 	tok, _ := tr.Mint(t.Context(), domain.Value{Type: "domain_name", Category: "PII", Original: v})
 	f := domain.WireFormatOpenAIChat
@@ -108,7 +109,7 @@ func TestStreamRollback(t *testing.T) {
 	}
 }
 func TestStreamSnapshotAndTool(t *testing.T) {
-	var tr Turn
+	var tr maskcore.Turn
 	v, _ := domain.NewSecretText("lab.test")
 	tok, _ := tr.Mint(t.Context(), domain.Value{Type: "domain_name", Category: "PII", Original: v})
 	frame := func(kind, fields string) string {

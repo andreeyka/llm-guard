@@ -1,12 +1,14 @@
-package guard
+package maskcore
 
 import (
 	"cmp"
 	"slices"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/journal"
 )
+
+// ShadowedLimit bounds the shadowed-rule pairs a turn keeps.
+const ShadowedLimit = 64
 
 // Keeping the first pairs in rule ID order gives the same bounded summary
 // whether fields are merged individually or replayed as a cached fragment.
@@ -20,10 +22,10 @@ func mergeShadowed(dst *[]domain.Shadowed, incoming []domain.Shadowed) {
 			pairs[i].Count += p.Count
 			continue
 		}
-		if i == journal.ShadowedLimit {
+		if i == ShadowedLimit {
 			continue
 		}
-		if len(pairs) < journal.ShadowedLimit {
+		if len(pairs) < ShadowedLimit {
 			pairs = append(pairs, domain.Shadowed{})
 		}
 		copy(pairs[i+1:], pairs[i:])

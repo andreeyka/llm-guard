@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"container/list"
@@ -10,17 +10,26 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/config"
 )
 
-// One store owns both kinds of records, including staged records and entries
-// still pinned by active requests after expiry. Insertion order defines expiry.
-type maskCache struct {
+// CacheLimits bounds the cache: its retained bytes, its record count and how
+// long a record lives after publication.
+type CacheLimits struct {
+	MaxBytes   int
+	MaxEntries int
+	TTL        time.Duration
+}
+
+// Cache keeps masked fragments and field scans across requests of one
+// process. One store owns both kinds of records, including staged records and
+// entries still pinned by active requests after expiry. Insertion order
+// defines expiry.
+type Cache struct {
 	mu           sync.Mutex
 	entries      map[[32]byte]*cachedRecord
 	fifo         list.List
 	bytes, count int
-	limits       config.CacheConfig
+	limits       CacheLimits
 	now          func() time.Time
 	timer        *time.Timer
 	pepper       [32]byte
@@ -44,12 +53,13 @@ type cacheBatch struct {
 	fieldHasher hash.Hash
 }
 
-func newMaskCache(l config.CacheConfig, now func() time.Time) *maskCache {
-	c := &maskCache{limits: l, now: now, entries: make(map[[32]byte]*cachedRecord)}
+// NewCache returns an empty cache; now is its clock.
+func NewCache(l CacheLimits, now func() time.Time) *Cache {
+	c := &Cache{limits: l, now: now, entries: make(map[[32]byte]*cachedRecord)}
 	rand.Read(c.pepper[:])
 	return c
 }
-func (c *maskCache) hasher(key domain.SessionKey, revision string, format domain.WireFormat, selector string) hash.Hash {
+func (c *Cache) hasher(key domain.SessionKey, revision string, format domain.WireFormat, selector string) hash.Hash {
 	h := hmac.New(sha256.New, c.pepper[:])
 	project := key.Reveal()
 	h.Write(project[:])
@@ -61,11 +71,11 @@ func (c *maskCache) hasher(key domain.SessionKey, revision string, format domain
 	return hmac.New(sha256.New, h.Sum(nil))
 }
 
-func (c *maskCache) free(r *cachedRecord) {
+func (c *Cache) free(r *cachedRecord) {
 	c.bytes -= r.size
 	c.count--
 }
-func (c *maskCache) unlink(r *cachedRecord) {
+func (c *Cache) unlink(r *cachedRecord) {
 	delete(c.entries, r.id)
 	c.fifo.Remove(r.element)
 	r.element = nil
@@ -73,7 +83,7 @@ func (c *maskCache) unlink(r *cachedRecord) {
 		c.free(r)
 	}
 }
-func (c *maskCache) expire(now time.Time) {
+func (c *Cache) expire(now time.Time) {
 	for c.fifo.Front() != nil {
 		r := c.fifo.Front().Value.(*cachedRecord)
 		if now.Before(r.expiry) {
@@ -84,7 +94,7 @@ func (c *maskCache) expire(now time.Time) {
 }
 
 // Only one scheduled sweep, even when thousands of records are published.
-func (c *maskCache) schedule() {
+func (c *Cache) schedule() {
 	if c.closed || c.timer != nil || c.fifo.Front() == nil {
 		return
 	}
@@ -97,7 +107,10 @@ func (c *maskCache) schedule() {
 		c.schedule()
 	})
 }
-func (c *maskCache) close() {
+
+// Close drops every record and stops the expiry timer. Later turns neither
+// publish into the cache nor read from it.
+func (c *Cache) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
@@ -122,7 +135,7 @@ func (t *Turn) cached(id [32]byte) any {
 	if r := b.pins[id]; r != nil {
 		return r.value
 	}
-	c := t.cache
+	c := t.Cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r := c.entries[id]
@@ -146,7 +159,7 @@ func (t *Turn) cached(id [32]byte) any {
 	return r.value
 }
 func (t *Turn) retain(id [32]byte, value any, bytes int) bool {
-	c := t.cache
+	c := t.Cache
 	// Includes record, cache key, FIFO node and the two map entries.
 	const overhead = 256
 	if bytes < 0 || bytes > c.limits.MaxBytes-overhead {
@@ -182,7 +195,7 @@ func (t *Turn) finishCache(publish bool) {
 		return
 	}
 	t.pending = nil
-	c := t.cache
+	c := t.Cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -206,5 +219,5 @@ func (t *Turn) finishCache(publish bool) {
 	}
 	c.schedule()
 }
-func (t *Turn) publishCache() { t.finishCache(true) }
-func (t *Turn) discardCache() { t.finishCache(false) }
+func (t *Turn) PublishCache() { t.finishCache(true) }
+func (t *Turn) DiscardCache() { t.finishCache(false) }

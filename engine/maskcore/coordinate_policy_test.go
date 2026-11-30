@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"bytes"
@@ -32,7 +32,7 @@ func TestStructurePolicy(t *testing.T) {
 			return r.ID == "coordinates_point" || r.ID == "coordinates_bbox"
 		})
 		for _, endpoint := range []string{"openai-responses", "compatible"} {
-			tr := Turn{endpoint: endpoint}
+			tr := Turn{Endpoint: endpoint}
 			got, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
 			if err != nil {
 				t.Fatal(err)

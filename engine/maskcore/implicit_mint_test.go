@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"fmt"
@@ -49,8 +49,7 @@ func TestAliasTimestampKeepsInstant(t *testing.T) {
 }
 
 func TestCollisionWithLiteralInAnotherField(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	engine := a.rules.Engine()
+	engine := testEngine(t)
 	tr := Turn{Style: Style{Aliases: true}}
 	baseline := tr
 	v, _ := domain.NewSecretText("Москве")

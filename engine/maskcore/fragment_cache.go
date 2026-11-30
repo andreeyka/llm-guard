@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"context"
@@ -49,7 +49,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 		}
 		h := hashers[f.Field]
 		if h == nil {
-			h = t.cache.hasher(t.Key, t.revision, format, f.Field)
+			h = t.Cache.hasher(t.Key, t.Revision, format, f.Field)
 			hashers[f.Field] = h
 		}
 		h.Reset()

@@ -1,7 +1,8 @@
-package guard
+package maskcore
 
 import (
 	"bytes"
+	"encoding/json"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
@@ -215,6 +216,34 @@ func TestObserveAndUninspectableField(t *testing.T) {
 	for _, body := range []string{`{"input":[{"type":"message","content":{"invalid":"ada@lab.test"}}]}`, `{"input":[{"type":"function_call","arguments":42}]}`} {
 		if _, err := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body)); err == nil {
 			t.Fatal("accepted malformed selected field", body)
+		}
+	}
+}
+
+func TestDSNAllCredentials(t *testing.T) {
+	engine := testEngine(t)
+	var tr Turn
+	for _, value := range []string{"p:a@ss", "p@tcp(fake)@ss", "p@unix(fake)@ss", "p@tcp(fake)/nested"} {
+		for _, transport := range []string{"tcp(db.test:3306)", "unix(/tmp/db.sock)"} {
+			raw := "ada:" + value + "@" + transport + "/sales"
+			body, _ := json.Marshal(map[string]string{"input": raw})
+			masked, e := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var result map[string]string
+			json.Unmarshal(masked, &result)
+			got := result["input"]
+			user := markerIn(t, got, domain.EntityTypeUsername)
+			password := markerIn(t, got, domain.EntityTypeSecret)
+			if !strings.HasPrefix(got, user+":"+password+"@") {
+				t.Errorf("%s: %s", raw, got)
+				continue
+			}
+			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(password))
+			if !ok || orig.Reveal() != value {
+				t.Errorf("wrong password span for %q", raw)
+			}
 		}
 	}
 }

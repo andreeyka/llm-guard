@@ -20,8 +20,8 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 		a.release(f)
 		return
 	}
-	if x.turn.budget != nil {
-		if d := x.turn.budget.Failure(); d.Counter != "" {
+	if x.turn.Budget != nil {
+		if d := x.turn.Budget.Failure(); d.Counter != "" {
 			slog.Info("masking work limit reached", "counter", d.Counter, "used", d.Used, "requested", d.Requested, "limit", d.Limit)
 		}
 	}

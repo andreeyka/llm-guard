@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"bytes"
@@ -33,15 +33,22 @@ type Turn struct {
 	Observed []domain.Occurrence
 	Key      domain.SessionKey
 	Snapshot state.Snapshot
+	// Endpoint is the opaque endpoint ID that scoped rules select by.
+	Endpoint string
+	// Budget bounds the work of Mask; nil means a zero budget, held to
+	// domain.DefaultWorkLimits.
+	Budget *domain.WorkBudget
+	// Cache, when set, replays fields and fragments the process already
+	// masked under the same Revision. The caller publishes or discards the
+	// records a turn staged with PublishCache or DiscardCache.
+	Cache *Cache
+	// Revision identifies the compiled rules; it keys cache records.
+	Revision string
 
 	// issued matches the aliases the conversation had issued before this
 	// request. They are the proxy's own output and never count as findings.
 	issued      *payload.AliasMatcher
 	literals    *literalIndex
-	budget      *domain.WorkBudget
-	cache       *maskCache
-	revision    string
-	endpoint    string
 	cacheFormat domain.WireFormat
 	pending     *cacheBatch
 }
@@ -125,8 +132,8 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 		return nil, err
 	}
 	t.cacheFormat = format
-	budget := cmp.Or(t.budget, &domain.WorkBudget{})
-	if t.cache != nil {
+	budget := cmp.Or(t.Budget, &domain.WorkBudget{})
+	if t.Cache != nil {
 		// Records staged by any attempt belong to the turn.
 		t.batch()
 	}
@@ -136,7 +143,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 		err = ctx.Err()
 	}
 	if err != nil {
-		t.discardCache()
+		t.DiscardCache()
 		return nil, err
 	}
 	t.finishOccurrences(stage, mode, hits)
@@ -149,7 +156,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 // so scoped rules need the whole document. Fragments hold markers only, so a
 // request that needs an alias is masked as one document too.
 func (t *Turn) maskBody(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, *Turn, error) {
-	if t.cache != nil && mode == domain.Mask && !engine.HasScope() && !t.Style.Aliases && t.issued == nil {
+	if t.Cache != nil && mode == domain.Mask && !engine.HasScope() && !t.Style.Aliases && t.issued == nil {
 		stage := t.stage()
 		out, hits, handled, err := t.maskFragments(ctx, engine, stage, format, body, budget)
 		if handled && !errors.Is(err, errNeedsDocument) {
@@ -231,7 +238,7 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain.WireFormat, body []byte) ([]domain.Occurrence, []domain.Shadowed, error) {
 	stage := *t
 	stage.Occurrences, stage.Shadowed = nil, nil
-	stage.cache, stage.pending = nil, nil
+	stage.Cache, stage.pending = nil, nil
 	_, err := stage.Mask(ctx, engine, domain.Mask, format, body)
 	return stage.Occurrences, stage.Shadowed, err
 }
@@ -246,8 +253,8 @@ func (t *Turn) ObserveRules(ctx context.Context, observer *detect.Engine, format
 	}
 	stage := *t
 	stage.Occurrences, stage.Observed, stage.Shadowed = nil, nil, nil
-	stage.cache, stage.pending = nil, nil
-	stage.budget = budget
+	stage.Cache, stage.pending = nil, nil
+	stage.Budget = budget
 	// Redaction mints nothing, so no pair is created even in the staged copy.
 	if _, err = stage.Mask(ctx, observer, domain.Redact, format, body); err != nil {
 		return nil, err

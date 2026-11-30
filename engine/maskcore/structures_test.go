@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"encoding/json"

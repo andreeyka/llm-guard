@@ -1,4 +1,4 @@
-package guard
+package maskcore
 
 import (
 	"encoding/json"
@@ -11,13 +11,12 @@ import (
 )
 
 func TestRawGeoJSONPointInTextAndStream(t *testing.T) {
-	a, _ := fixtureAddon(t)
 	tr := Turn{Style: Style{Aliases: true}}
 	const position = `[-123.780, 35.81, 100]`
 	const geo = `{"type":"Point","coordinates":` + position + `}`
 	source := "Map:\n```json\n" + geo + "\n```"
 	raw, _ := json.Marshal(map[string]string{"input": source})
-	out, err := tr.Mask(t.Context(), a.rules.Engine(), domain.Mask, domain.WireFormatOpenAIResponses, raw)
+	out, err := tr.Mask(t.Context(), testEngine(t), domain.Mask, domain.WireFormatOpenAIResponses, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
