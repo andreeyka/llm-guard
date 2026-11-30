@@ -56,6 +56,12 @@ type IndexKeyProvider interface {
 32-байтовый master key. Marker HMAC, journal fingerprint, storage encryption и
 index master не должны использовать одинаковый материал.
 
+Index master **уникален для каждой инсталляции**; общий ключ допустим только
+у процессов прокси/CPA, использующих одну БД. Хост хранит индексный ключ, ключ
+хранилища и ключ маркеров раздельно: независимые источники либо HKDF с разными
+доменами. Open не может проверить это разделение; S11/S12 должны проверять его
+тестами настройки источников ключей.
+
 Из index master через domain-separated HMAC-SHA256 KDF выводятся отдельно ключ
 индексов и AES-ключ scope envelopes. Сам index master не сохраняется. Проверка
 ключа при Open предотвращает тихий miss при открытии той же БД с другим master.
@@ -194,11 +200,11 @@ codec и proofs, поэтому Open возвращает отдельный `Er
 старых ключей. Нельзя подменять номер схемы вручную. `MaxEntries` заменён на
 `MaxEntriesPerScope`, `IndexKeys` теперь обязателен. Ошибка не включает fail-open.
 
-Обычный `go test ./...` запускает SQLite и test-only legacy module через
-`TestLegacyContract`; общая suite содержит alias/group и provenance. Legacy API
-не имеет Group accessor: адаптер ограничен одним alias paradigm на entity type
-в suite, но конфликт разделения группы проверяется реальным MemoryHistory.
-После S9 заменить только factory на `engine.NewMemoryStore`; engine здесь не менялся.
+Обычный `go test ./...` запускает одну suite `storetest.Run` непосредственно
+на SQLite и настоящем `engine.NewMemoryStore`: `TestContract/sqlite` и
+`TestContract/memory`. Включены alias/group и provenance. Legacy-адаптер,
+вложенный Go-модуль и вложенный запуск `go test` удалены; тесты работают
+в общем `go.work` проекта. Engine здесь не меняется.
 
 `store/testdata/cpa_probe.py CPA_BINARY OUTPUT_DIR` собирает **две** native ABI
 .so с этим Store, запускает отдельный CPA и вызывает resource probes параллельно.

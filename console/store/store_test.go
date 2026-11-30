@@ -13,8 +13,19 @@ import (
 )
 
 func TestContract(t *testing.T) {
-	storetest.Run(t, func(t *testing.T, clock func() time.Time) engine.StateStore {
-		return openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), clock)
+	t.Run("sqlite", func(t *testing.T) {
+		storetest.Run(t, func(t *testing.T, clock func() time.Time) engine.StateStore {
+			return openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), clock)
+		})
+	})
+	t.Run("memory", func(t *testing.T) {
+		storetest.Run(t, func(t *testing.T, clock func() time.Time) engine.StateStore {
+			s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: clock})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		})
 	})
 }
 

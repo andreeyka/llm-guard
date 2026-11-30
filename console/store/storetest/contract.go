@@ -4,6 +4,8 @@ package storetest
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +31,10 @@ func load(t *testing.T, s engine.StateStore, id string) engine.StateSnapshot {
 	if err != nil || !ok {
 		t.Fatal("load", id, ok, err)
 	}
+	// Snapshot pair order is explicitly insignificant in the engine contract.
+	slices.SortFunc(p.Pairs, func(a, b engine.ReplacementPair) int {
+		return strings.Compare(a.Marker, b.Marker)
+	})
 	return p
 }
 func missing(t *testing.T, s engine.StateStore, id string) {

@@ -58,3 +58,68 @@ after 4h10m0s of continuous use, rows still sealed under epoch one: 1
 | 4 | Кодек | Длины-префиксы, версия, точная обратимость (fuzz-проверка `encode(decode(b)) == b`), лимиты пар и байт до аллокации (`n×36 ≤ len`). Миграций нет |
 | 5 | c-shared | Сборка и `dlopen` проверены реально, внутри CPA — нет |
 | 6 | Тесты | Общий набор есть, но без alias и provenance для памяти. Перезапуск идёт отдельным процессом, но после commit, а не во время записи |
+
+## Повторная проверка
+
+Дата: 2026-11-30. Проверен коммит `3f74279` и таблица решений в `S10-durable-state.md`, раздел «Исправления после Claude review». Рабочая копия не менялась, кроме этого раздела. Эксперименты шли в копии `/home/user/llmguard-research/scratch-review-s10b` (`git archive HEAD`), тест `console/store/zz_recheck_test.go`, лог `recheck.log`.
+
+```sh
+export GOCACHE=/home/user/llmguard-research/gocache-review-s10 GOTMPDIR=/home/user/llmguard-research/gotmp-review-s10
+cd console && go test ./... -count=1                         # ok console, ok console/store (9.8 s; включает TestLegacyContract)
+go test ./store/ -run TestRecheck -v -count=1                # в scratch-копии
+```
+
+**Вердикт: блокер закрыт, все 6 важных замечаний закрыты. Можно сливать.** Остались два мелких документационных пункта.
+
+### Мой исходный сценарий блокера на новом коде
+
+```
+RECHECK retired-key publish other scope: <nil>
+RECHECK retired-key renew other scope: <nil>
+RECHECK retired-key prune: <nil>
+RECHECK tampered-expired publish other scope: <nil>
+```
+
+`Prune` удаляет истёкшие цепочки без поиска ключа и без проверки подписи (`console/store/maintenance.go:14-22`). Глобальной очистки в Publish и Renew больше нет: адресное `expireTargets` удаляет только собственный истёкший ID в своём scope (`console/store/store.go:287-290`). `Run` при ошибке не выходит, а сообщает через `OnMaintenanceError`. Удаление без проверки позволяет тому, кто может писать в БД, стереть историю. Но это лишь отказ продолжения, а не утечка, и он не сильнее уже задокументированного отката.
+
+### Перешифрование: завершаемость и сбой посреди процесса
+
+`TestRecheckRewrapKill`:
+1. Подпроцесс засевает 40 цепочек по 20 ответов под эпохой `one`.
+2. Затем 5 раз подряд подпроцесс с `Current=two` крутит `Rewrap`, и его убивают `SIGKILL` через 3–31 мс после старта.
+
+```
+RECHECK after 5 kills: integrity=ok refs=map[one:525 two:315]
+RECHECK lost=0 of 800; after final Rewrap refs=map[two:840] actual rows on epoch one=0
+RECHECK after retiring epoch one: unreadable=0
+```
+
+- Каждая цепочка перешифровывается одной транзакцией, а счётчики эпох (триггеры) обновляются в той же транзакции. После убийств `integrity_check=ok`, и сумма счётчиков 525 + 315 = 840 точно равна 800 снимкам + 40 цепочкам. Потерь нет.
+- Финальный `Rewrap` доводит ротацию до конца: `refs` остаются только у `two`, строк под `one` нет. После удаления ключа `one` все ответы читаются.
+- Publish и Renew в цепочку перешифровывают всю цепочку в своей транзакции, это тоже атомарно.
+
+### HMAC-индексы
+
+Ключи строк — `HMAC(derive(indexMaster, "index-v2"), domain ‖ …)`. Response и chain индексируются через индекс scope (`console/store/index.go:46-60`). Scope хранится AEAD-конвертом под отдельным производным ключом. Без index master индексы двух инсталляций не сопоставить, если master случайный на инсталляцию. Внутри одной БД видно равенство индексов (какие ответы относятся к одному scope или цепочке), время, размеры и эпохи — это задокументировано. `Open` с чужим master отказывает (`TestWrongIndexKeyRefused`), тихого промаха нет.
+
+### Миграция v1→v2
+
+`ErrVersion` возвращается до изменения таблиц (`TestUnknownSchemaAndOversizedCiphertext`), а `docs/console/state.md:188-195` объясняет, что делать: новый файл или отдельный offline import, номер схемы руками не менять. v1 не выпускалась, поэтому потеря continuity приемлема.
+
+### Остальные исправления
+
+| Замечание | Статус |
+|---|---|
+| Метаданные открыты | закрыто: blind index, Scope и ChainID зашифрованы (`TestMetadataBlindIndexes` читает DB/WAL/SHM) |
+| Глобальная квота и `count(*)` | закрыто: `MaxEntriesPerScope`, счётчики на триггерах |
+| Общий набор без alias и provenance; legacy вне `go test` | закрыто: 11 общих сценариев, `TestLegacyContract` в штатном запуске |
+| `Load` под write-lock | закрыто: отдельный read-only пул, `TestLoadDoesNotWaitForWriter` |
+| Nonce на proofs, `clear()`, мультипроцесс и kill, `ErrVersion` | закрыто |
+| SQLite-символы в `.so` | закрыто для теста (0 экспортов `sqlite3_*`, две `.so` в CPA `dbe641f`). Обязательное действие перенесено в S12: version script в production-сборку |
+
+### Мелочи
+
+| file:line | Суть | Предложение |
+|---|---|---|
+| `docs/console/state.md:55-63` | «Стабильный случайный» index master не сказано явно, что он **уникален на инсталляцию**. Оператор, скопировавший один master в несколько развёртываний (кроме общего файла прокси и CPA), сделает их индексы сопоставимыми | Одна фраза: уникальный на инсталляцию; общий — только у процессов, делящих одну БД |
+| `console/store/store.go:62-100` | `Open` не может проверить, что index master отличается от storage и marker ключей; это обязанность хоста (задокументировано) | В S11/S12 выводить все три ключа из разных источников или через HKDF с разными доменами; добавить тест хоста |
