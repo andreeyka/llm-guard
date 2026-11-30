@@ -139,3 +139,20 @@ go test -p 1 -overlay /home/user/llmguard-research/s11-review-codex/overlay.json
 Это **диагностические** тесты с логированием фактического поведения; exit 0 не означает отсутствия дефектов. Результаты: clean parent → 422; userinfo scopes equal и две чужие пары; настоящий upstream получил разные Basic credentials; observe zero findings → observed; malformed response → partial без reason; unknown StreamAction → output в очереди без error; signed pass → SentRequest не равно actual outbound.
 
 Race suite, полноценный прогон console/store и performance benchmark повторно не запускались: код не менялся, проверены релевантные публичные границы и штатная acceptance suite. Текущая рецензия относится только к указанному коммиту, а не к последующим исправлениям интеграционной ветки.
+
+## Решения по находкам
+
+Исправления в ветке `andreeyka/s11-proxy` поверх слияния интеграционной ветки (b85e450, затем 0ca1961 с S12). Пробы рецензента переведены в регрессионные тесты `internal/guard/review_s11_test.go`.
+
+| ID | Решение | Тест |
+|---|---|---|
+| B1 | Идентичность учётных данных задаёт политика `credentials` реестра endpoints (`console/endpoints/builtin.yaml`, `credentials.go`): заголовки, query-параметры (`key`), userinfo URL с указанием заголовка, который транспорт из него строит. Backend (`llm-guard/backend/v2`) — SHA-256 с префиксами длины по всем источникам. Нет учётных данных или они неоднозначны (повтор заголовка/параметра, userinfo вместе с `Authorization`) — Backend пуст, продолжение отклоняется движком (`backend_required`) до апстрима, история не публикуется. Слой `endpoints.d/` заменяет политику целиком; `userinfo` обязан называть один из `headers`. | `TestUserinfoCredentialsIsolateHistory` (wire, настоящий listener: Bob получает 422 `missing_parent`, апстрим его не видит, Alice продолжает), `TestCredentialSourcesBindTheScope`, `TestScopeKeepsCredentialFieldsSeparate`, `endpoints.TestCredentialSources` |
+| I1 | Пустой snapshot — известный родитель без подмен: `MemoryHistory`, `console/store` и контракт `StateStore` сохраняют его (Publish и Renew), codec принимает n=0. Документы контракта и state обновлены. | `TestCleanParentContinues` (buffered и stream), `storetest` контракт, `engine` conformance `publishIdentical`, `state.TestHistoryIsolationAndReplay` |
+| I2 | `journal.Exchange.Sent`: `SentNothing` при отказе хоста, `SentOriginal` при явном `pass`; `Translate` подставляет пустое тело или оригинал (с той же политикой захвата), а не неотправленный ProtectedRequest. | `TestJournalSentRequestIsWhatWasSent` (signed_body, block и pass), `journal.TestSinkSentFollowsHostOutcome` |
+| I3 | Fault.Code результата PassUpstream (buffered и stream) сохраняется в `fl.reason`, если хост не задал свою причину. | `TestPassUpstreamKeepsReason` (malformed JSON buffered, битый кадр stream → partial + `restore_failed`) |
+| I4 | Явная проверка на границе: Mask — только complete и без Fault, `ForwardProtected` вне observe, `ForwardObserved` только в observe и без изменений; Restore — `Deliver` без Fault, `PassUpstream` только partial и с телом, равным декодированному входу; stream — `Deliver` без Fault, `PassUpstream` partial, `Hold` без output/fault; всё прочее, включая неизвестные action, — отказ/обрыв без вывода (`invalid_stream_result`). | `TestMaskResultsCheckedAtHostBoundary`, `TestStreamResultsCheckedAtHostBoundary` (отрицательные таблицы) |
+| M1 | Итоговый статус observe определяется в `EventFinish` по числу находок запроса, а не по событию внутри Mask. | `TestObserveWithoutFindingsIsClean` |
+
+Совместимость: продолжение без учётных данных теперь `backend_required` (раньше общий Backend для всех анонимных клиентов). Тесты `cmd/llm-guard` и acceptance передают `Authorization`. Ограничение `RequestError` после Mask остаётся: `SentRequest` — защищённое тело, доставка не подтверждена.
+
+Проверки исправлений (GOCACHE общий, `-p 1`): root `go vet` и `go test ./...`, acceptance, engine, console и plugins/cliproxy — PASS. `-race`: root PASS (internal/guard с `-timeout 40m`, 316 s; с таймаутом по умолчанию 10 мин пакет не успевает на этой машине), engine/state, console/store, endpoints, journal — PASS.

@@ -109,7 +109,15 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
 	post := func(body string) string {
 		t.Helper()
-		res, e := client.Post(upstream.URL+"/v1/responses", "application/json", strings.NewReader(body))
+		// History is bound to the provider credential; without one a
+		// continuation is refused (backend_required).
+		req, e := http.NewRequest(http.MethodPost, upstream.URL+"/v1/responses", strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer cli-test")
+		res, e := client.Do(req)
 		if e != nil {
 			t.Fatal(e)
 		}

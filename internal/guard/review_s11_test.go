@@ -98,9 +98,12 @@ func TestCredentialSourcesBindTheScope(t *testing.T) {
 		t.Fatal("credential sources share a scope", alice, bob, keyA, keyB)
 	}
 	for name, mutate := range map[string]func(*proxy.Flow){
-		"none":              func(*proxy.Flow) {},
-		"userinfo + header": func(f *proxy.Flow) { f.Request.URL.User = url.User("u"); f.Request.Header.Set("Authorization", "Bearer x") },
-		"repeated header":   func(f *proxy.Flow) { f.Request.Header["X-Api-Key"] = []string{"a", "b"} },
+		"none": func(*proxy.Flow) {},
+		"userinfo + header": func(f *proxy.Flow) {
+			f.Request.URL.User = url.User("u")
+			f.Request.Header.Set("Authorization", "Bearer x")
+		},
+		"repeated header": func(f *proxy.Flow) { f.Request.Header["X-Api-Key"] = []string{"a", "b"} },
 	} {
 		if s := scopeOf(mutate); s.Backend != "" {
 			t.Errorf("%s: backend %q", name, s.Backend)
