@@ -51,7 +51,8 @@ type socket struct {
 	// history, which happens before its end event leaves the lock.
 	mu   sync.Mutex
 	turn *turn
-	n    int // messages journaled so far
+	n    int    // messages journaled so far
+	last string // the last response whose history the session published
 }
 
 // turn is the answer to one masked client message.
@@ -73,7 +74,9 @@ func (s *socket) Client(kind int, data []byte, send proxy.WebSocketSend) error {
 		case endpoints.WebSocketForward:
 			return send(kind, data)
 		case endpoints.WebSocketMask:
-			return s.mask(fl, data, send)
+			return s.mask(fl, data, false, send)
+		case endpoints.WebSocketContinue:
+			return s.mask(fl, data, true, send)
 		default:
 			reason = "websocket_unknown_message"
 		}
@@ -117,7 +120,9 @@ func (s *socket) refused(fl *flow, kind int, data []byte, reason string, send pr
 
 // mask runs one client message through an exchange and sends exactly the
 // engine's body upstream, after the answer's stream is ready for its events.
-func (s *socket) mask(fl *flow, data []byte, send proxy.WebSocketSend) error {
+// A message that continues implicitly continues the session's last response
+// unless it names its parent itself.
+func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocketSend) error {
 	s.mu.Lock()
 	if s.turn != nil {
 		// The protocol answers one message at a time; an overlapping
@@ -127,6 +132,9 @@ func (s *socket) mask(fl *flow, data []byte, send proxy.WebSocketSend) error {
 	}
 	r := engine.BeginRequest{Scope: s.a.scope(s.upgrade, fl.format), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: true, ProviderRetains: s.proto.RetainsResponses}
+	if continues {
+		r.Continues = s.last
+	}
 	if fault := s.a.beginWith(fl.ctx, fl, r); fault != nil {
 		s.mu.Unlock()
 		return s.refused(fl, websocket.TextMessage, data, fault.Code, send)
@@ -224,7 +232,9 @@ func (s *socket) end(t *turn, outcome engine.Outcome) {
 		return
 	}
 	s.turn = nil
-	s.a.complete(t.fl, engine.Delivery{Outcome: outcome, StatusCode: 200, WrittenBytes: t.written, WrittenBytesKnown: true})
+	if id := s.a.complete(t.fl, engine.Delivery{Outcome: outcome, StatusCode: 200, WrittenBytes: t.written, WrittenBytesKnown: true}); id != "" {
+		s.last = id
+	}
 }
 
 // End closes the session: an answer still open is canceled by a normal

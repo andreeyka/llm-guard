@@ -453,8 +453,8 @@ func (a *Addon) finish(f *proxy.Flow, d engine.Delivery) {
 
 // complete reports the end of a flow: the exchange publishes history for a
 // delivered response and emits its final event; a flow the engine never saw
-// is reported by the host.
-func (a *Addon) complete(fl *flow, d engine.Delivery) {
+// is reported by the host. It returns the ID of the published response.
+func (a *Addon) complete(fl *flow, d engine.Delivery) string {
 	ctx, cancel := context.WithTimeout(fl.ctx, finishTimeout)
 	defer cancel()
 	if fl.status == "" {
@@ -462,11 +462,13 @@ func (a *Addon) complete(fl *flow, d engine.Delivery) {
 	}
 	if fl.exchange == nil {
 		a.refusal(ctx, fl, d)
-		return
+		return ""
 	}
-	if c := fl.exchange.Finish(withFlow(ctx, fl), d); c.Fault != nil {
+	c := fl.exchange.Finish(withFlow(ctx, fl), d)
+	if c.Fault != nil {
 		slog.Warn("could not update completed response history", "reason", c.Fault.Code)
 	}
+	return c.ResponseID
 }
 
 // finishTimeout bounds history publication and the final event.

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -100,6 +101,11 @@ type BeginRequest struct {
 	// Responses WebSocket mode keeps the responses of its connection with
 	// store: false. A completed response then publishes history as a stored one.
 	ProviderRetains bool
+	// Continues names the response this request continues when its body
+	// names none: a transport that continues implicitly, as response.append
+	// on a Responses WebSocket gateway continues the session's last response.
+	// A continuity member of the body takes precedence.
+	Continues string
 }
 
 // BeginResult refuses admission when Exchange is nil or Fault is non-nil.
@@ -130,7 +136,7 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 	}
 	p := e.policy.Load()
 	x := &Exchange{e: e, p: p, scope: r.Scope, corr: r.Correlation, format: r.Format, op: r.Operation, endpoint: r.EndpointID,
-		streaming: r.Streaming, retains: r.ProviderRetains}
+		streaming: r.Streaming, retains: r.ProviderRetains, continues: r.Continues}
 	if x.corr.ExchangeID == "" {
 		x.corr.ExchangeID = rand.Text()
 	}
@@ -162,7 +168,8 @@ type Exchange struct {
 	op        Operation
 	endpoint  string
 	streaming bool
-	retains   bool // the provider keeps the response whatever the request says
+	retains   bool   // the provider keeps the response whatever the request says
+	continues string // the parent the transport names when the body names none
 	key       domain.SessionKey
 	keyID     string
 
@@ -366,6 +373,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}
 	}
 	meta.keep = meta.keep || x.retains
+	meta.parent = cmp.Or(meta.parent, x.continues)
 	x.meta = meta
 	wf := domain.WireFormat(x.format)
 	if (x.streaming || meta.stream) && p.mode == MaskMode {
@@ -793,6 +801,9 @@ type Delivery struct {
 type Completion struct {
 	Done  bool
 	Fault *Fault
+	// ResponseID names the response whose history Finish published, so a
+	// later request may continue it; empty when nothing was published.
+	ResponseID string
 }
 
 // Finish is idempotent and publishes history only for an eligible, successfully
@@ -817,8 +828,10 @@ func (x *Exchange) Finish(ctx context.Context, d Delivery) Completion {
 	c := Completion{Done: true}
 	if d.Outcome > DeliveryCanceled {
 		c = Completion{Fault: &Fault{Code: CodeInvalidInput, Stage: StageFinish, Reason: "unknown delivery outcome"}}
-	} else if f := x.publish(ctx, d); f != nil {
+	} else if id, f := x.publish(ctx, d); f != nil {
 		c = Completion{Fault: f}
+	} else {
+		c.ResponseID = id
 	}
 	if err := x.emitFinish(ctx, d); err != nil && c.Fault == nil {
 		c = Completion{Fault: fault(CodeAuditFailed, StageFinish)}
@@ -829,13 +842,14 @@ func (x *Exchange) Finish(ctx context.Context, d Delivery) Completion {
 	return c
 }
 
-// publish stores or renews history for a delivered, complete response.
-func (x *Exchange) publish(ctx context.Context, d Delivery) *Fault {
+// publish stores or renews history for a delivered, complete response and
+// returns the ID it published under.
+func (x *Exchange) publish(ctx context.Context, d Delivery) (string, *Fault) {
 	r := x.resp
 	store := x.e.deps.State
 	if d.Outcome != DeliverySucceeded || !r.delivered || r.partial || r.completedID == "" || x.terminal != nil ||
 		store == nil || x.scope.Backend == "" || x.p.mode != MaskMode {
-		return nil
+		return "", nil
 	}
 	var err error
 	switch {
@@ -843,14 +857,16 @@ func (x *Exchange) publish(ctx context.Context, d Delivery) *Fault {
 		err = store.Publish(ctx, x.scope, r.completedID, publicSnapshot(x.turn.Snapshot))
 	case x.ancestor != nil:
 		err = store.Renew(ctx, x.scope, x.meta.parent, r.completedID, publicSnapshot(*x.ancestor))
+	default:
+		return "", nil
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return contextFault(StageFinish, ctx.Err())
+			return "", contextFault(StageFinish, ctx.Err())
 		}
-		return fault(CodeHistory, StageFinish)
+		return "", fault(CodeHistory, StageFinish)
 	}
-	return nil
+	return r.completedID, nil
 }
 
 // emit builds a cumulative event and hands it to the sink. Findings are

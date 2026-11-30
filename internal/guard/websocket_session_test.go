@@ -86,7 +86,12 @@ func (p *responsesSocket) answer(c *websocket.Conn, msg []byte) error {
 	id := fmt.Sprintf("resp_%d", n)
 	p.texts[id] = text
 	p.mu.Unlock()
-	if req.Type != "response.create" {
+	if req.Type == "response.append" {
+		// A gateway (CPA) continues the session's last response.
+		text = p.texts[fmt.Sprintf("resp_%d", n-1)]
+		p.texts[id] = text
+	}
+	if req.Type != "response.create" && req.Type != "response.append" {
 		return c.WriteJSON(map[string]any{"type": "error", "error": map[string]any{"message": "unexpected " + req.Type}})
 	}
 	events := []any{map[string]any{"type": "response.created", "response": map[string]any{"id": id, "status": "in_progress"}}}
@@ -413,5 +418,37 @@ func TestWebSocketAbsoluteFormRelayed(t *testing.T) {
 		if status, body := rawUpgrade(t, addr, provider.URL+"/v1/responses", headers); status != http.StatusSwitchingProtocols {
 			t.Errorf("%q: %d %s", headers, status, body)
 		}
+	}
+}
+
+// response.append continues the session's last response on a gateway
+// without naming it: it is masked, and the markers of the earlier turn the
+// gateway replays come back restored from the history of that response. A
+// response.interrupt carries no model text and passes as is.
+func TestWebSocketAppendContinuesLastResponse(t *testing.T) {
+	provider := newResponsesSocket(t, false)
+	addr, roots, _ := socketGuard(t, "{}", provider.Server)
+	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
+	text := "mail " + canaryEmail
+	if err := c.WriteMessage(websocket.TextMessage, create(text)); err != nil {
+		t.Fatal(err)
+	}
+	readAnswer(t, c)
+	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.append","input":[{"role":"user","content":"more"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if deltas, completed, _ := readAnswer(t, c); deltas != text || completed != text {
+		t.Fatalf("append: deltas %q, completion %q", deltas, completed)
+	}
+	interrupt := `{"type":"response.interrupt"}`
+	if err := c.WriteMessage(websocket.TextMessage, []byte(interrupt)); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := c.ReadMessage(); err != nil || !bytes.Contains(got, []byte(`"error"`)) {
+		t.Fatalf("client got %q %v", got, err)
+	}
+	got := provider.messages()
+	if len(got) != 3 || strings.Contains(strings.Join(got, ""), canaryEmail) || got[2] != interrupt {
+		t.Fatalf("provider read %q", got)
 	}
 }

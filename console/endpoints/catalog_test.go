@@ -185,7 +185,8 @@ func TestWebSocketProtocols(t *testing.T) {
 	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
 	e, _ := c.Match(codex)
 	w, ok := c.WebSocket(e)
-	if !ok || w.Format != "openai-responses" || w.Client["response.create"] != WebSocketMask || !w.Ends("response.completed") || !w.RetainsResponses {
+	if !ok || w.Format != "openai-responses" || w.Client["response.create"] != WebSocketMask || w.Client["response.append"] != WebSocketContinue ||
+		w.Client["response.interrupt"] != WebSocketForward || !w.Ends("response.completed") || !w.RetainsResponses {
 		t.Fatalf("codex websocket: %+v %v", w, ok)
 	}
 	compatible, _ := url.Parse("https://gateway.test/v1/responses")

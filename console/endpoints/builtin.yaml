@@ -43,12 +43,17 @@ websocket:
   # Responses request, masked as a streaming generation; the events up to
   # the end of its response are restored as one stream. The provider keeps
   # the responses of the connection, so previous_response_id continues them
-  # even with store: false.
+  # even with store: false. A gateway (CLIProxyAPI) also takes
+  # response.append, an incremental turn that continues the session's last
+  # response without naming it, and response.interrupt, which stops the
+  # current response and carries no model text.
   - id: openai-responses
     format: openai-responses
     type_field: type
     client:
       response.create: mask
+      response.append: continue
+      response.interrupt: forward
     end: [response.completed, response.failed, response.incomplete, error]
     retains_responses: true
 # Before it is compared with any route above, registered or compatible, a

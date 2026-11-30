@@ -53,8 +53,10 @@ type WebSocket struct {
 	// message, in both directions.
 	TypeField string `yaml:"type_field"`
 	// Client maps a client message type to its action: WebSocketMask (the
-	// message is one request of Format, masked as a streaming generation)
-	// or WebSocketForward (it carries no model text and passes as is).
+	// message is one request of Format, masked as a streaming generation),
+	// WebSocketContinue (masked the same way, and when it names no parent it
+	// continues the last response of the session) or WebSocketForward (it
+	// carries no model text and passes as is).
 	Client map[string]string `yaml:"client"`
 	// End lists the server event types that end the answer to a masked message.
 	End []string `yaml:"end"`
@@ -65,8 +67,9 @@ type WebSocket struct {
 
 // Client message actions of a WebSocket protocol.
 const (
-	WebSocketMask    = "mask"
-	WebSocketForward = "forward"
+	WebSocketMask     = "mask"
+	WebSocketContinue = "continue"
+	WebSocketForward  = "forward"
 )
 
 // Ends reports whether a server event type ends the answer to a masked message.
@@ -256,7 +259,7 @@ func (w WebSocket) validate() error {
 		switch {
 		case typ == "":
 			return errors.New("empty client message type")
-		case action == WebSocketMask:
+		case action == WebSocketMask || action == WebSocketContinue:
 			masks = true
 		case action != WebSocketForward:
 			return fmt.Errorf("client message %q: unknown action %q", typ, action)
