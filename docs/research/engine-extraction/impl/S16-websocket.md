@@ -225,7 +225,38 @@ go test -count=3 ./internal/guard -run 'TestWebSocket|TestResponsesMetadata' →
 - `previous_response_id`, `conversation` и `prompt.id`, которые не являются токеном, отклоняются;
 - текстовый член неожиданной формы отклоняется (`unsupported_input`).
 
-Claude и Gemini верхнеуровневого реестра пока не имеют (`metadata.user_id` Claude, `labels` Gemini) — открытый вопрос ниже.
+### Claude Messages и Gemini (включая Vertex AI)
+
+Интеграционная ветка влита (`2cffa68`). `requestMembers` доведён до Claude и Gemini; у Gemini каждый член объявлен в обоих написаниях JSON-маппинга (camelCase и snake_case). Идентификатор теперь допускает `/` (`cachedContents/…`, `projects/…/templates/…`).
+
+| Член | Формат | Вид | Обоснование |
+|---|---|---|---|
+| `messages`, `system`, `tools` | Claude | разговор | видит модель; обходились и раньше |
+| `metadata` (`user_id`) | Claude | текст (ключи и строковые значения) | ID конечного пользователя; клиенты кладут туда e-mail или хеш |
+| `stop_sequences` | Claude | текст | произвольные строки клиента |
+| `mcp_servers` | Claude | текст: все строки | URL, имя и `authorization_token` MCP-сервера уходят провайдеру. Если правило узнаёт токен, он маскируется, и MCP-вызов не авторизуется. Это решение правил, а не реестра |
+| `output_format`, `output_config` | Claude | текст: `description` в схеме | описания видит модель |
+| `container` | Claude | идентификаторы (все строки — токены) | ID контейнера и навыков (`skill_id`, `version`) |
+| `thread` | Claude | идентификаторы | `type` и `previous_message_id`: по ним движок ищет историю |
+| `model`, `max_tokens`, `stream`, `temperature`, `top_k`, `top_p`, `tool_choice`, `thinking`, `service_tier`, `context_management`, `cache_control`, `inference_geo`, `anthropic_version` | Claude | опция | числа, флаги, перечисления, имена инструментов из `tools`, версия Vertex/Bedrock |
+| `contents`, `systemInstruction` / `system_instruction`, `tools` | Gemini | разговор | видит модель |
+| `labels` | Gemini (Vertex) | текст (ключи и значения) | метки биллинга и аудита Vertex: команда, пользователь, проект |
+| `generationConfig` / `generation_config` | Gemini | `stopSequences` — текст; `responseSchema`, `responseJsonSchema` (оба написания) — описания; остальное — опция | стоп-строки и описания схемы — текст клиента, прочее — параметры генерации |
+| `cachedContent` / `cached_content` | Gemini | идентификатор | имя кеша `cachedContents/…` |
+| `modelArmorConfig` / `model_armor_config` | Gemini (Vertex) | идентификаторы | имена шаблонов Model Armor |
+| `model`, `toolConfig` / `tool_config`, `safetySettings` / `safety_settings` | Gemini | опция | имя модели, режим вызова функций, пороги безопасности |
+
+Тесты:
+- `checkRequestMembers` в `TestRegistryCoversEveryFormat` обходит четыре формата. Для каждого члена Claude и Gemini есть фикстура, иначе тест падает. Член вне реестра читается целиком в каждом формате. 14 новых отказов по форме: metadata.user_id не строка, `container`/`thread` с текстом, labels не из строк, `cachedContent` с текстом или объектом, `generationConfig` не объект, Model Armor с текстом.
+- `TestClaudeAndGeminiIdentityMembersStable`: `metadata.user_id` (Claude) и `labels.owner` (Gemini) с e-mail через прокси у провайдера маскированы, маркер одинаков в двух запросах.
+
+Проверки (`-p 1`, `-timeout 40m`):
+- `gofmt -l` пуст, `go vet ./...` чисто в корне, engine и console;
+- `go test ./...`: engine ok (11 пакетов), console ok (11), корень ok (6).
+
+Ломающие изменения (`docs/configuration.md`, миграция, п. 3):
+- найденные правилами значения этих членов и любых неизвестных членов Claude/Gemini уходят маркерами;
+- идентификатор с текстом и член неожиданной формы отклоняются (`unsupported_input`).
 
 ## Не сделано и открытые вопросы
 
@@ -236,5 +267,6 @@ Claude и Gemini верхнеуровневого реестра пока не �
 5. **`Sec-WebSocket-Protocol`** по-прежнему не пересылается провайдеру (так было до S16).
 6. **Плагин CPA** (S12/S7) не затронут.
 7. ~~`user`, `safety_identifier`, `prompt_cache_key`~~ — закрыто реестром `requestMembers`.
-9. **Claude и Gemini.** Верхнего уровня в реестре нет: `metadata.user_id` (Claude), `labels` (Gemini) и прочие члены не читаются. Это тот же механизм, одна запись на формат.
+9. ~~Claude и Gemini без верхнеуровневого реестра~~ — закрыто.
+10. **`mcp_servers.authorization_token`.** Если правило узнаёт токен, он уходит маркером, и MCP-сервер провайдера откажет. Владелец может исключить член правилом или объявить его опцией.
 8. **Маркеры в `metadata` ответа** (`response.completed.response.metadata`) не восстанавливаются: walker ответа читает только текст модели.

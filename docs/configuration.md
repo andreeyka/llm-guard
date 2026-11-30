@@ -1246,7 +1246,9 @@ websocket:
   как поля документа: в `response.create` так же, как в HTTP-запросе
   Responses и Chat Completions. Это `metadata` (ключи и значения), `user`,
   `safety_identifier`, `prompt_cache_key`, а также `client_metadata`, переменные
-  `prompt`, `stop`, `prediction`, `web_search_options`. Найденное
+  `prompt`, `stop`, `prediction`, `web_search_options`. Так же читаются Claude
+  `metadata.user_id`, `stop_sequences`, `mcp_servers` и Gemini `labels`,
+  `stopSequences`. Найденное
   маскируется. Маркер детерминирован, поэтому один и тот же
   `prompt_cache_key` даёт один и тот же маркер, и кеш промптов провайдера не
   ломается. Идентификаторы (`previous_response_id`, `conversation`) должны
@@ -1585,15 +1587,25 @@ rules:
    `event_id` тоже закрывает сессию (`websocket_unexpected_member`).
    Действие сообщения задаётся объектом (`{action: mask}`), а не строкой:
    строковая форма `response.create: mask` не загружается.
-3. **Члены верхнего уровня маскируются по реестру** в Responses и Chat
-   Completions, по HTTP и по WebSocket. Это `metadata`, `user`,
-   `safety_identifier`, `prompt_cache_key`, `client_metadata`, переменные
-   `prompt`, `stop`, `prediction`, `web_search_options`, описания в
-   `response_format` и `functions`, а также любой член, которого нет в
-   реестре. Найденные правилами значения уходят провайдеру маркерами.
-   Отклоняются (`unsupported_input`): metadata, у которой значение не
-   строка; `previous_response_id`, `conversation` или `prompt.id`, которые
-   не являются токеном; член неожиданной формы.
+3. **Члены верхнего уровня маскируются по реестру** во всех четырёх
+   форматах, по HTTP и по WebSocket. Маскируется любой член, которого нет в
+   реестре, а также:
+   - OpenAI: `metadata`, `user`, `safety_identifier`, `prompt_cache_key`,
+     `client_metadata`, переменные `prompt`, `stop`, `prediction`,
+     `web_search_options`, описания в `response_format` и `functions`;
+   - Claude: `metadata.user_id`, `stop_sequences`, `mcp_servers` — вместе с
+     `authorization_token`, если правила узнают в нём секрет, и тогда
+     MCP-сервер не примет запрос, — и описания в `output_format` /
+     `output_config`;
+   - Gemini: `labels`, `stopSequences` и описания схемы ответа в
+     `generationConfig`.
+
+   Найденные правилами значения уходят провайдеру маркерами. Отклоняются
+   (`unsupported_input`):
+   - metadata или labels, у которых значение не строка;
+   - идентификатор, который не является токеном: `previous_response_id`,
+     `conversation`, `prompt.id`, `container`, `thread`, `cachedContent`;
+   - член неожиданной формы.
 4. **Каталог.** Новые ключи `websocket:` у записей и раздел `websocket`.
    Ссылка на неизвестный протокол или протокол другого формата — ошибка
    загрузки.

@@ -253,6 +253,35 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 		"stream_options": `{"include_usage":true}`, "temperature": `1`, "tool_choice": `"none"`, "top_logprobs": `2`,
 		"top_p": `1`, "verbosity": `"low"`,
 	},
+	domain.WireFormatClaude: {
+		"metadata":       `{"metadata":{"user_id":"@@"}}`,
+		"stop_sequences": `{"stop_sequences":["@@","END"]}`,
+		"mcp_servers":    `{"mcp_servers":[{"type":"url","url":"https://mcp.test/@@","name":"n","authorization_token":"@@","tool_configuration":{"enabled":true,"allowed_tools":["t"]}}]}`,
+		"output_format":  `{"output_format":{"type":"json_schema","schema":{"type":"object","description":"@@"}}}`,
+		"output_config":  `{"output_config":{"effort":"high","format":{"type":"json_schema","schema":{"type":"object","properties":{"a":{"type":"string","description":"@@"}}}}}}`,
+
+		"container": `{"id":"container_011CN","skills":[{"type":"anthropic","skill_id":"pptx","version":"latest"}]}`,
+		"thread":    `{"type":"continue","previous_message_id":"msg_01A"}`,
+
+		"model": `"claude-sonnet-5-5"`, "max_tokens": `1024`, "stream": `true`, "temperature": `0.5`, "top_k": `5`,
+		"top_p": `0.9`, "tool_choice": `{"type":"tool","name":"get_weather"}`, "thinking": `{"type":"enabled","budget_tokens":2048}`,
+		"service_tier": `"auto"`, "context_management": `{"edits":[{"type":"clear_tool_uses_20250919","keep":{"type":"tool_uses","value":3}}]}`,
+		"cache_control": `{"type":"ephemeral"}`, "inference_geo": `"us"`, "anthropic_version": `"vertex-2023-10-16"`,
+	},
+	domain.WireFormatGemini: {
+		"generationConfig":   `{"generationConfig":{"temperature":0.2,"stopSequences":["@@"],"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","description":"@@"},"thinkingConfig":{"thinkingBudget":0}}}`,
+		"generation_config":  `{"generation_config":{"stop_sequences":["@@"],"response_json_schema":{"type":"object","properties":{"a":{"description":"@@"}}}}}`,
+		"labels":             `{"labels":{"team":"@@","@@":"x"}}`,
+		"cachedContent":      `"cachedContents/abc-123"`,
+		"cached_content":     `"projects/p/locations/us-central1/cachedContents/42"`,
+		"modelArmorConfig":   `{"promptTemplateName":"projects/p/locations/l/templates/t"}`,
+		"model_armor_config": `{"prompt_template_name":"projects/p/locations/l/templates/t","response_template_name":"projects/p/locations/l/templates/r"}`,
+
+		"model": `"gemini-3-pro"`, "toolConfig": `{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["f"]}}`,
+		"tool_config":     `{"function_calling_config":{"mode":"AUTO"}}`,
+		"safetySettings":  `[{"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"}]`,
+		"safety_settings": `[{"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_ONLY_HIGH"}]`,
+	},
 }
 
 // checkRequestMembers walks every registered top-level member: text is
@@ -261,7 +290,8 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 func checkRequestMembers(t *testing.T) {
 	t.Helper()
 	for format, members := range requestMembers {
-		conversation := map[domain.WireFormat]string{domain.WireFormatOpenAIChat: `"messages":[]`, domain.WireFormatOpenAIResponses: `"input":[]`}[format]
+		conversation := map[domain.WireFormat]string{domain.WireFormatOpenAIChat: `"messages":[]`, domain.WireFormatOpenAIResponses: `"input":[]`,
+			domain.WireFormatClaude: `"messages":[]`, domain.WireFormatGemini: `"contents":[]`}[format]
 		for _, name := range slices.Sorted(maps.Keys(members)) {
 			handler := members[name]
 			if handler == nil {
@@ -283,8 +313,10 @@ func checkRequestMembers(t *testing.T) {
 		}
 		// Outside the registry every string is read, keys included.
 		check(t, format, "unlisted member", fixture{body: `{` + conversation + `,"future_option":{"note":"@@","@@":[1,"@@"]}}`})
-		check(t, format, "null text members", fixture{body: `{` + conversation + `,"user":null,"metadata":null,"prompt_cache_key":null}`, media: true})
+		check(t, format, "null metadata", fixture{body: `{` + conversation + `,"metadata":null}`, media: true})
 	}
+	check(t, domain.WireFormatOpenAIResponses, "null text members", fixture{body: `{"input":[],"user":null,"metadata":null,"prompt_cache_key":null}`, media: true})
+	check(t, domain.WireFormatOpenAIChat, "null text members", fixture{body: `{"messages":[],"user":null,"stop":null,"prompt_cache_key":null}`, media: true})
 	refused := map[domain.WireFormat][]string{
 		domain.WireFormatOpenAIResponses: {`{"metadata":{"n":1}}`, `{"metadata":{"o":{"t":"@@"}}}`, `{"metadata":"@@"}`, `{"metadata":["@@"]}`,
 			`{"user":["@@"]}`, `{"prompt_cache_key":{"k":"@@"}}`, `{"previous_response_id":"mail @@"}`, `{"previous_response_id":7}`,
@@ -292,6 +324,10 @@ func checkRequestMembers(t *testing.T) {
 			`{"prompt":{"id":"p @@"}}`, `{"prompt":{"id":"p","variables":{"x":1}}}`, `{"prompt":{"id":"p","variables":{"x":{"type":"future","text":"@@"}}}}`},
 		domain.WireFormatOpenAIChat: {`{"metadata":{"n":1}}`, `{"stop":[1]}`, `{"stop":{"s":"@@"}}`, `{"prediction":{"type":"other","content":"@@"}}`,
 			`{"prediction":{"type":"content","content":"@@","extra":"@@"}}`, `{"safety_identifier":1}`},
+		domain.WireFormatClaude: {`{"metadata":{"user_id":7}}`, `{"metadata":"@@"}`, `{"stop_sequences":[{"s":"@@"}]}`,
+			`{"container":"box @@"}`, `{"container":{"id":"c","note":"see @@"}}`, `{"thread":{"type":"continue","previous_message_id":"@@ x"}}`},
+		domain.WireFormatGemini: {`{"labels":{"n":1}}`, `{"labels":["@@"]}`, `{"cachedContent":"cache of @@"}`, `{"cached_content":{"name":"x"}}`,
+			`{"generationConfig":"@@"}`, `{"modelArmorConfig":{"promptTemplateName":"t @@"}}`},
 	}
 	for format, bodies := range refused {
 		for _, body := range bodies {

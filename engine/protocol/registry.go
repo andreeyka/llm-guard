@@ -262,12 +262,14 @@ func geminiMember(member, field string) partHandler {
 //     modelPayload walks as model text;
 //   - text: a value the provider keeps or acts on that a client may fill with
 //     user data (metadata, user, safety_identifier, prompt_cache_key, stop
-//     sequences, predicted output, prompt variables, search location). The
-//     rules read it like model text, so a match is masked with the same
-//     deterministic marker as anywhere else in the scope;
+//     sequences, predicted output, prompt variables, search location, Gemini
+//     labels, MCP server settings). The rules read it like model text, so a
+//     match is masked with the same deterministic marker as anywhere else in
+//     the scope;
 //   - identifier: a reference the engine or the provider resolves
-//     (previous_response_id, conversation). It must be a short token; text
-//     there is refused, never read, since masking it would break the reference;
+//     (previous_response_id, conversation, cachedContent, a Claude container
+//     or thread). It must be a short token; text there is refused, never
+//     read, since masking it would break the reference;
 //   - option: a number, boolean, enumeration or model name that carries no
 //     user data; it is not read.
 //
@@ -312,6 +314,94 @@ var requestMembers = map[domain.WireFormat]map[string]partHandler{
 		"stream_options": option, "temperature": option, "tool_choice": option, "top_logprobs": option,
 		"top_p": option, "verbosity": option,
 	},
+	domain.WireFormatClaude: {
+		"messages": nil, "system": nil, "tools": nil,
+
+		"metadata":       stringMapOf("metadata"),
+		"stop_sequences": stopOf("stop_sequences"),
+		"mcp_servers":    everyString("mcp_servers"),
+		"output_format":  descriptionsOf("output_format"),
+		"output_config":  descriptionsOf("output_config"),
+
+		"container": identifiersOf("container"),
+		"thread":    identifiersOf("thread"),
+
+		"model": option, "max_tokens": option, "stream": option, "temperature": option, "top_k": option,
+		"top_p": option, "tool_choice": option, "thinking": option, "service_tier": option,
+		"context_management": option, "cache_control": option, "inference_geo": option, "anthropic_version": option,
+	},
+	domain.WireFormatGemini: geminiRequestMembers(),
+}
+
+// geminiRequestMembers lists the top-level members of a Gemini or Vertex AI request in both
+// spellings the JSON mapping of its protocol accepts.
+func geminiRequestMembers() map[string]partHandler {
+	m := map[string]partHandler{"contents": nil, "tools": nil, "model": option}
+	for _, names := range [][2]string{
+		{"systemInstruction", "system_instruction"}, {"generationConfig", "generation_config"},
+		{"cachedContent", "cached_content"}, {"labels", "labels"}, {"toolConfig", "tool_config"},
+		{"safetySettings", "safety_settings"}, {"modelArmorConfig", "model_armor_config"},
+	} {
+		for _, name := range names {
+			switch names[0] {
+			case "systemInstruction":
+				m[name] = nil
+			case "generationConfig":
+				m[name] = generationConfigOf(name)
+			case "cachedContent":
+				m[name] = identifierOf(name)
+			case "labels":
+				m[name] = stringMapOf(name)
+			case "modelArmorConfig":
+				m[name] = identifiersOf(name)
+			default:
+				m[name] = option
+			}
+		}
+	}
+	return m
+}
+
+// generationConfigOf walks a Gemini generation config: stop sequences are
+// text, the descriptions of a response schema are model text, every other
+// member is an option.
+func generationConfigOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		config, ok := m[key].(*jsonObject)
+		if !ok {
+			if _, null := m[key].(jsonNull); !null {
+				r.invalid()
+			}
+			return false
+		}
+		path = joinPath(path, key)
+		changed := false
+		for _, name := range config.keys {
+			switch name {
+			case "stopSequences", "stop_sequences":
+				changed = stopOf(name)(r, config.fields, path) || changed
+			case "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema":
+				changed = descriptionsOf(name)(r, config.fields, path) || changed
+			}
+		}
+		return changed
+	}
+}
+
+// identifiersOf checks a member made of references only: every string in it
+// is an identifier, at any depth; numbers, booleans and keys are free.
+func identifiersOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		if err := visitStrings(m[key], func(n *jsonString) error {
+			if !identifier(n) {
+				r.invalid()
+			}
+			return nil
+		}); err != nil {
+			r.invalid()
+		}
+		return false
+	}
 }
 
 // members walks the top-level members of a format with a registry, except
@@ -374,7 +464,7 @@ func (r *redaction) everyString(v any, path string) {
 }
 
 // identifierOf checks a member holding a reference: a token of letters,
-// digits and . _ : - of at most 256 bytes. It is never rewritten.
+// digits and . _ : - / of at most 256 bytes. It is never rewritten.
 func identifierOf(key string) partHandler {
 	return func(r *redaction, m map[string]any, _ string) bool {
 		if _, null := m[key].(jsonNull); !null && !identifier(m[key]) {
@@ -386,7 +476,7 @@ func identifierOf(key string) partHandler {
 
 func identifier(v any) bool {
 	s, ok := stringValue(v)
-	return ok && s != "" && len(s) <= 256 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-") == ""
+	return ok && s != "" && len(s) <= 256 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-/") == ""
 }
 
 // conversationOf checks a Responses conversation: an identifier or an
