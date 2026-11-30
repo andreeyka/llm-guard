@@ -62,7 +62,7 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 
 // maskCore is the work of one request without the public API: mask plus
 // the observe-mode pass on a fresh budget.
-func maskCore(b *testing.B, ctx context.Context, p *Policy, body []byte) {
+func maskCore(b testing.TB, ctx context.Context, p *Policy, body []byte) {
 	limits := p.work.Limits(len(body))
 	budget, _ := domain.NewWorkBudget(limits)
 	t := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision)}
