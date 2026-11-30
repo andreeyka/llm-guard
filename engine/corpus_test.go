@@ -1,5 +1,6 @@
 // Copied from internal/guard/corpus_test.go of the root module: keep both copies
-// equal so engine and proxy benchmarks measure the same bytes.
+// equal so engine and proxy benchmarks measure the same bytes. The Russian
+// corpus (corpus_ru_test.go) exists only here.
 
 package engine
 
@@ -31,9 +32,12 @@ func corpusText(kind corpusKind, size int) string {
 	var b strings.Builder
 	b.Grow(size + 4096)
 	for b.Len() < size {
-		if kind == corpusCode {
+		switch kind {
+		case corpusCode:
 			writeCodeFile(&b, r)
-		} else {
+		case corpusRussian:
+			writeRussianItem(&b, r)
+		default:
 			writeLogLine(&b, r)
 		}
 	}

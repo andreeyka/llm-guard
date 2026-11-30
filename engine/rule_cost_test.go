@@ -29,7 +29,7 @@ func TestRuleCostProfile(t *testing.T) {
 		t.Skip("set LLMGUARD_RULE_PROFILE to a number of rounds to profile rule costs")
 	}
 	ctx := context.Background()
-	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
+	for _, kind := range []corpusKind{corpusCode, corpusLogs, corpusRussian} {
 		for _, kib := range []int{100, 1600} {
 			body := corpusRequest(kind, kib<<10)
 			for _, role := range []string{"enforce", "observe"} {
