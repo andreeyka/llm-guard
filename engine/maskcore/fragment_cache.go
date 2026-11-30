@@ -19,6 +19,7 @@ type fragmentRecord struct {
 	hits     []domain.Occurrence
 	shadowed []domain.Shadowed
 	cost     domain.WorkLimits
+	fields   int
 }
 
 func (r *fragmentRecord) retainedBytes() int {
@@ -80,6 +81,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 			if err := budget.Replay(r.cost); err != nil {
 				return err
 			}
+			stage.Fields += r.fields
 			for _, o := range r.hits {
 				if err := stage.Snapshot.Pairs.Remember(o.Replacement, o.Original); err != nil {
 					return err
@@ -139,7 +141,7 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 }
 
 func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, f protocol.RequestFragment, raw []byte, prior int, budget *domain.WorkBudget) (*fragmentRecord, error) {
-	before := budget.Used()
+	before, fields := budget.Used(), stage.Fields
 	p := &pass{engine: engine, mode: domain.Mask, budget: budget}
 	visit := stage.visitor(ctx, p)
 	edits, err := f.RedactFields(format, raw, func(field protocol.Field) ([]domain.BodyEdit, error) {
@@ -151,7 +153,7 @@ func (t *Turn) maskFragment(ctx context.Context, engine *detect.Engine, stage *T
 	if err != nil {
 		return nil, err
 	}
-	r := &fragmentRecord{shadowed: p.shadowed}
+	r := &fragmentRecord{shadowed: p.shadowed, fields: stage.Fields - fields}
 	hits := p.hits
 	out, err := maskedBytes(raw, edits, hits, prior, budget)
 	if err != nil {

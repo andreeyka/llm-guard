@@ -51,6 +51,23 @@ type cacheBatch struct {
 	staged      map[[32]byte]*cachedRecord
 	pins        map[[32]byte]*cachedRecord
 	fieldHasher hash.Hash
+	use         CacheUse
+}
+
+// CacheUse counts the cache lookups of one turn, the hits among them and the
+// time spent looking up, replaying and staging records.
+type CacheUse struct {
+	Lookups, Hits int
+	Elapsed       time.Duration
+}
+
+// CacheUse reports the lookups of the current Mask. Read it before
+// PublishCache or DiscardCache, which end the batch.
+func (t *Turn) CacheUse() CacheUse {
+	if t.pending == nil {
+		return CacheUse{}
+	}
+	return t.pending.use
 }
 
 // NewCache returns an empty cache; now is its clock.
@@ -129,6 +146,17 @@ func (t *Turn) batch() *cacheBatch {
 }
 func (t *Turn) cached(id [32]byte) any {
 	b := t.batch()
+	start := time.Now()
+	v := t.lookup(b, id)
+	b.use.Lookups++
+	if v != nil {
+		b.use.Hits++
+	}
+	b.use.Elapsed += time.Since(start)
+	return v
+}
+
+func (t *Turn) lookup(b *cacheBatch, id [32]byte) any {
 	if r := b.staged[id]; r != nil {
 		return r.value
 	}

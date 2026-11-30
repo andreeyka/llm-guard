@@ -1,11 +1,13 @@
-# Контракт engine v0 (S2, после рецензии Claude)
+# Контракт engine v1 (S2 + реализация S9)
 
-Статус: компилируемый контракт, **не реализация защиты**. Все операции возвращают
-`not_implemented` и нулевое отказное действие; конструкторы — nil и ошибку.
-Accessor-методы возвращают пустые значения. Реализация — S9 после S6.
+Статус: **реализация** (поток S9). Заглушки S2 заменены настоящим движком поверх
+ядра `engine/<pkg>` (S6). Решения и уточнения S9 собраны в разделе
+[«Реализация S9»](#реализация-s9-решения-и-уточнения) в конце документа; при
+расхождении с ранними разделами действует он.
 
-Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0, только stdlib.
-Root go.mod/go.work и подпакеты в S2 не меняются.
+Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Публичный пакет
+импортирует ядро `engine/<pkg>`; сторонние зависимости — только у ядра
+(yaml.v3, x/net, x/text).
 
 ## Источники и приоритет решений
 
@@ -335,7 +337,245 @@ Revision доказывает соответствие принятого source
 
 ## Проверки
 
-60 под-тестов conformance пока `Skip("not implemented")`: это обязательства S9,
-не доказательство реализации. Активные tests проверяют fail-closed stubs (включая
-BindBackend/Verify) и nil-safe Fault.Error. S9 заменяет stub-specific тест.
+Все 60 сценариев `TestConformance` (engine/conformance_test.go) — исполняемые
+тесты; таблица проверяет, что их ровно 60. `FuzzStreamCuts` режет поток в любой
+позиции (маркер, UTF-8, JSON-экранирование, CR/LF/CRLF, `data:` без пробела).
+`BenchmarkMaskingCorpus` сравнивает публичный API с прямым maskcore.
 Из engine/: `gofmt -l . && go vet ./... && go test ./... && go test -race ./...`.
+
+## Реализация S9: решения и уточнения
+
+Этот раздел — нормативная часть для v1. Он закрывает три пробела, найденные
+плагином (S7), фиксирует семантику истории для S10 и описывает каждое место, где
+реализация уточняет или минимально меняет контракт S2.
+
+### Пробел 1. `DefaultBudget` — единый источник значений по умолчанию
+
+`engine.DefaultBudget() BudgetPolicy` возвращает откалиброванные S1 значения
+(единицы measured, быстрый matcher):
+
+| Поле | Значение |
+|---|---|
+| ScanBytes | base 4 MiB, per_kib 48 KiB, hard_cap 256 MiB |
+| Candidates | base 8192, per_kib 256, hard_cap 512 Ki |
+| InputMarkers | 4096 |
+| ItemHashBytes, FieldHashBytes, NewTextBytes, OutputBytes | 64 MiB |
+| Occurrences | 256 Ki |
+| MaxBodyBytes | 32 MiB |
+| MaxPendingStreamBytes | 4 MiB |
+| MaxPendingFrames | 8192 |
+| MaskTimeout, StreamIdleTimeout | 0 (дедлайн не добавляется) |
+
+Источник счётчиков работы — `domain.DefaultWorkPolicy()` (S1); три лимита тела и
+потока заданы здесь же, в одном месте. Правило «ноль = значение по умолчанию»
+**не** вводится: `Compile` по-прежнему отклоняет нулевые и неполные бюджеты, а хост
+начинает с `DefaultBudget()` и переопределяет отдельные поля. Так конфигурация
+без бюджета остаётся fail-closed, а значения по умолчанию не дублируются в хостах.
+Прокси (S11) и плагин (S12) берут значения отсюда; копии в `internal/config`
+удаляются при переводе прокси.
+
+### Пробел 2. AttemptID после Begin: `Exchange.BindAttempt`
+
+Патч CPA (б) сообщает `execution_attempt` только after-хукам, а Begin вызывается
+в before-хуке. Добавлен метод по аналогии с BindBackend:
+
+```go
+func (x *Exchange) BindAttempt(ctx context.Context, attempt string) BindingResult
+```
+
+- AttemptID задаётся в Begin или **один раз** позже через BindAttempt; позже
+  Finish привязать нельзя (invalid_state).
+- Повтор того же ID — no-op; другой ID — `attempt_mismatch`, обмен остаётся
+  рабочим: новая попытка — это новый обмен, как и раньше.
+- События, выданные до привязки, несут пустой AttemptID («неизвестно»); события
+  после — привязанный. События кумулятивны, поэтому последнее событие обмена
+  всегда содержит итоговый AttemptID. Движок по-прежнему не выводит попытку из
+  TraceID или порядка событий.
+
+### Пробел 3. Реестр EndpointID и форматов
+
+EndpointID — имя эндпоинта в **том же пространстве имён, что `scope.endpoints`
+YAML-правил**. Движок использует его только как контекст поля для правил со scope
+и для изоляции кеша; маршрутизацию не делает, Format/Operation из него не выводит
+и из payload его не читает. Требования: 1–128 байт печатного ASCII без пробелов и
+без `*` (glob-символ scope). Пустой или иной ID — отказ в Begin и Evaluate.
+
+Откуда хост берёт ID:
+- хост со своей таблицей маршрутов (прокси, `endpoints.d`) — ID этой таблицы,
+  а для принятых запросов вне таблицы — `engine.CompatibleEndpoint` (`compatible`);
+- хост без таблицы (плагин CPA) — реестр движка `engine.Endpoints()` /
+  `engine.DefaultEndpoint(format, operation, streaming)`:
+
+| Format | Operation | Streaming | EndpointID |
+|---|---|---|---|
+| openai-chat | generate | любой | `openai-chat` |
+| openai-responses | generate | любой | `openai-responses` |
+| claude | generate | любой | `anthropic-messages` |
+| gemini | generate | нет / да | `gemini-generate` / `gemini-stream` |
+| любой | count_tokens | — | `compatible` |
+
+ID реестра совпадают со встроенной таблицей прокси, поэтому правило со
+`scope.endpoints: [anthropic-messages]` выбирает один и тот же трафик в прокси и
+в CPA. Шаблоны маршрутов gin (`/v1beta/models/*action`), которые S7 передаёт
+сейчас, этому реестру не принадлежат: S12 переходит на `DefaultEndpoint`.
+
+### История: TTL цепочки, Prune, отсоединённые копии, Renew
+
+Эта семантика обязательна для **любой** реализации StateStore — памяти и
+постоянного хранилища S10:
+
+1. **TTL у цепочки, не у ответа.** Все ответы цепочки делят один срок. Новая
+   публикация и Renew продлевают срок всей цепочки; идентичный повтор — нет.
+2. **Истёкшая цепочка удаляется целиком.** Load не видит ни одного её члена;
+   Publish под тем же ID начинает новую цепочку. Удаление ленивое (при доступе) и
+   периодическое: `MemoryStore.Prune()` удаляет все истёкшие цепочки, хост вызывает
+   его по таймеру (например, раз в min(TTL, 1 мин)). S10 делает то же своей уборкой.
+3. **Exchange держит отсоединённую копию.** Load возвращает независимый снимок;
+   обмен закрепляет его в Mask и не зависит от последующих Prune/перезаписи.
+4. **Renew восстанавливает предка после истечения.** Если продолжение без
+   сохранения (`store:false`) завершилось после истечения цепочки, Renew
+   републикует ровно тот снимок родителя, который обмен загрузил, и не сохраняет
+   пары потомка. Повторный Renew того же completedID — no-op без продления.
+
+`engine.NewMemoryStore` теперь возвращает `(*MemoryStore, error)` с методом Prune
+(было: `(StateStore, error)`); `*MemoryStore` реализует StateStore. Память
+реализована над `engine/state.MemoryHistory` (Scope → Project=Tenant,
+Upstream=Backend, Client=Client).
+
+### Политика и движок
+
+- `PolicySpec.Builtins == nil` — встроенный каталог `engine/rules` (go:embed).
+  Хост, которому нужен изолированный каталог (alone-превью), передаёт свой fs.FS.
+- `Layer.Name` обязателен: это File в диагностике. `rules.yaml` — консольный слой.
+- Revision = SHA-256 правил по порядку, исключений и **всех настроек политики**
+  (Mode, Style, Failure, Budget, Capture). Одинаковый вход — одинаковая ревизия.
+- `Policy.Mode()` возвращает режим (для хоста и статуса).
+- New/Reload отказывают, если зависимости не обслуживают политику: mask без Keys,
+  AuditRequired без Events, кеш без положительного TTL.
+- Close идемпотентен: останавливает приём, сбрасывает кеш; начатые обмены
+  доживают без кеша.
+- `FailurePolicy.ObserveBestEffort=false`: сбой observe-правил (бюджет, ошибка)
+  **отклоняет** запрос (`observe_failed`). С `true` — запрос проходит,
+  `Coverage.ObserveSkipped=1`, `Coverage.Reason="observe_skipped: <код>"`.
+  Прежнее поведение прокси соответствует `true`; хосты задают это явно.
+
+### Коды отказа
+
+`Fault.Code` — стабильные константы `engine.Code*`, `Fault.Stage` — `engine.Stage*`.
+Reason — безопасная деталь (имя счётчика бюджета, `invalid_json`, причина отката).
+
+| Код | Когда |
+|---|---|
+| `invalid_policy`, `invalid_options` | Compile/New/Reload |
+| `engine_unavailable` | нулевой, nil или закрытый движок/обмен |
+| `invalid_input`, `invalid_state`, `invalid_framing` | аргументы, порядок жизненного цикла, framing |
+| `format_mismatch`, `operation_mismatch`, `digest_mismatch` | сверка Document/ResponseInfo/Verify |
+| `backend_mismatch` (терминальный), `backend_required`, `attempt_mismatch` | привязки |
+| `key_unavailable` | KeyProvider упал или дал не 32 байта |
+| `body_limit`, `work_budget_exceeded` (Reason = счётчик) | бюджет |
+| `unsupported_input`, `unsupported_stream` | walker не покрывает вход; поток нельзя восстановить |
+| `missing_parent`, `history_unavailable` | история |
+| `observe_failed`, `audit_failed` | observe без best effort; обязательный аудит |
+| `canceled`, `deadline_exceeded`, `idle_timeout`, `client_canceled` | контексты и поток |
+| `restore_failed`, `upstream_failure` | диагностика при PassUpstream |
+
+### Запрос
+
+- Mask читает из тела только верхнеуровневые `stream`, `previous_response_id`,
+  `store`, `thread` — однопроходным сканером без разбора остального; дубликаты
+  этих ключей — отказ. Parent ID: Responses `previous_response_id`, Claude
+  `thread.previous_message_id` при `thread.type=continue`. Публикация: Responses
+  при `store` ≠ false, Claude при `thread.type` create/continue; иначе Renew предка.
+- Поток считается заявленным, если `BeginRequest.Streaming` или `"stream": true`.
+  Для заявленного потока в mask-режиме Mask проверяет, что потоковый ответ можно
+  восстановить (`unsupported_stream` иначе). StartStream на обмене, поток которого
+  не был заявлен, отказывает `unsupported_stream`.
+- Coverage: FieldsVisited — поля, прочитанные правилами (включая поля фрагментов из
+  кеша); FieldsProtected — число различных путей полей с заменой; FieldsSkipped — 0
+  (walker отказывает вместо пропуска). Неизвестный тип части содержимого (content
+  part) — отказ, кроме именованного реестра медиа-частей без текста
+  (`image_url`, `image`, `input_image`, `input_audio`, `input_file`, `file`,
+  `redacted_thinking`); часть `refusal` читается как текст.
+- Кеш используется только в mask-режиме и только при привязанном Backend; ключ
+  записи включает ревизию, Tenant, Client, Backend и ID ключа маркеров.
+
+### Ответ
+
+- Restore: count_tokens, redact и observe не восстанавливаются — Deliver без
+  изменений. Non-2xx и media type вне JSON/SSE — PassUpstream без Fault.
+  Тело больше MaxBodyBytes — PassUpstream с `body_limit`. SSE media type при
+  framing RawSSE или Auto восстанавливается как завершённый поток.
+- Stream: каждый элемент `Output` — один или несколько **целых** кадров (SSE-блок с
+  разделителем или один JSON-документ) либо точные байты апстрима после отката.
+  JSONDocument: один Push — одно полное JSON-событие (CPA chat/gemini). Auto решает
+  по первому значащему байту после BOM и пробелов: `{`/`[` — JSONDocument, `:` или
+  строчная буква (имя поля SSE) — RawSSE, иначе PassUpstream; пробелы удерживаются
+  в пределах MaxPendingStreamBytes, сверх — PassUpstream.
+- Чистый EOF с незавершённым маркером или JSON-аргументом в незакрытой полосе —
+  PassUpstream с точными удержанными байтами. Это поведение общее с прокси
+  (`protocol.WireStream`), см. отчёт S9.
+- Idle: прогрессом считается chunk, в котором есть что-то кроме SSE-комментариев
+  (`:`) и пустых строк. Проверка — при Push по `Dependencies.Clock`; таймера у
+  движка нет. Истёкший idle, отмена контекста — Abort навсегда.
+- Exchange.Finish, если поток не завершён, закрывает его без вывода и без
+  публикации. После Finish Body() возвращает nil: пары и тело освобождены.
+
+### События
+
+Три вида, каждый — **кумулятивный снимок** обмена (потребитель хранит последнее
+событие на ExchangeID и не складывает события):
+
+| Kind | Когда | Что добавляется |
+|---|---|---|
+| `request` | после Mask (успех или отказ) | находки запроса и observe, Shadowed, Coverage, Timing, захват двух тел запроса |
+| `response` | после Restore или Stream.Finish | находки восстановления (все выданные), захват тел ответа, Partial |
+| `finish` | после Exchange.Finish | Delivery; при WrittenBytesKnown — только подтверждённые восстановления и ConfirmedThrough |
+
+- Добавлено поле `Event.ResponseFindings` — число восстановлений до усечения и
+  фильтра доставки (аналог RequestFindings/ObservedFindings).
+- `Finding.ID` уникален в обмене: `q<n>` — запрос, `o<n>` — observe, `r<n>` — ответ.
+  Spans: Source — вход, Output — выход движка, Decoded — внутри текста поля;
+  nil — координата отсутствует.
+- Fingerprinter вызывается один раз на сохраняемую находку, до удаления Original;
+  результат переиспользуется в следующих событиях обмена. Без EventSink движок не
+  строит события и fingerprint не вызывает.
+- ShadowedTruncated выставляется и при усечении списка MaxFindings, и когда ядро
+  достигло своего предела 64 пар (`maskcore.ShadowedLimit`).
+- AuditRequired: ошибка sink в `request` — Reject, в `response` — Abort без байтов,
+  в `finish` — `Completion{Done:false}`. Ошибка обычного sink ни на что не влияет.
+
+### Evaluate
+
+- `p == nil` — текущая политика движка.
+- Без `Capture.Mode=CaptureOriginals` текст полей и сниппеты не возвращаются;
+  значения находок — только с `IncludeFindingValues`.
+- Поле, чей бюджет кончился, получает `Coverage{Complete:false, Reason}`;
+  в Examples это отказ всей операции (нельзя считать «нет совпадения»).
+- Hit-сниппет: Hit — span **компонента** находки (как в журнале: `email_local_part`
+  и т. д.). Контекст расширяется от совпадения правила, содержащего Hit, пока
+  правило находит ровно этот span; чужая находка, перекрывающая совпадение за
+  пределами Hit, — отказ. Правило с непарсящимся шаблоном — слово вокруг Hit.
+- SelectorOnlySample использует `detect.DetectSample` с потолками бюджета по
+  умолчанию (`DefaultWorkLimits`), а не бюджетом политики: минимальное отклонение,
+  чтобы не трогать detect параллельно с S1. Contextual — бюджет политики.
+- Editor: пустой RuleYAML — только реестры, `Valid=false` без диагностик.
+  Проверка правила: декодирование, компиляция в одиночку и его examples с
+  исключениями основной политики. `RegistryEntry.Group` (добавлено) — группа
+  check (value/context/recover) или категория entity type. Templates и Layouts —
+  грамматики `layout.format` с ролями полей в Examples. Список checks берётся из
+  нового реестра `catalog.Checks()`, а не из списка в консоли.
+
+### Сводка изменений контракта S2 → v1
+
+| Изменение | Тип |
+|---|---|
+| `DefaultBudget()` | добавлено |
+| `Exchange.BindAttempt` | добавлено |
+| `Endpoints()`, `DefaultEndpoint()`, `CompatibleEndpoint`, `Endpoint` | добавлено |
+| `NewMemoryStore` → `(*MemoryStore, error)`, `MemoryStore.Prune` | ломающее (тип результата) |
+| `Event.ResponseFindings`, `EventRequest/EventResponse/EventFinish`, `EventSchema` | добавлено |
+| `RegistryEntry.Group` | добавлено |
+| `Code*`, `Stage*`, `Policy.Mode()` | добавлено |
+| `PolicySpec.Builtins == nil` — встроенный каталог | уточнение |
+| `Correlation.ExchangeID` пустой — движок назначает случайный | уточнение |
+| AttemptID «pinned at Begin» → «Begin или BindAttempt один раз» | уточнение |

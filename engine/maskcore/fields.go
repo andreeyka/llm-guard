@@ -37,6 +37,7 @@ func (t *Turn) visitor(ctx context.Context, p *pass) protocol.FieldVisitor {
 // maskField replaces what the rules find in one field: each finding of a text
 // gets one edit, and a structure is replaced whole, one edit per number.
 func (t *Turn) maskField(ctx context.Context, p *pass, f protocol.Field) ([]domain.BodyEdit, error) {
+	t.Fields++
 	scan, err := t.read(ctx, p.engine, p.mode, f, p.budget)
 	if err != nil {
 		return nil, err
