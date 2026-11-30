@@ -278,7 +278,7 @@ plugins:
           scan_bytes: {base: 0, per_kib: 0, hard_cap: 0}
 ```
 
-Бюджет берётся из `engine.DefaultBudget()` (единый источник, контракт «Пробел 1»); заданные поля переопределяют только себя. `mask_timeout` и `stream_idle_timeout` из `limits` передаются и движку как кооперативные дедлайны.
+Бюджет берётся из `engine.DefaultBudget()` (единый источник, [контракт, «Бюджет»](../engine/contract.md#бюджет)); заданные поля переопределяют только себя. `mask_timeout` и `stream_idle_timeout` из `limits` передаются и движку как кооперативные дедлайны.
 
 EndpointID для правил со `scope.endpoints` — реестр движка `engine.DefaultEndpoint`: `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini-generate`/`gemini-stream`, для count_tokens — `compatible`. Правило, написанное для прокси, выбирает тот же трафик и в CPA.
 
