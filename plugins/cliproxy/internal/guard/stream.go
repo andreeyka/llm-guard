@@ -45,7 +45,7 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		return executorStreamHeaders{}, perr
 	}
 
-	up, herr := abi.HostCall[pluginapi.HostModelStreamResponse](host, pluginabi.MethodHostModelExecuteStream, nestedRequest(r, body, true))
+	up, herr := abi.HostCall[hostStream](host, pluginabi.MethodHostModelExecuteStream, nestedRequest(r, body, true))
 	if herr != nil {
 		return fail(herr)
 	}
@@ -58,6 +58,11 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 	if f.ctx.Err() != nil {
 		f.closeNested()
 		return fail(p.execRefusal(499, codeStreamAborted, errClientCanceledOpen.Error()))
+	}
+	if up.Credential != nil && !p.serveCredential(e, up.Credential) {
+		f.closeNested()
+		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
+		return fail(p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential"))
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: up.StatusCode, Framing: e.format.Framing, MediaType: mediaType(up.Headers)}
 	type started struct {

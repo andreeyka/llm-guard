@@ -263,9 +263,10 @@ type fakeHost struct {
 	closedCh     chan struct{}
 	reads        int
 
-	openGate   chan struct{} // when set, execute_stream blocks until closed
-	closePanic bool          // host.model.stream_close panics (review V3)
-	keepAlive  bool          // reads return empty payloads forever
+	openGate   chan struct{}       // when set, execute_stream blocks until closed
+	closePanic bool                // host.model.stream_close panics (review V3)
+	keepAlive  bool                // reads return empty payloads forever
+	credential *credentialIdentity // patch S4c: credential of the last attempt
 }
 
 func newFakeHost() *fakeHost {
@@ -295,7 +296,7 @@ func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 		if h.respond != nil {
 			resp = h.respond(r.Body)
 		}
-		return abi.OK(resp), nil
+		return abi.OK(hostExecution{HostModelExecutionResponse: resp, Credential: h.credential}), nil
 	case pluginabi.MethodHostModelStreamRead:
 		if h.blockRead != nil {
 			<-h.blockRead

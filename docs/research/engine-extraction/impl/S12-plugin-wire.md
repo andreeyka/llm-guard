@@ -228,3 +228,37 @@ $ scripts/e2e.sh                 # EXPECT=mask, сток dbe641f и патч a7e
                                  # плюс claude-document и claude-tool_result на обоих CPA;
                                  # 55 запросов, утечек 0, == e2e: all checks passed
 ```
+
+## Дополнение: идентичность credential (патч CPA S4c, 09c)
+
+Влита интеграционная ветка (`9eaeb46`). Патченный CPA теперь — `0da3b96c`. После каждого выбора credential он публикует `credential_id`, `credential_provider` и `credential_namespace`, а `host.model.execute*` возвращают поле `credential` последней попытки.
+
+**Задача и ограничение контракта.** Backend должен быть привязан до Mask, если у запроса есть parent ID: движок грузит родителя при маскировании. Но credential выбирается после Mask, во вложенном вызове или при after-хуке. Движок не отдаёт хосту ни parent ID, ни ID ответа.
+
+**Решение** (`internal/guard/credential.go`):
+- Перед Mask привязывается временный Backend `cliproxy-credential-pending`. Движок передаёт его в StateStore, а обёртка `credentialStore` разрешает его по обмену: сам обмен едет в контексте каждого вызова движка.
+- **Load** ищет родителя среди аттестованных Backend этого формата (и ручного `history.backend`, если он задан). Нужно ровно одно совпадение, иначе отказ без угадывания. Найденный Backend становится Backend родителя обмена.
+- **Идентичность обслужившей попытки:**
+  - в исполнителе — из `reply.Credential` (`host.model.execute`) или `up.Credential` (`execute_stream`);
+  - в запасном пути — из metadata after-хука каждой попытки, побеждает последняя.
+
+  Backend — `credential_namespace#credential_id/<формат>`.
+- **Publish и Renew** идут под Backend обслужившей попытки. Если он неизвестен (стоковый CPA без `history.backend`), публикации нет.
+- **Смена credential у продолжения** — терминальный отказ 409 `continuation_credential_mismatch`:
+  - исполнитель не восстанавливает и не отдаёт ответ;
+  - after-хук отказывает с `TerminateScope: credential`, и CPA пробует следующий credential.
+- Аттестованные Backend несекретны и сохраняются в `data_dir/history-backends`, поэтому продолжения работают после перезапуска.
+- На стоковом CPA остаётся явный откат к `history.backend`. Статус показывает `history.identity` (`host`, `manual` или `none`) и предупреждение для `manual` и `none`.
+
+Ручной `history.backend` на патченном CPA — только запасной вариант на время, пока хост не прислал идентичность. Диалоги, опубликованные под ним раньше, после перехода на S4c продолжить нельзя: это ротация истории (миграционная заметка в docs/plugins/cliproxy.md).
+
+| Проверка | Где | Результат |
+|---|---|---|
+| Два credential — изолированные истории, продолжение на чужом credential — 409, на своём — восстановлено | `TestCredentialIsolatesHistory`; стенд `credential`: ключи `sk-fake` и `sk-fake2`, round robin | 409 на `sk-fake2`; на `sk-fake` клиент получил исходный секрет |
+| Перебор credential: история под последней попыткой | `TestCredentialFailoverKeepsLastAttempt`; стенд: `sk-bad` (503) → `sk-fake` | апстрим видел оба ключа; продолжение восстановлено; в `history-backends` ровно один Backend |
+| Запасной путь: смена credential у продолжения | `TestCredentialMismatchOnInterceptorPathTerminatesCredential` | `Terminate` 409 с `TerminateScope: credential`, credential родителя принят |
+| Перезапуск CPA с SQLite | стенд: перезапуск только CPA (`credential-identity.key` и `data_dir` сохраняются) | на ключе родителя — 200 и восстановление; на другом ключе — 409 |
+| Стоковый CPA: откат к `history.backend` с предупреждением | `TestManualBackendFallbackOnStockCPA`, `TestRealEngineContinuity/no_backend` | `identity: manual` и предупреждение; без backend продолжение отклонено |
+| Известные Backend переживают перезапуск | `TestKnownBackendsPersist` | — |
+
+Для стенда фейковый апстрим получил режим `RECALL`: он отвечает последним текстом, который видел этот API-ключ. Это провайдер, хранящий состояние диалога по аккаунту. Ключ каждого запроса пишется в `key-NNN.txt`.

@@ -47,6 +47,7 @@ type entry struct {
 	done     bool
 	partial  bool
 	cancel   func(error) // cancels an executor stream on terminal completion
+	history  historyRoute
 
 	fbMu sync.Mutex    // serializes fallback stream hooks; may be held while taking mu, never the reverse
 	fb   fallbackState // guarded by fbMu
@@ -63,7 +64,10 @@ func newEntry(rt *runtime, ex Exchange, key exchangeKey, wf wireFormat, op engin
 }
 
 // ctx annotates a context for an engine call of this exchange.
+// The entry itself travels in the context: the plugin StateStore wrapper
+// resolves the history Backend per exchange (credentialStore).
 func (e *entry) ctx(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, entryCtxKey{}, e)
 	if e.annotate == nil {
 		return ctx
 	}

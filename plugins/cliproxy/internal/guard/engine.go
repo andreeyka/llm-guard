@@ -156,7 +156,12 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	}
 	deps := engine.Dependencies{Keys: keys, Events: res.Events, Fingerprinter: res.Fingerprinter}
 	if store != nil {
-		deps.State = store
+		routed, err := newCredentialStore(store, cfg.DataDir, cfg.History.Backend)
+		if err != nil {
+			_ = closeStore()
+			return nil, err
+		}
+		deps.State = routed
 	}
 	e, err := engine.New(policy, engine.Options{Cache: engine.CacheOptions{
 		MaxBytes: cfg.Cache.MaxBytes, MaxEntries: cfg.Cache.MaxEntries, TTL: cfg.Cache.TTL,

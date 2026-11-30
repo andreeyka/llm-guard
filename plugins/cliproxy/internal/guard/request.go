@@ -116,9 +116,14 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID, e.annotate = strict, att.routeID, annotate
 	defer p.table.release(e)
-	if b := backendOf(cfg, wf); b != "" {
+	if cfg.History.Store != historyOff {
+		// The credential is chosen after Mask; the StateStore wrapper resolves
+		// the pending Backend per exchange (credential.go).
+		if cfg.History.Backend != "" {
+			e.history = historyRoute{served: cfg.History.Backend + "/" + string(wf.Engine), source: identityManual}
+		}
 		bound, _ := entryOp(ctx, p.table, e, "bind_backend", cfg.Limits.MaskTimeout, func(ctx context.Context) engine.BindingResult {
-			return e.ex.BindBackend(ctx, b)
+			return e.ex.BindBackend(ctx, pendingBackend)
 		})
 		if !bound.Bound || bound.Fault != nil {
 			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
@@ -233,21 +238,31 @@ func (p *Plugin) refuse(render func(int, string, string) []byte, status int, cod
 }
 
 // interceptAfter never needs the body (omit_body_after): foreign body edits
-// are caught by the executor's digest check (07 §1в D). It binds the host
-// execution attempt (patch (б) stamps execution_attempt on after-hooks only,
-// contract "Пробел 2"). A later attempt of the same request keeps the first
-// binding: the exchange was masked once, and attempt_mismatch is counted.
+// are caught by the executor's digest check (07 §1в D). Every credential
+// attempt passes here on the interceptor path: the attested credential
+// (patch S4c) of the latest attempt becomes the exchange's history Backend,
+// and a continuation selected onto another credential than its parent is
+// terminated for this credential only, so CPA tries the next one. It also
+// binds the execution attempt (patch (б), contract "Пробел 2"); a later
+// attempt keeps the first binding and counts attempt_mismatch.
 func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
-	attempt := attemptOf(r.Metadata)
-	if attempt == "" {
-		return pluginapi.RequestInterceptResponse{}, nil
-	}
 	key := keyOf(r.Metadata, r.CallerScope)
 	if r.RequestID != "" {
 		key.requestID = r.RequestID
 	}
 	e := p.table.get(key)
 	if e == nil {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	if cred := credentialFromMetadata(r.Metadata); cred != nil {
+		if !p.serveCredential(e, cred) {
+			out := p.refuse(e.format.refusalBody, http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")
+			out.TerminateScope = "credential"
+			return out, nil
+		}
+	}
+	attempt := attemptOf(r.Metadata)
+	if attempt == "" {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
 	res, outcome := entryOp(ctx, p.table, e, "bind_attempt", e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.BindingResult {
@@ -262,13 +277,20 @@ func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (plugin
 	return pluginapi.RequestInterceptResponse{}, nil
 }
 
-// backendOf is the configured, operator-attested history namespace with
-// the protocol, or "" when continuity cannot be bound (see HistoryConfig).
-func backendOf(cfg Config, wf wireFormat) string {
-	if cfg.History.Backend == "" || cfg.History.Store == historyOff {
-		return ""
+// serveCredential records the attested credential of the latest attempt as
+// the exchange's history Backend. It reports false for a continuation
+// served by another credential than its parent (terminal refusal).
+func (p *Plugin) serveCredential(e *entry, cred *credentialIdentity) bool {
+	b := cred.backend(e.format)
+	if b == "" {
+		return true
 	}
-	return cfg.History.Backend + "/" + string(wf.Engine)
+	p.attestedCredential.Store(true)
+	if !e.serve(b, identityHost) {
+		p.counters.inc("continuation_credential_mismatch")
+		return false
+	}
+	return true
 }
 
 type completionRequest struct {

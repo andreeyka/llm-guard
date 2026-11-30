@@ -32,7 +32,7 @@ CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$RESEARCH/cpa-patches}
 CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard/required-and-selected-executor}
 CPA_PORT=${CPA_PORT:-18717}
 UP_PORT=${UP_PORT:-18700}
-SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable"}
+SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable credential"}
 export GOCACHE=${GOCACHE:-$RESEARCH/gocache-s7}
 export GOTMPDIR=${GOTMPDIR:-$RESEARCH/gotmp-s7}
 mkdir -p "$GOCACHE" "$GOTMPDIR" "$STAND/bin" "$STAND/run"
@@ -94,7 +94,7 @@ api-keys:
     - name: "fake"
       base-url: "http://127.0.0.1:$UP_PORT/v1"
       keys:
-        - api-key: "sk-fake"
+${KEYS:-        - api-key: "sk-fake"}
       models:
         - name: "echo-model"
           alias: "echo"
@@ -128,6 +128,23 @@ stop() {
 		kill -9 "$pid" 2>/dev/null
 		rm -f "$f"
 	done
+}
+
+# restart_cpa CPA_BIN CONFIG — restart CPA only; the fake upstream, the plugin
+# data_dir and the auth dir (credential-identity.key) survive.
+restart_cpa() {
+	local pid
+	pid=$(cat "$RUN/cpa.pid")
+	kill "$pid" 2>/dev/null
+	for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+	kill -9 "$pid" 2>/dev/null
+	(cd "$RUN" && exec "$1" -config "$2" >"$RUN/cpa.log" 2>&1) &
+	echo $! >"$RUN/cpa.pid"
+	for _ in $(seq 1 80); do
+		curl -s -m 2 "127.0.0.1:$CPA_PORT/v1/models" "${H[@]}" | grep -q '"echo"' && break
+		sleep 0.25
+	done
+	sleep 1
 }
 
 # start CPA_BIN CONFIG [install-plugin]
@@ -502,6 +519,81 @@ scenario_durable() {
 		! grep -qa "$SECRET" "$db"* || fail "plaintext secret in $db"
 	done
 	log "  durable stores: $(ls -la "$RUN/data/history-v2.sqlite" "$RUN/data-two/history-v2.sqlite" | awk '{print $5}' | paste -sd' ') bytes, plaintext secret: none"
+	alive
+}
+
+# responses_turn ID INPUT [PREVIOUS] — one buffered Responses request; prints
+# "<http> <response id> <client text>".
+responses_turn() {
+	local prev="" body resp code
+	[ -n "${3:-}" ] && prev="\"previous_response_id\":\"$3\","
+	body="{\"model\":\"echo\",$prev\"input\":\"$2\"}"
+	resp=$(curl -s -m 20 -w '\n%{http_code}' "127.0.0.1:$CPA_PORT/v1/responses" "${H[@]}" -d "$body")
+	code=$(tail -1 <<<"$resp")
+	resp=$(sed '$d' <<<"$resp")
+	printf '%s %s %s\n' "$code" "$(jq -r '.id // "-"' <<<"$resp" 2>/dev/null)" "$(assemble responses <<<"$resp")"
+}
+
+last_key() { cat "$(ls -t "$UPLOG"/key-*.txt | head -1)"; }
+
+# Credential identity (patch S4c): the history Backend is
+# credential_namespace#credential_id of the serving attempt.
+scenario_credential() {
+	log "== patched CPA, credential identity: two keys, isolated histories"
+	KEYS='        - api-key: "sk-fake"
+        - api-key: "sk-fake2"' mkconfig "$RUN/cred.yaml" "      history: {store: sqlite}"
+	rm -rf "$RUN/data" "$RUN/auths"
+	start "$STAND/bin/cpa-patched" "$RUN/cred.yaml"
+	local t1 id1 k1 t2 k2 t3 k3
+	t1=$(responses_turn c1 "token $SECRET please")
+	id1=$(cut -d' ' -f2 <<<"$t1"); k1=$(last_key)
+	log "  turn 1: http=${t1%% *} id=$id1 key=$k1"
+	[ "${t1%% *}" = 200 ] && [ "$id1" != "-" ] || { fail "credential turn 1: $t1"; return; }
+	# Round robin: the next request goes to the other key.
+	t2=$(responses_turn c2 "RECALL" "$id1"); k2=$(last_key)
+	log "  continuation on key=$k2: http=${t2%% *}"
+	if [ "$k2" != "$k1" ]; then
+		[ "${t2%% *}" = 409 ] || fail "continuation on another credential: $t2"
+	fi
+	t3=$(responses_turn c3 "RECALL" "$id1"); k3=$(last_key)
+	log "  continuation on key=$k3: http=${t3%% *} text=$(cut -d' ' -f3- <<<"$t3" | cut -c1-80)"
+	if [ "$k3" = "$k1" ]; then
+		[ "${t3%% *}" = 200 ] && grep -q "$SECRET" <<<"$t3" || fail "continuation on the same credential not restored: $t3"
+	fi
+	[ "$(upstream_leaks)" = 0 ] || fail "credential scenario leaked"
+	local backends
+	backends=$(wc -l <"$RUN/data/history-backends" 2>/dev/null || echo 0)
+	log "  attested backends: $backends; status: $(curl -s "127.0.0.1:$CPA_PORT/v0/management/llm-guard/status" -H "Authorization: Bearer $MGMT_KEY" -H "X-Management-Key: $MGMT_KEY" | jq -c .history)"
+
+	log "== patched CPA restart: continuation from SQLite"
+	restart_cpa "$STAND/bin/cpa-patched" "$RUN/cred.yaml"
+	local tr kr ok=0
+	for i in 1 2; do # round robin: one of two requests reaches the parent's key
+		tr=$(responses_turn "r$i" "RECALL" "$id1"); kr=$(last_key)
+		log "  after restart key=$kr: http=${tr%% *}"
+		[ "$kr" = "$k1" ] && [ "${tr%% *}" = 200 ] && grep -q "$SECRET" <<<"$tr" && ok=1
+	done
+	[ $ok = 1 ] || fail "continuation after restart not restored"
+
+	log "== patched CPA, failover sk-bad → sk-fake keeps the history under the last attempt"
+	KEYS='        - api-key: "sk-bad"
+        - api-key: "sk-fake"' mkconfig "$RUN/cred-failover.yaml" "      history: {store: sqlite}"
+	rm -rf "$RUN/data"
+	start "$STAND/bin/cpa-patched" "$RUN/cred-failover.yaml"
+	local f1 fid keys
+	responses_turn warm "warm up" >/dev/null # round robin: the next request starts on sk-bad
+	rm -f "$UPLOG"/key-*.txt
+	f1=$(responses_turn f1 "token $SECRET please")
+	fid=$(cut -d' ' -f2 <<<"$f1")
+	keys=$(cat "$UPLOG"/key-*.txt | sort | uniq -c | paste -sd' ')
+	log "  turn 1: http=${f1%% *} upstream keys: $keys"
+	grep -q sk-bad <<<"$keys" && grep -q sk-fake <<<"$keys" || fail "turn 1 did not fail over: $keys"
+	local f2
+	f2=$(responses_turn f2 "RECALL" "$fid")
+	log "  continuation: http=${f2%% *} key=$(last_key) text=$(cut -d' ' -f3- <<<"$f2" | cut -c1-80)"
+	[ "${f2%% *}" = 200 ] && grep -q "$SECRET" <<<"$f2" || fail "failover continuation: $f2"
+	[ "$(wc -l <"$RUN/data/history-backends")" = 1 ] || fail "failover published under more than one credential: $(cat "$RUN/data/history-backends")"
+	[ "$(upstream_leaks)" = 0 ] || fail "failover leaked"
 	alive
 }
 
