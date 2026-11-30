@@ -73,7 +73,8 @@ func isTokenByte(b byte) bool {
 
 // serveTunnel hands a non-TLS tunnel to the HTTP server when it may carry
 // HTTP, where every request and WebSocket upgrade passes the addons whatever
-// its header size. Only a stream that cannot be HTTP is copied as is.
+// its header size. A stream that cannot be HTTP is copied only when raw
+// tunnels are allowed.
 func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.Entry) {
 	isHTTP, err := plainHTTP(cconn.(*wrapClientConn))
 	if err != nil {
@@ -83,6 +84,12 @@ func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.
 		return
 	}
 	if !isHTTP {
+		if e.proxy.Opts.DenyRawTunnel {
+			cconn.Close()
+			conn.Close()
+			logger.WithField("authority", f.ConnContext.Authority).Warn("raw tunnel denied")
+			return
+		}
 		transfer(logger, conn, cconn)
 		cconn.Close()
 		conn.Close()
@@ -90,6 +97,7 @@ func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.
 	}
 	f.ConnContext.ServerConn.client = &http.Client{
 		Transport: &http.Transport{
+			DialTLSContext: refuseDial,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return conn, nil
 			},

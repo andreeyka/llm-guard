@@ -1,0 +1,174 @@
+package guard
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+type targetListener struct {
+	net.Listener
+	accepted, wire *atomic.Int64
+}
+
+func (l targetListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.accepted.Add(1)
+	return countingConn{c, l.wire}, nil
+}
+
+func targetProvider(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
+	accepted, wire, requests := &atomic.Int64{}, &atomic.Int64{}, &atomic.Int64{}
+	p := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(204) }))
+	p.Listener = targetListener{p.Listener, accepted, wire}
+	p.StartTLS()
+	t.Cleanup(p.Close)
+	return p, accepted, wire, requests
+}
+
+// Lazy certificate lookup is local to these tests. Production retains the
+// eager handshake; it may send TLS records, but never a refused HTTP request.
+func targetGuard(t *testing.T, provider *httptest.Server, eager bool) (string, *x509.CertPool) {
+	t.Helper()
+	a := guardWithEndpoint(t, "on_unsupported: block", &recordingProvider{Server: provider})
+	ca := t.TempDir()
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: ca})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AddAddon(proxy.NewUpstreamCertAddon(eager))
+	p.AddAddon(a)
+	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
+	addr := serveTestProxy(t, p)
+	raw, err := os.ReadFile(filepath.Join(ca, "mitmproxy-ca-cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(raw) {
+		t.Fatal("missing MITM CA")
+	}
+	trustForTest(provider.Certificate())
+	return addr, roots
+}
+
+func targetConnect(t *testing.T, addr, host string) net.Conn {
+	t.Helper()
+	c := dialTest(t, addr)
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	r, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || r.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", r, err)
+	}
+	return c
+}
+
+func TestAbsoluteWebSocketSchemeIsJudged(t *testing.T) {
+	for _, eager := range []bool{false, true} {
+		t.Run(fmt.Sprintf("eager=%v", eager), func(t *testing.T) {
+			for _, tc := range []struct {
+				scheme string
+				status int
+				reason string
+			}{
+				{"wss", 422, "unregistered_operation"}, {"http", 421, "misdirected_request"},
+			} {
+				t.Run(tc.scheme, func(t *testing.T) {
+					p, accepted, wire, requests := targetProvider(t)
+					addr, roots := targetGuard(t, p, eager)
+					host := strings.TrimPrefix(p.URL, "https://")
+					c := tls.Client(targetConnect(t, addr, host), &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"})
+					defer c.Close()
+					if err := c.HandshakeContext(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					fmt.Fprintf(c, "GET %s://%s/v1/unlisted HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", tc.scheme, host, host)
+					r, err := http.ReadResponse(bufio.NewReader(c), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b, _ := io.ReadAll(r.Body)
+					r.Body.Close()
+					if r.StatusCode != tc.status || !strings.Contains(string(b), tc.reason) {
+						t.Errorf("response %d %s", r.StatusCode, b)
+					}
+					if requests.Load() != 0 {
+						t.Error("refused HTTP request reached upstream")
+					}
+					if !eager && (accepted.Load() != 0 || wire.Load() != 0) {
+						t.Errorf("upstream accepted %d connections and %d bytes", accepted.Load(), wire.Load())
+					}
+				})
+			}
+		})
+	}
+}
+
+// Only the first TLS record header is changed; the handshake remains a real
+// crypto/tls ClientHello, sent exclusively to a loopback listener.
+type recordVersionConn struct {
+	net.Conn
+	first bool
+}
+
+func (c *recordVersionConn) Write(b []byte) (int, error) {
+	if !c.first {
+		c.first = true
+		b = append([]byte(nil), b...)
+		if len(b) >= 3 && b[0] == 0x16 {
+			b[2] = 4
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+func TestTLSRecordVersionStillIntercepted(t *testing.T) {
+	for _, eager := range []bool{false, true} {
+		t.Run(fmt.Sprintf("eager=%v", eager), func(t *testing.T) {
+			p, accepted, wire, requests := targetProvider(t)
+			addr, roots := targetGuard(t, p, eager)
+			host := strings.TrimPrefix(p.URL, "https://")
+			c := tls.Client(&recordVersionConn{Conn: targetConnect(t, addr, host)}, &tls.Config{InsecureSkipVerify: true})
+			defer c.Close()
+			err := c.HandshakeContext(t.Context())
+			if !eager && (accepted.Load() != 0 || wire.Load() != 0) {
+				t.Fatalf("ClientHello escaped interception: %d connections, %d bytes", accepted.Load(), wire.Load())
+			}
+			if err != nil {
+				return
+			} // Closing an unsupported record is fail-closed.
+			if _, err := c.ConnectionState().PeerCertificates[0].Verify(x509.VerifyOptions{Roots: roots, DNSName: "127.0.0.1"}); err != nil {
+				t.Fatalf("not a MITM certificate: %v", err)
+			}
+			fmt.Fprintf(c, "GET /v1/unlisted HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", host)
+			r, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			if r.StatusCode != 422 || !strings.Contains(string(b), "unregistered_operation") {
+				t.Fatalf("addon did not refuse: %d %s", r.StatusCode, b)
+			}
+			if requests.Load() != 0 || (!eager && accepted.Load() != 0) {
+				t.Fatal("refused request reached upstream")
+			}
+		})
+	}
+}

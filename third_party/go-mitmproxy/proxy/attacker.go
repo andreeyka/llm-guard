@@ -176,22 +176,7 @@ func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		_, _ = res.Write([]byte(`{"reason":"extended_connect_unsupported"}`))
 		return
 	}
-	if req.URL.Scheme == "" {
-		connCtx := req.Context().Value(connContextKey).(*ConnContext)
-		req.URL.Scheme = "https"
-		if connCtx.ClientConn.Tls {
-			req.URL.Scheme = "https"
-		} else {
-			req.URL.Scheme = "http"
-		}
-	}
-	if req.URL.Host == "" {
-		req.URL.Host = req.Host
-	}
-	if misdirected(req) {
-		res.Header().Set("Content-Type", "application/json")
-		res.WriteHeader(http.StatusMisdirectedRequest)
-		_, _ = res.Write([]byte(`{"reason":"misdirected_request"}`))
+	if !requestTarget(res, req) {
 		return
 	}
 
@@ -223,6 +208,7 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 		serverConn.Address = addr
 		serverConn.client = &http.Client{
 			Transport: &http.Transport{
+				DialTLSContext: refuseDial,
 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					return cw, nil
 				},
@@ -298,6 +284,7 @@ func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext)
 
 	serverConn.client = &http.Client{
 		Transport: &http.Transport{
+			DialContext: refuseDial,
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return serverTlsConn, nil
 			},

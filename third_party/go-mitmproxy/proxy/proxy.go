@@ -16,6 +16,8 @@ import (
 )
 
 type Options struct {
+	// DenyRawTunnel closes a tunnel carrying neither TLS nor HTTP instead of copying it raw.
+	DenyRawTunnel       bool
 	DisableSSERecording bool
 	Debug               int
 	Addr                string

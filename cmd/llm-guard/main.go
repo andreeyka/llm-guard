@@ -84,6 +84,7 @@ func run(file string) (result error) {
 	}
 	opts := &proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir}
 	if pub != nil {
+		opts.DenyRawTunnel = true
 		opts.TLSConfig = pub.certs.Config()
 		opts.DialControl = access.DialControl(cfg.Egress.Ports, pub.allow)
 		opts.ReadHeaderTimeout = 10 * time.Second

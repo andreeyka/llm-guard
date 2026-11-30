@@ -17,11 +17,24 @@ type route struct {
 	methods      []string // of an uninspected operation
 }
 
+// requestScheme is the HTTP scheme of a request URL: a WebSocket URL
+// names the same origin as its HTTP scheme.
+func requestScheme(u *url.URL) string {
+	switch u.Scheme {
+	case "ws":
+		return "http"
+	case "wss":
+		return "https"
+	default:
+		return u.Scheme
+	}
+}
+
 func effectivePort(u *url.URL) string {
 	if p := u.Port(); p != "" {
 		return p
 	}
-	if u.Scheme == "https" {
+	if requestScheme(u) == "https" {
 		return "443"
 	}
 	return "80"
@@ -103,7 +116,7 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	host, _ := splitURL(u)
 	segments, match := c.requestPath(u)
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
+		if requestScheme(u) == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
 			return r.entry, true
 		}
 	}
@@ -123,7 +136,7 @@ func (c *Catalog) Unregistered(u *url.URL, method string) bool {
 	port := effectivePort(u)
 	provider := false
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) {
+		if requestScheme(u) == r.scheme && port == r.port && compareParts(r.host, host, matchPart) {
 			provider = true
 			break
 		}
@@ -133,7 +146,7 @@ func (c *Catalog) Unregistered(u *url.URL, method string) bool {
 	}
 	segments, match := c.requestPath(u)
 	for _, r := range c.operations {
-		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) &&
+		if requestScheme(u) == r.scheme && port == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) &&
 			slices.ContainsFunc(r.methods, func(m string) bool { return strings.EqualFold(m, method) }) {
 			return false
 		}
