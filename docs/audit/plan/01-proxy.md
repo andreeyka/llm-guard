@@ -44,21 +44,22 @@
 | Поток | ID | Модуль(и) | Владение файлами | Зависит от | Размер | Тяжёлые тесты | Риск фильтра |
 |---|---|---|---|---|---|---|---|
 | PX-1 | 01, 02, 03, 07 (вход) | `.`, fork, `console` | fork `proxy/target.go` (новый), `attacker.go` (`ServeHTTP`, `initHttpDialFn`, транспорт в `serverTlsHandshake`), `entry.go` (`ServeHTTP`, вызовы `IsTls`), `tunnel.go`, `internal/helper/helper.go`, поле `Options.DenyRawTunnel`; `console/endpoints/match.go`; 1 строка `cmd/llm-guard/main.go` | — | L | да: e2e `internal/guard` (туннели) | да (тест с изменённым заголовком TLS-записи) |
-| PX-2 | 04, 05 | `.`, fork | fork `proxy.go` (`NewProxy`, `getUpstreamProxyUrl`, `getUpstreamConn`), `internal/helper/proxy.go`; `internal/access/proxy.go` (`Public`) | — | S | нет | нет |
+| PX-2 | 04, 05 | `.`, fork, `console` | fork `proxy.go` (`NewProxy`, `getUpstreamProxyUrl`, `getUpstreamConn`), `internal/helper/proxy.go`; новый `console/egress/`; `internal/access/proxy.go` (`Public`, `DialControl`, `nonPublic`) | — | S | нет | нет |
 | PX-3 | 07 (`handleWSS`), 09, 10, 19 (WS) | fork | `proxy/websocket.go`, `proxy/flow.go` (WebSocketData), fork `proxy/addon.go` (WebSocketMessage) | — | M | да: e2e WS `internal/guard` | нет |
 | PX-4 | 06, 08 | fork | `attacker.go` (`attack`: выбор клиента; `connectTLSName`; tls.Config в `serverTlsHandshake`, `httpsTlsDial`, `httpsLazyAttack`), `tls_name_test.go` | PX-1 | M | нет | нет |
 | PX-5 | 12, 13, 21 (п.4) | `.`, fork | fork `proxy.go` (Options, `Close`/`Shutdown`), `entry.go` (server, дедлайны), `attacker.go` (server, `reply`, `recover`, `serveConn`), `tunnel.go` (сброс дедлайна); `internal/access/proxy.go` (`ProxyFilter`); `internal/guard/stream.go` (отказ старта) | PX-1, PX-2, PX-4 | L | да: e2e потоков | нет |
 | PX-6 | 19 (flowencoding, SSE), 21 (п.3) | `.`, fork | удаление `sse.go`, `flowencoding.go`, `instance_logger.go`, `instance_log_addon.go`; `flow.go` (SSE), fork `addon.go` (SSE), `attacker.go` (блок SSE), `proxy.go` (опции), `internal/helper/tls.go`; 1 строка `main.go` | PX-3, PX-5 | M | нет | нет |
-| PX-7 | 14, 22 | `.`, `console` | `internal/guard/{encoding,stream,addon,websocket}.go`; `console/endpoints/{catalog.go,builtin.yaml}` | PX-5 | M | нет | нет |
+| PX-7 | 14, 22, LOW-CON-16 п.1 | `.`, `console` | `internal/guard/{encoding,stream,addon,websocket}.go`; `console/endpoints/{catalog.go,catalog_test.go,builtin.yaml}` | PX-5 | M | нет | нет |
 | PX-8 | 18 | fork | `cert/self_sign_ca.go` | — | S | нет | нет |
 | PX-9 | 15, 16, 17, 21 (п.1,2), 12 (консоль) | `.` | `cmd/llm-guard/{main,history,public,console}.go`; `internal/guard/credentials_e2e_test.go`, `internal/guard/testproxy_test.go` | PX-10 | M | да: `-race -count=50` одного теста | нет |
-| PX-10 | 20 | `.` | `internal/securefs/` (новый), `internal/config/acme.go`, `internal/acmeip/manager.go` | — | S | нет | нет |
+| PX-10 | 20 | `.` | `internal/securefs/` (новый), `internal/config/acme.go`, `internal/acmeip/manager.go` | PX-2 | S | нет | нет |
 | PX-11 | 11, 23 | `.` | `scripts/{run-public,check-engine-module,bench-masking}.sh`, `config.public.example.yaml`, `internal/config/examples_test.go` (новый) | — | S | нет | нет |
 
 ### Порядок
 
 - **Волна 1 (сразу, параллельно):** PX-1, PX-2, PX-3 (P0) и независимые PX-8,
-  PX-10, PX-11. PX-1 и PX-2 оба правят `proxy.go`, но разные куски (PX-1
+  PX-11; PX-10 — сразу после слияния PX-2 (берёт `console/egress`). Консольный
+  поток CO-6 тоже идёт после PX-2 (§2). PX-1 и PX-2 оба правят `proxy.go`, но разные куски (PX-1
   добавляет только поле в `Options`) — git сольёт их сам.
 - **Волна 2:** PX-4 (после PX-1), PX-9 (после PX-10).
 - **Волна 3:** PX-5 (после PX-1, PX-2, PX-4).
@@ -95,6 +96,37 @@ PX-2, PX-3. Файлы форка `attacker.go`/`entry.go`/`tunnel.go` прох�
   `builtin.yaml`. Вызывающие: только `internal/guard` (тот же поток). Плагин
   `plugins/cliproxy` `console/endpoints` не импортирует. Для пользовательских
   `endpoints.d/` поле необязательное — совместимо.
+- PX-7, требование консольного плана (`03-console.md` §2 п.1, `LOW-CON-16`
+  п.1): `WebSocket.Forwardable` (`catalog.go:162-163`) принимает кадры
+  `{"type":"response.interrupt"}}` и `{"type":"response.interrupt"}]`, потому что
+  `json.Decoder.More()` ложен перед `}` и `]`. После закрывающей `}` объекта
+  следующий `d.Token()` обязан вернуть `io.EOF`, иначе кадр не `Forwardable`.
+  Делает PX-7 (владеет `catalog.go`); консольные потоки `console/endpoints` не трогают.
+
+**Единая классификация IP: `console/egress` (вариант А).**
+
+- Пакет `console/egress` создаёт P0-поток PX-2, сразу с правильной
+  классификацией: `Public(netip.Addr) bool` (`Unmap`, отказ для адреса с зоной,
+  стандартные предикаты и список `nonPublic`, перенесённый из
+  `internal/access/proxy.go` 1:1) и
+  `Control(allow []netip.Prefix) func(network, address string, c syscall.RawConn) error`
+  (только адрес; порт не проверяет). Сигнатуры — ровно те, что в брифе CO-6
+  консольного плана, так что CO-6 пакет только переиспользует.
+- `internal/access` делегирует: `access.Public` и список `nonPublic` удаляются,
+  `access.DialControl(ports, allow)` проверяет порт и вызывает
+  `egress.Control(allow)`. Вызывающие `access.Public`: только `DialControl` (PX-2)
+  и `internal/config/acme.go` (PX-10 сразу использует `egress.Public`).
+- Почему А, а не Б: работа та же по объёму (перенос ~40 строк вместе с
+  правкой зоны), P0 не задерживается — PX-2 маленький и стоит в волне 1, а
+  вариант Б заставил бы чинить зону дважды и держать две таблицы до переноса.
+  `console` — уже зависимость корня и плагина, `engine` не затрагивается.
+- **Зависимость:** CO-6 стартует после слияния PX-2 (или от ветки PX-2). Если
+  CO-6 нужно начать раньше, он создаёт `console/egress` по тем же сигнатурам и
+  тестам, а PX-2 берёт пакет из его ветки — но владелец пакета один: по
+  умолчанию PX-2. PX-10 зависит от PX-2 (использует `egress.Public`).
+- `SEC-PROXY-03`/`04` классификацию не затрагивают: они о том, чтобы каждое
+  соединение проходило через диалер с `Control` (PX-1 запрещает второй dial,
+  PX-2 отключает upstream-прокси из окружения при `DialControl`).
 
 Тегов модулей эти правки не требуют до выпуска: `console` меняется аддитивно,
 изменения форка внутренние для корневого модуля. При выпуске — обычный порядок
@@ -383,7 +415,9 @@ go vet ./... && (cd console && go vet ./endpoints)
 
 **Владение.** fork `proxy/proxy.go` — только `NewProxy`, `getUpstreamProxyUrl`,
 `getUpstreamConn`; `internal/helper/proxy.go`; `proxy/upstream_test.go` (новый);
-`internal/access/proxy.go` — только `Public`; `internal/access/access_test.go`;
+новый пакет `console/egress/` (`egress.go`, `egress_test.go`);
+`internal/access/proxy.go` — только `Public`, `nonPublic`, `DialControl`;
+`internal/access/access_test.go`;
 `docs/configuration.md` (публичный режим), `GUARD-PATCH.md`, `MIGRATION.md`.
 Не трогать `Options` (PX-1 и PX-5 добавляют поля) и `ProxyFilter` (PX-5).
 
@@ -399,11 +433,33 @@ go vet ./... && (cd console && go vet ./endpoints)
    `dialer` используется и для соединения с HTTP(S)-прокси, и как
    `forward`-диалер SOCKS5 (`proxy.SOCKS5("tcp", host, auth, dialer)`), чтобы у
    него были таймауты; `getUpstreamConn` передаёт `proxy.dialer()`.
-4. `access.Public`: после `ip = ip.Unmap()` — `if ip.Zone() != "" { return false }`
-   (комментарий: адрес, привязанный к интерфейсу, не бывает глобальным).
+4. Новый пакет `console/egress` (модуль `console`; единая классификация IP
+   для корня, плагина и консоли, см. §2; консольный поток CO-6 его только
+   переиспользует):
+   ```go
+   // Public reports whether addr is a globally routable unicast address. An
+   // address scoped to an interface (IPv6 zone) never is.
+   func Public(addr netip.Addr) bool
+   // Control is a net.Dialer.Control hook: it refuses a destination, after
+   // name resolution, that is not public unless allow covers it. Ports are
+   // the caller's policy.
+   func Control(allow []netip.Prefix) func(network, address string, c syscall.RawConn) error
+   var ErrDestination = errors.New("destination is not allowed by egress policy")
+   ```
+   `Public`: `Unmap`; `Zone() != ""` → false; затем нынешние предикаты и список
+   `nonPublic` из `internal/access/proxy.go` 1:1. `Control`: `netip.ParseAddrPort`,
+   ошибка разбора → `ErrDestination`; адрес в `allow` → nil; иначе `Public`.
+5. `internal/access`: удалить `Public` и `nonPublic`; `access.ErrDestination =
+   egress.ErrDestination`; `DialControl(ports, allow)` проверяет порт и
+   делегирует `egress.Control(allow)`. Других вызывающих `access.Public`, кроме
+   `internal/config/acme.go` (его переводит PX-10), нет — проверить `grep`.
 
 **Тесты.**
-- `TestPublicRejectsZonedAddress` (`internal/access`): `fec0::1%eth0`,
+- `TestPublicMatrix` (`console/egress`), таблица из брифа CO-6 консольного
+  плана: `127.0.0.1`, `10.1.2.3`, `172.16.0.1`, `192.168.1.1`, `169.254.169.254`,
+  `100.64.0.1`, `::1`, `fe80::1`, `::ffff:127.0.0.1`, `64:ff9b::a00:1`, `fc00::1` →
+  false; `8.8.8.8`, `2001:4860::8888` → true.
+- `TestPublicRejectsZonedAddress` (`console/egress`): `fec0::1%eth0`,
   `64:ff9b::7f00:1%eth0`, `64:ff9b:1::1%lo`, `::7f00:1%eth0`, `100::1%eth0`,
   `2001::1%eth0`, `2002::1%eth0`, `2606:4700:4700::1111%eth0` → false; тот же
   `2606:4700:4700::1111` без зоны → true.
@@ -423,6 +479,7 @@ go vet ./... && (cd console && go vet ./endpoints)
 **Проверка.**
 ```bash
 go test -race ./internal/access -count=1
+(cd console && go test -race ./egress -count=1 && go vet ./egress)
 go test -race github.com/lqqyt2423/go-mitmproxy/proxy -run 'TestDialControl|TestNewProxy|TestGetProxyConn' -count=1
 go test github.com/lqqyt2423/go-mitmproxy/... -count=1
 go test ./cmd/llm-guard -run TestPublicMode -count=1
@@ -769,14 +826,16 @@ go test ./cmd/llm-guard -count=1
 журнал WebSocket-сессий правдив.
 
 **ID.** [`REL-PROXY-14`](../01-proxy-transport-access.md#rel-proxy-14),
-[`LOW-GUARD-22`](../01-proxy-transport-access.md#low-guard-22).
+[`LOW-GUARD-22`](../01-proxy-transport-access.md#low-guard-22),
+[`LOW-CON-16`](../03-console-storage-ui.md) п.1 — требование консольного плана
+(`docs/audit/plan/03-console.md` §2 п.1), т.к. `console/endpoints` принадлежит этому плану.
 
 **Зависит от** PX-5 (`internal/guard/stream.go`).
 
 **Владение.** `internal/guard/encoding.go`, `stream.go` (декодирование в
 `streamResponse`), `addon.go` (все места с `Content-Encoding`; признак потока;
 исход `finish` для апгрейда), `internal/guard/websocket.go` (`refused`);
-`console/endpoints/catalog.go`, `console/endpoints/builtin.yaml` и тест каталога;
+`console/endpoints/catalog.go` (`Entry`, `Compatible`, `Forwardable`), `console/endpoints/builtin.yaml`, `console/endpoints/catalog_test.go`;
 тесты `internal/guard/encoding_test.go` (новый), `stream_test.go`,
 `websocket_*_test.go`; `docs/configuration.md` (поле `stream` в реестре).
 
@@ -812,6 +871,12 @@ go test ./cmd/llm-guard -count=1
 5. `socket.refused`: если у потока нет exchange (`fl.exchange == nil`) и включён
    `CaptureOriginals`, записать `fl.original = data` — в одном месте вместо
    разрозненных присваиваний (убрать присваивание в `Client`).
+6. `WebSocket.Forwardable` (`console/endpoints/catalog.go:162-163`): сейчас
+   `_, err := d.Token(); return err == nil && !d.More()` пропускает кадры с
+   лишней `}` или `]`, потому что `More()` ложен перед закрывающей скобкой.
+   Заменить на: прочитать закрывающую `}` (ошибка → false), затем
+   `_, err = d.Token(); return err == io.EOF` — после объекта во входе не должно
+   быть ничего, кроме пробелов.
 
 **Тесты.**
 - `TestCodings` — `GZIP`, `x-gzip`, `Identity`, `identity, GZIP`, два заголовка
@@ -824,6 +889,9 @@ go test ./cmd/llm-guard -count=1
 - `TestVertexStreamRawPredictStreaming` — `…:streamRawPredict` без `"stream": true`
   открывает exchange со `Streaming: true` (поток SSE восстанавливается, а не
   `unsupported_stream`).
+- `TestWebSocketForwardable` (`console/endpoints/catalog_test.go`): добавить
+  строки `{"type":"response.interrupt"}}` и `{"type":"response.interrupt"}]` → false
+  (сейчас true); существующие строки не меняются.
 - `TestCatalogStreamFlag` (`console/endpoints`) — `stream: true` читается из YAML,
   у встроенных `gemini-stream`, `vertex-claude-stream` оно выставлено.
 - `TestWebSocketPassedUpgradeDelivery` — при `on_unsupported: pass` журнал
@@ -989,8 +1057,8 @@ go vet ./cmd/llm-guard ./internal/guard
    // same directory, fsync, rename, fsync of the directory.
    func WriteFile(name string, data []byte) error
    ```
-2. `validateACMEIP`: `netip.ParseAddr(a.IP)` + `access.Public(addr)` (цикла
-   импорта нет: `internal/access` не импортирует `internal/config`).
+2. `validateACMEIP`: `netip.ParseAddr(a.IP)` + `egress.Public(addr)` из
+   `console/egress` (создаёт PX-2; поток PX-10 начинать от ветки с PX-2).
    `directory`: схема `https`, `u.User == nil`, `u.Hostname()` непустой, не `.`/`..`,
    без `/` и `\` в `u.Host`.
 3. `acmeip.New`: та же проверка хоста (защита при вызове в обход `config.Read`),
