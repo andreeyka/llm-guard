@@ -145,55 +145,10 @@ func (f *Flow) MarshalJSON() ([]byte, error) {
 	return json.Marshal(j)
 }
 
-type WebSocketMessage struct {
-	Type       int
-	Content    []byte
-	FromClient bool
-	Timestamp  time.Time
-}
+// WebSocketData marks an active WebSocket session without retaining its messages.
+type WebSocketData struct{}
 
-func (m *WebSocketMessage) MarshalJSON() ([]byte, error) {
-	typeAlias := struct {
-		Type       int    `json:"type"`
-		Content    string `json:"content"`    // base64 encoded
-		FromClient bool   `json:"fromClient"`
-		Timestamp  string `json:"timestamp"`
-	}{
-		Type:       m.Type,
-		Content:    string(m.Content), // []byte 会被编码为 base64
-		FromClient: m.FromClient,
-		Timestamp:  m.Timestamp.Format(time.RFC3339Nano),
-	}
-	return json.Marshal(typeAlias)
-}
-
-func newWebSocketMessage(msgType int, content []byte, fromClient bool) *WebSocketMessage {
-	return &WebSocketMessage{
-		Type:       msgType,
-		Content:    content,
-		FromClient: fromClient,
-		Timestamp:  time.Now(),
-	}
-}
-
-type WebSocketData struct {
-	Messages []*WebSocketMessage
-
-	mu sync.Mutex
-}
-
-func newWebSocketData() *WebSocketData {
-	return &WebSocketData{
-		Messages: make([]*WebSocketMessage, 0),
-	}
-}
-
-func (wsData *WebSocketData) addMessage(msgType int, content []byte, fromClient bool) {
-	msg := newWebSocketMessage(msgType, content, fromClient)
-	wsData.mu.Lock()
-	defer wsData.mu.Unlock()
-	wsData.Messages = append(wsData.Messages, msg)
-}
+func newWebSocketData() *WebSocketData { return &WebSocketData{} }
 
 // SSEEvent represents a single Server-Sent Event
 type SSEEvent struct {

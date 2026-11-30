@@ -1,0 +1,326 @@
+package proxy
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func wsTestProxy(t *testing.T, addons ...Addon) *websocket.Dialer {
+	t.Helper()
+	p, err := NewProxy(&Options{CaRootPath: t.TempDir(), SslInsecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addons {
+		p.AddAddon(a)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.Serve(ln) }()
+	t.Cleanup(func() { p.Close(); <-done })
+	u := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	return &websocket.Dialer{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, HandshakeTimeout: 3 * time.Second}
+}
+
+func wsEcho(t *testing.T) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			k, rd, err := c.NextReader()
+			if err != nil {
+				return
+			}
+			wr, err := c.NextWriter(k)
+			if err != nil {
+				return
+			}
+			_, err = io.Copy(wr, rd)
+			if err != nil {
+				return
+			}
+			if wr.Close() != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+func wsURL(s *httptest.Server) string { return "ws" + strings.TrimPrefix(s.URL, "http") + "/socket" }
+func wsFailure(t *testing.T, d *websocket.Dialer, target string, status int, reason string) {
+	t.Helper()
+	c, res, err := d.Dial(target, nil)
+	if c != nil {
+		c.Close()
+	}
+	if err == nil || res == nil {
+		t.Fatalf("wanted HTTP failure, response=%v error=%v", res, err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode != status || !res.Close || !strings.Contains(string(b), `"reason":"`+reason+`"`) {
+		t.Fatalf("status=%d close=%v body=%q", res.StatusCode, res.Close, b)
+	}
+	if strings.Contains(string(b), "provider-secret") || res.Header.Get("X-Secret") != "" {
+		t.Fatal("upstream response leaked")
+	}
+}
+
+type wsWaitForRefusal struct {
+	BaseAddon
+	ready <-chan struct{}
+}
+
+func (a *wsWaitForRefusal) Requestheaders(f *Flow) {
+	if isWebSocketUpgrade(f.Request.raw) {
+		<-a.ready
+	}
+}
+
+func TestWebSocketUpstreamUnavailable(t *testing.T) {
+	// Refuse the second connection (the first is the CONNECT tunnel probe).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	go func() {
+		c, e := ln.Accept()
+		ln.Close()
+		close(ready)
+		if e == nil {
+			defer c.Close()
+			io.Copy(io.Discard, c)
+		}
+	}()
+	t.Cleanup(func() { ln.Close() })
+	wsFailure(t, wsTestProxy(t, &wsWaitForRefusal{ready: ready}), "ws://"+ln.Addr().String()+"/", 502, "upstream_unavailable")
+}
+func TestWebSocketUpstreamRefusesUpgrade(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Secret", "secret")
+		w.WriteHeader(401)
+		io.WriteString(w, "provider-secret")
+	}))
+	defer s.Close()
+	wsFailure(t, wsTestProxy(t), wsURL(s), 502, "upstream_refused_upgrade")
+}
+
+type wsRewrite struct {
+	BaseAddon
+	host string
+}
+
+func (a *wsRewrite) Requestheaders(f *Flow) {
+	if isWebSocketUpgrade(f.Request.raw) {
+		u := *f.Request.URL
+		u.Host = a.host
+		f.Request.URL = &u
+	}
+}
+func TestWebSocketTargetFromFlowURL(t *testing.T) {
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "wrong target", 401) }))
+	defer first.Close()
+	second := wsEcho(t)
+	u, _ := url.Parse(second.URL)
+	d := wsTestProxy(t, &wsRewrite{host: u.Host})
+	c, _, err := d.Dial(wsURL(first), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err = c.WriteMessage(websocket.TextMessage, []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := c.ReadMessage()
+	if err != nil || string(b) != "second" {
+		t.Fatalf("%q %v", b, err)
+	}
+}
+
+type wsPanicAddon struct {
+	BaseAddon
+	direction string
+	ends      chan error
+}
+
+func (a *wsPanicAddon) WebSocketRelay(f *Flow) WebSocketRelay {
+	return &wsPanicRelay{addon: a, panicHere: f.Request.URL.Query().Get("panic") == "yes"}
+}
+
+type wsPanicRelay struct {
+	addon     *wsPanicAddon
+	panicHere bool
+}
+
+func (r *wsPanicRelay) MaxMessageBytes() int64 { return 1 << 20 }
+func (r *wsPanicRelay) Client(k int, b []byte, s WebSocketSend) error {
+	if r.panicHere && r.addon.direction == "client" {
+		panic("client boom")
+	}
+	return s(k, b)
+}
+func (r *wsPanicRelay) Server(k int, b []byte, s WebSocketSend) error {
+	if r.panicHere && r.addon.direction == "server" {
+		panic("server boom")
+	}
+	return s(k, b)
+}
+func (r *wsPanicRelay) End(err error) { r.addon.ends <- err }
+func TestWebSocketRelayPanicClosesSession(t *testing.T) {
+	for _, dir := range []string{"client", "server"} {
+		t.Run(dir, func(t *testing.T) {
+			a := &wsPanicAddon{direction: dir, ends: make(chan error, 2)}
+			d := wsTestProxy(t, a)
+			s := wsEcho(t)
+			c, _, err := d.Dial(wsURL(s)+"?panic=yes", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			c.WriteMessage(websocket.TextMessage, []byte("boom"))
+			_, _, err = c.ReadMessage()
+			if !websocket.IsCloseError(err, 1011) {
+				t.Fatalf("close: %v", err)
+			}
+			select {
+			case err = <-a.ends:
+				var closed *WebSocketClose
+				if !errors.As(err, &closed) || closed.Code != 1011 || closed.Client != (dir == "client") {
+					t.Fatalf("End: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("End blocked")
+			}
+			next, _, err := d.Dial(wsURL(s), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			next.SetReadDeadline(time.Now().Add(3 * time.Second))
+			next.WriteMessage(websocket.TextMessage, []byte("alive"))
+			_, b, err := next.ReadMessage()
+			if err != nil || string(b) != "alive" {
+				t.Fatalf("next session: %q %v", b, err)
+			}
+		})
+	}
+}
+
+func TestWebSocketHandshakeTimeout(t *testing.T) {
+	old := wsHandshakeTimeout
+	wsHandshakeTimeout = 100 * time.Millisecond
+	defer func() { wsHandshakeTimeout = old }()
+	release := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer s.Close()
+	defer close(release)
+	d := wsTestProxy(t)
+	wsFailure(t, d, wsURL(s), 504, "upstream_timeout")
+}
+
+func TestWebSocketPassThroughStreamsFrames(t *testing.T) {
+	s := wsEcho(t)
+	c, _, err := wsTestProxy(t).Dial(wsURL(s), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(30 * time.Second))
+	block := bytes.Repeat([]byte("streaming data! "), 16384)
+	for i := 0; i < 200; i++ {
+		if err := c.WriteMessage(websocket.BinaryMessage, block); err != nil {
+			t.Fatal(err)
+		}
+		k, b, err := c.ReadMessage()
+		if err != nil || k != websocket.BinaryMessage || !bytes.Equal(b, block) {
+			t.Fatalf("message %d: %v", i, err)
+		}
+	}
+	// Hash a 64 MiB message while producing and receiving it incrementally.
+	writeDone := make(chan error, 1)
+	go func() {
+		w, e := c.NextWriter(websocket.BinaryMessage)
+		if e == nil {
+			_, e = io.CopyN(w, &wsRepeater{}, 64<<20)
+			if e == nil {
+				e = w.Close()
+			}
+		}
+		writeDone <- e
+	}()
+	_, r, err := c.NextReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sha256.New()
+	n, err := io.Copy(got, r)
+	if err != nil || n != 64<<20 {
+		t.Fatalf("large message: %d %v", n, err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.New()
+	io.CopyN(want, &wsRepeater{}, 64<<20)
+	if !bytes.Equal(got.Sum(nil), want.Sum(nil)) {
+		t.Fatal("large message changed")
+	}
+	// A partial message must reach the peer before its writer closes.
+	w, err := c.NextWriter(websocket.BinaryMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.Write(block); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	_, r, err = c.NextReader()
+	if err != nil {
+		t.Fatalf("message buffered in full: %v", err)
+	}
+	prefix := make([]byte, 1024)
+	if _, err = io.ReadFull(r, prefix); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(prefix, block[:1024]) {
+		t.Fatal("prefix changed")
+	}
+	w.Close()
+}
+
+type wsRepeater struct{}
+
+func (*wsRepeater) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+func TestWebSocketTLSUpstreamRefusesUpgrade(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401); io.WriteString(w, "provider-secret") }))
+	defer s.Close()
+	wsFailure(t, wsTestProxy(t), wsURL(s), 502, "upstream_refused_upgrade")
+}

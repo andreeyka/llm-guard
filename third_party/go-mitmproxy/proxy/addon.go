@@ -46,7 +46,6 @@ type Addon interface {
 	AccessProxyServer(req *http.Request, res http.ResponseWriter)
 
 	WebSocketStart(*Flow)
-	WebSocketMessage(*Flow)
 	WebSocketEnd(*Flow)
 
 	// Server-Sent Events hooks
@@ -80,7 +79,6 @@ func (addon *BaseAddon) StreamRequestModifier(f *Flow, in io.Reader) io.Reader  
 func (addon *BaseAddon) StreamResponseModifier(f *Flow, in io.Reader) io.Reader       { return in }
 func (addon *BaseAddon) AccessProxyServer(req *http.Request, res http.ResponseWriter) {}
 func (addon *BaseAddon) WebSocketStart(*Flow)                                         {}
-func (addon *BaseAddon) WebSocketMessage(*Flow)                                       {}
 func (addon *BaseAddon) WebSocketEnd(*Flow)                                           {}
 func (addon *BaseAddon) SSEStart(*Flow)    {}
 func (addon *BaseAddon) SSEMessage(*Flow)  {}
@@ -145,33 +143,11 @@ func (addon *LogAddon) WebSocketStart(f *Flow) {
 		f.ConnContext.ServerConn.Address)
 }
 
-// WebSocketMessage 记录 WebSocket 消息
-func (addon *LogAddon) WebSocketMessage(f *Flow) {
-	lastMsg := f.WebSocket.Messages[len(f.WebSocket.Messages)-1]
-	direction := "C->S"
-	if !lastMsg.FromClient {
-		direction = "S->C"
-	}
-	msgType := "TEXT"
-	if lastMsg.Type == 2 {
-		msgType = "BINARY"
-	}
-
-	// 只记录消息长度，不记录内容
-	log.Infof("%v WebSocket MSG %s %s [%s] len=%d\n",
-		f.ConnContext.ClientConn.Conn.RemoteAddr(),
-		f.Request.URL.String(),
-		direction,
-		msgType,
-		len(lastMsg.Content))
-}
-
 // WebSocketEnd 记录 WebSocket 连接结束
 func (addon *LogAddon) WebSocketEnd(f *Flow) {
-	log.Infof("%v WebSocket END %s - %d messages\n",
+	log.Infof("%v WebSocket END %s\n",
 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
-		f.Request.URL.String(),
-		len(f.WebSocket.Messages))
+		f.Request.URL.String())
 }
 
 // SSEStart 记录 SSE 流开始

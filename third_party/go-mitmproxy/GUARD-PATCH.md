@@ -122,3 +122,40 @@ every closed proxy, its addons and their compiled rules alive: a test process
 grew by hundreds of megabytes per proxy-backed test until it was killed. The
 listener now closes (Accept returns net.ErrClosed, a late connection is closed
 rather than blocking). Test: TestCloseStopsAttacker.
+
+## PX-3: WebSocket session target, failures, panic recovery and streaming
+
+SEC-PROXY-07: `handleWSS` copies the URL seen by addons, maps HTTP(S) to
+WS(S), removes userinfo and derives both the dial request and canonical server
+address from that copy. It does not replace the incoming request URL. The dead
+`handle` path and its connection response writer are removed.
+
+REL-PROXY-09: each message pump recovers panics, logs the stack and returns a
+1011 `internal_error` close to the client and relay. Both pumps finish before
+`End`, which is now deferred so handler panics also release relay resources.
+
+REL-PROXY-10: upstream handshakes use the request context, a 30-second timeout
+and TLS 1.2 minimum. Before client upgrade, refusal yields 502
+`upstream_refused_upgrade`, timeout yields 504 `upstream_timeout`, and other
+connection failures yield 502 `upstream_unavailable`. Responses are JSON with
+`Connection: close`; upstream response bodies and headers are not forwarded.
+Gorilla still owns closing failed handshake connections. An approved addition
+to the brief sets `closeAfterResponse` before dialing: the upstream wrapper
+must not close a TLS client before its error response is written. A successful
+upgrade leaves HTTP keep-alive and its WebSocket connection owns closure.
+
+DOS-MITM-19 (WebSocket): sessions without a relay copy messages with
+`NextReader`, `NextWriter` and `io.Copy`, retaining only transport buffers.
+`WebSocketMessage` (type and addon hook) and `WebSocketData.Messages` are
+removed; `WebSocketData` remains a session marker, and start/end hooks remain.
+Relayed sessions still read whole messages under the relay's read limit.
+
+Regression tests in `proxy/websocket_test.go` cover both relay panic directions
+and a subsequent healthy session, unavailable and refusing upstreams, handshake
+timeout, a rewritten flow target, and TLS-tunnel refusal. Streaming tests echo
+200 messages of 256 KiB, hash a 64 MiB message, and verify that a partial message
+arrives before its sender closes the message writer.
+
+Validation: `go test -race github.com/lqqyt2423/go-mitmproxy/proxy -run
+'TestWebSocket|TestSession|TestCloseStopsAttacker' -count=1` and
+`go test -race ./internal/guard -run TestWebSocket -count=1` from the root module.
