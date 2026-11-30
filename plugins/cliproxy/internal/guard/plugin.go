@@ -245,6 +245,7 @@ func capabilities(cfg Config) map[string]any {
 		"request_lifecycle_plugin":             true,
 		"response_interceptor":                 fallback,
 		"response_stream_interceptor":          fallback,
+		"response_stream_interceptor_end":      fallback, // CPA patch (в); stock CPA ignores it
 		"management_api":                       true,
 	}
 }

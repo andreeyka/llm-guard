@@ -26,7 +26,7 @@ func TestRegisterMetadataAndCapabilities(t *testing.T) {
 		t.Fatalf("schema=%d", reg.SchemaVersion)
 	}
 	c := reg.Capabilities
-	for _, k := range []string{"model_router", "executor", "request_interceptor", "request_lifecycle_plugin", "management_api", "request_interceptor_omit_body_after", "response_interceptor", "response_stream_interceptor"} {
+	for _, k := range []string{"model_router", "executor", "request_interceptor", "request_lifecycle_plugin", "management_api", "request_interceptor_omit_body_after", "response_interceptor", "response_stream_interceptor", "response_stream_interceptor_end"} {
 		if c[k] != true {
 			t.Errorf("capability %s=%v", k, c[k])
 		}
@@ -392,8 +392,8 @@ func TestFallbackStreamChunks(t *testing.T) {
 	h := newHarness(t, "")
 	h.eng.holdBytes = "[dlp:"
 	h.before("r1", "claude", nil)
-	chunk := func(idx int, body string) pluginapi.StreamChunkInterceptResponse {
-		var out pluginapi.StreamChunkInterceptResponse
+	chunk := func(idx int, body string) chunkResponse {
+		var out chunkResponse
 		h.call(pluginabi.MethodResponseInterceptStreamChunk, chunkRequest{StreamChunkInterceptRequest: pluginapi.StreamChunkInterceptRequest{
 			RequestID: "r1", ChunkIndex: idx, Body: []byte(body), Metadata: meta("r1"),
 			ResponseHeaders: http.Header{"Content-Type": {"text/event-stream"}}}}, &out)
@@ -408,10 +408,33 @@ func TestFallbackStreamChunks(t *testing.T) {
 	if r := chunk(1, "secret:FAKE0001] b\n\n"); !contains(r.Body, secret) {
 		t.Fatalf("released chunk: %s", r.Body)
 	}
+	if r := chunk(2, "tail [dlp:"); !r.DropChunk {
+		t.Fatalf("held tail not dropped: %+v", r)
+	}
+	// Patch (в) end-of-stream call releases the held tail as separate bodies.
+	var end chunkResponse
+	h.call(pluginabi.MethodResponseInterceptStreamChunk, chunkRequest{EndOfStream: true, StreamChunkInterceptRequest: pluginapi.StreamChunkInterceptRequest{
+		RequestID: "r1", ChunkIndex: 3, Metadata: meta("r1")}}, &end)
+	if len(end.Bodies) != 1 || string(end.Bodies[0]) != "tail [dlp:" {
+		t.Fatalf("end of stream: %+v", end)
+	}
 	h.complete("r1", pluginapi.RequestCompletionSucceeded)
 	x := h.eng.all()[0]
-	if len(x.streamEnds) != 1 || len(x.finished()) != 1 {
-		t.Fatalf("fallback stream not finished at completion: %+v %+v", x.streamEnds, x.finished())
+	if len(x.streamEnds) != 1 || x.streamEnds[0].Kind != engine.CleanEOF || len(x.finished()) != 1 {
+		t.Fatalf("fallback stream not finished once: %+v %+v", x.streamEnds, x.finished())
+	}
+}
+
+func TestFallbackStreamWithoutEndIsFinishedAtCompletion(t *testing.T) {
+	h := newHarness(t, "")
+	h.before("r1", "openai", nil)
+	var out chunkResponse
+	h.call(pluginabi.MethodResponseInterceptStreamChunk, chunkRequest{StreamChunkInterceptRequest: pluginapi.StreamChunkInterceptRequest{
+		RequestID: "r1", ChunkIndex: 0, Body: []byte(`{"x":1}`), Metadata: meta("r1")}}, &out)
+	h.complete("r1", pluginapi.RequestCompletionSucceeded)
+	x := h.eng.all()[0]
+	if len(x.streamEnds) != 1 || x.streamEnds[0].Kind != engine.ClientCanceled {
+		t.Fatalf("stock CPA: stream must be finished without output at completion: %+v", x.streamEnds)
 	}
 }
 

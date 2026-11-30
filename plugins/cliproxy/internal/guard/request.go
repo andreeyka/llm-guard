@@ -49,6 +49,10 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	if !ok {
 		return p.refuse(genericRefusal, http.StatusUnsupportedMediaType, codeUnsupportedFmt, "llm-guard does not support this request protocol"), nil
 	}
+	att := attestationOf(r.Metadata)
+	if att.present {
+		p.attested.Store(true)
+	}
 	if p.draining.Load() {
 		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeDraining, "llm-guard is shutting down"), nil
 	}
@@ -68,10 +72,6 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		return p.refuse(wf.refusalBody, http.StatusInternalServerError, codeNoRequestID, "llm-guard cannot correlate the request"), nil
 	}
 
-	att := attestationOf(r.Metadata)
-	if att.present {
-		p.attested.Store(true)
-	}
 	strict := op == engine.Generate && (rt.cfg.Strict == StrictRequired || rt.cfg.Strict == StrictAuto && att.present)
 	if strict {
 		switch {
