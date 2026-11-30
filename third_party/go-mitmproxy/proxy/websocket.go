@@ -236,7 +236,12 @@ func (h *webSocketHandler) forwardMessages(clientWS, serverWS *websocket.Conn, f
 
 func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request) error {
 	// 修复 WebSocket URL，确保包含完整的 scheme 和 host
-	serverURL := "wss://" + req.Host + req.URL.RequestURI()
+	// A plain tunnel carries ws; the attacker marks it with an http URL.
+	scheme := "wss://"
+	if req.URL.Scheme == "http" {
+		scheme = "ws://"
+	}
+	serverURL := scheme + req.Host + req.URL.RequestURI()
 	log.Debugf("Connecting to WSS server: %s", serverURL)
 	if parsedURL, err := url.Parse(serverURL); err == nil {
 		req.URL = parsedURL

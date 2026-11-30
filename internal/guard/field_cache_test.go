@@ -24,7 +24,7 @@ func TestFieldCacheReplay(t *testing.T) {
 	defer c.close()
 	run := func(rev string, project byte) (domain.WorkLimits, int) {
 		t.Helper()
-		l := domain.WorkLimits{Accounting: "measured", ScanBytes: 1000000, Tokens: 4096, Candidates: 8192, ItemHashBytes: 4096, FieldHashBytes: 4096, NewTextBytes: 4096, Occurrences: 4096, OutputBytes: 4096}
+		l := domain.WorkLimits{ScanBytes: 1000000, Tokens: 4096, Candidates: 8192, ItemHashBytes: 4096, FieldHashBytes: 4096, NewTextBytes: 4096, Occurrences: 4096, OutputBytes: 4096}
 		b, e := domain.NewWorkBudget(l)
 		if e != nil {
 			t.Fatal(e)
@@ -163,8 +163,8 @@ func TestCacheExpiresWhileIdle(t *testing.T) {
 	w := Turn{cache: c}
 	w.retain([32]byte{}, "sample", 10)
 	w.publishCache()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	// Expiry runs on its own goroutine; wait for it as long as the test may.
+	for t.Context().Err() == nil {
 		c.mu.Lock()
 		size, count := c.bytes, c.count
 		c.mu.Unlock()

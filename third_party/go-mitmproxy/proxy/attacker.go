@@ -154,6 +154,12 @@ func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 	if req.URL.Host == "" {
 		req.URL.Host = req.Host
 	}
+	if misdirected(req) {
+		res.Header().Set("Content-Type", "application/json")
+		res.WriteHeader(http.StatusMisdirectedRequest)
+		_, _ = res.Write([]byte(`{"reason":"misdirected_request"}`))
+		return
+	}
 
 	if strings.EqualFold(req.Header.Get("Connection"), "Upgrade") && strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
 		f := newFlow()

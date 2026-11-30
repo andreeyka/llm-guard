@@ -2,55 +2,38 @@ package domain
 
 import "math"
 
-// WorkLimits bounds the selected fields of one request. Candidates include raw
-// matches, open compound targets and the fragments emitted by overlap resolution.
+// WorkLimits bounds the physical work spent on one request. ScanBytes counts
+// the bytes the detector reads, Candidates the raw matches, open compound
+// targets and the fragments emitted by overlap resolution. Every counter is
+// checked; a WorkPolicy derives the limits from the size of the body.
 type WorkLimits struct {
-	Accounting     string `yaml:"accounting"`
-	ScanBytes      int    `yaml:"max_scan_bytes"`
-	Tokens         int    `yaml:"max_input_tokens"`
-	Candidates     int    `yaml:"max_candidates"`
-	ItemHashBytes  int    `yaml:"max_item_hash_bytes"`
-	FieldHashBytes int    `yaml:"max_field_hash_bytes"`
-	NewTextBytes   int    `yaml:"max_new_text_bytes"`
-	Occurrences    int    `yaml:"max_occurrences"`
-	OutputBytes    int    `yaml:"max_output_bytes"`
+	ScanBytes      int
+	Tokens         int
+	Candidates     int
+	ItemHashBytes  int
+	FieldHashBytes int
+	NewTextBytes   int
+	Occurrences    int
+	OutputBytes    int
 }
 
-const (
-	DefaultMaxScanBytes  = 32 << 20
-	DefaultMaxTokens     = 4096
-	DefaultMaxCandidates = 8192
-)
-
-func DefaultWorkLimits() WorkLimits {
-	return WorkLimits{ScanBytes: DefaultMaxScanBytes, Tokens: DefaultMaxTokens, Candidates: DefaultMaxCandidates}
-}
+// DefaultWorkLimits are the ceilings of the default policy. They bound work
+// that has no request of its own, such as a sample checked in the console.
+func DefaultWorkLimits() WorkLimits { return DefaultWorkPolicy().Ceiling() }
 
 func (l WorkLimits) Validate() error {
-	if l.Accounting != "" && l.Accounting != "legacy" && l.Accounting != "measured" {
-		return &Error{Code: ErrorCodeInvalidInput}
-	}
-	for _, n := range []int{l.ScanBytes, l.Tokens, l.Candidates} {
+	for _, n := range []int{l.ScanBytes, l.Tokens, l.Candidates, l.ItemHashBytes, l.FieldHashBytes, l.NewTextBytes, l.Occurrences, l.OutputBytes} {
 		if n <= 0 || n >= math.MaxInt {
-			return &Error{Code: ErrorCodeInvalidInput}
-		}
-	}
-	for _, n := range []int{l.ItemHashBytes, l.FieldHashBytes, l.NewTextBytes, l.Occurrences, l.OutputBytes} {
-		if l.Accounting == "measured" {
-			if n <= 0 || n >= math.MaxInt {
-				return &Error{Code: ErrorCodeInvalidInput}
-			}
-		} else if n != 0 {
 			return &Error{Code: ErrorCodeInvalidInput}
 		}
 	}
 	return nil
 }
 
-// Delta returns replayable charges only. Hashing, physical verifier scans and
-// output bytes are accounted for by the operation actually doing that work.
+// Delta returns replayable charges only. Hashing, physical scans and output
+// bytes are accounted for by the operation actually doing that work.
 func (l WorkLimits) Delta(before WorkLimits) WorkLimits {
-	return WorkLimits{ScanBytes: l.ScanBytes - before.ScanBytes, Tokens: l.Tokens - before.Tokens, Candidates: l.Candidates - before.Candidates, Occurrences: l.Occurrences - before.Occurrences}
+	return WorkLimits{Tokens: l.Tokens - before.Tokens, Candidates: l.Candidates - before.Candidates, Occurrences: l.Occurrences - before.Occurrences}
 }
 
 type BudgetFailure struct {
@@ -70,7 +53,6 @@ func NewWorkBudget(l WorkLimits) (*WorkBudget, error) {
 	}
 	return &WorkBudget{limits: l, initialized: true}, nil
 }
-func (b *WorkBudget) Measured() bool         { return b != nil && b.limits.Accounting == "measured" }
 func (b *WorkBudget) Used() WorkLimits       { return b.used }
 func (b *WorkBudget) Failure() BudgetFailure { return b.failure }
 func (b *WorkBudget) ready() error {
@@ -103,18 +85,31 @@ func (b *WorkBudget) scans(bytes, scans int) error {
 	}
 	return b.charge("max_scan_bytes", &b.used.ScanBytes, (bytes+1)*scans, b.limits.ScanBytes)
 }
-func (b *WorkBudget) ChargeScans(bytes, scans int) error {
-	if err := b.ready(); err != nil || b.Measured() {
-		return err
-	}
-	return b.scans(bytes, scans)
-}
+
+// ChargeVerification charges bytes read by each of scans passes.
 func (b *WorkBudget) ChargeVerification(bytes, scans int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	return b.scans(bytes, scans)
 }
+
+// RemainingScanBytes reports the scan bytes still allowed.
+func (b *WorkBudget) RemainingScanBytes() (int, error) {
+	if err := b.ready(); err != nil {
+		return 0, err
+	}
+	return b.limits.ScanBytes - b.used.ScanBytes, nil
+}
+
+// ChargeScanBytes charges exactly n bytes read by a metered search.
+func (b *WorkBudget) ChargeScanBytes(n int) error {
+	if err := b.ready(); err != nil {
+		return err
+	}
+	return b.charge("max_scan_bytes", &b.used.ScanBytes, n, b.limits.ScanBytes)
+}
+
 func (b *WorkBudget) RemainingCandidates() (int, error) {
 	if err := b.ready(); err != nil {
 		return 0, err
@@ -157,31 +152,31 @@ func (b *WorkBudget) chargeBytes(name string, used *int, n, limit int) error {
 	return b.charge(name, used, n+1, limit)
 }
 func (b *WorkBudget) ChargeItemHash(n int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	return b.chargeBytes("max_item_hash_bytes", &b.used.ItemHashBytes, n, b.limits.ItemHashBytes)
 }
 func (b *WorkBudget) ChargeFieldHash(n int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	return b.chargeBytes("max_field_hash_bytes", &b.used.FieldHashBytes, n, b.limits.FieldHashBytes)
 }
 func (b *WorkBudget) ChargeNewText(n int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	return b.chargeBytes("max_new_text_bytes", &b.used.NewTextBytes, n, b.limits.NewTextBytes)
 }
 func (b *WorkBudget) ChargeOccurrences(n int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	return b.charge("max_occurrences", &b.used.Occurrences, n, b.limits.Occurrences)
 }
 func (b *WorkBudget) CheckOutput(n int) error {
-	if err := b.ready(); err != nil || !b.Measured() {
+	if err := b.ready(); err != nil {
 		return err
 	}
 	if n < 0 || n > b.limits.OutputBytes {
@@ -193,11 +188,6 @@ func (b *WorkBudget) CheckOutput(n int) error {
 func (b *WorkBudget) Replay(cost WorkLimits) error {
 	if err := b.ready(); err != nil {
 		return err
-	}
-	if !b.Measured() {
-		if err := b.charge("max_scan_bytes", &b.used.ScanBytes, cost.ScanBytes, b.limits.ScanBytes); err != nil {
-			return err
-		}
 	}
 	if err := b.ChargeTokens(cost.Tokens); err != nil {
 		return err

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -41,7 +42,7 @@ type Config struct {
 	Alerts        AlertsConfig      `yaml:"alerts"`
 	TLS           *TLSConfig        `yaml:"tls"`
 	Egress        *EgressConfig     `yaml:"egress"`
-	Work          domain.WorkLimits `yaml:"work"`
+	Work          domain.WorkPolicy `yaml:"work"`
 	Cache         *CacheConfig      `yaml:"cache"`
 	Journal       JournalConfig     `yaml:"journal"`
 	Admin         AdminConfig       `yaml:"admin"`
@@ -87,7 +88,7 @@ const (
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: domain.DefaultWorkLimits(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: "pass", CADir: ".llm-guard-ca"}
+	c := Config{Work: domain.DefaultWorkPolicy(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, CADir: ".llm-guard-ca"}
 	c.Alerts = DefaultAlerts()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -96,7 +97,14 @@ func Read(r io.Reader) (Config, error) {
 	c.Rules.Console = RulesConsoleRead
 	c.Rules.Promote = true
 	c.Rules.Watch = Interval(2 * time.Second)
-	d := yaml.NewDecoder(r)
+	source, err := io.ReadAll(r)
+	if err != nil {
+		return c, err
+	}
+	if err := checkRemovedWork(source); err != nil {
+		return c, err
+	}
+	d := yaml.NewDecoder(bytes.NewReader(source))
 	d.KnownFields(true)
 	if err := d.Decode(&c); err != nil {
 		return c, err
@@ -122,7 +130,7 @@ func Read(r io.Reader) (Config, error) {
 		return c, errors.New("mask_domain must be a DNS suffix such as aliases.example.am")
 	}
 	if err := c.Work.Validate(); err != nil {
-		return c, errors.New("invalid work limits or accounting mode")
+		return c, errors.New("invalid work limits: each max_scan_bytes and max_candidates needs base > 0, per_kib >= 0 and hard_cap >= base; other limits must be positive")
 	}
 	if v := c.Cache; v != nil && (v.MaxBytes <= 0 || v.MaxEntries <= 0 || v.TTL <= 0) {
 		return c, errors.New("cache requires positive max_bytes, max_entries and ttl")
@@ -133,7 +141,7 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.validateExposure(); err != nil {
 		return c, err
 	}
-	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != "pass" && c.Unsupported != "block") || c.CADir == "" {
+	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != UnsupportedPass && c.Unsupported != UnsupportedBlock) || c.CADir == "" {
 		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
 	}
 	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {

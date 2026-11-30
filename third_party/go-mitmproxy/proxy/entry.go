@@ -161,6 +161,10 @@ func (e *entry) start() error {
 	if err != nil {
 		return err
 	}
+	return e.serve(ln)
+}
+
+func (e *entry) serve(ln net.Listener) error {
 	if cfg := e.proxy.Opts.TLSConfig; cfg != nil {
 		ln = &tlsListener{Listener: tls.NewListener(ln, cfg)}
 	}
@@ -238,6 +242,7 @@ func (e *entry) handleConnect(res http.ResponseWriter, req *http.Request) {
 	f.Request = newRequest(req)
 	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
 	f.ConnContext.Intercept = shouldIntercept
+	f.ConnContext.Authority = req.Host
 	defer f.finish()
 
 	// trigger addon event Requestheaders
@@ -353,53 +358,7 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 
-	tunnelPeek, err := cconn.(*wrapClientConn).PeekBuffered()
-	if err == io.EOF {
-		err = nil
-	}
-	if err != nil {
-		cconn.Close()
-		conn.Close()
-		log.Error(err)
-		return
-	}
-
-	tunnelType := helper.GetTunnelType(tunnelPeek)
-
-	if tunnelType == helper.TunnelTypeWebSocket {
-		err = proxy.webSocketHandler.handle(conn, cconn, f)
-		if err != nil {
-			log.Errorf("WebSocket handle error: %v", err)
-			cconn.Close()
-			conn.Close()
-		}
-		return
-	}
-
-	if tunnelType == helper.TunnelTypeHttp {
-		f.ConnContext.ServerConn.client = &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					return conn, nil
-				},
-				ForceAttemptHTTP2:  false, // disable http2
-				DisableCompression: true,  // To get the original response from the server, set Transport.DisableCompression to true.
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				// 禁止自动重定向
-				return http.ErrUseLastResponse
-			},
-		}
-		proxy.attacker.listener.accept(&attackerConn{
-			Conn:    cconn,
-			connCtx: f.ConnContext,
-		})
-		return
-	}
-
-	transfer(log, conn, cconn)
-	cconn.Close()
-	conn.Close()
+	e.serveTunnel(cconn, conn, f, log)
 }
 
 func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, f *Flow) {
@@ -428,59 +387,13 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 		return
 	}
 
-	tunnelPeek, err := cconn.(*wrapClientConn).PeekBuffered()
-	if err == io.EOF {
-		err = nil
-	}
-	if err != nil {
-		cconn.Close()
-		log.Error(err)
-		return
-	}
-
-	tunnelType := helper.GetTunnelType(tunnelPeek)
-
 	conn, err := proxy.attacker.httpsDial(req.Context(), req)
 	if err != nil {
 		cconn.Close()
 		log.Error(err)
 		return
 	}
-
-	if tunnelType == helper.TunnelTypeWebSocket {
-		err = proxy.webSocketHandler.handle(conn, cconn, f)
-		if err != nil {
-			log.Errorf("WebSocket handle error: %v", err)
-			cconn.Close()
-			conn.Close()
-		}
-		return
-	}
-
-	if tunnelType == helper.TunnelTypeHttp {
-		f.ConnContext.ServerConn.client = &http.Client{
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					return conn, nil
-				},
-				ForceAttemptHTTP2:  false, // disable http2
-				DisableCompression: true,  // To get the original response from the server, set Transport.DisableCompression to true.
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				// 禁止自动重定向
-				return http.ErrUseLastResponse
-			},
-		}
-		proxy.attacker.listener.accept(&attackerConn{
-			Conn:    cconn,
-			connCtx: f.ConnContext,
-		})
-		return
-	}
-
-	transfer(log, conn, cconn)
-	conn.Close()
-	cconn.Close()
+	e.serveTunnel(cconn, conn, f, log)
 }
 
 // tlsListener reports failed TLS handshakes on the entry. The handshake runs

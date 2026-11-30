@@ -33,15 +33,15 @@ func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit i
 			return matches, err
 		}
 	}
-	if err := budget.ChargeVerification(len(text), 1); err != nil {
-		return nil, err
-	}
-	if opaque || budget.Measured() {
-		// The measured path pays for a full retry once. All speculative
-		// windows it already examined remain in the same request budget.
+	// Windows an incomplete anchor plan already examined stay charged; the
+	// retry pays for the bytes it reads itself, as it reads them.
+	if opaque {
+		if err := budget.ChargeVerification(len(text), 1); err != nil {
+			return nil, err
+		}
 		return pattern.FindAllStringSubmatchIndex(text, limit), nil
 	}
-	return r.matcher.find(text, s, limit), nil
+	return r.matcher.find(text, s, limit, budget)
 }
 
 func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch, exceptions *exceptions) ([]candidate, error) {

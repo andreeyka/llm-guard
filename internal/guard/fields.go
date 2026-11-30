@@ -118,9 +118,6 @@ func (t *Turn) fieldContext(f protocol.Field) detect.FieldContext {
 // protectAliasSpans removes issued aliases from the findings, keeping both
 // sides of a fresh capture that only partly overlaps an alias.
 func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.ScanResult, b *domain.WorkBudget) (domain.ScanResult, error) {
-	if err := b.ChargeScans(len(text), 1); err != nil {
-		return domain.ScanResult{}, err
-	}
 	if err := b.ChargeVerification(len(text), 1); err != nil {
 		return domain.ScanResult{}, err
 	}

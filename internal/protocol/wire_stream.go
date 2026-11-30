@@ -183,6 +183,11 @@ func (s *WireStream) consume(raw []byte) {
 		s.out.Write(s.framer.pending)
 	}
 }
+
+// maxHeldFrames bounds the frames held while a placeholder may still span
+// them; past it the stream falls back to pass-through.
+const maxHeldFrames = 8192
+
 func (s *WireStream) frames(frames []sseFrame) {
 	for _, frame := range frames {
 		if s.failed {
@@ -193,7 +198,7 @@ func (s *WireStream) frames(frames []sseFrame) {
 		held := &heldFrame{raw: frame.Bytes, num: s.frameCount}
 		s.queue = append(s.queue, held)
 		s.size += len(frame.Bytes)
-		if s.size > s.limit || len(s.queue) > domain.DefaultMaxCandidates {
+		if s.size > s.limit || len(s.queue) > maxHeldFrames {
 			s.rollback()
 			continue
 		}

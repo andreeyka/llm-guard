@@ -7,23 +7,24 @@ mode: mask
 mask_style: classic  # classic | enhanced
 # mask_domain: aliases.example.am  # optional domain you control for enhanced aliases
 max_body_bytes: 33554432
-on_unsupported: pass
-# Optional. Override just one legacy limit, e.g. work: {max_candidates: 16384}.
-# Without a work section the three legacy limits are 33554432, 4096, 8192.
-# To enable the measured profile and the in-memory cache, uncomment both sections.
-# This profile targets repeated histories up to max_body_bytes. On a cold
-# request, more than 8 MiB of new text can still reach work_budget_exceeded.
-# Set on_unsupported to block if unmasked requests must not be forwarded.
+# block refuses (HTTP 422 with the reason) whatever cannot be masked: an
+# exhausted work budget, an unknown format, a WebSocket to an AI endpoint.
+# pass is unsafe: such requests reach the provider unmasked (logged, journaled).
+on_unsupported: block
+# Optional work budget; the defaults mask histories of about 2 MiB of code or
+# logs. Scanned bytes and candidates scale with the decoded body:
+# limit = min(hard_cap, base + per_kib * ceil(bytes / 1024)). Override any
+# single key, e.g. work: {max_candidates: {per_kib: 512}}. Defaults:
 # work:
-#   accounting: measured
-#   max_scan_bytes: 134217728
+#   max_scan_bytes: {base: 4194304, per_kib: 65536, hard_cap: 268435456}
+#   max_candidates: {base: 8192, per_kib: 256, hard_cap: 524288}
 #   max_input_tokens: 4096
-#   max_candidates: 262144
-#   max_item_hash_bytes: 35651584
-#   max_field_hash_bytes: 33554432
-#   max_new_text_bytes: 8388608
-#   max_occurrences: 65536
-#   max_output_bytes: 35651584
+#   max_new_text_bytes: 67108864
+#   max_item_hash_bytes: 67108864
+#   max_field_hash_bytes: 67108864
+#   max_occurrences: 262144
+#   max_output_bytes: 67108864
+# In-memory cache for repeated long histories:
 # cache: {max_bytes: 33554432, max_entries: 16384, ttl: 30m}
 ca_dir: .llm-guard-ca
 trusted_client: local-single-user

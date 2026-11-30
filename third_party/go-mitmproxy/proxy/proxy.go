@@ -90,6 +90,17 @@ func (proxy *Proxy) Start() error {
 	return proxy.entry.start()
 }
 
+// Serve is Start on a listener the caller opened, so the proxy accepts on
+// it without the gap between choosing a free port and listening on it.
+func (proxy *Proxy) Serve(ln net.Listener) error {
+	go func() {
+		if err := proxy.attacker.start(); err != nil {
+			log.Error(err)
+		}
+	}()
+	return proxy.entry.serve(ln)
+}
+
 func (proxy *Proxy) Close() error {
 	return proxy.entry.close()
 }

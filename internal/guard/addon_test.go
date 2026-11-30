@@ -327,7 +327,11 @@ func TestUnsupportedDecision(t *testing.T) {
 		{"block registered invalid", "api.openai.com", "/v1/responses", "{", "block", "mask", 422, false},
 		{"pass registered invalid", "api.openai.com", "/v1/responses", "{", "pass", "mask", 0, false},
 		{"ignore unrelated", "tracker.test", "/foo", "{", "block", "mask", 0, false},
-		{"unconfirmed gateway", "gateway.test", "/v1/responses", `{"messages":[]}`, "block", "mask", 0, false},
+		// A compatible path is protected before the body is read: JSON of
+		// another shape is a format conflict, not ordinary traffic.
+		{"conflicting gateway", "gateway.test", "/v1/responses", `{"messages":[]}`, "block", "mask", 422, false},
+		{"conflicting gateway pass", "gateway.test", "/v1/responses", `{"messages":[]}`, "pass", "mask", 0, false},
+		{"gateway media", "gateway.test", "/v1/chat/completions", "{}", "block", "mask", 422, false},
 		{"stream block", "api.openai.com", "/v1/responses", "", "block", "mask", 413, true},
 		{"stream pass", "api.openai.com", "/v1/responses", "", "pass", "mask", 0, true},
 		{"uninspected observe", "api.openai.com", "/v1/responses", "{", "block", "observe", 422, false},
@@ -337,6 +341,9 @@ func TestUnsupportedDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := flowFor(tc.path, tc.body)
 			f.Request.URL.Host = tc.host
+			if strings.HasSuffix(tc.name, "media") {
+				f.Request.Header.Set("Content-Type", "text/plain")
+			}
 			a.cfg.Unsupported = tc.policy
 			a.cfg.Mode = tc.mode
 			a.Requestheaders(f)
@@ -414,7 +421,7 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 			a, _ := fixtureAddon(t)
 			a.cfg.Mode = mode
 			a.cfg.Unsupported = policy
-			a.cfg.Work.ScanBytes = 3
+			a.cfg.Work.ScanBytes = domain.ScalingLimit{Base: 3, HardCap: 3}
 			raw := []byte(`{"input":"ada@lab.test"}`)
 			wire, e := encode(raw, "gzip")
 			if e != nil {

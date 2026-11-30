@@ -15,7 +15,6 @@ import (
 	"llm-guard/internal/rulesmgr"
 	"llm-guard/internal/state"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +39,6 @@ type activeFlow struct {
 	turn           Turn
 	policy         *rulesmgr.Snapshot
 	endpoint       endpoints.Entry
-	known          bool
 	scope          state.Scope
 	format         domain.WireFormat
 	keep           bool
@@ -51,10 +49,15 @@ type activeFlow struct {
 	stream         bool
 	responsesJSON  bool
 	observeFailed  bool
+	// websocket marks an upgrade, decided entirely at the request headers.
+	websocket bool
 }
 
 func New(cfg config.Config, rules *rulesmgr.Manager, h state.History, key domain.SessionKey) *Addon {
 	a := &Addon{cfg: cfg, rules: rules, history: h, key: key}
+	if cfg.Unsupported == config.UnsupportedPass {
+		slog.Warn("on_unsupported: pass forwards every request that cannot be masked to the provider unmasked")
+	}
 	if cfg.Cache != nil && cfg.Mode == "mask" {
 		a.cache = newMaskCache(*cfg.Cache, time.Now)
 	}
@@ -82,17 +85,27 @@ func flowContext(f *proxy.Flow) context.Context {
 }
 func (a *Addon) Requestheaders(f *proxy.Flow) {
 	r := f.Request
-	if r.Method != http.MethodPost || a.cfg.Bypassed(r.URL.Hostname()) {
+	if a.cfg.Bypassed(r.URL.Hostname()) {
 		return
 	}
+	// Whether an operation is protected is decided here, before the body is
+	// read: a registered endpoint, or a compatible AI path on any host, and a
+	// method the registry inspects. From now on every failure goes through
+	// unsupported.
+	upgrade := websocketUpgrade(r.Header)
 	policy := a.rules.Snapshot()
 	endpoint, known := policy.Endpoints.Match(r.URL)
-	if !known && (!jsonMedia(r.Header) || pathFormat(r.URL.EscapedPath()) == "") {
+	if path, compatible := policy.Endpoints.Compatible(r.URL); !known && compatible {
+		endpoint, known = path, true
+	} else if known && endpoint.Format == "auto" && compatible {
+		endpoint.Format = path.Format
+	}
+	if !known || !upgrade && !policy.Endpoints.Inspects(r.Method, requestHasBody(r)) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
 	turn := Turn{Key: a.key, endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), Style: StyleFor(a.cfg)}
-	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: turn, ctx: ctx, cancel: cancel})
+	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, turn: turn, ctx: ctx, cancel: cancel, websocket: upgrade})
 	if done := f.Done(); done != nil {
 		go func() {
 			select {
@@ -101,6 +114,11 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 			case <-ctx.Done():
 			}
 		}()
+	}
+	if upgrade {
+		// Messages of a WebSocket session are not masked. The upgrade to a
+		// registered endpoint is an unsupported request like any other.
+		a.unsupported(f, "websocket_unsupported")
 	}
 }
 func (a *Addon) pass(f *proxy.Flow, reason string) {
@@ -154,7 +172,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "invalid_json")
 		return
 	}
-	format, reason := route(active.endpoint, req.URL.EscapedPath(), req.Header, meta, a.cfg.Intercept.Sniff)
+	format, reason := route(active.endpoint, req.Header, meta, a.cfg.Intercept.Sniff)
 	if format == "" {
 		a.unsupported(f, reason)
 		return
@@ -174,10 +192,11 @@ func (a *Addon) Request(f *proxy.Flow) {
 		active.responsesJSON = format == domain.WireFormatOpenAIResponses && doc.ResponsesJSONOutput()
 	}
 	ctx := flowContext(f)
-	limits := a.cfg.Work
-	if limits == (domain.WorkLimits{}) {
-		limits = domain.DefaultWorkLimits()
+	work := a.cfg.Work
+	if work == (domain.WorkPolicy{}) {
+		work = domain.DefaultWorkPolicy()
 	}
+	limits := work.Limits(len(body))
 	budget, err := domain.NewWorkBudget(limits)
 	if err != nil {
 		a.unsupported(f, "invalid_work_limits")
