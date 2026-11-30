@@ -153,3 +153,55 @@ ok  github.com/andreeyka/llm-guard/engine  1.018s
 
 `git diff --check` — пустой вывод. Проверяется компилируемый контракт и безопасность
 заглушек, не работа восстановителя: 50 conformance-сценариев остаются skipped до S9.
+
+## Продолжение S2: граница с консолью S3
+
+Подготовка: `git merge --ff-only andreeyka/extract-masking-engine-module` успешно
+обновил ветку с e27c341 до 4aa82a5, включая контракт S3. Проверен точный список
+из `docs/console/engine-boundary.md` и семантика текущего DetectSample.
+
+| Требование | Решение и граница ответственности | Место |
+|---|---|---|
+| 1. FieldSample | Добавлен отдельный `*FieldSample` в ExampleCase/EvaluationCase (Draft.Cases), включая пустой текст; EndpointID/Path/Key literal в ContextualSample; явный SelectorOnlySample воспроизводит DetectSample с первым key/structure из SampleSelector и без contextual scopes; Document XOR Sample, никакого synthetic JSON | `engine/evaluate.go`; conformance field_sample_context/selector_only/union |
+| 2. Fingerprint до удаления Original | Добавлен Dependencies.Fingerprinter — синхронный trusted host callback до redaction/queue; отдельный journal key остаётся у хоста, Original не сохраняется; Finding.Fingerprint/KeyID/Known работают и при metadata/redacted capture; nil/error остаётся unavailable, не нулевой distinct count | `engine/events.go`, `engine/policy.go`; conformance fingerprint_before_redaction/unavailable |
+| 3. Тайминги и cache hit | Event.Timing с optional Processing/Mask/Observe/Cache durations и CacheHit; request-side Mask timing, явно определён nesting фаз и cumulative event semantics; nil означает неизвестность/отсутствие lookup, не ноль | `engine/events.go`; conformance request_timings |
+| 4. Bytes до обрезки | CapturedBody.TotalBytes/TotalBytesKnown по каждому stage до privacy/truncation, сохраняются без Body при metadata-only; streaming partial отражает наблюдённый префикс, не предполагаемый полный ответ | `engine/events.go`; conformance capture_stage_totals |
+| 5. AttemptID | Добавлен host-supplied Correlation.AttemptID, pinned в Begin и unchanged в Event; пустое неизвестно; не выводится из TraceID/sequence; скрытые retries CPA без host signal остаются неизвестными | `engine/exchange.go`; conformance attempt_identity |
+| 6. Effective Policy introspection | Явно отнесена к control: хранить принятый catalog/source snapshot с успешной Policy.Revision и публиковать атомарно; UI показывает принятую конфигурацию, не притворяется executable compiled view; общая модель resolution в S6/S8, без второго интерпретатора в UI; неизвестные compiler-only значения не угадываются | `engine/policy.go`: Policy docs; `docs/engine/contract.md`: Effective Policy; conformance control_policy_revision |
+| 7. Typed diagnostics | Diagnostic{Code,Field,Rule,File,Detail,Message}; EditorResult.Diagnostics теперь []Diagnostic, Fault.Diagnostics для ошибок Compile/Reload и других операций; неизвестные locators пусты, строки sanitized, S8 не парсит Message | `engine/exchange.go`, `engine/evaluate.go`; conformance typed_diagnostics |
+
+Уточнение к предыдущей таблице М5: вычисление fingerprint по-прежнему принадлежит
+хосту с ключом журнала, но откладывать его до EventSink нельзя при запрете originals.
+Поэтому добавлен явный callback **до** удаления значений, а не включение CaptureOriginals.
+Fingerprint availability не означает полноту distinct analytics за пределами
+усечённого MaxFindings. Callback не вызывается для Evaluate без trusted Scope.
+
+Новые DTO не реализуют алгоритмы: существующие fail-closed заглушки не изменены.
+Conformance теперь содержит 60 skipped сценариев; реализация и включение тестов — S9.
+S8 отображает console Sample/Text без контекста в явный SelectorOnlySample, с
+контекстом — в ContextualSample, source selector получает из pinned control model.
+Изменений console не сделано, потребительское обновление остаётся S8. Смена
+EditorResult.Diagnostics с []string на []Diagnostic — намеренное изменение API.
+
+Ограничения соблюдены: engine/go.mod не менялся, подпакеты не создавались, root и
+console modules не затронуты. Host fingerprint key rotation/namespace, реальная
+аттестация AttemptID и consistency control source/revision требуют реализации на
+стороне соответствующего адаптера, engine не выдумывает недоступные сведения.
+
+### Проверки продолжения S3
+
+Из `engine/` выполнены команды (оба каталога предварительно созданы на диске):
+
+```sh
+gofmt -l .
+GOCACHE=/home/user/llmguard-research/gocache-s2 GOTMPDIR=/home/user/llmguard-research/gotmp-s2 go vet ./...
+GOCACHE=/home/user/llmguard-research/gocache-s2 GOTMPDIR=/home/user/llmguard-research/gotmp-s2 go test ./...
+GOCACHE=/home/user/llmguard-research/gocache-s2 GOTMPDIR=/home/user/llmguard-research/gotmp-s2 go test -race ./...
+```
+
+gofmt и vet: пустой вывод, exit 0; test:
+`ok github.com/andreeyka/llm-guard/engine 0.008s`; race:
+`ok github.com/andreeyka/llm-guard/engine 1.030s`, exit 0.
+`git diff --check` — пусто; `git diff -- engine/go.mod` — пусто.
+Другие модули не менялись и не проверялись. Проверки подтверждают контракт и
+безопасность заглушек, а не реализацию новых conformance-сценариев.

@@ -96,6 +96,10 @@ type PolicySpec struct {
 }
 
 // Policy is an immutable compiled rule set. Its zero value is unusable.
+// Control owns the effective catalog/source snapshot, bound to Revision after
+// successful Compile and atomically published with this policy. The engine does
+// not expose compiled implementation details. See docs/engine/contract.md for the
+// distinction between accepted source metadata and opaque executable semantics.
 type Policy struct{}
 
 // Compile validates and snapshots configuration; it currently refuses all input.
@@ -119,10 +123,11 @@ type Options struct{ Cache CacheOptions }
 // continuation (parent IDs then fail); nil Events is allowed only when audit is
 // optional. Keys is required for mask mode. Nil Clock means time.Now.
 type Dependencies struct {
-	State  StateStore
-	Events EventSink
-	Keys   KeyProvider
-	Clock  func() time.Time
+	State         StateStore
+	Events        EventSink
+	Keys          KeyProvider
+	Fingerprinter Fingerprinter // Optional host-owned pre-redaction fingerprint service.
+	Clock         func() time.Time
 }
 
 // Engine owns live policy publication and bounded caches. Its zero value refuses.

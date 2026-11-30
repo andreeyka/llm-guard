@@ -201,7 +201,8 @@ Shadowed{Rule,By,Count} и признак усечения списка. Shadowe
 MaxFindings независимо; counters не усечены. Finding сохраняет source/output/decoded
 spans, SourceParts/Frames, source revision, observe/CoveredBy.
 
-Fingerprint убран из engine: журнал считает его собственным устойчивым ключом.
+Fingerprint вычисляет host-owned Fingerprinter собственным устойчивым ключом
+до удаления Original; контракт этого callback уточнён ниже для границы с S3.
 TraceID/InstanceID остаются optional metadata без влияния на безопасность.
 AuditRequired остаётся явным opt-in durable synchronous sink; обычный sink —
 bounded async с видимыми drops. Engine никогда не обещает fsync обычного sink.
@@ -234,9 +235,107 @@ Evaluate; потребители S7/S8/S9/S11 должны брать эту р�
 ConfigProvider.Watch (control остаётся снаружи), DeleteChain, codec/epoch в snapshot,
 универсальный RedactWholeField, Coverage.Fields и второй accounting mode.
 
+## Граница с консолью S3 (продолжение S2)
+
+Эти уточнения закрывают список из
+[docs/console/engine-boundary.md](../console/engine-boundary.md) для версии S3
+4aa82a5. Они имеют приоритет над прежней формулировкой «fingerprint только у sink».
+Модуль console здесь не меняется: преобразования выполняет S8, реализацию — S9.
+
+### Свободный образец и диагностика
+
+ExampleCase.Sample и EvaluationCase.Sample принимают `*FieldSample`, включая
+пустой текст. Input union: либо Document с Format/Operation и outer EndpointID,
+либо Sample с нулевым Document и пустым outer EndpointID. Смешение — invalid input.
+Replay и HitSnippet продолжают принимать полный Document; synthetic Chat JSON
+для sample недопустим. FieldSample имеет Text/EndpointID/Path/Key и явный Mode:
+
+- ContextualSample (ноль) буквально сохраняет context и применяет scope; недостающие
+  значения не выводятся из URL/текста, Selector должен быть nil.
+- SelectorOnlySample — явный legacy DetectSample: context strings пусты, вместо них
+  optional SampleSelector{Keys,Structure} из pinned rule. Как старый DetectSample,
+  используется первый key либо structure; nil selector — plain text. Scope-фильтры
+  endpoint/path не применяются, но checks/boundaries/budget сохраняются. Числовые
+  JSON-структуры реального запроса всё равно требуют Document/walker.
+
+S8 отображает отсутствие console Endpoint/Path/Key в **явный** SelectorOnlySample;
+при заданном контексте выбирает ContextualSample. Mode не угадывается движком.
+Для draft/current/candidate используется одна семантика input; sample не доказывает
+production HTTP coverage. Rule selector control берёт из того же pinned source,
+а не синтезирует в браузере.
+
+`Diagnostic{Code,Field,Rule,File,Detail,Message}` используется в EditorResult.Diagnostics
+и Fault.Diagnostics (включая ошибки Compile/New/Reload). Code стабилен, Field — путь
+поля схемы, Rule — ID, File — логическое Layer.Name. Неизвестные locators пусты.
+Message/Detail безопасны: без исходных секретов, stack trace и raw dependency error.
+S8 копирует их в console.Problem без разбора текста; host auth/IO ошибки остаются
+ответственностью control. Fault.Code/Stage/Reason сохранены для data-path.
+
+### Отпечатки без сохранения originals
+
+Dependencies.Fingerprinter — доверенный concurrency-safe callback хоста:
+`Fingerprint(ctx, FingerprintRequest{Scope,Original}) (ValueFingerprint,error)`.
+Он вызывается синхронно для сохраняемых live-event findings **до удаления Original**
+и до передачи EventSink, даже при metadata/redacted capture. Callback не имеет права
+сохранять, логировать, сериализовать или ставить original в очередь; engine не включает
+CaptureOriginals ради fingerprint. Отдельный ключ журнала остаётся у хоста, marker
+key и обычный unkeyed hash не подходят.
+
+Finding содержит Fingerprint/FingerprintKeyID/FingerprintKnown. KeyID включает
+namespace и epoch: значения сравнимы только при одинаковом KeyID. При deferred
+Backend хост выбирает стабильный tenant/client namespace либо возвращает unavailable.
+Nil callback, ошибка или пустой результат дают Known=false; analytics показывает
+недоступность, не «ноль distinct». Raw ошибки callback наружу не попадают, masking
+не превращается в fail-open и обязательный audit не обходится. Evaluate не имеет
+trusted scope и callback не вызывает. Усечение findings ограничивает полноту distinct
+аналитики; нельзя объявлять её полной за пределами retained данных.
+
+### Метрики и attempts
+
+Event.Timing содержит optional duration Processing/Mask/Observe/Cache и CacheHit.
+Processing — wall-time всего вызова Mask, включая fingerprint callback, без чтения
+тела, ожидания провайдера, restore и Finish. Mask — enforcing work, Observe — observer
+work, Cache — суммарные cache lookup/replay/store внутри этих фаз. Времена могут
+вкладываться: их нельзя складывать как непересекающиеся интервалы. Nil — неизвестно,
+измеренный ноль — ноль. CacheHit=true при хотя бы одном hit, false при всех misses,
+nil без lookup/при disabled cache. В последующих событиях это повторяемый итог
+request, не дельта для суммирования. S8 конвертирует Duration в nanoseconds.
+
+CapturedBody.TotalBytes/TotalBytesKnown — decoded bytes данного stage **до** privacy
+и truncation. Known zero отличается от не посещённого stage. Даже при metadata-only
+Capture передаёт измеренные totals без Body; nil Capture означает неизвестность.
+При обрыве потока totals отражают реально прочитанный/выданный префикс, Event.Partial
+не даёт принять его за предполагаемый полный ответ. ProtectedRequest — engine output,
+не provider wire после перевода хостом. S8 не вычисляет totals как len(усечённого Body).
+
+Correlation.AttemptID — непрозрачный ID хоста, pinned в Begin и неизменный в Event.
+Пустое значение неизвестно. Оно не выводится из TraceID, RequestID или sequence.
+Один Exchange — один lifecycle; повторная выдача его события не новая попытка.
+Для отдельной атрибуции retries хост создаёт отдельные exchanges, соблюдая запрет
+повторного Mask уже преобразованного body и правила Backend. Engine не придумывает
+ID скрытых credential attempts CPA; такие attempts без host signal неизвестны.
+
+### Effective Policy принадлежит control
+
+Публичный view внутреннего executable catalog не добавляется: resolution/provenance,
+редактирование layers и публикация принадлежат control. Control сохраняет immutable
+snapshot источников и catalog metadata вместе с успешной Policy.Revision; candidate
+при неудаче Compile/Reload не становится видимым current. Source и policy публикуются
+атомарно в control, а уже начавшиеся exchanges используют pinned revision.
+
+Catalog UI показывает **принятую конфигурацию** (action/scope/tags/source из того же
+snapshot), не заявляет интроспекцию внутренних regexp/оптимизаций/default expansion.
+Resolution строится на общей модели rules/control при S6/S8, а не повторной реализации
+семантики в UI. Control обязан передавать в Compile ровно те layers, которым соответствует
+snapshot, и учитывать validation engine. Если данных об эффективном значении нет в
+принятой модели, оно unknown; UI не угадывает результат компилятора. Таким образом,
+Revision доказывает соответствие принятого source, но не раскрывает внутренний план
+исполнения. Будущая потребность показывать именно executable normalized rules требует
+отдельного compiled view; она не имитируется вторым компилятором в консоли.
+
 ## Проверки
 
-50 под-тестов conformance пока `Skip("not implemented")`: это обязательства S9,
+60 под-тестов conformance пока `Skip("not implemented")`: это обязательства S9,
 не доказательство реализации. Активные tests проверяют fail-closed stubs (включая
 BindBackend/Verify) и nil-safe Fault.Error. S9 заменяет stub-specific тест.
 Из engine/: `gofmt -l . && go vet ./... && go test ./... && go test -race ./...`.
