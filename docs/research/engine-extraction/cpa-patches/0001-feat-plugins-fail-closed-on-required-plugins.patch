@@ -1,0 +1,753 @@
+From fdc4eabae6221a220a165f7670f91618ee420c02 Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:17:52 +0400
+Subject: [PATCH 1/2] feat(plugins): fail closed on required plugins
+
+plugins.configs.<id>.required: true makes model execution reject the
+request with 503 before routing when the plugin is disabled, not loaded,
+not registered (including an incompatible schema), being replaced, or
+fused. The gate runs in the execute, stream and count entry points, so it
+also covers routes without request interceptors.
+
+A failed router call of a required plugin (error, panic, invalid or
+unavailable target) rejects the request instead of falling through to the
+next router. A failed request interceptor or body patcher call of a
+required plugin terminates the request with 503 instead of passing the
+unmodified body upstream. Optional plugins keep the old behaviour.
+---
+ internal/api/interceptor_host.go              |  16 ++
+ internal/config/config_types.go               |  10 ++
+ internal/pluginhost/adapters_interceptors.go  |  27 +++-
+ internal/pluginhost/model_router.go           |  36 ++++-
+ internal/pluginhost/required.go               |  94 +++++++++++
+ internal/pluginhost/required_test.go          | 152 ++++++++++++++++++
+ sdk/api/handlers/handlers_context.go          |   2 +-
+ sdk/api/handlers/handlers_execution.go        |  12 ++
+ .../handlers/handlers_model_router_test.go    |   2 +-
+ sdk/api/handlers/handlers_required.go         |  45 ++++++
+ sdk/api/handlers/handlers_required_test.go    |  56 +++++++
+ sdk/api/handlers/handlers_routing.go          |  20 ++-
+ sdk/api/handlers/handlers_stream.go           |  14 +-
+ 13 files changed, 472 insertions(+), 14 deletions(-)
+ create mode 100644 internal/pluginhost/required.go
+ create mode 100644 internal/pluginhost/required_test.go
+ create mode 100644 sdk/api/handlers/handlers_required.go
+ create mode 100644 sdk/api/handlers/handlers_required_test.go
+
+diff --git a/internal/api/interceptor_host.go b/internal/api/interceptor_host.go
+index 77e84bc4..dc5c1c7a 100644
+--- a/internal/api/interceptor_host.go
++++ b/internal/api/interceptor_host.go
+@@ -121,6 +121,22 @@ func (h *delegatedInterceptorHost) RouteModelExcept(ctx context.Context, req plu
+ }
+ 
+ // HasModelRouters delegates to the internal plugin host.
++// RouteModelRequired keeps required-plugin router failures visible behind a custom interceptor host.
++func (h *delegatedInterceptorHost) RouteModelRequired(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool, error) {
++	if h == nil || h.pluginHost == nil {
++		return pluginapi.ModelRouteResponse{}, false, nil
++	}
++	return h.pluginHost.RouteModelRequired(ctx, req, skipPluginID)
++}
++
++// CheckRequiredPlugins keeps the required-plugin admission gate behind a custom interceptor host.
++func (h *delegatedInterceptorHost) CheckRequiredPlugins() error {
++	if h == nil || h.pluginHost == nil {
++		return nil
++	}
++	return h.pluginHost.CheckRequiredPlugins()
++}
++
+ func (h *delegatedInterceptorHost) HasModelRouters() bool {
+ 	return h.pluginHost != nil && h.pluginHost.HasModelRouters()
+ }
+diff --git a/internal/config/config_types.go b/internal/config/config_types.go
+index c5a705b7..cfeed666 100644
+--- a/internal/config/config_types.go
++++ b/internal/config/config_types.go
+@@ -48,6 +48,9 @@ type PluginInstanceConfig struct {
+ 	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+ 	// Priority controls plugin startup and routing order.
+ 	Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
++	// Required makes model execution fail closed unless this plugin is active and its
++	// router and request interceptor calls succeed. Requests are rejected before routing.
++	Required bool `yaml:"required,omitempty" json:"required,omitempty"`
+ 	// Raw preserves the full original plugin configuration YAML subtree.
+ 	Raw yaml.Node `yaml:"-" json:"-"`
+ }
+@@ -59,6 +62,7 @@ func (c *PluginInstanceConfig) UnmarshalYAML(value *yaml.Node) error {
+ 	}
+ 
+ 	c.Priority = 0
++	c.Required = false
+ 	defaultEnabled := false
+ 	c.Enabled = &defaultEnabled
+ 
+@@ -91,6 +95,12 @@ func (c *PluginInstanceConfig) UnmarshalYAML(value *yaml.Node) error {
+ 				return fmt.Errorf("parse plugin priority: %w", errDecodePriority)
+ 			}
+ 			c.Priority = priority
++		case "required":
++			var required bool
++			if errDecodeRequired := node.Decode(&required); errDecodeRequired != nil {
++				return fmt.Errorf("parse plugin required: %w", errDecodeRequired)
++			}
++			c.Required = required
+ 		}
+ 	}
+ 
+diff --git a/internal/pluginhost/adapters_interceptors.go b/internal/pluginhost/adapters_interceptors.go
+index 069302ae..206acef3 100644
+--- a/internal/pluginhost/adapters_interceptors.go
++++ b/internal/pluginhost/adapters_interceptors.go
+@@ -153,7 +153,12 @@ func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterc
+ 		if patcher != nil {
+ 			if len(currentBase) > 0 {
+ 				patchInput := requestPatcherInputBody(patcher, currentBase)
+-				if patchResp, ok := h.callRequestBodyPatcher(ctx, record, patchMethod, patcher, patchInput); ok && len(patchResp.Edits) > 0 {
++				patchResp, ok := h.callRequestBodyPatcher(ctx, record, patchMethod, patcher, patchInput)
++				if !ok && h.isRequiredPlugin(record.id) {
++					current = requiredInterceptTermination(current, record.id, "its request body patcher call failed")
++					break
++				}
++				if ok && len(patchResp.Edits) > 0 {
+ 					patched, modified, errPatch := applyRequestBodyEdits(currentBase, patchResp.Edits)
+ 					if errPatch != nil {
+ 						log.Warnf("pluginhost: request body patcher %s returned invalid edits: %v", record.id, errPatch)
+@@ -195,9 +200,14 @@ func (h *Host) interceptRequest(ctx context.Context, req pluginapi.RequestInterc
+ 			}
+ 			nextReq.Metadata[coreexecutor.RequestPathMetadataKey] = current.Path
+ 		}
+-		if resp, ok := h.callRequestInterceptor(ctx, record, method, func(callCtx context.Context, callReq pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
++		resp, ok := h.callRequestInterceptor(ctx, record, method, func(callCtx context.Context, callReq pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
+ 			return invoke(interceptor, callCtx, callReq)
+-		}, nextReq); ok {
++		}, nextReq)
++		if !ok && h.isRequiredPlugin(record.id) {
++			current = requiredInterceptTermination(current, record.id, "its request interceptor call failed")
++			break
++		}
++		if ok {
+ 			current.Headers = mergeHeaders(current.Headers, resp.Headers, resp.ClearHeaders)
+ 			if len(resp.ClearHeaders) > 0 {
+ 				current.ClearHeaders = append(current.ClearHeaders, resp.ClearHeaders...)
+@@ -903,3 +913,14 @@ func cloneStringMap(in map[string]string) map[string]string {
+ 	}
+ 	return out
+ }
++
++// requiredInterceptTermination fails a request closed when a required plugin's request hook failed.
++func requiredInterceptTermination(current pluginapi.RequestInterceptResponse, pluginID, reason string) pluginapi.RequestInterceptResponse {
++	status, headers, body := requiredPluginTermination(&RequiredPluginError{PluginID: pluginID, Reason: reason})
++	current.Terminate = true
++	current.TerminateScope = ""
++	current.StatusCode = status
++	current.ResponseHeaders = headers
++	current.ResponseBody = body
++	return current
++}
+diff --git a/internal/pluginhost/model_router.go b/internal/pluginhost/model_router.go
+index c169a3f2..93ae0667 100644
+--- a/internal/pluginhost/model_router.go
++++ b/internal/pluginhost/model_router.go
+@@ -31,8 +31,16 @@ func (h *Host) HasModelRoutersExcept(skipPluginID string) bool {
+ }
+ 
+ func (h *Host) RouteModelExcept(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool) {
++	resp, ok, _ := h.RouteModelRequired(ctx, req, skipPluginID)
++	return resp, ok
++}
++
++// RouteModelRequired routes like RouteModelExcept and additionally returns a
++// *RequiredPluginError when a required plugin's router failed or returned an unusable
++// target. Callers must reject the request instead of falling through to other routes.
++func (h *Host) RouteModelRequired(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool, error) {
+ 	if h == nil {
+-		return pluginapi.ModelRouteResponse{}, false
++		return pluginapi.ModelRouteResponse{}, false, nil
+ 	}
+ 	skipPluginID = strings.TrimSpace(skipPluginID)
+ 	req.AvailableProviders = h.availableProvidersSnapshot()
+@@ -45,33 +53,51 @@ func (h *Host) RouteModelExcept(ctx context.Context, req pluginapi.ModelRouteReq
+ 		nextReq.Plugin = clonePluginMetadata(record.meta)
+ 		nextReq.PluginID = record.id
+ 		resp, ok := h.callModelRouter(ctx, record.id, router, nextReq)
+-		if !ok || !resp.Handled {
++		if !ok {
++			if h.isRequiredPlugin(record.id) {
++				return pluginapi.ModelRouteResponse{}, false, &RequiredPluginError{PluginID: record.id, Reason: "its model router call failed"}
++			}
++			continue
++		}
++		if !resp.Handled {
+ 			continue
+ 		}
+ 		resp, valid := normalizeModelRouteResponse(record.id, resp)
+ 		if !valid {
+ 			log.WithFields(log.Fields{"plugin_id": record.id, "target_kind": resp.TargetKind, "target": resp.Target}).Warn("pluginhost: model router returned invalid target")
++			if h.isRequiredPlugin(record.id) {
++				return pluginapi.ModelRouteResponse{}, false, &RequiredPluginError{PluginID: record.id, Reason: "its model router returned an invalid target"}
++			}
+ 			continue
+ 		}
+ 		switch resp.TargetKind {
+ 		case pluginapi.ModelRouteTargetProvider:
+ 			if !h.HasBuiltinProvider(resp.Target) {
+ 				log.WithFields(log.Fields{"plugin_id": record.id, "target_provider": resp.Target}).Warn("pluginhost: model router returned unavailable provider")
++				if h.isRequiredPlugin(record.id) {
++					return pluginapi.ModelRouteResponse{}, false, &RequiredPluginError{PluginID: record.id, Reason: "its model router returned an unavailable provider"}
++				}
+ 				continue
+ 			}
+-			return resp, true
++			return resp, true, nil
+ 		case pluginapi.ModelRouteTargetSelf, pluginapi.ModelRouteTargetExecutor:
+ 			if !h.executorPluginReady(resp.Target, nextReq) {
+ 				log.WithFields(log.Fields{"plugin_id": record.id, "target_plugin_id": resp.Target}).Warn("pluginhost: model router returned unavailable executor plugin")
++				if h.isRequiredPlugin(record.id) {
++					return pluginapi.ModelRouteResponse{}, false, &RequiredPluginError{PluginID: record.id, Reason: "its model router returned an unavailable executor"}
++				}
+ 				continue
+ 			}
+-			return resp, true
++			return resp, true, nil
+ 		default:
+ 			log.WithFields(log.Fields{"plugin_id": record.id, "target_kind": resp.TargetKind}).Warn("pluginhost: model router returned unsupported target kind")
++			if h.isRequiredPlugin(record.id) {
++				return pluginapi.ModelRouteResponse{}, false, &RequiredPluginError{PluginID: record.id, Reason: "its model router returned an unsupported target kind"}
++			}
+ 			continue
+ 		}
+ 	}
+-	return pluginapi.ModelRouteResponse{}, false
++	return pluginapi.ModelRouteResponse{}, false, nil
+ }
+ 
+ func (h *Host) callModelRouter(ctx context.Context, pluginID string, router pluginapi.ModelRouter, req pluginapi.ModelRouteRequest) (out pluginapi.ModelRouteResponse, ok bool) {
+diff --git a/internal/pluginhost/required.go b/internal/pluginhost/required.go
+new file mode 100644
+index 00000000..7748c95f
+--- /dev/null
++++ b/internal/pluginhost/required.go
+@@ -0,0 +1,94 @@
++package pluginhost
++
++import (
++	"bytes"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"sort"
++)
++
++// RequiredPluginError reports that a plugin configured with plugins.configs.<id>.required
++// cannot serve the current request. Model execution must fail closed on it.
++type RequiredPluginError struct {
++	PluginID string
++	Reason   string
++}
++
++func (e *RequiredPluginError) Error() string {
++	return fmt.Sprintf("required plugin %q is unavailable: %s", e.PluginID, e.Reason)
++}
++
++// requiredPlugins returns the configured required plugin IDs and whether the plugin
++// system is enabled at all.
++func (h *Host) requiredPlugins() ([]string, map[string]bool, bool) {
++	if h == nil {
++		return nil, nil, false
++	}
++	h.mu.Lock()
++	cfg := h.runtimeConfig
++	h.mu.Unlock()
++	if cfg == nil {
++		return nil, nil, false
++	}
++	var ids []string
++	enabled := make(map[string]bool)
++	for id, item := range cfg.Plugins.Configs {
++		if !item.Required {
++			continue
++		}
++		ids = append(ids, id)
++		enabled[id] = item.Enabled != nil && *item.Enabled
++	}
++	sort.Strings(ids)
++	return ids, enabled, cfg.Plugins.Enabled
++}
++
++func (h *Host) isRequiredPlugin(id string) bool {
++	ids, _, _ := h.requiredPlugins()
++	for _, required := range ids {
++		if required == id {
++			return true
++		}
++	}
++	return false
++}
++
++// CheckRequiredPlugins returns a *RequiredPluginError when any required plugin is disabled,
++// not loaded, not registered (including an incompatible schema), being replaced, or fused.
++func (h *Host) CheckRequiredPlugins() error {
++	ids, enabled, pluginsEnabled := h.requiredPlugins()
++	if len(ids) == 0 {
++		return nil
++	}
++	active := make(map[string]bool)
++	for _, record := range h.activeRecords() {
++		active[record.id] = true
++	}
++	for _, id := range ids {
++		var reason string
++		switch {
++		case !pluginsEnabled:
++			reason = "the plugin system is disabled"
++		case !enabled[id]:
++			reason = "the plugin is disabled in configuration"
++		case h.isPluginFused(id):
++			reason = "the plugin was fused after a panic"
++		case !active[id]:
++			reason = "the plugin is not active (not loaded, not registered, incompatible schema, or being replaced)"
++		default:
++			continue
++		}
++		return &RequiredPluginError{PluginID: id, Reason: reason}
++	}
++	return nil
++}
++
++// requiredPluginTermination is the request-hook outcome when a required plugin's call failed.
++func requiredPluginTermination(err *RequiredPluginError) (int, http.Header, []byte) {
++	body, _ := json.Marshal(map[string]any{"error": map[string]any{
++		"type":    "required_plugin_unavailable",
++		"message": err.Error(),
++	}})
++	return http.StatusServiceUnavailable, http.Header{"Content-Type": {"application/json"}}, bytes.Clone(body)
++}
+diff --git a/internal/pluginhost/required_test.go b/internal/pluginhost/required_test.go
+new file mode 100644
+index 00000000..2d27afee
+--- /dev/null
++++ b/internal/pluginhost/required_test.go
+@@ -0,0 +1,152 @@
++package pluginhost
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++func requiredTestConfig(pluginsEnabled bool, items map[string]config.PluginInstanceConfig) *config.Config {
++	cfg := &config.Config{}
++	cfg.Plugins.Enabled = pluginsEnabled
++	cfg.Plugins.Configs = items
++	return cfg
++}
++
++func requiredItem(enabled, required bool) config.PluginInstanceConfig {
++	return config.PluginInstanceConfig{Enabled: &enabled, Required: required}
++}
++
++func setRequiredTestConfig(h *Host, cfg *config.Config) {
++	h.mu.Lock()
++	h.runtimeConfig = cfg
++	h.mu.Unlock()
++}
++
++func TestCheckRequiredPlugins(t *testing.T) {
++	active := capabilityRecord{id: "guard", plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++		RequestInterceptor: requestInterceptorFunc(func(context.Context, pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
++			return pluginapi.RequestInterceptResponse{}, nil
++		}),
++	}}}
++	cases := []struct {
++		name   string
++		cfg    *config.Config
++		fused  bool
++		reason string
++	}{
++		{name: "no required plugin", cfg: requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, false), "missing": requiredItem(true, false)})},
++		{name: "required and active", cfg: requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, true)})},
++		{name: "required but not active", cfg: requiredTestConfig(true, map[string]config.PluginInstanceConfig{"missing": requiredItem(true, true)}), reason: "not active"},
++		{name: "required but disabled", cfg: requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(false, true)}), reason: "disabled in configuration"},
++		{name: "plugin system disabled", cfg: requiredTestConfig(false, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, true)}), reason: "plugin system is disabled"},
++		{name: "required but fused", cfg: requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, true)}), fused: true, reason: "fused"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			host := newHostWithRecords(active)
++			setRequiredTestConfig(host, tc.cfg)
++			if tc.fused {
++				host.mu.Lock()
++				host.fused["guard"] = "test panic"
++				host.mu.Unlock()
++			}
++			err := host.CheckRequiredPlugins()
++			if tc.reason == "" {
++				if err != nil {
++					t.Fatalf("CheckRequiredPlugins() = %v, want nil", err)
++				}
++				return
++			}
++			var reqErr *RequiredPluginError
++			if !errors.As(err, &reqErr) || !strings.Contains(reqErr.Reason, tc.reason) {
++				t.Fatalf("CheckRequiredPlugins() = %v, want RequiredPluginError containing %q", err, tc.reason)
++			}
++		})
++	}
++}
++
++func TestRouteModelRequiredFailsClosedOnRequiredRouterError(t *testing.T) {
++	var lowCalled bool
++	host := newRouteModelHostWithRecords(
++		capabilityRecord{id: "guard", priority: 10, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			ModelRouter: modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++				return pluginapi.ModelRouteResponse{}, errors.New("router broke")
++			}),
++		}}},
++		capabilityRecord{id: "low", priority: 1, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			Executor: &fakeExecutor{identifier: "fake-provider"},
++			ModelRouter: modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++				lowCalled = true
++				return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetSelf}, nil
++			}),
++		}}},
++	)
++	setRequiredTestConfig(host, requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, true), "low": requiredItem(true, false)}))
++
++	resp, ok, err := host.RouteModelRequired(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, "")
++	var reqErr *RequiredPluginError
++	if !errors.As(err, &reqErr) || reqErr.PluginID != "guard" || ok || resp.Handled {
++		t.Fatalf("RouteModelRequired() = %#v, %v, %v; want required router error for guard", resp, ok, err)
++	}
++	if lowCalled {
++		t.Fatal("lower-priority router ran after the required router failed")
++	}
++	// Legacy entry point keeps its contract: no route, no error.
++	if resp, ok := host.RouteModel(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}); ok || resp.Handled {
++		t.Fatalf("RouteModel() = %#v, %v; want unhandled", resp, ok)
++	}
++}
++
++func TestRouteModelRequiredSkipsFailedOptionalRouter(t *testing.T) {
++	host := newRouteModelHostWithRecords(
++		capabilityRecord{id: "optional", priority: 10, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			ModelRouter: modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++				return pluginapi.ModelRouteResponse{}, errors.New("router broke")
++			}),
++		}}},
++		capabilityRecord{id: "low", priority: 1, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			Executor: &fakeExecutor{identifier: "fake-provider"},
++			ModelRouter: modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++				return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetSelf}, nil
++			}),
++		}}},
++	)
++	setRequiredTestConfig(host, requiredTestConfig(true, map[string]config.PluginInstanceConfig{"optional": requiredItem(true, false), "low": requiredItem(true, false)}))
++	resp, ok, err := host.RouteModelRequired(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, "")
++	if err != nil || !ok || resp.Target != "low" {
++		t.Fatalf("RouteModelRequired() = %#v, %v, %v; want low handled", resp, ok, err)
++	}
++}
++
++func TestInterceptRequestFailsClosedOnRequiredInterceptorError(t *testing.T) {
++	for _, required := range []bool{true, false} {
++		host := newHostWithRecords(capabilityRecord{id: "guard", plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			RequestInterceptor: requestInterceptorFunc(func(context.Context, pluginapi.RequestInterceptRequest) (pluginapi.RequestInterceptResponse, error) {
++				return pluginapi.RequestInterceptResponse{}, errors.New("mask failed")
++			}),
++		}}})
++		setRequiredTestConfig(host, requiredTestConfig(true, map[string]config.PluginInstanceConfig{"guard": requiredItem(true, required)}))
++		for _, before := range []bool{true, false} {
++			req := pluginapi.RequestInterceptRequest{RequestID: "r", Body: []byte(`{"secret":"x"}`)}
++			var resp pluginapi.RequestInterceptResponse
++			if before {
++				resp = host.InterceptRequestBeforeAuth(context.Background(), req)
++			} else {
++				resp = host.InterceptRequestAfterAuth(context.Background(), req)
++			}
++			if required {
++				if !resp.Terminate || resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(resp.ResponseBody), "required_plugin_unavailable") {
++					t.Fatalf("required before=%v: response = %#v, want 503 termination", before, resp)
++				}
++			} else if resp.Terminate {
++				t.Fatalf("optional before=%v: response = %#v, want pass-through (legacy behaviour)", before, resp)
++			}
++		}
++	}
++}
+diff --git a/sdk/api/handlers/handlers_context.go b/sdk/api/handlers/handlers_context.go
+index 19c41345..003cfca3 100644
+--- a/sdk/api/handlers/handlers_context.go
++++ b/sdk/api/handlers/handlers_context.go
+@@ -151,7 +151,7 @@ func (h *BaseAPIHandler) PrepareStreamModelRoute(ctx context.Context, handlerTyp
+ 	}
+ 	decision := h.applyModelRouter(ctx, handlerType, modelName, rawJSON, true, modelExecutionOptions{})
+ 	ctx = context.WithValue(ctx, preparedModelRouteContextKey{}, decision)
+-	hasOverride := strings.TrimSpace(decision.ExecutorPluginID) != "" || strings.TrimSpace(decision.Provider) != ""
++	hasOverride := decision.Err == nil && (strings.TrimSpace(decision.ExecutorPluginID) != "" || strings.TrimSpace(decision.Provider) != "")
+ 	return ctx, hasOverride
+ }
+ 
+diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
+index f04aeafa..35254267 100644
+--- a/sdk/api/handlers/handlers_execution.go
++++ b/sdk/api/handlers/handlers_execution.go
+@@ -54,10 +54,16 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+ 	originalRequestedModel := modelName
+ 	// Speech-only models are reachable solely through the speech entry protocol.
+ 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
++	if errMsg := h.requiredPluginsError(); errMsg != nil {
++		return nil, nil, errMsg
++	}
+ 	var routeDecision modelRouteDecision
+ 	if !h.isHomeLocalExecutorModel(modelName) {
+ 		routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, false, execOptions)
+ 	}
++	if routeDecision.Err != nil {
++		return nil, nil, routeDecision.Err
++	}
+ 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
+ 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {
+ 		return nil, nil, errMsg
+@@ -155,10 +161,16 @@ func (h *BaseAPIHandler) ExecuteCountWithAuthManager(ctx context.Context, handle
+ 
+ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handlerType, modelName string, rawJSON []byte, alt string, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
+ 	originalRequestedModel := modelName
++	if errMsg := h.requiredPluginsError(); errMsg != nil {
++		return nil, nil, errMsg
++	}
+ 	var routeDecision modelRouteDecision
+ 	if !h.isHomeLocalExecutorModel(modelName) {
+ 		routeDecision = h.applyModelRouter(ctx, handlerType, modelName, rawJSON, false, execOptions)
+ 	}
++	if routeDecision.Err != nil {
++		return nil, nil, routeDecision.Err
++	}
+ 	if routeDecision.ExecutorPluginID != "" {
+ 		return h.countWithPluginExecutor(ctx, handlerType, modelName, originalRequestedModel, rawJSON, alt, routeDecision.ExecutorPluginID, execOptions)
+ 	}
+diff --git a/sdk/api/handlers/handlers_model_router_test.go b/sdk/api/handlers/handlers_model_router_test.go
+index 6a459862..aec9349f 100644
+--- a/sdk/api/handlers/handlers_model_router_test.go
++++ b/sdk/api/handlers/handlers_model_router_test.go
+@@ -370,7 +370,7 @@ func TestHandlerModelRouterRoutesCountBeforeRequestDetails(t *testing.T) {
+ 
+ func TestRouteModelDoesNotFallbackWhenSkipUnsupported(t *testing.T) {
+ 	host := &handlerRouterOnlyTestHost{hasRouters: true}
+-	resp, ok := routeModel(context.Background(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, "origin-plugin")
++	resp, ok, _ := routeModel(context.Background(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, "origin-plugin")
+ 	if ok || resp.Handled {
+ 		t.Fatalf("routeModel() = %#v, %v; want unhandled when skip is unsupported", resp, ok)
+ 	}
+diff --git a/sdk/api/handlers/handlers_required.go b/sdk/api/handlers/handlers_required.go
+new file mode 100644
+index 00000000..7e1034ec
+--- /dev/null
++++ b/sdk/api/handlers/handlers_required.go
+@@ -0,0 +1,45 @@
++package handlers
++
++import (
++	"net/http"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++	"golang.org/x/net/context"
++)
++
++// requiredPluginGate is implemented by plugin hosts that support plugins.configs.<id>.required.
++type requiredPluginGate interface {
++	CheckRequiredPlugins() error
++}
++
++// requiredModelRouterHost routes and reports required-plugin router failures.
++type requiredModelRouterHost interface {
++	RouteModelRequired(context.Context, pluginapi.ModelRouteRequest, string) (pluginapi.ModelRouteResponse, bool, error)
++}
++
++func requiredPluginErrorMessage(err error) *interfaces.ErrorMessage {
++	if err == nil {
++		return nil
++	}
++	return &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: err}
++}
++
++// requiredPluginsError rejects model execution before routing when a required plugin cannot serve.
++func (h *BaseAPIHandler) requiredPluginsError() *interfaces.ErrorMessage {
++	if h == nil {
++		return nil
++	}
++	h.runtimeMu.RLock()
++	hosts := []any{h.PluginHost, h.ModelRouterHost}
++	h.runtimeMu.RUnlock()
++	for _, host := range hosts {
++		if host == nil {
++			continue
++		}
++		if gate, ok := host.(requiredPluginGate); ok && gate != nil {
++			return requiredPluginErrorMessage(gate.CheckRequiredPlugins())
++		}
++	}
++	return nil
++}
+diff --git a/sdk/api/handlers/handlers_required_test.go b/sdk/api/handlers/handlers_required_test.go
+new file mode 100644
+index 00000000..949d21e0
+--- /dev/null
++++ b/sdk/api/handlers/handlers_required_test.go
+@@ -0,0 +1,56 @@
++package handlers
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++type requiredGateTestHost struct {
++	handlerRouterOnlyTestHost
++	gateErr  error
++	routeErr error
++	routed   bool
++}
++
++func (h *requiredGateTestHost) CheckRequiredPlugins() error { return h.gateErr }
++func (h *requiredGateTestHost) HasModelRouters() bool       { return true }
++func (h *requiredGateTestHost) RouteModelRequired(context.Context, pluginapi.ModelRouteRequest, string) (pluginapi.ModelRouteResponse, bool, error) {
++	h.routed = true
++	return pluginapi.ModelRouteResponse{}, false, h.routeErr
++}
++
++func TestRequiredPluginGateRejectsBeforeRouting(t *testing.T) {
++	host := &requiredGateTestHost{gateErr: errors.New("required plugin \"guard\" is unavailable: not active")}
++	h := &BaseAPIHandler{ModelRouterHost: host}
++	_, _, errMsg := h.executeWithAuthManagerFormats(context.Background(), "openai", "", "m", []byte(`{}`), "", false, modelExecutionOptions{})
++	if errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("execute error = %#v, want 503", errMsg)
++	}
++	if host.routed {
++		t.Fatal("router ran although a required plugin is unavailable")
++	}
++	_, _, errChan := h.executeStreamWithAuthManagerFormats(context.Background(), "openai", "", "m", []byte(`{}`), "", false, modelExecutionOptions{})
++	if errMsg := <-errChan; errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("stream error = %#v, want 503", errMsg)
++	}
++	if _, _, errMsg := h.executeCountWithAuthManager(context.Background(), "claude", "m", []byte(`{}`), "", modelExecutionOptions{}); errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("count error = %#v, want 503", errMsg)
++	}
++}
++
++func TestRequiredRouterFailureRejects(t *testing.T) {
++	host := &requiredGateTestHost{routeErr: errors.New("required plugin \"guard\" is unavailable: its model router call failed")}
++	h := &BaseAPIHandler{ModelRouterHost: host}
++	decision := h.applyModelRouter(context.Background(), "openai", "m", []byte(`{}`), false, modelExecutionOptions{})
++	if decision.Err == nil || decision.Err.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("decision = %#v, want 503 error", decision)
++	}
++	_, _, errMsg := h.executeWithAuthManagerFormats(context.Background(), "openai", "", "m", []byte(`{}`), "", false, modelExecutionOptions{})
++	if errMsg == nil || errMsg.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("execute error = %#v, want 503", errMsg)
++	}
++}
+diff --git a/sdk/api/handlers/handlers_routing.go b/sdk/api/handlers/handlers_routing.go
+index cba6e88f..ab98df3a 100644
+--- a/sdk/api/handlers/handlers_routing.go
++++ b/sdk/api/handlers/handlers_routing.go
+@@ -328,13 +328,23 @@ type modelRouteDecision struct {
+ 	ExecutorPluginID string
+ 	Provider         string
+ 	Model            string
++	// Err rejects the request: a required plugin's router failed.
++	Err *interfaces.ErrorMessage
+ }
+ 
+-func routeModel(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool) {
++func routeModel(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool, error) {
+ 	if host == nil {
+-		return pluginapi.ModelRouteResponse{}, false
++		return pluginapi.ModelRouteResponse{}, false, nil
+ 	}
+ 	skipPluginID = strings.TrimSpace(skipPluginID)
++	if required, ok := host.(requiredModelRouterHost); ok {
++		return required.RouteModelRequired(ctx, req, skipPluginID)
++	}
++	resp, ok := routeModelLegacy(ctx, host, req, skipPluginID)
++	return resp, ok, nil
++}
++
++func routeModelLegacy(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool) {
+ 	if skipPluginID != "" {
+ 		if skipper, ok := host.(pluginModelRouterSkipHost); ok {
+ 			return skipper.RouteModelExcept(ctx, req, skipPluginID)
+@@ -375,7 +385,7 @@ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, mode
+ 	addCallerScopeMetadata(meta, execOptions.CallerScope)
+ 	meta[coreexecutor.RequestedModelMetadataKey] = modelName
+ 	addModelExecutionSourceMetadata(meta, execOptions.InternalSource)
+-	resp, ok := routeModel(ctx, host, pluginapi.ModelRouteRequest{
++	resp, ok, errRoute := routeModel(ctx, host, pluginapi.ModelRouteRequest{
+ 		SourceFormat:   handlerType,
+ 		RequestedModel: modelName,
+ 		Stream:         stream,
+@@ -384,6 +394,10 @@ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, mode
+ 		Body:           cloneBytes(rawJSON),
+ 		Metadata:       meta,
+ 	}, execOptions.SkipRouterPluginID)
++	if errRoute != nil {
++		decision.Err = requiredPluginErrorMessage(errRoute)
++		return decision
++	}
+ 	if !ok || !resp.Handled {
+ 		return decision
+ 	}
+diff --git a/sdk/api/handlers/handlers_stream.go b/sdk/api/handlers/handlers_stream.go
+index f8f28cb2..b8b6dd20 100644
+--- a/sdk/api/handlers/handlers_stream.go
++++ b/sdk/api/handlers/handlers_stream.go
+@@ -38,7 +38,7 @@ func (h *BaseAPIHandler) HasAlternativeExecutionTarget(ctx context.Context, hand
+ 	if !preparedRoute {
+ 		routeDecision = h.applyModelRouter(ctx, handlerType, modelName, rawJSON, true, execOptions)
+ 	}
+-	if routeDecision.ExecutorPluginID != "" {
++	if routeDecision.ExecutorPluginID != "" || routeDecision.Err != nil {
+ 		return false
+ 	}
+ 	providers, normalizedModel, errMsg := h.providersForExecution(modelName, originalRequestedModel, false, routeDecision, execOptions)
+@@ -356,6 +356,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 	originalRequestedModel := modelName
+ 	// Speech-only models are reachable solely through the speech entry protocol.
+ 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
++	if errMsg := h.requiredPluginsError(); errMsg != nil {
++		errChan := make(chan *interfaces.ErrorMessage, 1)
++		errChan <- errMsg
++		close(errChan)
++		return nil, nil, errChan
++	}
+ 	var routeDecision modelRouteDecision
+ 	if !h.isHomeLocalExecutorModel(modelName) {
+ 		var preparedRoute bool
+@@ -364,6 +370,12 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 			routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, true, execOptions)
+ 		}
+ 	}
++	if routeDecision.Err != nil {
++		errChan := make(chan *interfaces.ErrorMessage, 1)
++		errChan <- routeDecision.Err
++		close(errChan)
++		return nil, nil, errChan
++	}
+ 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
+ 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {
+ 		errChan := make(chan *interfaces.ErrorMessage, 1)
+-- 
+2.53.0
+
