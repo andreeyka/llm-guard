@@ -130,7 +130,7 @@ entry points. It maps upgrade-only `ws`/`wss` to `http`/`https`, refuses other
 schemes with 400, and refuses a scheme or authority inconsistent with CONNECT
 with 421. Addons judge the normalized target that will be delivered.
 
-Pinned HTTP transports explicitly refuse TLS dialing, and pinned TLS transports
+Pinned plain CONNECT transports explicitly refuse TLS dialing, and pinned TLS transports
 refuse plain dialing, so a mismatched request cannot fall back to a fresh dial
 outside `DialControl`. `IsTls` accepts every TLS record minor version and
 SSLv2-compatible ClientHello framing, safely handles short slices, and leaves
@@ -153,3 +153,10 @@ out-of-range explicit ports with 400 invalid_authority, for both Host and
 URL.Host. The endpoint catalog also compares numeric ports defensively.
 TestRequestTargetAuthorities and TestTargetNoncanonicalPort cover authority
 variants and leading-zero CONNECT/absolute-form targets on loopback providers.
+
+Absolute-form HTTPS outside CONNECT remains supported: initHttpDialFn lets
+http.Transport start TLS over the existing cw returned by DialContext.
+That socket was opened through getUpstreamConn and DialControl; no second
+socket is opened for TLS. TestAbsoluteHTTPSDialControl checks masking, early
+addon refusal, one controlled socket on success, and zero sockets when the
+control refuses, with both plain and public TLS entry settings.

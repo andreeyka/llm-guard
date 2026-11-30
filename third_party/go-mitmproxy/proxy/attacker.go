@@ -208,7 +208,7 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 		serverConn.Address = addr
 		serverConn.client = &http.Client{
 			Transport: &http.Transport{
-				DialTLSContext: refuseDial,
+				// Absolute-form HTTPS starts TLS over cw; DialContext never opens another socket.
 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					return cw, nil
 				},

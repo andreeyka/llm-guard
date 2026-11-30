@@ -4,18 +4,24 @@ import (
 	"bufio"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"syscall"
 
-	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"llm-guard/internal/access"
 )
 
 type targetListener struct {
@@ -215,5 +221,94 @@ func TestTargetNoncanonicalPort(t *testing.T) {
 				t.Errorf("upstream got %d requests", requests.Load())
 			}
 		})
+	}
+}
+
+func TestAbsoluteHTTPSDialControl(t *testing.T) {
+	for _, public := range []bool{false, true} {
+		for _, deny := range []bool{false, true} {
+			t.Run(fmt.Sprintf("public=%v/deny=%v", public, deny), func(t *testing.T) {
+				var accepted, wire, requests, controls atomic.Int64
+				bodies := make(chan string, 1)
+				upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					b, _ := io.ReadAll(r.Body)
+					bodies <- string(b)
+					requests.Add(1)
+					w.WriteHeader(204)
+				}))
+				upstream.Listener = targetListener{upstream.Listener, &accepted, &wire}
+				upstream.StartTLS()
+				t.Cleanup(upstream.Close)
+				trustForTest(upstream.Certificate())
+				_, port, _ := net.SplitHostPort(upstream.Listener.Addr().String())
+				portNumber, _ := strconv.Atoi(port)
+				policy := access.DialControl([]int{portNumber}, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+				opts := &proxy.Options{CaRootPath: t.TempDir(), DenyRawTunnel: public}
+				opts.DialControl = func(network, address string, c syscall.RawConn) error {
+					controls.Add(1)
+					if deny {
+						return errors.New("test: upstream denied")
+					}
+					if public {
+						return policy(network, address, c)
+					}
+					return nil
+				}
+				if public {
+					opts.TLSConfig = upstream.TLS.Clone()
+				}
+				p, err := proxy.NewProxy(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := guardWithEndpoint(t, "on_unsupported: block", &recordingProvider{Server: upstream})
+				p.AddAddon(a)
+				addr := serveTestProxy(t, p)
+				send := func(body string) int {
+					var c net.Conn = dialTest(t, addr)
+					if public {
+						c = tls.Client(c, &tls.Config{InsecureSkipVerify: true})
+					}
+					defer c.Close()
+					fmt.Fprintf(c, "POST %s/v1/responses HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", upstream.URL, upstream.Listener.Addr(), len(body), body)
+					r, err := http.ReadResponse(bufio.NewReader(c), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					io.Copy(io.Discard, r.Body)
+					r.Body.Close()
+					return r.StatusCode
+				}
+				if status := send(`{"input":`); status != 422 {
+					t.Fatalf("addon refusal: %d", status)
+				}
+				if controls.Load() != 0 || accepted.Load() != 0 {
+					t.Fatal("addon refusal dialed upstream")
+				}
+				status := send(`{"input":"` + canaryEmail + `"}`)
+				want := 204
+				if deny {
+					want = 502
+				}
+				if status != want {
+					t.Errorf("status=%d want=%d", status, want)
+				}
+				if controls.Load() != 1 {
+					t.Errorf("DialControl called %d times", controls.Load())
+				}
+				if deny {
+					if accepted.Load() != 0 || requests.Load() != 0 {
+						t.Fatal("denied dial reached upstream")
+					}
+				} else {
+					if accepted.Load() != 1 || requests.Load() != 1 {
+						t.Fatalf("upstream connections=%d requests=%d", accepted.Load(), requests.Load())
+					}
+					if body := <-bodies; strings.Contains(body, canaryEmail) {
+						t.Fatalf("unmasked request: %s", body)
+					}
+				}
+			})
+		}
 	}
 }
