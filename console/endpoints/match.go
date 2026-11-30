@@ -2,6 +2,7 @@ package endpoints
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -17,22 +18,67 @@ type route struct {
 	methods      []string // of an uninspected operation
 }
 
+// requestScheme is the HTTP scheme of a request URL: a WebSocket URL
+// names the same origin as its HTTP scheme.
+func requestScheme(u *url.URL) string {
+	switch u.Scheme {
+	case "ws":
+		return "http"
+	case "wss":
+		return "https"
+	default:
+		return u.Scheme
+	}
+}
+
 func effectivePort(u *url.URL) string {
 	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil {
+			return strconv.Itoa(n)
+		}
 		return p
 	}
-	if u.Scheme == "https" {
+	if requestScheme(u) == "https" {
 		return "443"
 	}
 	return "80"
 }
 func splitURL(u *url.URL) (host, path []string) {
-	host = strings.Split(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), ".")
+	name, _ := canonicalHost(u.Hostname())
+	host = strings.Split(name, ".")
 	path = strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
 	for i, s := range path {
 		path[i], _ = url.PathUnescape(s)
 	}
 	return
+}
+
+// canonicalHost normalizes literal addresses in registry match keys and
+// requests. The fork rejects noncanonical IP spellings at entry; accepting
+// equivalent literals here is defense in depth. Numeric resolver aliases
+// are invalid configuration rather than DNS names.
+func canonicalHost(host string) (string, bool) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().String(), true
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" || strings.Contains(host, ":") || numericHost(host) {
+		return "", false
+	}
+	return host, true
+}
+
+func numericHost(host string) bool {
+	for _, part := range strings.Split(host, ".") {
+		digits := "0123456789"
+		if strings.HasPrefix(part, "0x") {
+			part, digits = part[2:], "0123456789abcdef"
+		}
+		if part == "" || strings.Trim(part, digits) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // A single star matches one or more bytes inside a DNS label or path segment.
@@ -41,6 +87,9 @@ func compile(e Entry) (route, error) {
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(e.URL, "#") {
 		return route{}, errors.New("expected an HTTP(S) route without credentials, query or fragment")
+	}
+	if _, ok := canonicalHost(u.Hostname()); !ok {
+		return route{}, errors.New("invalid endpoint host: use a canonical IP address or DNS name")
 	}
 	p, err := strconv.Atoi(effectivePort(u))
 	if err != nil || p < 1 || p > 65535 || strings.HasSuffix(u.Host, ":") {
@@ -103,7 +152,7 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	host, _ := splitURL(u)
 	segments, match := c.requestPath(u)
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
+		if requestScheme(u) == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
 			return r.entry, true
 		}
 	}
@@ -123,7 +172,7 @@ func (c *Catalog) Unregistered(u *url.URL, method string) bool {
 	port := effectivePort(u)
 	provider := false
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) {
+		if requestScheme(u) == r.scheme && port == r.port && compareParts(r.host, host, matchPart) {
 			provider = true
 			break
 		}
@@ -133,7 +182,7 @@ func (c *Catalog) Unregistered(u *url.URL, method string) bool {
 	}
 	segments, match := c.requestPath(u)
 	for _, r := range c.operations {
-		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) &&
+		if requestScheme(u) == r.scheme && port == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) &&
 			slices.ContainsFunc(r.methods, func(m string) bool { return strings.EqualFold(m, method) }) {
 			return false
 		}

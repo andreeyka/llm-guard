@@ -206,3 +206,58 @@ HTTP/HTTPS CONNECT success, and HTTP/HTTPS/SOCKS5 dialer Control refusal.
 The environment subprocess must report the exact target test passing; an
 empty test selection can no longer silently succeed. All network tests use
 loopback listeners with bounded dial operations.
+
+## PX-1: Request targets and tunnel transport
+
+`requestTarget` validates the target before HTTP and WebSocket addons at both
+entry points. It maps upgrade-only `ws`/`wss` to `http`/`https`, refuses other
+schemes with 400, and refuses a scheme or authority inconsistent with CONNECT
+with 421. Addons judge the normalized target that will be delivered.
+
+Pinned plain CONNECT transports explicitly refuse TLS dialing, and pinned TLS transports
+refuse plain dialing, so a mismatched request cannot fall back to a fresh dial
+outside `DialControl`. `IsTls` accepts every TLS record minor version and
+SSLv2-compatible ClientHello framing, safely handles short slices, and leaves
+unsupported handshakes to the TLS parser. The unused `GetTunnelType` API and
+its constants were removed.
+
+`Options.DenyRawTunnel` closes non-HTTP/non-TLS streams instead of copying them;
+llm-guard enables it in public mode. The default remains false, and explicit
+interception bypasses retain their direct tunnel. An eager upstream certificate
+handshake may precede a refusal, but no refused HTTP request is forwarded.
+
+Regression coverage: `TestRequestTargetSchemes`,
+`TestPinnedTransportRefusesSecondDial`, `TestIsTlsRecordVersions`, and
+`TestPublicRawTunnelClosed`. Root guard tests verify absolute WebSocket targets
+and changed TLS record framing in lazy and eager certificate modes, including
+the MITM certificate, addon refusal, and absence of upstream HTTP requests.
+
+PX-1 review follow-up: requestTarget rejects noncanonical, empty, and
+out-of-range explicit ports with 400 invalid_authority, for both Host and
+URL.Host. The endpoint catalog also compares numeric ports defensively.
+TestRequestTargetAuthorities and TestTargetNoncanonicalPort cover authority
+variants and leading-zero CONNECT/absolute-form targets on loopback providers.
+
+Absolute-form HTTPS outside CONNECT remains supported: initHttpDialFn lets
+http.Transport start TLS over the existing cw returned by DialContext.
+That socket was opened through getUpstreamConn and DialControl; no second
+socket is opened for TLS. TestAbsoluteHTTPSDialControl checks masking, early
+addon refusal, one controlled socket on success, and zero sockets when the
+control refuses, with both plain and public TLS entry settings.
+
+The record-version regression requires a successful MITM handshake in both
+certificate modes, rather than treating a handshake error as success.
+TestTargetFailedConnectClosesConnection verifies that a failed CONNECT closes
+the entry connection: a subsequent keep-alive request cannot inherit its authority.
+
+IP authority review follow-up (without a fork-to-console dependency): the
+fork accepts only canonical dotted-quad IPv4 and RFC 5952 IPv6 literals.
+IPv4-mapped IPv6 and inet_aton-style numeric aliases are refused with 400
+invalid_authority. DNS case and a final dot are normalized before addons.
+The catalog independently normalizes valid IP literals with netip.Unmap,
+for both registry match keys and request hosts, and rejects ambiguous numeric
+hostnames in registry configuration. It retains the original entry URL as
+configuration provenance. TestTargetAuthorityCatalogAgreement exercises both
+modules with one table through absolute-form and CONNECT entry paths,
+verifies the canonical target and registry match, and requires zero upstream
+requests and dial attempts for refused forms. The fork remains independent.
