@@ -354,7 +354,7 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	p := x.p
 	body := d.Body
-	x.capture[stageOriginalRequest].add(body)
+	credentials := x.capture[stageOriginalRequest].addRequest(x.format, body)
 	switch {
 	case x.terminal != nil:
 		return x.terminal
@@ -371,6 +371,11 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	meta, err := readMeta(x.format, body)
 	if err != nil {
 		return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}
+	}
+	if p.creds == ProviderCredentialsBlock {
+		if spans, ok := protocol.ProviderCredentials(domain.WireFormat(x.format), body); !ok || len(spans) > 0 {
+			return fault(CodeProviderCredential, StageMask)
+		}
 	}
 	meta.keep = meta.keep || x.retains
 	meta.parent = cmp.Or(meta.parent, x.continues)
@@ -458,7 +463,13 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	if p.mode == ObserveMode {
 		x.action = ForwardObserved
 	}
-	x.capture[stageProtectedRequest].add(out)
+	// Masking only replaces text with markers: a request located free of
+	// credentials is sent free of them, and needs no second search.
+	if credentials {
+		x.capture[stageProtectedRequest].addRequest(x.format, out)
+	} else {
+		x.capture[stageProtectedRequest].add(out)
+	}
 	return nil
 }
 

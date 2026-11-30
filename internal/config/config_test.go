@@ -37,6 +37,18 @@ func TestUnsupportedPolicy(t *testing.T) {
 	}
 }
 
+func TestProviderCredentialsPolicy(t *testing.T) {
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.ProviderCredentials != "allow" {
+		t.Fatalf("default policy %q, err %v", c.ProviderCredentials, err)
+	}
+	for _, p := range []string{"allow", "block", "mask"} {
+		c, err := Read(strings.NewReader("provider_credentials: " + p))
+		if (err == nil) != (p != "mask") || err == nil && c.ProviderCredentials != p {
+			t.Errorf("policy %s, err %v", p, err)
+		}
+	}
+}
+
 func TestJournalConfiguration(t *testing.T) {
 	cfg, e := Read(strings.NewReader("{}"))
 	if e != nil || !cfg.Journal.Enabled || !cfg.Journal.StoreBodies || !cfg.Journal.StoreOriginals || cfg.Admin.Listen != "127.0.0.1:9081" || time.Duration(cfg.Journal.TTL) != 30*24*time.Hour {

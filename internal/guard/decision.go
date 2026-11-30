@@ -3,6 +3,7 @@ package guard
 import (
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 	"log/slog"
@@ -40,7 +41,9 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 // journaled as passed; block refuses it.
 func (a *Addon) refuse(fl *flow, reason string) bool {
 	fl.reason, fl.forwarded = reason, false
-	if a.cfg.Unsupported == config.UnsupportedPass {
+	// provider_credentials: block is a decision of its own, not a request
+	// the proxy cannot mask: on_unsupported: pass does not forward it.
+	if a.cfg.Unsupported == config.UnsupportedPass && reason != engine.CodeProviderCredential {
 		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
 		return true

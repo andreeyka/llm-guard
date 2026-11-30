@@ -48,11 +48,15 @@ type Config struct {
 	Rules    RulesConfig   `yaml:"rules"`
 	Style    StyleConfig   `yaml:"style"`
 	Failure  FailureConfig `yaml:"failure"`
-	Cache    CacheConfig   `yaml:"cache"`
-	History  HistoryConfig `yaml:"history"`
-	Journal  JournalConfig `yaml:"journal"`
-	Limits   Limits        `yaml:"limits"`
-	Portal   PortalConfig  `yaml:"portal"`
+	// ProviderCredentials is allow (default) or block: whether a request may
+	// hand the provider a credential of its own to use, such as the token
+	// of an MCP server. Either way it never reaches the journal.
+	ProviderCredentials engine.CredentialPolicy `yaml:"provider_credentials"`
+	Cache               CacheConfig             `yaml:"cache"`
+	History             HistoryConfig           `yaml:"history"`
+	Journal             JournalConfig           `yaml:"journal"`
+	Limits              Limits                  `yaml:"limits"`
+	Portal              PortalConfig            `yaml:"portal"`
 
 	// Unknown lists keys the plugin does not know (status warning).
 	Unknown []string `yaml:"-"`

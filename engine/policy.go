@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -134,7 +135,24 @@ type PolicySpec struct {
 	Failure  FailurePolicy
 	Budget   BudgetPolicy
 	Capture  CapturePolicy
+	// ProviderCredentials decides on requests that hand the provider a
+	// credential of its own to use, such as the token of an MCP server it
+	// calls (the provider_credential role of the format registry). Empty
+	// is ProviderCredentialsAllow.
+	ProviderCredentials CredentialPolicy
 }
+
+// CredentialPolicy is the policy on provider credentials. Either way their
+// originals never reach a captured body, a finding or an event.
+type CredentialPolicy string
+
+const (
+	// ProviderCredentialsAllow forwards a provider credential as is.
+	ProviderCredentialsAllow CredentialPolicy = "allow"
+	// ProviderCredentialsBlock refuses a request that carries one
+	// (CodeProviderCredential).
+	ProviderCredentialsBlock CredentialPolicy = "block"
+)
 
 // Policy is an immutable compiled rule set. Its zero value is unusable.
 // Control owns the effective catalog/source snapshot, bound to Revision after
@@ -150,6 +168,7 @@ type Policy struct {
 	budget   BudgetPolicy
 	work     domain.WorkPolicy
 	capture  CapturePolicy
+	creds    CredentialPolicy
 }
 
 // settings is the part of a policy outside its rules that Revision covers.
@@ -159,6 +178,7 @@ type settings struct {
 	Failure FailurePolicy
 	Budget  BudgetPolicy
 	Capture CapturePolicy
+	Creds   CredentialPolicy
 }
 
 // Compile validates and snapshots configuration. Errors are *Fault with
@@ -179,6 +199,10 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	}
 	work, budgetProblems := workPolicy(spec.Budget)
 	problems = append(problems, budgetProblems...)
+	creds := cmp.Or(spec.ProviderCredentials, ProviderCredentialsAllow)
+	if creds != ProviderCredentialsAllow && creds != ProviderCredentialsBlock {
+		problems = append(problems, Diagnostic{Code: "invalid_provider_credentials", Field: "provider_credentials", Message: "provider_credentials must be allow or block"})
+	}
 	if spec.Capture.Mode > CaptureOriginals {
 		problems = append(problems, Diagnostic{Code: "invalid_capture", Field: "capture.mode", Message: "unknown capture mode"})
 	}
@@ -197,8 +221,8 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	if builtins == nil {
 		builtins = rules.FS
 	}
-	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture}
-	set, err := ruleset.Compile(ruleset.Input{Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture}}})
+	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
+	set, err := ruleset.Compile(ruleset.Input{Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
 	if err != nil {
 		return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: diagnostics(err)}
 	}

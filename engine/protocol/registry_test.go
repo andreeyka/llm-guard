@@ -256,7 +256,7 @@ var memberFixtures = map[domain.WireFormat]map[string]string{
 	domain.WireFormatClaude: {
 		"metadata":       `{"metadata":{"user_id":"@@"}}`,
 		"stop_sequences": `{"stop_sequences":["@@","END"]}`,
-		"mcp_servers":    `{"mcp_servers":[{"type":"url","url":"https://mcp.test/@@","name":"n","authorization_token":"@@","tool_configuration":{"enabled":true,"allowed_tools":["t"]}}]}`,
+		"mcp_servers":    `{"mcp_servers":[{"type":"url","url":"https://mcp.test/@@","name":"n","authorization_token":"tok-1","tool_configuration":{"enabled":true,"allowed_tools":["t"]}}]}`,
 		"output_format":  `{"output_format":{"type":"json_schema","schema":{"type":"object","description":"@@"}}}`,
 		"output_config":  `{"output_config":{"effort":"high","format":{"type":"json_schema","schema":{"type":"object","properties":{"a":{"type":"string","description":"@@"}}}}}}`,
 

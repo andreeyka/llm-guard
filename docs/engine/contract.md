@@ -529,7 +529,21 @@ Reason — безопасная деталь (имя счётчика бюдже
     не переписывается. Это `previous_response_id`, `conversation`,
     `prompt.id` / `version`, Claude `container` и `thread`, Gemini
     `cachedContent` и `modelArmorConfig`;
-  - опция — числа, флаги, перечисления, имя модели; не читается.
+  - опция — числа, флаги, перечисления, имя модели; не читается;
+  - учётные данные для провайдера (`provider_credential`, реестр
+    `providerCredentials` в `engine/protocol/credentials.go`). Это значение,
+    которым провайдер пользуется сам: Claude
+    `mcp_servers[].authorization_token`; Responses `tools[type=mcp]`
+    `.authorization` и `.headers.*`; Gemini/Vertex
+    `tools[].retrieval.externalApi.apiAuth.apiKeyConfig.apiKeyString`. Оно не
+    читается и не переписывается. Во всех захваченных телах (`Capture`) на
+    его месте стоит `"[provider_credential]"`, поэтому в событиях нет ни
+    оригинала, ни находки. Тело, в котором учётные данные нельзя найти (не
+    JSON, но упоминает их имена), не сохраняется. `PolicySpec.ProviderCredentials`:
+    `allow` (по умолчанию) или `block` — тогда Mask отказывает с кодом
+    `provider_credential`. `engine.RedactProviderCredentials(format, body)`
+    ставит ту же отметку в теле, которое хост сохраняет сам; пустой формат
+    означает учётные данные всех форматов.
 
   Члены Gemini объявлены в обоих написаниях, camelCase и snake_case. Член вне
   реестра читается целиком, ключи и значения. Неверная форма

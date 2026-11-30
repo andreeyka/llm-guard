@@ -76,6 +76,7 @@ type redaction struct {
 	hits   []string
 	edits  []domain.BodyEdit
 	err    error
+	skip   map[*jsonString]bool // provider credentials, never read
 }
 
 // stringValue returns the decoded text of a JSON string node.
@@ -234,7 +235,7 @@ func (r *redaction) stringField(m map[string]any, key, path string) bool {
 
 // text redacts one protocol text and records edits to its raw literal.
 func (r *redaction) text(node *jsonString, path string) bool {
-	if r.err != nil {
+	if r.err != nil || r.skip[node] {
 		return false
 	}
 	before := len(r.edits)
