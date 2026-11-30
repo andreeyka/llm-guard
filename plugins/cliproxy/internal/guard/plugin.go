@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -76,6 +77,7 @@ type Plugin struct {
 	journalKey   string
 	journalFault string
 	attested     atomic.Bool
+	hostPluginID atomic.Value // the plugin ID CPA routes with (string)
 	// attestedCredential: the host reported a credential identity (S4c).
 	attestedCredential atomic.Bool
 	endpoints          []ManagementEndpoint
@@ -194,19 +196,25 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	defer p.mu.Unlock()
 	p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 
-	next := p.build(ctx, req.ConfigYAML)
-	p.gate.Lock()
 	prev := p.runtime()
-	if next.ready() || !prev.ready() {
+	next := p.build(ctx, req.ConfigYAML, prev)
+	p.gate.Lock()
+	accepted := next.ready() || !prev.ready()
+	if accepted {
 		p.rt.Store(next)
-		p.retired[prev] = struct{}{}
-		go p.retire(prev)
+		if prev != next {
+			p.retired[prev] = struct{}{}
+			go p.retire(prev)
+		}
 	} else {
 		p.counters.inc("reconfigure_rejected:" + next.fault)
 		next = prev
 	}
 	p.draining = false
 	p.gate.Unlock()
+	// Settings with process-wide effect follow the accepted runtime only
+	// (review: a rejected candidate must not switch audit or the journal).
+	p.applyJournal(next.cfg)
 	p.startReaper()
 	return registration{
 		SchemaVersion: p.schema.Load(),
@@ -215,7 +223,11 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	}, nil
 }
 
-func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
+// build makes the candidate runtime. A running engine whose process-local
+// resources are unchanged is reconfigured in place (policy Reload): history,
+// cache and keys survive CPA's frequent plugin.reconfigure. Otherwise a new
+// engine is built.
+func (p *Plugin) build(ctx context.Context, raw []byte, prev *runtime) *runtime {
 	cfg, err := ParseConfig(raw)
 	if err != nil {
 		return newRuntime(cfg, nil, "config_invalid")
@@ -227,7 +239,13 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 				err = &engine.Fault{Code: "engine_panic"}
 			}
 		}()
-		p.events.sync.Store(cfg.Failure.AuditRequired)
+		if prev.ready() {
+			reused, err := prev.eng.Reconfigure(ctx, cfg)
+			if reused {
+				eng = prev.eng
+				return err
+			}
+		}
 		fp, ok := p.openJournal(ctx, cfg)
 		if !ok {
 			return &engine.Fault{Code: "journal_unavailable"}
@@ -236,9 +254,24 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 		return err
 	}()
 	if guardErr != nil || eng == nil {
+		if eng != nil && prev.ready() && eng == prev.eng {
+			eng = nil // the shared engine keeps its previous policy
+		}
 		return newRuntime(cfg, nil, faultCode(guardErr))
 	}
+	p.counters.inc(map[bool]string{true: "engine_reloaded", false: "engine_built"}[prev.ready() && eng == prev.eng])
 	return newRuntime(cfg, eng, "")
+}
+
+// Rules is the control handle for the portal (S13): rule edits, promote,
+// packs. Changes are published to the running engine with engine.Reload;
+// exchanges keep the policy revision they began with. Nil when the engine
+// has no rules manager (not ready).
+func (p *Plugin) Rules() *rulesmgr.Manager {
+	if c, ok := p.runtime().eng.(controlled); ok {
+		return c.Rules()
+	}
+	return nil
 }
 
 func metadata() pluginapi.Metadata {
@@ -401,9 +434,10 @@ func (p *Plugin) Shutdown() (drained bool) {
 	return true
 }
 
-// retire closes a replaced runtime's engine once its pinned exchanges and
-// late operations are gone. There is no deadline: closing an engine under
-// live work is never safe, and quiesce reports such a runtime as busy.
+// retire closes a replaced runtime's engine once no runtime uses it any
+// more and every exchange pinned to it is gone. Reconfiguration shares one
+// engine between runtimes; there is no deadline: closing an engine under
+// live work is never safe, and quiesce reports such work as busy.
 func (p *Plugin) retire(rt *runtime) {
 	defer guarded(func() {})
 	t := time.NewTicker(50 * time.Millisecond)
@@ -411,10 +445,16 @@ func (p *Plugin) retire(rt *runtime) {
 	for rt.active() > 0 {
 		<-t.C
 	}
-	rt.close(rt.cfg.Limits.CleanupTimeout)
 	p.gate.Lock()
 	delete(p.retired, rt)
+	inUse := rt.ready() && p.runtime().eng == rt.eng
+	for other := range p.retired {
+		inUse = inUse || other.eng == rt.eng && rt.ready()
+	}
 	p.gate.Unlock()
+	if !inUse {
+		rt.close(rt.cfg.Limits.CleanupTimeout)
+	}
 }
 
 func (p *Plugin) startReaper() {

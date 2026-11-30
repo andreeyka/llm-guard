@@ -32,7 +32,7 @@ CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$RESEARCH/cpa-patches}
 CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard/required-and-selected-executor}
 CPA_PORT=${CPA_PORT:-18717}
 UP_PORT=${UP_PORT:-18700}
-SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable credential"}
+SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable credential reconfigure multiturn journal"}
 export GOCACHE=${GOCACHE:-$RESEARCH/gocache-s7}
 export GOTMPDIR=${GOTMPDIR:-$RESEARCH/gotmp-s7}
 mkdir -p "$GOCACHE" "$GOTMPDIR" "$STAND/bin" "$STAND/run"
@@ -168,7 +168,19 @@ start() {
 upstream_count() { find "$UPLOG" -name 'upstream-*.json' | wc -l; }
 # upstream_masked — the newest upstream body carries markers (provider sees markers).
 upstream_masked() { grep -q 'dlp:' "$(ls -t "$UPLOG"/upstream-*.json | head -1)"; }
-upstream_leaks() { grep -l "$SECRET" "$UPLOG"/upstream-*.json 2>/dev/null | wc -l; }
+# upstream_leaks counts upstream bodies that carry the secret either as raw
+# bytes or in any decoded JSON string value (escaped forms such as \u0067hp_
+# are invisible to a byte search).
+upstream_leaks() {
+	local f n=0
+	for f in "$UPLOG"/upstream-*.json; do
+		[ -e "$f" ] || continue
+		if grep -q "$SECRET" "$f" || jq -r '.. | strings' "$f" 2>/dev/null | grep -q "$SECRET"; then
+			n=$((n + 1))
+		fi
+	done
+	echo $n
+}
 
 # assemble PROTO — client-visible text of a response on stdin: buffered JSON
 # or SSE/bare-JSON stream events, deltas concatenated in order (review V7:
@@ -594,6 +606,58 @@ scenario_credential() {
 	[ "${f2%% *}" = 200 ] && grep -q "$SECRET" <<<"$f2" || fail "failover continuation: $f2"
 	[ "$(wc -l <"$RUN/data/history-backends")" = 1 ] || fail "failover published under more than one credential: $(cat "$RUN/data/history-backends")"
 	[ "$(upstream_leaks)" = 0 ] || fail "failover leaked"
+	alive
+}
+
+# CPA sends plugin.reconfigure on every ApplyConfig: the in-memory history
+# must survive it (review S12, important 1).
+scenario_reconfigure() {
+	log "== patched CPA, memory history survives a reconfigure (CPA ApplyConfig)"
+	KEYS='        - api-key: "sk-fake"' mkconfig "$RUN/cred-mem.yaml" ""
+	start "$STAND/bin/cpa-patched" "$RUN/cred-mem.yaml"
+	local m1 mid m2
+	m1=$(responses_turn m1 "token $SECRET please"); mid=$(cut -d' ' -f2 <<<"$m1")
+	sed -i 's/priority: 100/priority: 99/' "$RUN/cred-mem.yaml"
+	for _ in $(seq 1 40); do grep -qa "config file changed" "$RUN/cpa.log" && break; sleep 0.25; done
+	sleep 2
+	m2=$(responses_turn m2 "RECALL" "$mid")
+	log "  continuation after reconfigure: http=${m2%% *} text=$(cut -d' ' -f3- <<<"$m2" | cut -c1-80)"
+	[ "${m2%% *}" = 200 ] && grep -q "$SECRET" <<<"$m2" || fail "reconfigure lost the in-memory history: $m2"
+
+	alive
+}
+
+# Multi-turn histories with every role, tool calls and tool arguments for
+# the four protocols, plus a JSON-escaped secret (review S12, stand item 4).
+scenario_multiturn() {
+	log "== stock CPA, multi-turn histories with tools and an escaped secret"
+	mkconfig "$RUN/multi.yaml" ""
+	start "$STAND/bin/cpa-stock" "$RUN/multi.yaml"
+	local S=$SECRET A="{\\\"token\\\":\\\"$SECRET\\\"}"
+	case_one multi-openai upstream /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"system\",\"content\":\"deploy key $S\"},{\"role\":\"user\",\"content\":\"read the config\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"$A\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"token=$S\"},{\"role\":\"user\",\"content\":\"summarize $S please\"}]}"
+	case_one multi-claude upstream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"system\":\"deploy key $S\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"calling\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read\",\"input\":{\"token\":\"$S\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"token=$S\"},{\"type\":\"text\",\"text\":\"summarize please\"}]}]}"
+	case_one multi-responses upstream /v1/responses "{\"model\":\"echo\",\"instructions\":\"deploy key $S\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"read it\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"$A\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"token=$S\"},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"summarize please\"}]}]}"
+	case_one multi-gemini upstream "/v1beta/models/echo:generateContent" "{\"systemInstruction\":{\"parts\":[{\"text\":\"deploy key $S\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"read it\"}]},{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"token\":\"$S\"}}}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"name\":\"read\",\"response\":{\"output\":\"token=$S\"}}},{\"text\":\"summarize please\"}]}]}"
+	# The secret JSON-escaped in the client body (\u0067 is 'g').
+	case_one escaped-openai upstream /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"token \\u0067hp_${SECRET#ghp_} please\"}]}"
+	alive
+}
+
+# The console journal through CPA: records land in data_dir/journal, and
+# with capture: metadata the database holds no secret.
+scenario_journal() {
+	log "== stock CPA, journal.store: console"
+	mkconfig "$RUN/journal.yaml" "      journal: {store: console}"
+	rm -rf "$RUN/data/journal"
+	start "$STAND/bin/cpa-stock" "$RUN/journal.yaml"
+	case_one journal-openai gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}"
+	case_one journal-claude-stream gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}"
+	sleep 1
+	local db=$RUN/data/journal/journal.db flows
+	flows=$(sqlite3 "$db" 'select count(*) from flows' 2>/dev/null || python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('select count(*) from flows').fetchone()[0])" "$db")
+	log "  journal flows: $flows"
+	[ "${flows:-0}" -ge 2 ] || fail "journal has $flows flows"
+	! grep -qa "$SECRET" "$db"* || fail "secret in the journal database"
 	alive
 }
 

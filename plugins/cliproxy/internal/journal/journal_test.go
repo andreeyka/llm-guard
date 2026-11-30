@@ -126,3 +126,36 @@ func TestJournalUnavailableKeepsTrafficUnlessAudit(t *testing.T) {
 		t.Fatal("audit_required without a journal must refuse traffic")
 	}
 }
+
+// Audit with the console journal: each event is committed before the
+// exchange continues, so the record is in the database as soon as the
+// request hook answered — no shutdown, no background flush.
+func TestAuditIsDurableOnReturn(t *testing.T) {
+	dir := t.TempDir()
+	p := guard.New(guard.Options{Annotate: Annotate})
+	p.SetHost(echo{})
+	defer p.Shutdown()
+	cfg := "data_dir: " + dir + "\njournal: {store: console}\nfailure: {audit_required: true}\n"
+	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
+	if st := p.Status(); !st.Ready || !st.Events.Audit {
+		t.Fatalf("%+v", st)
+	}
+	md := map[string]any{"request_id": "a1", "caller_scope": "scope-1", "request_path": "/v1/chat/completions"}
+	body, _ := json.Marshal(map[string]any{"model": "echo", "messages": []any{map[string]any{"role": "user", "content": "token " + secret}}})
+	var before pluginapi.RequestInterceptResponse
+	call(t, p, pluginabi.MethodRequestInterceptBefore, map[string]any{"RequestID": "a1", "SourceFormat": "openai",
+		"Body": body, "CallerScope": "scope-1", "Metadata": md}, &before)
+	if before.Terminate {
+		t.Fatalf("%s", before.ResponseBody)
+	}
+	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	page, err := store.Flows(context.Background(), console.FlowQuery{Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].RequestFindings == nil {
+		t.Fatalf("request event not durable on return: %+v %v", page, err)
+	}
+	call(t, p, pluginabi.MethodRequestComplete, map[string]any{"RequestID": "a1", "Outcome": "rejected", "Metadata": md}, nil)
+}
