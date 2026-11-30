@@ -120,7 +120,7 @@ plugins:
       fallback: true            # запасное восстановление в response-хуках
       tenant: cliproxy
       rules:
-        builtin: true           # встроенный каталог engine/rules; false — без него
+        builtin: true           # встроенный каталог движка (rules.FS); false — без него
         packs: []               # паки правил (как rules.packs прокси)
         remote: null            # удалённый источник (как rules.remote прокси)
         layers:                 # порядок важен: поздние слои переопределяют ранние

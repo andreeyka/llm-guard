@@ -1,0 +1,393 @@
+# Миграция на движок engine, консоль console и плагин CPA
+
+Это сводка ломающих изменений между `main` 2069500 и выпуском с модулями
+`engine`, `console` и `plugins/cliproxy`. Каждый пункт содержит, что было, что
+стало и как перенести конфигурацию. Подробности — в разделах документации,
+на которые ведут ссылки, и в отчётах потоков `docs/research/engine-extraction/impl/`.
+
+Общее правило выпуска: **если запрос нельзя защитить, он не уходит**. Почти
+каждое изменение ниже закрывает путь, по которому раньше данные уходили
+провайдеру без маскирования.
+
+Содержание:
+
+1. [Прокси: обработка запросов](#1-прокси-обработка-запросов)
+2. [Прокси: история продолжений](#2-прокси-история-продолжений)
+3. [Прокси: журнал, консоль и правила](#3-прокси-журнал-консоль-и-правила)
+4. [Плагин CPA](#4-плагин-cpa)
+5. [Для разработчиков: модули, пакеты и API](#5-для-разработчиков-модули-пакеты-и-api)
+
+## 1. Прокси: обработка запросов
+
+### 1.1. `on_unsupported: block` по умолчанию, лимиты от размера тела
+
+**Было.** По умолчанию `pass`: запрос сверх бюджета детектора (около 70 KB логов
+или 850 KB кода) уходил провайдеру немаскированным с ответом 200. Лимиты были
+абсолютными, а `max_scan_bytes` считался как «длина × число правил».
+
+**Стало.** По умолчанию `block`: HTTP 422 (413 для размера) с причиной,
+провайдер не получает ни байта. `max_scan_bytes` и `max_candidates` растут с
+размером тела: `min(hard_cap, base + per_kib × KiB)`. Значения по умолчанию
+рассчитаны на истории около 2 MiB кода и логов.
+
+```yaml
+# было
+on_unsupported: pass          # или не задано
+work:
+  accounting: measured
+  max_scan_bytes: 33554432
+  max_candidates: 8192
+
+# стало: обычно достаточно удалить work целиком
+on_unsupported: block         # по умолчанию; pass — только осознанно, с предупреждением на каждый запрос
+work:
+  max_scan_bytes: {base: 4194304, per_kib: 65536, hard_cap: 268435456}   # значения по умолчанию
+  max_candidates: {base: 8192, per_kib: 256, hard_cap: 524288}
+```
+
+Число вместо `{base, per_kib, hard_cap}` не загружается (`work.max_candidates is
+now a size-scaled limit`). Прежнее `N` соответствует `{base: N, per_kib: 0,
+hard_cap: N}`. Счётчики `max_item_hash_bytes`, `max_field_hash_bytes`,
+`max_new_text_bytes`, `max_occurrences`, `max_output_bytes` действуют всегда.
+См. [Бюджет работы](docs/configuration.md#бюджет-работы).
+
+### 1.2. Только measured
+
+**Было.** `work.accounting: legacy | measured`, по умолчанию legacy.
+
+**Стало.** Ключ удалён: учёт всегда физический (прочитанные байты, кандидаты) с
+быстрым поиском по якорям. Конфигурация с ключом не загружается
+(`work.accounting was removed`).
+
+```yaml
+# было
+work: {accounting: legacy}
+# стало
+work: {}            # ключ удалить
+```
+
+### 1.3. Совместимые пути, нормализация путей, методы
+
+**Было.** POST на `/v1/chat/completions`, `/v1/responses`, `/v1/messages` и пути
+Gemini у хоста вне каталога защищался, только если тело оказывалось JSON нужной
+формы; иначе уходил как есть. Путь сравнивался точно, проверялся только точный
+`POST`.
+
+**Стало.** Список совместимых путей — раздел `compatible:` каталога эндпоинтов,
+решение принимается до чтения тела. Всё, что на них нельзя замаскировать,
+получает отказ (`format_conflict`, `unsupported_media_type`, `body_limit`,
+`invalid_json`) с записью в журнал. Путь сравнивается после шагов
+`path_normalize` (общая политика для `endpoints` и `compatible`), метод — без
+учёта регистра. Запрос с телом к защищаемой операции проверяется любым методом;
+без тела пропускаются только `uninspected_methods`.
+
+```yaml
+# было: политик не было
+# стало (встроенные значения; endpoints.d/*.yaml может задать их заново целым списком)
+path_normalize: [decode_percent, resolve_dots, collapse_slashes, trim_trailing_slash, fold_case]
+uninspected_methods: [GET, HEAD, OPTIONS]
+```
+
+Промежуточные сборки инициативы называли первую политику `compatible_normalize`;
+этот ключ не загружается, переименуйте его в `path_normalize`.
+
+Сервисы, не являющиеся AI API, на совместимых путях исключаются через
+`intercept.bypass`. См. [Совместимые пути](docs/configuration.md#совместимые-пути)
+и [Политика сопоставления](docs/configuration.md#политика-сопоставления-пути-и-методы).
+
+### 1.4. CONNECT: 421 и HTTP внутри туннеля
+
+**Было.** Внутри `CONNECT` маршрутизация шла по цели туннеля, а решение о защите —
+по `Host`. Короткий или разбитый на части HTTP мог уйти сырым туннелем.
+
+**Стало.** Обычный HTTP внутри `CONNECT` всегда проходит проверки прокси. Запрос,
+чей `Host` или абсолютный URL называет другой адрес, чем цель `CONNECT`,
+получает HTTP 421 `{"reason":"misdirected_request"}` и провайдеру не уходит.
+Настройки нет: клиенту нужно слать `Host`, совпадающий с целью туннеля.
+
+### 1.5. WebSocket
+
+**Было.** Любой не-POST, в том числе upgrade, проходил молча.
+
+**Стало.**
+- WebSocket к эндпоинтам Responses (OpenAI, Azure, xAI, ChatGPT Codex и
+  совместимые `/v1/responses`, `/openai/v1/responses`) **маскируется** так же,
+  как HTTP. Вернуть отказ настройкой нельзя.
+- Upgrade к остальным операциям из каталога отклоняется
+  (`websocket_unsupported`; при `pass` — проходит с записью в журнал).
+- Внутри сессии неизвестное сообщение при `block` закрывает её кодом 1008.
+- Действие сообщения — объект, а не строка.
+
+```yaml
+# было: протоколов WebSocket не было
+# стало (endpoints.d/team.yaml)
+endpoints:
+  - {id: team, url: 'https://llm.corp.example/v1/responses', format: openai-responses, websocket: openai-responses}
+websocket:                     # свой протокол — только если клиент шлёт типы сверх встроенных
+  - id: team-ws
+    format: openai-responses
+    type_field: type
+    client:
+      response.create: {action: mask}      # строковая форма `response.create: mask` не загружается
+      response.custom: {action: mask}
+    end: [response.completed, response.failed, response.incomplete, error]
+```
+
+См. [WebSocket](docs/configuration.md#websocket) и
+[Миграция: WebSocket Responses](docs/configuration.md#миграция-websocket-responses).
+
+### 1.6. Реестр членов запроса: metadata и прочие поля
+
+**Было.** Читались только сообщения и инструменты. `metadata`, `user`,
+`stop_sequences`, `labels`, описания схем ответа и неизвестные члены верхнего
+уровня уходили как есть.
+
+**Стало.** Члены верхнего уровня всех четырёх форматов описывает реестр движка:
+текст маскируется, идентификаторы (`previous_response_id`, `conversation`,
+`prompt.id`, `container`, `thread`, `cachedContent`) проверяются по форме,
+опции не читаются, а член вне реестра читается целиком. Неизвестный тип части
+содержимого и член неожиданной формы отклоняются (`unsupported_input`).
+Настройки нет. Клиент, который кладёт в `metadata` не строки, получает 422.
+
+### 1.7. Учётные данные для провайдера: `provider_credentials`
+
+**Было.** Токен MCP-сервера (`mcp_servers[].authorization_token`, `authorization`
+и `headers` MCP-инструмента Responses, `apiKeyString` Vertex) маскировался как
+обычный секрет: MCP-сервер получал маркер и отказывал.
+
+**Стало.** Такие значения уходят провайдеру как есть и никогда не попадают в журнал
+(там `"[provider_credential]"`). Отклонить их можно политикой.
+
+```yaml
+# стало
+provider_credentials: allow   # по умолчанию; block — отказ запроса с таким значением (provider_credential)
+```
+
+### 1.8. Сбой observe-правил
+
+**Было.** Прокси пропускал сбой observe-прохода молча (отладочный лог и флаг в
+записи журнала).
+
+**Стало.** Поведение то же — best-effort, ключа в прокси нет, — но причина видна:
+Coverage обмена получает `observe_skipped: <код>`, маскирование остаётся в силе.
+Строгий режим есть только в плагине CPA: `failure.observe_strict: true` (см. 4.1).
+
+## 2. Прокси: история продолжений
+
+### 2.1. Scope истории: `state.tenant`, `trusted_client`, бэкенд
+
+**Было.** Проект истории — HMAC от `LLM_GUARD_PROJECT_KEY`: смена ключа теряла
+историю. Бэкенд не учитывался.
+
+**Стало.** История изолирована тройкой «tenant, клиент, бэкенд»: `state.tenant`,
+`trusted_client` и несекретный SHA-256 формата, адреса провайдера и учётных
+данных из политики `credentials` реестра эндпоинтов. Без `trusted_client`
+продолжения выключены. Существующая история в памяти не переносится.
+
+```yaml
+# было
+state: {session_ttl: 24h}
+# стало
+trusted_client: local-single-user   # без него продолжения отклоняются
+state:
+  session_ttl: 24h
+  tenant: default                   # постоянное пространство имён
+  store: memory                     # memory | sqlite
+  # path: /var/lib/llm-guard/history.sqlite
+```
+
+Для `store: sqlite` нужны `LLM_GUARD_HISTORY_KEY`, `LLM_GUARD_HISTORY_INDEX_KEY`
+(и `LLM_GUARD_HISTORY_KEY_PREVIOUS` при ротации). Все ключи и ключ маркеров
+обязаны различаться. См. [История продолжений](docs/configuration.md#история-продолжений)
+и [docs/console/state.md](docs/console/state.md).
+
+### 2.2. `backend_required`
+
+**Было.** Запрос без учётных данных делил общую анонимную историю.
+
+**Стало.** Запрос без учётных данных или с неоднозначными (повторённый заголовок,
+userinfo вместе с `Authorization`) не имеет бэкенда: продолжение отклоняется
+(`backend_required`), история для него не публикуется. Учётные данные, из
+которых строится бэкенд, задаёт политика `credentials` реестра:
+
+```yaml
+# endpoints.d/team.yaml, стало
+credentials:                     # встроенные значения; список должен быть полным для шлюза
+  headers: [Authorization, X-Api-Key, Api-Key, X-Goog-Api-Key, OpenAI-Organization, OpenAI-Project]
+  query: [key]
+  userinfo: Authorization
+```
+
+### 2.3. `missing_parent`
+
+**Было.** Продолжение, чей родитель неизвестен (перезапуск с памятью, истёкший
+`session_ttl`), уходило провайдеру маскированным как новый разговор; маркеры
+родителя в ответе не восстанавливались.
+
+**Стало.** Отказ `missing_parent` (или `history_unavailable`), HTTP 422 при `block`.
+Клиент начинает разговор заново. Чтобы история переживала перезапуск,
+используйте `state.store: sqlite`.
+
+## 3. Прокси: журнал, консоль и правила
+
+### 3.1. Ключ локальной консоли
+
+**Было.** Локальная консоль на `127.0.0.1:9081` открывалась без ключа.
+
+**Стало.** Консоль закрыта ключом в любом режиме, loopback не исключение.
+`LLM_GUARD_ADMIN_KEY`, а в локальном режиме без него — ключ, выведенный из
+`LLM_GUARD_PROJECT_KEY` и напечатанный при старте. Скрипты передают
+`Authorization: Bearer <ключ>`, браузер — cookie после входа. Мутации по cookie
+требуют `X-CSRF-Token`. `X-LLM-Guard-Actor` — подпись, а не удостоверенная
+личность: аудит пишет субъект `L:console-key`.
+
+```sh
+# было
+curl http://127.0.0.1:9081/api/v1/rules
+# стало
+curl -H "Authorization: Bearer $LLM_GUARD_ADMIN_KEY" 'http://127.0.0.1:9081/api/v1/…'
+```
+
+### 3.2. API консоли `/api/v1` по контракту S3
+
+**Было.** Динамические пути (`/api/v1/rules/<id>/analytics`), свои DTO.
+
+**Стало.** Точные пути с query, Meta (`schema`, `instance_id`), новые ошибки,
+курсоры и CAS: каждая мутация требует `expected_revision`, сохранение и удаление
+правила — ещё `expected_version`, применение пакета и promote — digest превью.
+Отдельная область `reveal` открывает оригиналы. Совместимость с прежним JS не
+обещается. См. [docs/console/contract.md](docs/console/contract.md).
+
+### 3.3. Журнал
+
+- Журнал с другой схемой таблиц больше не сбрасывается молча: запуск
+  останавливается — перенесите `journal.db` или смените `journal.dir`.
+- Версия правил записи — ревизия политики движка (SHA-256 правил и настроек).
+- Без `store_originals` и при `store_bodies: false` находки записываются без
+  маркера замены.
+- У отклонённого запроса нет тела локального ответа `{"reason":…}`; у
+  пропущенного (`pass`) нет тел ответа; ответ провайдера не 2xx помечается
+  `partial`.
+- Стоимость правил считается по политике, через которую идут обмены, с момента
+  её загрузки.
+
+### 3.4. Ревизия правил закрепляется при чтении тела
+
+**Было.** На заголовках запроса.
+
+**Стало.** При `Begin`, то есть при чтении тела: правила, сохранённые между
+заголовками и телом, уже действуют. Таблица эндпоинтов — по-прежнему на
+заголовках. Настройки нет.
+
+### 3.5. Координаты без учёта регистра
+
+`coordinates_dms` и `coordinates_grid` больше не ищут строчные полушария, квадраты
+и Plus Codes и единицу `d`. Прежнее поведение ценой скорости:
+
+```yaml
+rules:
+  - {id: coordinates_grid, override: true, flags: [IGNORECASE], examples: {}}
+  - {id: coordinates_dms, override: true, flags: [IGNORECASE], examples: {}}
+```
+
+### 3.6. Встроенные правила переехали
+
+**Было.** `rules/*.yaml` в корне репозитория.
+
+**Стало.** `engine/internal/builtin/*.yaml`, вшиты в модуль движка. Свои правила
+по-прежнему лежат в `rules.d/` проекта, их формат не менялся.
+
+## 4. Плагин CPA
+
+Модуль новый; ниже — изменения относительно промежуточных версий плагина и то,
+что отличает его от прокси.
+
+### 4.1. `failure.observe_strict`
+
+```yaml
+# было
+failure: {observe_best_effort: true}
+# стало: ключ с обратным смыслом и обратным значением по умолчанию
+failure: {observe_strict: false}     # по умолчанию; true — отказ при сбое observe-правил
+```
+
+Старый ключ отклоняется как ошибка конфигурации (плагин не готов и отказывает).
+
+### 4.2. Аудит и журнал
+
+`failure.audit_required: true` означает долговечную синхронную запись и требует
+`journal.store: console` (новые `journal.dir`, `journal.ttl`,
+`journal.audit_timeout`, `journal.audit_concurrency`). Раньше он лишь ставил
+событие в очередь.
+
+### 4.3. Учётные данные, `backend_required`, `history.backend`
+
+- Backend истории — идентичность credential, которую аттестует хост (патч S4c).
+  `history.backend` — только откат для стокового CPA.
+- Клиенты без API-ключа (пустой `caller_scope`) не делят общую историю:
+  ответы не публикуются, продолжения отклоняются (`backend_required`).
+- Продолжение на другом credential — 409 `continuation_credential_mismatch`.
+  Переход со стокового CPA на патченный — это ротация истории.
+
+```yaml
+# стоковый CPA: ручная аттестация
+history: {store: sqlite, backend: team-openai}
+# патченный CPA (llmguard/required-and-selected-executor): backend не нужен
+history: {store: sqlite}
+```
+
+### 4.4. Ключи и сборка
+
+- Ключи `data_dir` с правами шире 0600 отвергаются.
+- Продовая `.so` собирается только `plugins/cliproxy/scripts/build.sh`: он
+  оставляет экспортированным один `cliproxy_plugin_init` и проверяет это `nm -D`.
+- Портал L требует ключ из окружения (`portal.key_env`) длиной не менее 32 байт
+  даже на loopback; S — HTTPS и отдельный origin MC; M — ABI schema ≥ 6.
+- Стоимость правил на странице портала теперь считается по опубликованной
+  политике движка; раньше она мерила неиспользуемый детектор менеджера правил и
+  показывала нули.
+
+## 5. Для разработчиков: модули, пакеты и API
+
+### 5.1. Модули
+
+| Было | Стало |
+|---|---|
+| один модуль `llm-guard` | `llm-guard` (прокси), `github.com/andreeyka/llm-guard/engine`, `…/console`, `…/plugins/cliproxy`; `go.work` только для разработки |
+| `llm-guard/internal/{catalog,detect,domain,maskcore,protocol,…}` | `engine/internal/…` — закрыто, импорт вне модуля engine не компилируется |
+| `llm-guard/rules` | `engine/internal/builtin`; публично — `rules.FS` |
+| `llm-guard/internal/{inspector,journal,alerts,rulehistory,rulesmgr,rulebundle,endpoints}` | `github.com/andreeyka/llm-guard/console/<pkg>` |
+
+### 5.2. Публичный API вместо ядра
+
+Всё, что раньше брали из ядра, теперь — `engine` или `engine/rules`
+([контракт, «Публичная поверхность»](docs/engine/contract.md#публичная-поверхность-s15)):
+
+| Было | Стало |
+|---|---|
+| `guard.Turn.Mask/Restore`, `protocol.WireStream` | `engine.Exchange` (Begin, Mask, Restore, StartStream/Push, Finish) |
+| `state.History` | `engine.StateStore`, `engine.NewMemoryStore` → `(*MemoryStore, error)` с `Prune`; durable — `console/store` |
+| `domain.WorkLimits`, `domain.DefaultWorkPolicy` | `engine.BudgetPolicy`, `engine.DefaultBudget()`; бюджет обязателен, нули — ошибка |
+| `detect.Engine.Detect` (превью, редактор, replay) | `engine.Engine.Evaluate` (replay, examples, draft, private copy, editor) |
+| `catalog.Rule`, `catalog.Exception`, `catalog.LayerFile`, `catalog.DecodeRule`, … | `rules.Rule`, `rules.Exception`, `rules.LayerFile`, `rules.DecodeRule`, … |
+| `domain.RuleID`, `RuleAction`, `Enforce/Observe/Disabled`, `Category`, `EntityType` | `rules.RuleID`, `rules.RuleAction`, `rules.Enforce/Observe/Disabled`, `rules.Category`, `rules.EntityType` |
+| `domain.WireFormat*` | `engine.Format` (`OpenAIChat`, `OpenAIResponses`, `Claude`, `Gemini`) |
+| `domain.Shadowed` в журнале | `journal.Shadowed` (тот же JSON) |
+| `ruleset.Compile`, `ruleset.Set` | `rules.Compile`, `rules.Set` (без детектора) |
+| `detect.New(catalog)` для проверки правила | `rules.Validate(catalog)` |
+| `rulesmgr.Manager.Engine()`, `Manager.Costs()` | удалены; стоимость — `rulesmgr.CostsOf(policy.Costs(), compiled)` |
+| `FailurePolicy.ObserveBestEffort` | `FailurePolicy.ObserveStrict` |
+
+### 5.3. Прочее
+
+- `guard.New(cfg, rules, key []byte, guard.Services{State, Journal, Fingerprinter, Capture})`
+  вместо `New(cfg, rules, state.History, domain.SessionKey)` и `WithEvents`.
+- `config.Work` → `config.WorkConfig` (uint64), `Config.Budget()`;
+  `config.State` → `config.StateConfig`; `config.ProjectKey` возвращает `[]byte`.
+- `config.AlertsConfig` → `alerts.Config`; `config.{RemoteConfig,PackConfig,SourceInterval}`
+  → `rulebundle.{Remote,Pack,Interval}`.
+- `rulesmgr.Draft{Candidate, Current *Snapshot; Alone engine.PolicySpec}`;
+  `rulesmgr.Snapshot` встраивает `rules.Set`.
+- EndpointID обязателен и проверяется по синтаксису (без `*`); хосты без своей
+  таблицы берут `engine.DefaultEndpoint`.
+- Тесты движка запускаются из `engine/` (`go test ./...` в корне их не включает).
