@@ -254,9 +254,22 @@ func (r *redaction) part(m map[string]any, path string) bool {
 		return r.stringField(m, "thinking", joinPath(path, "thinking"))
 	case "tool_result":
 		return r.contentField(m, "content", path)
+	case "refusal":
+		return r.stringField(m, "refusal", joinPath(path, "refusal"))
 	default:
+		if !mediaParts[typ] {
+			r.invalid()
+		}
 		return false
 	}
+}
+
+// mediaParts are the content part types that carry media or provider-opaque
+// data and no text a model reads as text. Every other part type the walker
+// does not read is refused: a new text-bearing type never passes unread.
+var mediaParts = map[string]bool{
+	"image_url": true, "image": true, "input_image": true, "input_audio": true,
+	"input_file": true, "file": true, "redacted_thinking": true,
 }
 
 // contentField redacts a value that is either plain text or a list of parts.

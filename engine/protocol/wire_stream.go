@@ -2,9 +2,11 @@ package protocol
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,34 +74,57 @@ func (r *boundedResolver) PairOrigin(token domain.Placeholder) (domain.RuleID, d
 	return "", "", nil
 }
 
+// WireStream restores a response stream. It is driven either as an
+// io.Reader over an upstream source (NewWireStream) or by pushing chunks
+// (NewPushStream with Feed, End and Take). Output is a sequence of chunks,
+// each one or more complete wire frames, or exact upstream bytes after a
+// rollback to pass-through.
 type WireStream struct {
-	ctx                                       context.Context
-	src                                       io.Reader
-	format                                    domain.WireFormat
-	resolver                                  *boundedResolver
-	aliases                                   *payload.AliasMatcher
-	tails                                     map[string]string
-	limit                                     int
-	framer                                    *sseFramer
-	buf                                       []byte
-	out                                       bytes.Buffer
-	queue                                     []*heldFrame
-	lanes                                     map[string]*wireLane
-	groups                                    []*wireLane
-	size                                      int
-	terminal, failed, first                   bool
-	jsonOutput                                bool
-	id                                        string
-	end                                       error
-	frameCount, srcBytes, outBytes, readBytes int
-	hits                                      []*streamHit
-	metadataBytes                             int
-	truncated                                 bool
+	ctx                     context.Context
+	src                     io.Reader
+	format                  domain.WireFormat
+	resolver                *boundedResolver
+	aliases                 *payload.AliasMatcher
+	tails                   map[string]string
+	limit, maxFrames        int
+	framer                  *sseFramer
+	buf                     []byte
+	out                     [][]byte
+	head                    []byte
+	queue                   []*heldFrame
+	lanes                   map[string]*wireLane
+	groups                  []*wireLane
+	size                    int
+	terminal, failed, first bool
+	jsonOutput, bare        bool
+	id                      string
+	end, cause              error
+	frameCount, srcBytes    int
+	outBytes, readBytes     int
+	hits                    []*streamHit
+	metadataBytes           int
+	truncated               bool
 }
 
+// StreamOptions bounds a pushed stream. MaxPendingBytes bounds held frames,
+// an unfinished SSE block and the restored bytes of one batch;
+// MaxPendingFrames bounds held frames. A bare stream takes one complete JSON
+// event per Feed, without SSE framing. JSONOutput restores structured
+// Responses output inside JSON string values.
+type StreamOptions struct {
+	MaxPendingBytes, MaxPendingFrames int
+	Bare, JSONOutput                  bool
+}
+
+// maxHeldFrames bounds the frames held while a placeholder may still span
+// them; past it the stream falls back to pass-through.
+const maxHeldFrames = 8192
+
 func NewWireStream(ctx context.Context, src io.Reader, format domain.WireFormat, resolver payload.Resolver, limit int) *WireStream {
-	framer, _ := newSSEFramer(limit)
-	return &WireStream{ctx: ctx, src: src, format: format, resolver: &boundedResolver{source: resolver, remaining: limit}, limit: limit, framer: framer, lanes: make(map[string]*wireLane), aliases: payload.ResolverAliases(resolver), tails: make(map[string]string), first: true, buf: make([]byte, min(16384, limit+1))}
+	s := NewPushStream(ctx, format, resolver, StreamOptions{MaxPendingBytes: limit, MaxPendingFrames: maxHeldFrames})
+	s.src = src
+	s.buf = make([]byte, min(16384, limit+1))
+	return s
 }
 
 // NewResponsesJSONStream restores structured output within JSON string values.
@@ -107,6 +132,14 @@ func NewResponsesJSONStream(ctx context.Context, src io.Reader, resolver payload
 	stream := NewWireStream(ctx, src, domain.WireFormatOpenAIResponses, resolver, limit)
 	stream.jsonOutput = true
 	return stream
+}
+
+// NewPushStream returns a stream without a source: the caller feeds it.
+func NewPushStream(ctx context.Context, format domain.WireFormat, resolver payload.Resolver, o StreamOptions) *WireStream {
+	framer, _ := newSSEFramer(o.MaxPendingBytes)
+	return &WireStream{ctx: ctx, format: format, resolver: &boundedResolver{source: resolver, remaining: o.MaxPendingBytes},
+		limit: o.MaxPendingBytes, maxFrames: o.MaxPendingFrames, framer: framer, lanes: make(map[string]*wireLane),
+		aliases: payload.ResolverAliases(resolver), tails: make(map[string]string), first: true, bare: o.Bare, jsonOutput: o.JSONOutput}
 }
 
 // ConfirmedThrough returns only replacements whose complete frames reached
@@ -123,6 +156,15 @@ func (s *WireStream) ConfirmedThrough(written int) []domain.Occurrence {
 func (s *WireStream) ConfirmedOccurrences() []domain.Occurrence {
 	return s.ConfirmedThrough(s.readBytes)
 }
+
+// Restored returns every restoration the stream emitted, delivered or not.
+func (s *WireStream) Restored() []domain.Occurrence {
+	return s.ConfirmedThrough(math.MaxInt)
+}
+
+// Truncated reports restorations left out of the bounded metadata.
+func (s *WireStream) Truncated() bool { return s.truncated }
+
 func (s *WireStream) Incomplete() bool {
 	return s.failed || s.truncated || !s.terminal || s.end != io.EOF
 }
@@ -133,11 +175,30 @@ func (s *WireStream) CompletedID() string {
 	}
 	return s.id
 }
+
+// PassThrough reports a rollback: every later byte is upstream input as is.
+func (s *WireStream) PassThrough() bool { return s.failed }
+
+// Cause is the reason of the rollback to pass-through, or nil.
+func (s *WireStream) Cause() error { return s.cause }
+
+// Terminal reports that the provider's terminal event arrived.
+func (s *WireStream) Terminal() bool { return s.terminal }
+
+// Frames is the number of wire frames parsed so far.
+func (s *WireStream) Frames() int { return s.frameCount }
+
+// Pending returns the bytes and frames held for restoration, an unfinished
+// SSE block included.
+func (s *WireStream) Pending() (bytes, frames int) {
+	return s.size + len(s.framer.pending), len(s.queue)
+}
+
 func (s *WireStream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for s.out.Len() == 0 {
+	for len(s.head) == 0 && len(s.out) == 0 {
 		if s.end != nil {
 			return 0, s.end
 		}
@@ -149,89 +210,168 @@ func (s *WireStream) Read(p []byte) (int, error) {
 			s.consume(s.buf[:n])
 		}
 		if err != nil {
-			s.end = err
-			if !s.failed {
-				frames, e := s.framer.Finish(s.ctx, nil)
-				if e != nil || err != io.EOF {
-					s.rollback()
-					s.out.Write(s.framer.pending)
-				} else {
-					s.frames(frames)
-					if !s.failed {
-						if e := s.flush(); e != nil {
-							s.rollback()
-						}
-					}
-				}
-			}
+			s.close(err)
 		}
 	}
-	n, _ := s.out.Read(p)
+	if len(s.head) == 0 {
+		s.head, s.out = s.out[0], s.out[1:]
+	}
+	n := copy(p, s.head)
+	s.head = s.head[n:]
 	s.readBytes += n
 	return n, nil
 }
+
+// Feed consumes one pushed chunk: arbitrary raw SSE bytes, or one complete
+// JSON event of a bare stream. After a rollback the chunk passes as is.
+func (s *WireStream) Feed(ctx context.Context, raw []byte) {
+	s.ctx = ctx
+	if s.end != nil || len(raw) == 0 {
+		return
+	}
+	switch {
+	case s.failed:
+		s.emit(bytes.Clone(raw))
+	case s.bare:
+		s.frames([]sseFrame{{Bytes: bytes.Clone(raw)}})
+	default:
+		s.consume(raw)
+	}
+}
+
+// End marks the end of upstream input: io.EOF for a clean end, any other
+// error for a broken one. A broken stream, or a clean one that still holds
+// an unfinished frame, marker or JSON value, rolls back to its exact
+// retained bytes.
+func (s *WireStream) End(ctx context.Context, err error) {
+	s.ctx = ctx
+	if s.end == nil {
+		s.close(err)
+	}
+}
+
+// Take returns the output produced since the last call; the caller owns it.
+func (s *WireStream) Take() [][]byte {
+	out := s.out
+	s.out = nil
+	for _, b := range out {
+		s.readBytes += len(b)
+	}
+	return out
+}
+
+var errIncompleteMarker = errors.New("stream ends inside a marker or JSON value")
+
+func (s *WireStream) close(err error) {
+	s.end = err
+	if s.failed {
+		return
+	}
+	if !s.bare {
+		frames, e := s.framer.Finish(s.ctx, nil)
+		if e != nil || err != io.EOF {
+			s.fail(cmp.Or(e, err))
+			s.emit(s.framer.pending)
+			return
+		}
+		s.frames(frames)
+	} else if err != io.EOF {
+		s.fail(err)
+	}
+	if s.failed {
+		return
+	}
+	if s.pendingMarker() {
+		s.fail(errIncompleteMarker)
+		return
+	}
+	s.flushOrFail()
+}
+
+// pendingMarker reports a lane still waiting for the rest of a marker or of
+// a JSON value.
+func (s *WireStream) pendingMarker() bool {
+	for _, lane := range s.lanes {
+		if !lane.closed && (lane.suffix != "" || lane.json) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *WireStream) flushOrFail() {
+	if e := s.flush(); e != nil {
+		s.fail(e)
+	}
+}
+
+func (s *WireStream) emit(b []byte) {
+	if len(b) > 0 {
+		s.out = append(s.out, b)
+	}
+}
+
 func (s *WireStream) consume(raw []byte) {
 	frames, e := s.framer.Feed(s.ctx, raw, nil)
 	if e != nil {
-		s.rollback()
-		s.out.Write(s.framer.pending)
-		s.out.Write(raw)
+		s.fail(e)
+		s.emit(bytes.Clone(s.framer.pending))
+		s.emit(bytes.Clone(raw))
 		return
 	}
 	s.frames(frames)
 	if s.failed {
-		s.out.Write(s.framer.pending)
+		s.emit(bytes.Clone(s.framer.pending))
 	}
 }
 
-// maxHeldFrames bounds the frames held while a placeholder may still span
-// them; past it the stream falls back to pass-through.
-const maxHeldFrames = 8192
-
 func (s *WireStream) frames(frames []sseFrame) {
+	untyped := s.format == domain.WireFormatOpenAIChat || s.format == domain.WireFormatGemini
 	for _, frame := range frames {
 		if s.failed {
-			s.out.Write(frame.Bytes)
+			s.emit(frame.Bytes)
 			continue
 		}
 		s.frameCount++
 		held := &heldFrame{raw: frame.Bytes, num: s.frameCount}
 		s.queue = append(s.queue, held)
 		s.size += len(frame.Bytes)
-		if s.size > s.limit || len(s.queue) > maxHeldFrames {
-			s.rollback()
+		if s.size > s.limit || len(s.queue) > s.maxFrames {
+			s.fail(ErrSSEFrameTooLarge)
 			continue
 		}
-		ev, err := parseWireEvent(frame.Bytes, s.first, true, s.format == domain.WireFormatOpenAIChat || s.format == domain.WireFormatGemini)
+		var ev *sseJSONEvent
+		var err error
+		if s.bare {
+			ev, err = parseBareEvent(frame.Bytes, untyped)
+		} else {
+			ev, err = parseWireEvent(frame.Bytes, s.first, true, untyped)
+		}
 		s.first = false
 		if err != nil {
-			s.rollback()
+			s.fail(err)
 			continue
 		}
 		held.event = ev
 		if ev != nil {
 			if err = s.inspect(held); err != nil {
-				s.rollback()
+				s.fail(err)
 				continue
 			}
 		}
-		pending := false
-		for _, lane := range s.lanes {
-			if !lane.closed && (lane.suffix != "" || lane.json) {
-				pending = true
-				break
-			}
-		}
-		if !pending {
-			if e := s.flush(); e != nil {
-				s.rollback()
-			}
+		if !s.pendingMarker() {
+			s.flushOrFail()
 		}
 	}
 }
-func (s *WireStream) rollback() {
+
+// fail rolls back to pass-through: held frames leave as upstream sent them.
+func (s *WireStream) fail(cause error) {
+	if s.cause == nil {
+		s.cause = cause
+	}
 	for _, f := range s.queue {
-		s.out.Write(f.raw)
+		s.emit(f.raw)
 	}
 	s.queue = nil
 	s.lanes = nil
@@ -244,11 +384,12 @@ func (s *WireStream) flush() error {
 			return e
 		}
 	}
-	var batch bytes.Buffer
+	var batch [][]byte
+	batchLen := 0
 	srcOffset := s.srcBytes
 	var observed []*streamHit
 	for _, f := range s.queue {
-		outOffset := s.outBytes + batch.Len()
+		outOffset := s.outBytes + batchLen
 		b := f.raw
 		if len(f.edits) > 0 {
 			sort.Slice(f.edits, func(i, j int) bool { return f.edits[i].Start < f.edits[j].Start })
@@ -274,7 +415,7 @@ func (s *WireStream) flush() error {
 				}
 				shift += len(e.Replacement) - (e.End - e.Start)
 			}
-			if len(b)+shift > s.limit-s.out.Len()-batch.Len() {
+			if len(b)+shift > s.limit-batchLen {
 				return ErrSSEFrameTooLarge
 			}
 			var err error
@@ -287,7 +428,8 @@ func (s *WireStream) flush() error {
 			}
 		}
 		srcOffset += len(f.raw)
-		batch.Write(b)
+		batch = append(batch, b)
+		batchLen += len(b)
 	}
 	for _, h := range observed {
 		size := len(h.hit.Path) + len(h.hit.Original.Reveal()) + len(h.hit.SourceParts)*32 + 128
@@ -302,8 +444,8 @@ func (s *WireStream) flush() error {
 		s.hits = append(s.hits, h)
 	}
 	s.srcBytes = srcOffset
-	s.outBytes += batch.Len()
-	s.out.ReadFrom(&batch)
+	s.outBytes += batchLen
+	s.out = append(s.out, batch...)
 	s.queue = nil
 	s.groups = nil
 	for key, l := range s.lanes {

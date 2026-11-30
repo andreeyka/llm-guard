@@ -44,6 +44,9 @@ type Turn struct {
 	Cache *Cache
 	// Revision identifies the compiled rules; it keys cache records.
 	Revision string
+	// Fields counts the request fields the rules read, fields of fragments
+	// replayed from the cache included.
+	Fields int
 
 	// issued matches the aliases the conversation had issued before this
 	// request. They are the proxy's own output and never count as findings.
@@ -149,6 +152,7 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 	t.finishOccurrences(stage, mode, hits)
 	mergeShadowed(&t.Shadowed, stage.Shadowed)
 	t.Snapshot = stage.Snapshot
+	t.Fields = stage.Fields
 	return out, nil
 }
 
