@@ -224,6 +224,13 @@ func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// A WebSocket upgrade sent to the proxy in absolute form is served by
+	// the same handler as one inside a tunnel: addons see every session.
+	if isWebSocketUpgrade(req) {
+		proxy.webSocketHandler.serve(res, req)
+		return
+	}
+
 	// http proxy
 	proxy.attacker.initHttpDialFn(req)
 	proxy.attacker.attack(res, req)

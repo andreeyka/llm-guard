@@ -156,3 +156,11 @@ Race suite, полноценный прогон console/store и performance ben
 Совместимость: продолжение без учётных данных теперь `backend_required` (раньше общий Backend для всех анонимных клиентов). Тесты `cmd/llm-guard` и acceptance передают `Authorization`. Ограничение `RequestError` после Mask остаётся: `SentRequest` — защищённое тело, доставка не подтверждена.
 
 Проверки исправлений (GOCACHE общий, `-p 1`): root `go vet` и `go test ./...`, acceptance, engine, console и plugins/cliproxy — PASS. `-race`: root PASS (internal/guard с `-timeout 40m`, 316 s; с таймаутом по умолчанию 10 мин пакет не успевает на этой машине), engine/state, console/store, endpoints, journal — PASS.
+
+### Слияние с S16 (WebSocket)
+
+| Находка | Решение | Тест |
+|---|---|---|
+| B1 для WebSocket | Scope сообщения строится из рукопожатия той же политикой `credentials`. Релей берёт следующий `Continues` из нового `Completion.Completed` (ID завершённого ответа, опубликован он или нет), поэтому `response.append` без учётных данных доходит до движка как продолжение и получает `backend_required`, а не маскируется как новый разговор. Ответ, ID которого релей не узнал (`pass`, оборванный ответ), помечает сессию: следующий `continue` в mask-режиме — `missing_parent`. | `TestWebSocketCredentialsIsolateHistory` (без учётных данных: append и previous_response_id → 1008 `backend_required`, провайдер не читает; Bob → `missing_parent` на ответ Alice; Alice продолжает), `TestWebSocketAppendAfterUnknownAnswerRefused`, конформанс `provider_retains` |
+| I3/I4 для WebSocket | `deliver` релея проверяет результат потока той же `acceptStream`, что и HTTP-поток: недопустимая комбинация или неизвестный action закрывает сессию 1011 без вывода, диагностика сохраняется в reason. | `TestStreamResultsCheckedAtHostBoundary`, `TestWebSocket*` |
+| I2/I4 в общем коде | `refuse` (общий для HTTP и WS) ставит `journal.Exchange.Sent`; `masked` сначала проверяет `forwardable`. | `TestJournalSentRequestIsWhatWasSent`, `TestMaskResultsCheckedAtHostBoundary` |
