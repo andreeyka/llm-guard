@@ -62,9 +62,46 @@ func ruDigits(r *rand.Rand, n int) string {
 	return string(b)
 }
 
+// The numbers carry valid check digits, as real documents do, so the
+// validators of the SNILS, INN and OGRN rules run on them and accept them.
+
 func ruSNILS(r *rand.Rand) string {
-	d := ruDigits(r, 11)
-	return d[:3] + "-" + d[3:6] + "-" + d[6:9] + " " + d[9:]
+	d := ruDigits(r, 9)
+	sum := 0
+	for i := range 9 {
+		sum += int(d[i]-'0') * (9 - i)
+	}
+	if sum %= 101; sum > 99 {
+		sum = 0
+	}
+	return fmt.Sprintf("%s-%s-%s %02d", d[:3], d[3:6], d[6:9], sum)
+}
+
+// ruCheckDigit appends sum(digit*weight) % 11 % 10 to d.
+func ruCheckDigit(d string, weights ...int) string {
+	sum := 0
+	for i, w := range weights {
+		sum += int(d[len(d)-len(weights)+i]-'0') * w
+	}
+	return d + string(byte('0'+sum%11%10))
+}
+
+func ruINNOrg(r *rand.Rand) string {
+	return ruCheckDigit(ruDigits(r, 9), 2, 4, 10, 3, 5, 9, 4, 6, 8)
+}
+
+func ruINNPerson(r *rand.Rand) string {
+	d := ruCheckDigit(ruDigits(r, 10), 7, 2, 4, 10, 3, 5, 9, 4, 6, 8)
+	return ruCheckDigit(d, 3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8)
+}
+
+func ruOGRN(r *rand.Rand) string {
+	d := "1" + ruDigits(r, 11)
+	var rest int64
+	for _, c := range d {
+		rest = (rest*10 + int64(c-'0')) % 11
+	}
+	return d + string(byte('0'+rest%10))
 }
 
 func ruPhone(r *rand.Rand) string {
@@ -86,7 +123,7 @@ func writeRussianItem(b *strings.Builder, r *rand.Rand) {
 			case 1:
 				fmt.Fprintf(b, "Адрес доставки: %s. Телефон %s.\n", ruAddress(r), ruPhone(r))
 			case 2:
-				fmt.Fprintf(b, "ИНН %s, почта %s@mail.ru.\n", ruDigits(r, 12), strings.ToLower(pick(r, []string{"ivan", "anna", "petrov", "smirnova"})))
+				fmt.Fprintf(b, "ИНН %s, почта %s@mail.ru.\n", ruINNPerson(r), strings.ToLower(pick(r, []string{"ivan", "anna", "petrov", "smirnova"})))
 			default:
 				fmt.Fprintf(b, "Получатель: %s, дата рождения %02d.%02d.19%02d.\n", ruName(r), 1+r.IntN(28), 1+r.IntN(12), 50+r.IntN(50))
 			}
@@ -99,7 +136,7 @@ func writeRussianItem(b *strings.Builder, r *rand.Rand) {
 		}
 		if personal {
 			fmt.Fprintf(b, "Заказчик: %s, паспорт серия %s номер %s, зарегистрирован по адресу: %s.\n", ruName(r), ruDigits(r, 4), ruDigits(r, 6), ruAddress(r))
-			fmt.Fprintf(b, "Исполнитель: ООО «Ромашка», ИНН %s, КПП %s, ОГРН %s.\n", ruDigits(r, 10), ruDigits(r, 9), ruDigits(r, 13))
+			fmt.Fprintf(b, "Исполнитель: ООО «Ромашка», ИНН %s, КПП %s, ОГРН %s.\n", ruINNOrg(r), ruDigits(r, 9), ruOGRN(r))
 		}
 		b.WriteString("\n")
 	case 2: // service logs with Cyrillic messages
