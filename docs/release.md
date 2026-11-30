@@ -1,9 +1,10 @@
 # Выпуск модулей v0.1.0
 
-Инструкция подготовлена в S19 и **не выполнялась**: теги ставит и публикует
-владелец после слияния в `main` и отдельного согласия на push. Порядок
-обязателен: `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`.
-Тег прокси (корневой модуль `llm-guard`) — отдельное решение владельца.
+Инструкция подготовлена в S19, уточнена шагом 0 выпуска и **выполнена для
+v0.1.0 30 ноября 2026** (см. «Выпуск v0.1.0» в конце). Теги ставятся после
+слияния в `main` и только с согласия владельца на push. Порядок обязателен:
+`engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`. Тег прокси
+(корневой модуль `llm-guard`) — отдельное решение владельца.
 
 ## Модули и версии
 
@@ -19,10 +20,12 @@
 Версия модуля не равна wire-схеме консоли (`schema=1`) и схеме событий движка
 (`EventSchema=1`).
 
-Сейчас в репозитории `require … v0.0.0` и `replace` на соседние каталоги: внешний
-потребитель `replace` зависимого модуля не применяет, поэтому одного тега мало.
-В выпуске `require` меняется на опубликованные версии, а `replace` на соседей
-удаляется. **`go.work` остаётся**: в рабочей копии модули из `use` важнее
+До выпуска модули ссылаются друг на друга через `require … v0.0.0` и `replace`
+на соседние каталоги. Внешний потребитель `replace` зависимого модуля не
+применяет, поэтому одного тега мало. В выпуске `require` меняется на
+опубликованные версии, а `replace` на соседей удаляется. После v0.1.0 так
+устроены `console` и `plugins/cliproxy`; корень остаётся на `replace` до решения
+владельца. **`go.work` остаётся**: в рабочей копии модули из `use` важнее
 `require`, и разработка продолжает собирать соседние каталоги.
 
 ## 0. Перед тегами
@@ -35,8 +38,24 @@
   - `scripts/check-engine-module.sh` — внешний модуль без replace;
   - `plugins/cliproxy/scripts/e2e.sh` на хосте 0001–0009
     ([docs/plugins/cliproxy.md](plugins/cliproxy.md#развёртывание-с-чистого-checkout)).
-- Репозиторий `github.com/andreeyka/llm-guard` доступен `proxy.golang.org`;
-  если он приватный — потребители задают `GOPRIVATE=github.com/andreeyka/*`.
+- Репозиторий `github.com/andreeyka/llm-guard` приватный: `proxy.golang.org` и
+  `sum.golang.org` его не видят. Владелец до шага 1 и каждый потребитель задают:
+
+  ```sh
+  export GOPRIVATE=github.com/andreeyka/*   # мимо proxy и sumdb, прямо в git
+  gh auth setup-git                          # Go ходит в https://github.com/…, нужен доступ по HTTPS
+  # или SSH: git config --global url."git@github.com:".insteadOf https://github.com/
+  # или SSH только для текущей оболочки, без глобального конфига:
+  # export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.git@github.com:.insteadOf GIT_CONFIG_VALUE_0=https://github.com/
+  ```
+
+  Без `GOPRIVATE` `go mod tidy` на шагах 2–3 падает на `verifying go.mod: … sum.golang.org`;
+  `go list -m` при этом ещё проходит, потому что не сверяет контрольные суммы.
+- Все шаги выполняются одним Go — тем, на котором прогнан стенд (для v0.1.0 —
+  1.26.10, например `export GOTOOLCHAIN=go1.26.10`). `console` объявляет
+  `go 1.26.0`, и без этого в нём может работать более старый системный Go.
+- Выпуск идёт в ветке `release/v0.1.0` от выпускаемого коммита, в `main` — через PR
+  (см. «После тегов»). Прямой push в `main` не делается.
 
 ## 1. `engine/v0.1.0`
 
@@ -44,9 +63,10 @@
 rev=$(git rev-parse HEAD)
 scripts/check-engine-module.sh "$rev"
 git tag -a engine/v0.1.0 "$rev" -m "engine v0.1.0"
+git switch -c release/v0.1.0 "$rev"
 git push origin engine/v0.1.0
-# проверка: модуль виден через proxy
-GOFLAGS=-mod=mod GOWORK=off go list -m github.com/andreeyka/llm-guard/engine@v0.1.0
+# проверка: модуль скачивается из git и сверяется (через proxy его не видно — репозиторий приватный)
+(cd "$(mktemp -d)" && GOWORK=off go mod download -json github.com/andreeyka/llm-guard/engine@v0.1.0)
 ```
 
 ## 2. `console/v0.1.0`
@@ -62,12 +82,20 @@ GOWORK=off go build ./... && GOWORK=off go test -p 1 ./...
 cd ..
 git commit -am "release: console requires engine v0.1.0"
 git tag -a console/v0.1.0 -m "console v0.1.0"
-git push origin HEAD console/v0.1.0
+git push origin console/v0.1.0   # тег уносит с собой коммит; ветка — в конце шага 3
 ```
 
-Проверка внешним модулем: пустой модуль с
-`require github.com/andreeyka/llm-guard/console v0.1.0`, `GOWORK=off go build
-github.com/andreeyka/llm-guard/console/...`.
+Проверка внешним модулем (с `GOPRIVATE` из шага 0):
+
+```sh
+cd "$(mktemp -d)" && printf 'module example.com/consumer\n\ngo 1.26.0\n' > go.mod
+GOWORK=off go get 'github.com/andreeyka/llm-guard/console/...@v0.1.0'
+GOWORK=off go build github.com/andreeyka/llm-guard/console/...
+```
+
+`go get` нужен с `/...`: в корне модуля `console` нет пакета, а `go get` одного
+модуля не записывает в `go.sum` зависимости его пакетов, и сборка падает на
+`missing go.sum entry`.
 
 ## 3. `plugins/cliproxy/v0.1.0`
 
@@ -79,18 +107,46 @@ go mod edit -require=github.com/andreeyka/llm-guard/engine@v0.1.0 \
             -dropreplace=github.com/andreeyka/llm-guard/console
 GOWORK=off go mod tidy
 GOWORK=off go build ./... && GOWORK=off go test -p 1 ./...
-GOWORK=off scripts/build.sh "$PWD/llm-guard-v0.1.0.so"
-sha256sum llm-guard-v0.1.0.so > llm-guard-v0.1.0.so.sha256
 cd ../..
 git commit -am "release: plugin requires engine and console v0.1.0"
 git tag -a plugins/cliproxy/v0.1.0 -m "plugins/cliproxy v0.1.0"
-git push origin HEAD plugins/cliproxy/v0.1.0
+# артефакт — до push тега: из свежего клона на коммите тега, выход вне дерева
+w=$(mktemp -d)
+git clone -q --branch plugins/cliproxy/v0.1.0 "$PWD" "$w/src"
+(cd "$w/src/plugins/cliproxy" && GOWORK=off scripts/build.sh "$w/llm-guard-v0.1.0.so")
+(cd "$w" && sha256sum llm-guard-v0.1.0.so > llm-guard-v0.1.0.so.sha256)
+go version -m "$w/llm-guard-v0.1.0.so" | grep -E 'vcs\.(revision|modified)|llm-guard/(engine|console)'
+# ожидается: vcs.revision = коммит тега, vcs.modified=false, engine и console v0.1.0
+git push origin plugins/cliproxy/v0.1.0 release/v0.1.0
 ```
 
-Артефакт `.so` прикладывается к выпуску вместе с SHA-256 и точными ссылками:
-версия Go (`go version`), CPA `dbe641f` + патчи 0001–0009 (tree `332f5eb`),
-коммит тега. ABI плагина проверен на этих версиях; другой Go или хост — новый
-прогон стенда. Сборка воспроизводима: тот же коммит и Go дают тот же `.so`.
+Артефакт `.so` прикладывается к GitHub Release тега `plugins/cliproxy/v0.1.0`
+вместе с SHA-256 и точными ссылками: версия Go (`go version`), CPA `dbe641f` +
+патчи 0001–0009 (tree `332f5eb`), коммит тега. ABI плагина проверен на этих
+версиях; другой Go или хост — новый прогон стенда.
+
+Сборка воспроизводима: тот же коммит и Go дают тот же `.so` в любом пути, но
+только в чистом клоне на коммите тега, с `GOWORK=off` и выходом вне дерева.
+Иначе меняется buildinfo:
+
+- сборка до коммита тега или в грязном дереве (в том числе с неотслеживаемым
+  `.so` внутри) несёт другой `vcs.revision` или `vcs.modified=true`;
+- с `go.work` зависимости `engine` и `console` записаны как `(devel)`;
+- в git worktree (`.git` — файл, а не каталог) Go не вшивает `vcs.*` вовсе.
+
+## После тегов: вливание в main
+
+Ветка `release/v0.1.0` вливается в `main` через PR **обычным merge-коммитом**,
+не squash и не rebase. В ней коммиты публикации (`console/go.{mod,sum}` и
+`plugins/cliproxy/go.{mod,sum}`) и, если нужно, правки этой инструкции. Коммиты
+под тегами `console/v0.1.0` и `plugins/cliproxy/v0.1.0` должны стать предками
+`main`: squash или rebase оставят в `main` копии, а теги — на коммитах вне его
+истории. Защиты веток в приватном репозитории на бесплатном плане нет, поэтому
+прямой push в `main` технически пройдёт; его не делают.
+
+После вливания `go.work` продолжает собирать соседние каталоги (проверено с
+`GOPROXY=off`). `GOWORK=off` в `console` и `plugins/cliproxy` берёт v0.1.0 из git
+и требует `GOPRIVATE`.
 
 ## 4. Прокси (корень), по решению владельца
 
@@ -115,8 +171,40 @@ GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go test -p 1 .
 `go.mod` и включённым `go.work` модули по-прежнему берутся из соседних
 каталогов. Настоящие `proxy.golang.org` и `sum.golang.org` не проверялись.
 
+## Шаг 0 выпуска (30 ноября 2026, fb60c9e)
+
+Матрица (`gofmt`, `vet`, тесты и `-race` всех модулей, acceptance,
+`check-engine-module.sh`) и стенд CPA `dbe641f` + 0001–0009 с `EXPECT=mask`
+(14 сценариев) — зелёные. Пробная публикация шла в клоне без `origin`:
+приватный путь проверен с `GOPRIVATE` и прямым git (URL подменён на локальный
+клон); без `GOPRIVATE` загрузка падает на sumdb. `.so` с тега воспроизводим в
+другом клоне.
+
+## Выпуск v0.1.0 (30 ноября 2026)
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.1.0` | `fb60c9e` (слияние #24) | `h1:xiwZPG1Z7LxM/nV4ALs0HDTdCdmVal5PUb3Mpt43BWQ=` |
+| `console` | `console/v0.1.0` | `ec92f20` | `h1:zdNCueAasGcNNqPo/jy4AHzww6A8OovPGjHqACd1pvQ=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.1.0` | `6778067` | `h1:UMSmeuSxg9u4RTJZJyMAtI6cPsR3hd7+/+G1Upi2i9Y=` |
+
+- `engine` и `console` скачаны через `GOPRIVATE` и git; содержимое модулей
+  побайтно совпадает с каталогами на тегах. Внешний модуль собирает
+  `console/...` от v0.1.0. `console` и `plugins/cliproxy` с `GOWORK=off` от
+  опубликованных версий: tidy, сборка и `go test -p 1` зелёные.
+- Артефакт `llm-guard-v0.1.0.so` (GitHub Release `plugins/cliproxy/v0.1.0`):
+  SHA-256 `ea063f69373eca96157a370e9519bd36fea2e25806315d2d08e40758272396fc`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=6778067…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`. Собран дважды в
+  свежих клонах по разным путям, хеши совпали.
+- Стенд CPA `dbe641f` + 0001–0009 (`EXPECT=mask`, 14 сценариев) прогнан на этом
+  же бинарнике: `.so` стенда, собранный из клона тега, совпал с артефактом по
+  SHA-256. Утечек нет, исходы сценариев те же, что в шаге 0.
+- Корень (прокси) не тегирован — решение владельца (шаг 4).
+
 ## Если что-то пошло не так
 
-Опубликованный тег не переносится и не удаляется: прокси и sumdb его уже
-запомнили. Исправление — следующая версия (`v0.1.1`). Если тег ещё не
-отправлен, его можно удалить локально (`git tag -d`).
+Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
+`go.sum` и кешах модулей потребителей (у публичного репозитория — ещё в proxy и
+sumdb). Исправление — следующая версия (`v0.1.1`). Если тег ещё не отправлен,
+его можно удалить локально (`git tag -d`).
