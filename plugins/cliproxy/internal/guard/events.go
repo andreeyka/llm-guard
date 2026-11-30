@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
 )
@@ -21,7 +22,12 @@ import (
 type eventHub struct {
 	mu    sync.RWMutex
 	sinks []*queuedSink
-	sync  atomic.Bool // audit_required: deliver synchronously
+	sync  atomic.Bool // audit_required: deliver synchronously and durably
+
+	auditMu      sync.Mutex
+	auditTimeout time.Duration
+	auditSlots   chan struct{}
+	auditFailed  atomic.Uint64
 
 	emitted, findings atomic.Uint64
 	byKind            sync.Map // kind → *atomic.Uint64
@@ -54,13 +60,9 @@ func (h *eventHub) Emit(ctx context.Context, ev engine.Event) error {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if h.sync.Load() {
-		if len(h.sinks) == 0 {
-			return errNoAuditSink
-		}
-		for _, s := range h.sinks {
-			if err := safeEmit(ctx, s, ev); err != nil {
-				return err
-			}
+		if err := h.audit(ctx, ev); err != nil {
+			h.auditFailed.Add(1)
+			return err
 		}
 		return nil
 	}
@@ -73,6 +75,72 @@ func (h *eventHub) Emit(ctx context.Context, ev engine.Event) error {
 		}
 	}
 	return nil
+}
+
+// durableSink is a sink that can accept an event durably (the journal).
+type durableSink interface {
+	EmitDurable(context.Context, engine.Event) error
+}
+
+var (
+	errAuditNotDurable = errors.New("audit required but an attached event sink cannot record durably")
+	errAuditBusy       = errors.New("audit: no durable write slot before the deadline")
+)
+
+// setAudit switches the synchronous audit path. Audit admission is bounded:
+// at most concurrency durable writes at once, each within timeout.
+func (h *eventHub) setAudit(on bool, timeout time.Duration, concurrency int) {
+	h.auditMu.Lock()
+	defer h.auditMu.Unlock()
+	h.auditTimeout = timeout
+	if h.auditSlots == nil || cap(h.auditSlots) != max(concurrency, 1) {
+		h.auditSlots = make(chan struct{}, max(concurrency, 1))
+	}
+	h.sync.Store(on)
+}
+
+// audit delivers an event to every sink durably within the audit deadline.
+// Must be called with h.mu read-locked.
+func (h *eventHub) audit(ctx context.Context, ev engine.Event) error {
+	if len(h.sinks) == 0 {
+		return errNoAuditSink
+	}
+	h.auditMu.Lock()
+	timeout, slots := h.auditTimeout, h.auditSlots
+	h.auditMu.Unlock()
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		return errAuditBusy
+	}
+	for _, s := range h.sinks {
+		d, ok := s.sink.(durableSink)
+		if !ok {
+			return errAuditNotDurable
+		}
+		if err := safeDurable(ctx, s, d, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func safeDurable(ctx context.Context, s *queuedSink, d durableSink, ev engine.Event) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("event sink panic")
+		}
+	}()
+	if err = d.EmitDurable(ctx, ev); err != nil {
+		s.failed.Add(1)
+	}
+	return err
 }
 
 func safeEmit(ctx context.Context, s *queuedSink, ev engine.Event) (err error) {
@@ -123,10 +191,12 @@ func (h *eventHub) remove(name string) {
 
 // EventStats is the secret-free event summary of the status page.
 type EventStats struct {
-	Emitted  uint64               `json:"emitted"`
-	Findings uint64               `json:"findings"`
-	ByKind   map[string]uint64    `json:"by_kind,omitempty"`
-	Sinks    map[string]SinkStats `json:"sinks,omitempty"`
+	Audit       bool                 `json:"audit"`
+	AuditFailed uint64               `json:"audit_failed"`
+	Emitted     uint64               `json:"emitted"`
+	Findings    uint64               `json:"findings"`
+	ByKind      map[string]uint64    `json:"by_kind,omitempty"`
+	Sinks       map[string]SinkStats `json:"sinks,omitempty"`
 }
 
 // SinkStats counts drops and failures of one attached sink.
@@ -137,7 +207,7 @@ type SinkStats struct {
 }
 
 func (h *eventHub) stats() EventStats {
-	out := EventStats{Emitted: h.emitted.Load(), Findings: h.findings.Load(), ByKind: map[string]uint64{}, Sinks: map[string]SinkStats{}}
+	out := EventStats{Audit: h.sync.Load(), AuditFailed: h.auditFailed.Load(), Emitted: h.emitted.Load(), Findings: h.findings.Load(), ByKind: map[string]uint64{}, Sinks: map[string]SinkStats{}}
 	h.byKind.Range(func(k, v any) bool {
 		out.ByKind[k.(string)] = v.(*atomic.Uint64).Load()
 		return true

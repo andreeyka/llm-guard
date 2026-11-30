@@ -9,7 +9,6 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 type flowKey struct{}
@@ -54,15 +53,12 @@ func (fl *flow) journalRecord(gen *generation) *journal.Exchange {
 // refusal reports a flow the engine never saw: refused or passed by the host
 // before an exchange began. It carries what the host measured, and the
 // request body only when the capture policy keeps originals.
-func (a *Addon) refusal(ctx context.Context, f *proxy.Flow, fl *flow, d engine.Delivery) {
+func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 	if a.journal == nil {
 		return
 	}
 	ev := engine.Event{Schema: engine.EventSchema, Revision: fl.gen.policy.Revision(), Mode: engine.Mode(a.cfg.Mode),
-		At: time.Now(), Kind: engine.EventFinish, Stage: "admission", Reason: fl.reason, Partial: fl.partial, Delivery: d}
-	if f.Id.ID() != 0 || f.Id.Version() != 0 {
-		ev.Correlation.ExchangeID = f.Id.String()
-	}
+		At: time.Now(), Kind: engine.EventFinish, Stage: "admission", Reason: fl.reason, Partial: fl.partial, Delivery: d, Correlation: fl.corr}
 	ev.Timing.Processing = fl.processing
 	if fl.requestSize != nil {
 		fl.requestBytes = fl.requestSize.complete.Load()

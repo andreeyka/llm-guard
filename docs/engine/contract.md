@@ -491,6 +491,16 @@ Reason — безопасная деталь (имя счётчика бюдже
   этих ключей — отказ. Parent ID: Responses `previous_response_id`, Claude
   `thread.previous_message_id` при `thread.type=continue`. Публикация: Responses
   при `store` ≠ false, Claude при `thread.type` create/continue; иначе Renew предка.
+- Транспорт может сообщить о продолжении то, чего нет в теле (S16, WebSocket
+  Responses). `BeginRequest.ProviderRetains` — провайдер хранит каждый ответ
+  соединения независимо от `store`: завершённый ответ публикует историю как
+  сохранённый. `BeginRequest.Continues` — ID родителя для тела, которое родителя
+  не называет (`response.append` шлюза продолжает последний ответ сессии);
+  собственный `previous_response_id` тела важнее. Родитель из `Continues`
+  загружается так же, как из тела: без истории — `missing_parent`.
+- `Completion.ResponseID` — ID, под которым Finish опубликовал или продлил
+  историю; пусто, если публикации не было. Транспорт, продолжающий неявно,
+  берёт его как следующий `Continues`.
 - Поток считается заявленным, если `BeginRequest.Streaming` или `"stream": true`.
   Для заявленного потока в mask-режиме Mask проверяет, что потоковый ответ можно
   восстановить (`unsupported_stream` иначе). StartStream на обмене, поток которого

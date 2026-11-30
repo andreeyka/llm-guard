@@ -33,6 +33,9 @@ func (k fileKeys) Current(context.Context, engine.Scope) (engine.KeyMaterial, er
 func loadKeyFile(dataDir string) (fileKeys, error) {
 	dir := filepath.Join(dataDir, keyDir)
 	path := filepath.Join(dir, keyFile)
+	if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+		return fileKeys{}, fmt.Errorf("marker key %s: permissions %v are wider than 0600", path, st.Mode().Perm())
+	}
 	key, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		key, err = createKey(dir, path)
@@ -68,6 +71,10 @@ func createKey(dir, path string) ([]byte, error) {
 		tmp.Close()
 		return nil, err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return nil, err
+	}
 	if err := tmp.Close(); err != nil {
 		return nil, err
 	}
@@ -78,5 +85,16 @@ func createKey(dir, path string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	return key, nil
+	return key, syncDir(dir)
+}
+
+// syncDir makes a new key's directory entry durable: without it a power
+// failure can leave a missing or empty key and unreadable history.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

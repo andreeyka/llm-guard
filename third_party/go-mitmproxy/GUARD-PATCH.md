@@ -76,3 +76,24 @@ provider reads no byte; TestCanonicalAuthority covers the comparison.
 Proxy.Serve(ln) starts the proxy on a listener the caller already opened.
 Tests use it instead of choosing a free port, closing it and listening again,
 which another process could take in between.
+
+WebSocket sessions can be relayed by an addon (S16). Every upgrade, inside a
+tunnel or sent to the proxy in absolute form, goes through
+webSocketHandler.serve (isWebSocketUpgrade compares the Connection and Upgrade
+token lists without case, across header lines): addons judge the handshake in
+Requestheaders and may answer it; then an addon implementing the optional
+WebSocketRelayer interface (proxy/websocket_relay.go) may return a
+WebSocketRelay that takes over every data message of the session in both
+directions. The handler reads whole messages (fragments joined), bounds them
+with MaxMessageBytes (1009 message_too_big), answers control frames itself and
+calls Client/Server sequentially per direction. A relay ends the session by
+returning *WebSocketClose: the client gets that close status, the server a
+normal close, and the message is not forwarded. End reports the error that
+closed the session. Compression is negotiated on neither side
+(Sec-WebSocket-Extensions is not forwarded, the upgrader refuses it), so a
+compressed frame is a protocol error rather than an unread message.
+forwardMessages now closes both connections when the first direction stops and
+waits for the other one. Without a relay the upstream WebSocketMessage
+callbacks run as before. Guard tests: TestWebSocketResponsesMasked,
+TestWebSocketRefusesUnknownMessages, TestWebSocketFramesAndCompression,
+TestWebSocketAbsoluteFormRelayed.

@@ -156,7 +156,8 @@ mask_style: enhanced
 чтения тела. Если
 такой запрос нельзя замаскировать — формат не распознан или не совпадает
 с путём, тело слишком большое, не распаковывается или подписано, исчерпан
-бюджет детектора, клиент открывает WebSocket:
+бюджет детектора, клиент открывает WebSocket к операции без протокола
+WebSocket (см. [WebSocket](#websocket)):
 
 - `on_unsupported: block` (по умолчанию) — клиент получает HTTP 422
   с причиной в теле, например `{"reason":"work_budget_exceeded"}`,
@@ -171,7 +172,8 @@ mask_style: enhanced
 | Причина | Когда |
 |---|---|
 | `work_budget_exceeded` | исчерпан бюджет детектора, см. [Бюджет работы](#бюджет-работы) |
-| `websocket_unsupported` | WebSocket-upgrade к эндпоинту из каталога или к совместимому пути: сообщения WebSocket пока не маскируются |
+| `websocket_unsupported` | WebSocket-upgrade к эндпоинту из каталога или к совместимому пути, для которых каталог не называет протокол WebSocket |
+| `websocket_unknown_message`, `websocket_binary_message`, `websocket_overlapping_message` | сообщение внутри WebSocket-сессии, которое протокол не маскирует и не пропускает, см. [WebSocket](#websocket) |
 | `unsupported_operation` | эндпоинт с `support: unsupported` (Bedrock, Cohere) |
 | `format_conflict` | JSON не той формы, которую задаёт эндпоинт или совместимый путь, например `messages` в `/v1/responses` |
 | `unsupported_media_type`, `invalid_json`, `unsupported_encoding`, `invalid_encoding` | тело не JSON или не распаковывается |
@@ -1145,6 +1147,66 @@ compatible:
 исключите его хост из перехвата через `intercept.bypass`: иначе его запросы
 будут отклоняться.
 
+### WebSocket
+
+Codex и другие клиенты OpenAI Responses открывают WebSocket к
+`/v1/responses` (или к `chatgpt.com/backend-api/codex/responses`) и шлют
+события `response.create`. Сессия к операции, которая называет протокол
+(`websocket:` у записи `endpoints` или `compatible`), маскируется сообщение
+за сообщением; upgrade к любой другой защищаемой операции получает отказ
+`websocket_unsupported` по `on_unsupported`. Протоколы описывает раздел
+`websocket` каталога:
+
+```yaml
+websocket:
+  - id: openai-responses
+    format: openai-responses     # формат тела маскируемого сообщения
+    type_field: type             # член JSON, который называет тип сообщения
+    client:                      # что делать с сообщением клиента по типу
+      response.create: mask      # отдельный запрос формата, маскируется
+      response.append: continue  # то же, и продолжает последний ответ сессии
+      response.interrupt: forward  # модельного текста нет, проходит как есть
+    end: [response.completed, response.failed, response.incomplete, error]
+    retains_responses: true      # провайдер хранит ответы соединения при store: false
+```
+
+Встроенный протокол `openai-responses` назначен эндпоинтам Responses
+(OpenAI, Azure, xAI, ChatGPT Codex) и совместимым путям `/v1/responses`,
+`/openai/v1/responses`. Свой эндпоинт подключается так же:
+`{id: team, url: 'https://llm.corp.example/v1/responses', format: openai-responses, websocket: openai-responses}`.
+Протокол может лежать в другом файле `endpoints.d/`; формат записи и
+протокола должны совпадать.
+
+Как обрабатывается сессия:
+
+- Каждое сообщение `mask` или `continue` — отдельный обмен движка, в журнале
+  с методом `WEBSOCKET` и ID `<сессия>/<номер>`. Провайдер получает ровно
+  тело, которое вернул движок.
+- События сервера от этого сообщения до события из `end` восстанавливаются
+  как один поток: маркер, разрезанный между `response.output_text.delta`,
+  восстанавливается целиком. Событие из `end` завершает ответ и публикует
+  историю до того, как прокси прочитает следующее сообщение клиента. Поэтому
+  `previous_response_id` внутри сессии продолжает ответ через историю того же
+  scope, в том числе при `store: false` (`retains_responses`).
+- `continue` без `previous_response_id` продолжает последний опубликованный
+  ответ сессии: маркеры прошлых ходов, которые шлюз (CLIProxyAPI) повторяет
+  в ответе, восстанавливаются.
+- Сообщение, тип которого протокол не называет, без типа или с двумя членами
+  типа (в том числе отличающимися регистром), двоичное, не JSON, не
+  маскируемое движком или пришедшее, пока предыдущий ответ не закончился, —
+  отказ по `on_unsupported`. При `block` прокси закрывает сессию кодом 1008
+  с причиной (`websocket_unknown_message`, `websocket_binary_message`,
+  `invalid_json`, `unsupported_input`…), провайдер не получает ни байта
+  сообщения. При `pass` сообщение уходит как есть, журнал отмечает его
+  «passed».
+- Сообщение больше `max_body_bytes` закрывает сессию кодом 1009
+  (`message_too_big`) до того, как его часть уйдёт дальше. Фрагментированные
+  кадры собираются в сообщение до маскирования.
+- Сжатие (permessage-deflate) не согласуется ни с клиентом, ни с провайдером;
+  сжатый кадр — ошибка протокола, сессия закрывается.
+- Если движок не может восстановить ответ, сессия закрывается кодом 1011 с
+  причиной; клиент не получает невосстановленных событий.
+
 ### Политика сопоставления: пути и методы
 
 Две политики каталога действуют для всех его записей — и для `endpoints`,
@@ -1427,6 +1489,28 @@ rules:
    сравнивается без учёта регистра, запрос с телом к защищаемой операции
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+
+### Миграция: WebSocket Responses
+
+1. **WebSocket к эндпоинтам Responses маскируется**, а не отклоняется:
+   встроенные записи OpenAI, Azure, xAI, ChatGPT Codex Responses и совместимые
+   пути `/v1/responses`, `/openai/v1/responses` называют протокол
+   `openai-responses`. Upgrade к остальным операциям по-прежнему получает
+   `websocket_unsupported`. Встроенную запись нельзя переопределить из
+   `endpoints.d/` (ID уникальны), поэтому вернуть прежний отказ для Responses
+   настройкой нельзя.
+2. **Внутри сессии неизвестное сообщение закрывает сессию** (1008) при
+   `block`. Клиент, который шлёт типы сверх `response.create`,
+   `response.append`, `response.interrupt`, добавляет их в свой протокол в
+   `endpoints.d/`.
+3. **Каталог.** Новые ключи `websocket:` у записей и раздел `websocket`.
+   Ссылка на неизвестный протокол или протокол другого формата — ошибка
+   загрузки.
+4. **Движок.** `BeginRequest.ProviderRetains`, `BeginRequest.Continues`,
+   `Completion.ResponseID` — новые поля; прежние вызовы не меняются.
+5. **Абсолютная форма.** WebSocket-upgrade, отправленный прокси без CONNECT
+   (`GET http://…` в абсолютной форме), обслуживает тот же обработчик
+   WebSocket, что и upgrade внутри туннеля, с теми же проверками.
 
 ### Миграция: прокси на публичном API движка
 

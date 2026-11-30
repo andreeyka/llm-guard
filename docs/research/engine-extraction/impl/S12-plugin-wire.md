@@ -262,3 +262,63 @@ $ scripts/e2e.sh                 # EXPECT=mask, сток dbe641f и патч a7e
 | Известные Backend переживают перезапуск | `TestKnownBackendsPersist` | — |
 
 Для стенда фейковый апстрим получил режим `RECALL`: он отвечает последним текстом, который видел этот API-ключ. Это провайдер, хранящий состояние диалога по аккаунту. Ключ каждого запроса пишется в `key-NNN.txt`.
+
+## Исправления по рецензии S12 (Claude)
+
+Рецензия — [S12-review-claude.md](S12-review-claude.md), закоммичена вместе с исправлениями. Влита интеграционная ветка `4e66931` (S11).
+
+| Находка | Решение | Тест |
+|---|---|---|
+| **Блокер.** `audit_required` + журнал консоли ставил событие в канал на 32 записи: успех до долговечной записи, массовые отказы под нагрузкой | Настоящий долговечный приём. **Правка вне зоны** (`console/journal`, минимальная): общая подготовка записи `Writer.prepare`, синхронный `Writer.RecordDurable(ctx)` (транзакция `Put` в пределах ctx), `Sink.EmitDurable`, `Store.SetDurable()` (`PRAGMA synchronous=FULL`, у журнала одно соединение). В плагине хаб в режиме аудита вызывает `EmitDurable` у каждого приёмника. Параллельность ограничена (`journal.audit_concurrency`, 4), на каждую запись — дедлайн (`journal.audit_timeout`, 5 с). Не успела — ошибка, движок отказывает. Приёмник без долговечного режима делает аудит невыполнимым. `audit_required` без `journal.store` — ошибка конфигурации. Журнал плагина всегда с `synchronous=FULL` | `console/journal TestRecordDurableIsVisibleOnReturn`; `TestAuditIsDurableOnReturn` (запись видна в базе сразу после ответа before-хука); `TestAuditDeadlineRefuses` (журнал не успел — отказ; успел — проход; недолговечный приёмник — отказ); `TestAuditRequiresJournal` |
+| Важно 1. MemoryStore и кеш пересоздавались при каждом reconfigure | Ядро движка (`realEngine`) держит процессные ресурсы: ключ маркеров, хранилище истории, кеш, менеджер правил. `Engine.Reconfigure`: при том же `resourceKey` (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`, `rules.packs`/`remote`) политика перекомпилируется и публикуется через `engine.Reload`, ресурсы переживают reconfigure. Иначе строится новый движок. Общий движок соседних runtime закрывается только когда ни один runtime его не использует и все его обмены закончились | `TestReconfigureKeepsHistory` (продолжение после reconfigure; счётчик `engine_reloaded`); стенд `reconfigure`: правка `config.yaml` → ApplyConfig → продолжение из памяти восстановлено |
+| Важно 2. `journal.store: off` не закрывал открытый журнал | `applyJournal` после принятого reconfigure закрывает журнал с дренажом очереди (`eventHub.remove` ждёт доставку). Статус показывает фактическое состояние (`journal.open`) | `TestJournalOffClosesOpenJournal` |
+| Важно 3. `events.sync` переключался для кандидата до решения о замене | Режим аудита и судьба журнала применяются только после принятия runtime (`applyJournal` в `register`) | `TestRejectedReconfigureKeepsAuditMode` |
+| Важно 4. Стенд искал один литерал | Утечка ищется и в байтах, и во всех декодированных строках JSON апстрима (`jq '.. \| strings'`). Новые сценарии: `multiturn` — истории со всеми ролями, вызовами и аргументами инструментов для 4 протоколов плюс `\u`-экранированный секрет; `journal` — журнал через CPA, записи есть, секрета в базе нет; `reconfigure` — продолжение из памяти после ApplyConfig; `credential` — продолжения через CPA с SQLite после перезапуска. Фейковый апстрим выдаёт уникальные ID ответов. Не покрыто стендом: WebSocket `/v1/responses`, параллельная нагрузка, поток длиннее `drain_timeout`, заголовки и query | стенд (см. ниже) |
+| Важно 5. Клиенты без API-ключа делили одну область истории | Без `caller_scope` Backend не привязывается: ответы не публикуются, продолжение отклоняется движком (`backend_required`); счётчик `history_anonymous` | `TestAnonymousCallersHaveNoHistory` |
+| Важно (риск ручного backend) | Учтено в S4c: на патченном CPA Backend — идентичность credential. Ручной `history.backend` — откат с предупреждением в статусе; анонимные клиенты исключены | `TestManualBackendFallbackOnStockCPA` |
+| Мелочь: 429 без `Retry-After` | Для 429: код `transient_rate_limit` и `RetryAfterSeconds` из заголовка | `TestRateLimitKeepsRetryAfter` |
+| Мелочь: `build.sh` проверял только наличие init | Экспорт должен быть ровно `cliproxy_plugin_init` | `scripts/build.sh` в стенде |
+| Мелочь: ключи без fsync, права не проверялись | `tmp.Sync()` и fsync каталога после `link`; ключ с правами шире 0600 отвергается (маркеров и истории) | существующие тесты ключей |
+| Мелочь: `BindAttempt` без теста публикации | Не добавлен: на настоящем движке публикация идёт под Backend обслужившего credential (S4c), а не под AttemptID. Перебор покрыт `TestCredentialFailoverKeepsLastAttempt` | — |
+| Мелочь: `id` ≠ ID плагина в CPA | `model.route` запоминает `PluginID` хоста; несовпадение — предупреждение в `status.warnings`. В документации: у двух копий разные `data_dir` | `TestUnknownKeysAndPluginIDWarnings` |
+| Мелочь: опечатки в ключах молча игнорируются | Неизвестные ключи (рекурсивно по yaml-тегам, кроме ключей хоста) — предупреждение в `status.warnings`. Отказом не сделано: CPA может добавить свои ключи | `TestUnknownKeysAndPluginIDWarnings` |
+
+## Контур управления control → engine
+
+Правила плагина ведёт `console/rulesmgr`, как в прокси (S11). Каталоги — в `data_dir`: `rules/` (слои проекта и слой портала) и `endpoints.d/`; паки — `rules.packs`/`rules.remote`.
+
+`realEngine` подписан на изменения менеджера. Каждое изменение компилируется с настройками плагина (`Snapshot.Spec()` плюс `rules.layers` из конфига перед слоем портала) и публикуется в работающий движок через `engine.Reload`:
+- правка в портале;
+- promote в слои проекта;
+- обновление пака;
+- истечение временного действия;
+- ручная правка при `plugin.reconfigure`.
+
+`Begin` закрепляет ревизию, поэтому обмен, начатый до изменения, доживает на своей. Фоновые `RunExpiry` и `RunSources` запускает ядро и останавливает при `Close`. Ошибка компиляции оставляет прежнюю политику (`policy_not_applied:<код>`), статус показывает ревизию.
+
+**Точка подключения publisher для S13** — `(*guard.Plugin).Rules() *rulesmgr.Manager`. Все операции записи менеджера применяются к рабочему движку. **Контур готов: S13 может включать write capabilities.**
+
+Проверка: `TestControlLoopPublishesRuleEdits`:
+- `SetActionsFor(github_token, disabled)` через менеджер публикует новую ревизию;
+- обмен, начатый до правки, остался на старой ревизии;
+- новый обмен получил новую;
+- правка лежит в `data_dir/rules` и переживает reconfigure.
+
+Журнал изменений правил (`rulehistory`) к плагину не подключён: это решение S13 (прокси пишет его в каталог журнала).
+
+Проверки (`GOCACHE=/home/user/llmguard-research/gocache-shared`, `-p 1`):
+
+```
+plugins/cliproxy:
+$ gofmt -l .                                   # пусто
+$ go vet ./...                                 # без замечаний (кроме C-предупреждений go-sqlite3)
+$ go test ./...                                # ok abi, guard, history, journal
+$ go test -race -count=2 ./...                 # ok abi, history, journal; guard не уложился в 10 мин при нагрузке около 39:
+                                               # тест, на котором сработал таймер, шёл 6 с — это не зависание
+$ go test -p 1 -race -count=1 ./internal/guard # ok (47 s), повтор при нагрузке около 8
+console/journal (правка вне зоны):
+$ gofmt -l . ; go vet ; go test -race ./journal   # ok
+$ scripts/e2e.sh                               # EXPECT=mask, сток dbe641f и патч a8b4e247: все сценарии,
+                                               # включая multiturn, journal, reconfigure, credential;
+                                               # 70 запросов, == e2e: all checks passed
+```
