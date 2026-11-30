@@ -98,16 +98,53 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	if u == nil || u.Host == "" {
 		return Entry{}, false
 	}
-	host, path := splitURL(u)
+	host, _ := splitURL(u)
+	segments, match := c.requestPath(u)
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, path, matchPart) {
+		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
 			return r.entry, true
 		}
 	}
 	return Entry{}, false
 }
 
-// pathSteps are the named normalizations a compatible_normalize policy may
+// Inspects reports whether a request to a protected operation is inspected.
+// Every request with a body is. A request without one is not when the
+// uninspected_methods policy lists its method, compared without case.
+func (c *Catalog) Inspects(method string, hasBody bool) bool {
+	if hasBody {
+		return true
+	}
+	for _, m := range c.uninspected {
+		if strings.EqualFold(m, method) {
+			return false
+		}
+	}
+	return true
+}
+
+// requestPath normalizes the path of a request by the path_normalize policy
+// and returns its segments with the comparison that policy implies.
+func (c *Catalog) requestPath(u *url.URL) ([]string, func(pattern, value string) bool) {
+	p, fold, decoded := u.EscapedPath(), false, false
+	for _, step := range c.normalize {
+		p = pathSteps[step](p)
+		fold = fold || step == "fold_case"
+		decoded = decoded || step == "decode_percent"
+	}
+	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if !decoded {
+		for i, s := range segments {
+			segments[i], _ = url.PathUnescape(s)
+		}
+	}
+	if fold {
+		return segments, func(pattern, value string) bool { return matchPart(strings.ToLower(pattern), value) }
+	}
+	return segments, matchPart
+}
+
+// pathSteps are the named normalizations a path_normalize policy may
 // list. Each brings a path closer to what a lenient gateway would route, so
 // a spelling variant of a protected path stays protected.
 var pathSteps = map[string]func(string) string{
@@ -147,28 +184,13 @@ var pathSteps = map[string]func(string) string{
 }
 
 // Compatible matches the path of a request to a host outside the catalog,
-// after the compatible_normalize steps. The entry carries the format of the
-// path and no ID: the request is journaled under CompatibleID.
+// after the path_normalize steps. The entry carries the format of the path
+// and no ID: the request is journaled under CompatibleID.
 func (c *Catalog) Compatible(u *url.URL) (Entry, bool) {
 	if u == nil || u.Host == "" {
 		return Entry{}, false
 	}
-	p, fold, decoded := u.EscapedPath(), false, false
-	for _, step := range c.normalize {
-		p = pathSteps[step](p)
-		fold = fold || step == "fold_case"
-		decoded = decoded || step == "decode_percent"
-	}
-	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
-	if !decoded {
-		for i, s := range segments {
-			segments[i], _ = url.PathUnescape(s)
-		}
-	}
-	match := matchPart
-	if fold {
-		match = func(pattern, value string) bool { return matchPart(strings.ToLower(pattern), value) }
-	}
+	segments, match := c.requestPath(u)
 	for _, r := range c.compatible {
 		if compareParts(r.path, segments, match) {
 			return Entry{Format: r.entry.Format, Support: r.entry.Support}, true

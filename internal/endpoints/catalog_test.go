@@ -80,7 +80,7 @@ func TestCompatiblePaths(t *testing.T) {
 	}
 }
 
-// The compatible_normalize policy keeps spelling variants of a protected
+// The path_normalize policy keeps spelling variants of a protected
 // path protected; a layer may restate the policy, and unknown steps fail.
 func TestCompatibleNormalization(t *testing.T) {
 	c, err := Load(Builtin, nil)
@@ -106,14 +106,71 @@ func TestCompatibleNormalization(t *testing.T) {
 			t.Errorf("%s matched", p)
 		}
 	}
-	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("compatible_normalize: []\n")}})
+	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("path_normalize: []\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := strict.Compatible(&url.URL{Scheme: "https", Host: "gw.test", Path: "/v1/chat/completions/"}); ok {
 		t.Error("an empty policy still normalized")
 	}
-	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("compatible_normalize: [strip_everything]\n")}}); err == nil {
+	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("path_normalize: [strip_everything]\n")}}); err == nil {
 		t.Error("accepted an unknown step")
+	}
+}
+
+// Registered routes are matched after the same path_normalize policy as the
+// compatible paths, so their spelling variants stay registered.
+func TestRegisteredPathNormalization(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{
+		"https://chatgpt.com/backend-api/codex/responses/":   "chatgpt-codex",
+		"https://chatgpt.com/Backend-api/codex/responses":    "chatgpt-codex",
+		"https://chatgpt.com/backend-api//codex/./responses": "chatgpt-codex",
+		"https://api.deepseek.com/chat/completions/":         "deepseek-chat",
+		"https://API.DEEPSEEK.COM/Chat/Completions":          "deepseek-chat",
+		"https://api.deepseek.com/chat%2Fcompletions":        "deepseek-chat",
+		"https://api.openai.com/v1/responses/":               "openai-responses",
+		"https://api.deepseek.com/chat/completions/extra":    "",
+	} {
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := c.Match(u)
+		if ok != (want != "") || e.ID != want {
+			t.Errorf("%s: %q %v, want %q", address, e.ID, ok, want)
+		}
+	}
+}
+
+// Every request with a body is inspected; without one, only the methods of
+// the uninspected_methods policy pass, compared without case.
+func TestInspectedMethods(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		body   bool
+		want   bool
+	}{
+		{"POST", false, true}, {"post", true, true}, {"PUT", true, true}, {"PATCH", false, true},
+		{"GET", true, true}, {"GET", false, false}, {"get", false, false}, {"HEAD", false, false},
+		{"OPTIONS", false, false}, {"DELETE", false, true}, {"M-SEARCH", false, true},
+	} {
+		if got := c.Inspects(tc.method, tc.body); got != tc.want {
+			t.Errorf("%s body=%v: %v", tc.method, tc.body, got)
+		}
+	}
+	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("uninspected_methods: []\n")}})
+	if err != nil || !strict.Inspects("GET", false) {
+		t.Fatalf("an empty policy left GET uninspected: %v", err)
+	}
+	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("uninspected_methods: ['GE T']\n")}}); err == nil {
+		t.Error("accepted an invalid method")
 	}
 }
