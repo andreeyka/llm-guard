@@ -60,7 +60,8 @@ type StateSnapshot struct {
 type StateStore interface {
 	// Load returns a detached snapshot without extending chain TTL.
 	Load(context.Context, Scope, string) (StateSnapshot, bool, error)
-	// Publish is atomic put-if-absent-or-identical. Empty Pairs is a no-op.
+	// Publish is atomic put-if-absent-or-identical. Empty Pairs record a known
+	// parent with no mapping: a continuation of a clean response loads it.
 	// An absent ChainID allocates a fresh chain for a new entry. For an existing
 	// entry, an empty or matching ChainID plus identical mappings is a no-op
 	// WITHOUT TTL renewal. Conflicting live mappings/chain are errors. A new

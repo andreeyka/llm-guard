@@ -138,3 +138,19 @@ func TestOpenRefusesForeignLayoutWithoutDroppingHistory(t *testing.T) {
 		t.Fatalf("history dropped: n=%d err=%v", n, err)
 	}
 }
+
+// A host that overrides the engine result says what actually left it: the
+// sent request is then nothing, or the original, never the unsent protected body.
+func TestSinkSentFollowsHostOutcome(t *testing.T) {
+	capture := &engine.Capture{
+		OriginalRequest:  engine.CapturedBody{Body: []byte("original"), Available: true, TotalBytes: 8, TotalBytesKnown: true},
+		ProtectedRequest: engine.CapturedBody{Body: []byte("protected"), Available: true, TotalBytes: 9, TotalBytesKnown: true},
+	}
+	ev := engine.Event{Correlation: engine.Correlation{ExchangeID: "x"}, Capture: capture}
+	for sent, want := range map[Sent]string{SentProtected: "protected", SentNothing: "", SentOriginal: "original"} {
+		r := Translate(ev, &Exchange{Sent: sent})
+		if r.SentRequest.Text != want || r.SentRequest.Available != (want != "") {
+			t.Errorf("sent %d: %+v", sent, r.SentRequest)
+		}
+	}
+}

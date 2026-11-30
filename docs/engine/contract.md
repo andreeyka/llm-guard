@@ -121,7 +121,7 @@ KeyProvider.Current может получить пустой Backend: допус
 StateSnapshot содержит ChainID и typed ReplacementPair с Original, alias type/group
 и полным Origin. Load возвращает копию, TTL не продлевает. Publish — атомарный
 put-if-absent-or-identical: сравнивает mapping/alias group без порядка и provenance.
-Пустые пары — no-op. Пустой ChainID создаёт цепочку; идентичный повтор с пустым или
+Пустые пары — известный родитель без подмен (S11: чистый ответ тоже продолжается). Пустой ChainID создаёт цепочку; идентичный повтор с пустым или
 равным ChainID не продлевает TTL; новая публикация продлевает цепочку; конфликт — ошибка.
 Renew продлевает только исходный loaded parent, может восстановить его после expiry,
 не сохраняет child secrets. Уже renewed/published completedID — no-op без renewal.

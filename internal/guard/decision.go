@@ -2,6 +2,7 @@ package guard
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 	"log/slog"
@@ -29,11 +30,11 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	}
 	fl.reason, fl.forwarded = reason, false
 	if a.cfg.Unsupported == config.UnsupportedPass {
-		fl.status, fl.partial = statusPassed, true
+		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
 		return
 	}
-	fl.status = statusBlocked
+	fl.status, fl.record.Sent = statusBlocked, journal.SentNothing
 	code := http.StatusUnprocessableEntity
 	if reason == "body_limit" {
 		code = http.StatusRequestEntityTooLarge

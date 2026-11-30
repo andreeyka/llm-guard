@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -263,19 +264,8 @@ func (a *Addon) Request(f *proxy.Flow) {
 	// The exchange captures the request from now on.
 	fl.original = nil
 	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: engine.Generate, Body: body})
-	switch res.Action {
-	case engine.ForwardProtected:
-		fl.status = statusClean
-		if res.Changed {
-			fl.status = statusMasked
-			if a.cfg.Mode == string(engine.RedactMode) {
-				fl.status = statusRedacted
-			}
-		}
-	case engine.ForwardObserved:
-		// Clean when the event reports no findings (hostEvents).
-		fl.status = statusObserved
-	default:
+	switch {
+	case !a.forwardable(res):
 		reason := "unsupported_or_mask_failed"
 		if res.Fault != nil {
 			reason = res.Fault.Code
@@ -285,6 +275,17 @@ func (a *Addon) Request(f *proxy.Flow) {
 		}
 		a.unsupported(f, reason)
 		return
+	case res.Action == engine.ForwardProtected:
+		fl.status = statusClean
+		if res.Changed {
+			fl.status = statusMasked
+			if a.cfg.Mode == string(engine.RedactMode) {
+				fl.status = statusRedacted
+			}
+		}
+	default:
+		// Clean when the final event reports no findings (hostEvents).
+		fl.status = statusObserved
 	}
 	if res.Changed {
 		if signedBody(req) {
@@ -302,10 +303,26 @@ func (a *Addon) Request(f *proxy.Flow) {
 	fl.forwarded = true
 }
 
+// forwardable checks a Mask result at the host boundary: only a complete,
+// faultless ForwardProtected, or ForwardObserved in observe mode, may leave
+// the proxy. Anything else, unknown actions included, is a refusal.
+func (a *Addon) forwardable(r engine.RequestResult) bool {
+	if r.Fault != nil || !r.Coverage.Complete {
+		return false
+	}
+	switch r.Action {
+	case engine.ForwardProtected:
+		return a.cfg.Mode != string(engine.ObserveMode)
+	case engine.ForwardObserved:
+		return a.cfg.Mode == string(engine.ObserveMode) && !r.Changed
+	}
+	return false
+}
+
 // begin opens the exchange on the current generation: scope, endpoint and
 // declared streaming come from HTTP, never from the body.
 func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
-	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format), Format: fl.format, Operation: engine.Generate,
+	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, fl.gen.snap.Endpoints), Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: streaming}
 	if f.Id.ID() != 0 || f.Id.Version() != 0 {
 		r.Correlation.ExchangeID = f.Id.String()
@@ -335,8 +352,8 @@ func (a *Addon) Response(f *proxy.Flow) {
 	}
 	info := engine.ResponseInfo{Format: fl.format, StatusCode: res.StatusCode, Framing: engine.Auto, MediaType: res.Header.Get("Content-Type")}
 	r := fl.exchange.Restore(withFlow(fl.ctx, fl), info, body)
-	switch r.Action {
-	case engine.Deliver:
+	switch {
+	case r.Action == engine.Deliver && r.Fault == nil:
 		fl.identity = enc == "" || enc == "identity"
 		if !r.Changed {
 			return
@@ -348,11 +365,12 @@ func (a *Addon) Response(f *proxy.Flow) {
 		}
 		res.Body = wire
 		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
-	case engine.PassUpstream:
-		// The upstream wire bytes stay as they are.
+	case r.Action == engine.PassUpstream && r.Partial && bytes.Equal(r.Body, body):
+		// The upstream wire bytes stay as they are: they decode to exactly
+		// the body the engine passes back.
 		fl.identity = enc == "" || enc == "identity"
 		if r.Fault != nil {
-			slog.Debug("response passed without restoration", "reason", r.Fault.Code)
+			fl.reason = cmp.Or(fl.reason, r.Fault.Code)
 		}
 	default:
 		reason := engine.CodeUnavailable

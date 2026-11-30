@@ -111,7 +111,7 @@ cascade; rollback откатывает counters вместе с данными. 
 
 - Publish — atomic put-if-absent-or-identical. Сравниваются Marker/Original/
   AliasType/Group без порядка и provenance; исходная provenance сохраняется.
-  Конфликт — `ErrConflict`. Пустые пары — no-op, новый пустой ChainID генерируется.
+  Конфликт — `ErrConflict`. Пустые пары — известный родитель без подмен (S11), новый пустой ChainID генерируется.
 - Новая публикация продлевает всю цепочку; идентичный повтор не продлевает TTL.
   Load возвращает независимую копию и не продлевает TTL. На точной границе expiry
   результат отсутствует: `(zero, false, nil)`.

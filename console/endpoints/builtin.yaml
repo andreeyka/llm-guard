@@ -42,3 +42,14 @@ path_normalize: [decode_percent, resolve_dots, collapse_slashes, trim_trailing_s
 # uninspected; every other method is inspected and refused if it cannot be
 # masked. A layer that sets the list replaces it as a whole.
 uninspected_methods: [GET, HEAD, OPTIONS]
+# Every place a client may present the credential its provider receives.
+# Continuation history is bound to all of them, so two credentials never
+# share it: request headers, query parameters (Gemini ?key=), and URL
+# userinfo, which the HTTP transport sends as the userinfo header (Basic)
+# when that header is absent. A request whose credential repeats or is set
+# twice that way is ambiguous and continues no history. A layer that sets the
+# policy replaces it as a whole.
+credentials:
+  headers: [Authorization, X-Api-Key, Api-Key, X-Goog-Api-Key, OpenAI-Organization, OpenAI-Project]
+  query: [key]
+  userinfo: Authorization

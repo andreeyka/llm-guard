@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -18,41 +19,40 @@ import (
 // exchanges have no history: continuity needs a client the operator vouches for.
 const untrustedClient = "untrusted"
 
-// credentialHeaders carry the provider credential of a request.
-var credentialHeaders = []string{"Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "OpenAI-Organization", "OpenAI-Project"}
-
 // scope is the trusted history namespace of a request, taken from HTTP only:
 // the configured tenant and client, and a backend that binds the format, the
-// provider origin and the credential. Two credentials never share response
-// IDs, and rotating the marker key changes none of the three.
-func (a *Addon) scope(r *proxy.Request, format engine.Format) engine.Scope {
-	return engine.Scope{Tenant: a.cfg.State.Tenant, Client: cmp.Or(a.cfg.TrustedClient, untrustedClient), Backend: backend(r, format)}
+// provider origin and the credential the provider receives. Rotating the
+// marker key changes none of the three.
+func (a *Addon) scope(r *proxy.Request, format engine.Format, catalog *endpoints.Catalog) engine.Scope {
+	return engine.Scope{Tenant: a.cfg.State.Tenant, Client: cmp.Or(a.cfg.TrustedClient, untrustedClient), Backend: backend(r, format, catalog)}
 }
 
 // backend is a stable, non-secret identifier of the provider namespace: a
-// SHA-256 over length-prefixed fields, so credential headers stay distinct
-// however unusual their values. The store keeps it only inside its encrypted
-// scope envelope and keyed indexes.
-func backend(r *proxy.Request, format engine.Format) string {
-	h := sha256.New()
-	writeSize := func(n int) {
-		var b [8]byte
-		binary.BigEndian.PutUint64(b[:], uint64(n))
-		h.Write(b[:])
+// SHA-256 over length-prefixed fields of every credential source the
+// endpoint registry's credentials policy names (headers, query keys, URL
+// userinfo), so two credentials never share response IDs. A request without
+// a credential, or with an ambiguous one, has no backend: the engine then
+// refuses any continuation (backend_required), publishes no history and
+// caches nothing for it. The store keeps the backend only inside its
+// encrypted scope envelope and keyed indexes.
+func backend(r *proxy.Request, format engine.Format, catalog *endpoints.Catalog) string {
+	parts, state := catalog.Credential(r.URL, r.Header)
+	if state != endpoints.CredentialPresent {
+		return ""
 	}
-	add := func(s string) { writeSize(len(s)); h.Write([]byte(s)) }
-	add("llm-guard/backend/v1")
+	h := sha256.New()
+	add := func(s string) {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], uint64(len(s)))
+		h.Write(b[:])
+		h.Write([]byte(s))
+	}
+	add("llm-guard/backend/v2")
 	add(string(format))
 	add(strings.ToLower(r.URL.Scheme + "://" + r.URL.Host))
-	for _, key := range credentialHeaders {
-		values := r.Header.Values(key)
-		add(key)
-		writeSize(len(values))
-		for _, v := range values {
-			add(v)
-		}
+	for _, p := range parts {
+		add(p)
 	}
-	add(r.URL.Query().Get("key"))
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 

@@ -572,11 +572,12 @@ func publishIdentical(t *testing.T) {
 	if _, ok, _ := store.Load(bg, scope, "r1"); ok {
 		t.Fatal("identical publish renewed the TTL")
 	}
+	// A clean response is a known parent with no mapping.
 	if err := store.Publish(bg, scope, "r2", engine.StateSnapshot{}); err != nil {
-		t.Fatal("empty publish must be a no-op")
+		t.Fatal(err)
 	}
-	if _, ok, _ := store.Load(bg, scope, "r2"); ok {
-		t.Fatal("empty publish stored a snapshot")
+	if got, ok, _ := store.Load(bg, scope, "r2"); !ok || len(got.Pairs) != 0 || got.ChainID == "" {
+		t.Fatal("empty publish did not record a known parent", got, ok)
 	}
 }
 

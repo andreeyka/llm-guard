@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"mime"
@@ -132,12 +133,26 @@ func (s *engineStream) fill() {
 	}
 }
 
+// take carries out one stream result. Only the combinations the contract
+// allows emit bytes: Deliver without a fault, PassUpstream marked partial
+// (its fault is a diagnosis), Hold with neither output nor fault. Anything
+// else, Abort and unknown actions included, ends the transport.
 func (s *engineStream) take(r engine.StreamResult) {
-	if r.Action == engine.Abort {
+	valid := false
+	switch r.Action {
+	case engine.Deliver:
+		valid = r.Fault == nil
+	case engine.PassUpstream:
+		valid = r.Partial
+	case engine.Hold:
+		valid = r.Fault == nil && len(r.Output) == 0
+	}
+	if r.Fault != nil {
+		s.fl.reason = cmp.Or(s.fl.reason, r.Fault.Code)
+	}
+	if !valid {
 		s.out, s.err = nil, errStreamAborted
-		if r.Fault != nil {
-			s.fl.reason = r.Fault.Code
-		}
+		s.fl.reason = cmp.Or(s.fl.reason, "invalid_stream_result")
 		return
 	}
 	for _, b := range r.Output {

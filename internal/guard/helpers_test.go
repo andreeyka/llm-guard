@@ -111,7 +111,7 @@ func recordedAddon(t testing.TB, edits ...func(*config.Config)) (*Addon, *record
 }
 
 func flowFor(path, body string) *proxy.Flow {
-	return &proxy.Flow{Id: uuid.New(), Request: &proxy.Request{Method: "POST", URL: &url.URL{Scheme: "https", Host: "api.test", Path: path}, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(body)}}
+	return &proxy.Flow{Id: uuid.New(), Request: &proxy.Request{Method: "POST", URL: &url.URL{Scheme: "https", Host: "api.test", Path: path}, Header: http.Header{"Content-Type": []string{"application/json"}, "Authorization": []string{"Bearer fixture-key"}}, Body: []byte(body)}}
 }
 
 func startTurn(a *Addon, path, body string) *proxy.Flow {

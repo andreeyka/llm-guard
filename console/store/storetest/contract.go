@@ -146,8 +146,11 @@ func Run(t *testing.T, newStore Factory) {
 			}
 			*now = now.Add(time.Hour - time.Minute)
 			missing(t, s, "p")
+			// A clean response is a known parent with no mapping.
 			must(t, s.Publish(t.Context(), scope, "empty", engine.StateSnapshot{}))
-			missing(t, s, "empty")
+			if e := load(t, s, "empty"); len(e.Pairs) != 0 || e.ChainID == "" {
+				t.Fatal("empty snapshot", e)
+			}
 		}},
 		{"sliding_chain_ttl", func(t *testing.T, s engine.StateStore, now *time.Time) {
 			must(t, s.Publish(t.Context(), scope, "p", sample()))

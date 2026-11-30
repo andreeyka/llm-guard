@@ -332,9 +332,6 @@ func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p en
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(p.Pairs) == 0 {
-		return nil
-	}
 	if p.ChainID != "" {
 		if err := valid(scope, p.ChainID); err != nil {
 			return err
@@ -382,9 +379,6 @@ func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p en
 func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, completedID string, p engine.StateSnapshot) error {
 	if err := valid(scope, parentID, completedID, p.ChainID); err != nil {
 		return err
-	}
-	if len(p.Pairs) == 0 {
-		return ErrInvalid
 	}
 	if _, err := s.snapshotSize(p); err != nil {
 		return err
