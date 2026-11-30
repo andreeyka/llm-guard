@@ -16,7 +16,7 @@ type anchorSide struct {
 	alphabet, first, last byteSet
 	width, minimum        int
 	// expr bounds an unbounded side by its expression (anchor_sides.go).
-	expr *regexp.Regexp
+	expr *sideExpr
 }
 type anchorWitness struct {
 	key              string
@@ -279,9 +279,9 @@ const anchorWindowCap = 4096
 
 // sideBounds finds where one side of an anchor occurrence can end: by the
 // side's expression when it has one, otherwise by its alphabet and width.
-func sideBounds(text string, at int, side anchorSide, left bool, budget *domain.WorkBudget) (int, sideBound, error) {
+func sideBounds(text string, at int, side anchorSide, left bool, s *scratch, budget *domain.WorkBudget) (int, sideBound, error) {
 	if side.expr != nil {
-		return exprBound(text, at, side.expr, left, budget)
+		return exprBound(text, at, side.expr, left, &s.side, budget)
 	}
 	pos, ok, err := anchorBounds(text, at, side, left, budget)
 	if !ok {
@@ -358,7 +358,7 @@ func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget 
 		h.fallback = true
 		return nil
 	}
-	lo, bound, err := sideBounds(text, start, w.left, true, budget)
+	lo, bound, err := sideBounds(text, start, w.left, true, s, budget)
 	if err != nil || bound == sideImpossible {
 		return err
 	}
@@ -366,7 +366,7 @@ func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget 
 		h.fallback = true
 		return nil
 	}
-	hi, bound, err := sideBounds(text, end, w.right, false, budget)
+	hi, bound, err := sideBounds(text, end, w.right, false, s, budget)
 	if err != nil || bound == sideImpossible {
 		return err
 	}

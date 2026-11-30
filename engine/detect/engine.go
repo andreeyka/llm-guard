@@ -5,7 +5,6 @@ import (
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/placeholder"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,7 +31,7 @@ type Engine struct {
 	exceptions  *exceptions
 	anchorCount int
 	// sideExpressions shares compiled anchor side expressions while building.
-	sideExpressions map[string]*regexp.Regexp
+	sideExpressions map[string]*sideExpr
 	tokenPlans      [2][]anchorDispatch
 	rules           []compiledRule
 	disabled        int

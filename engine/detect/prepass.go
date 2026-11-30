@@ -58,6 +58,7 @@ type scratch struct {
 	windows     []searchWindow
 	runeStarts  []runeHit
 	reader      matchReader
+	side        sideMachine
 	examined    int
 	scan        scanMeter
 }
