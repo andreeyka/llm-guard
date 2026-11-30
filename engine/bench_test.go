@@ -50,20 +50,28 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 			b.Run(fmt.Sprintf("core/%s/%dKiB", kind, kib), func(b *testing.B) {
 				b.SetBytes(int64(len(body)))
 				b.ReportAllocs()
-				for b.Loop() {
-					limits := p.work.Limits(len(body))
-					budget, _ := domain.NewWorkBudget(limits)
-					t := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision)}
-					out, err := t.Mask(ctx, p.set.Engine, domain.Mask, domain.WireFormatClaude, body)
-					if err != nil || bytes.Contains(out, []byte(canaryEmail)) {
-						b.Fatal("benchmark input did not pass masking")
+				measureCPU(b, func() {
+					for b.Loop() {
+						maskCore(b, ctx, p, body)
 					}
-					if _, err := t.ObserveRules(ctx, p.set.Engine.Observer(), domain.WireFormatClaude, body, limits); err != nil {
-						b.Fatal(err)
-					}
-				}
+				})
 			})
 		}
+	}
+}
+
+// maskCore is the work of one request without the public API: mask plus
+// the observe-mode pass on a fresh budget.
+func maskCore(b *testing.B, ctx context.Context, p *Policy, body []byte) {
+	limits := p.work.Limits(len(body))
+	budget, _ := domain.NewWorkBudget(limits)
+	t := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision)}
+	out, err := t.Mask(ctx, p.set.Engine, domain.Mask, domain.WireFormatClaude, body)
+	if err != nil || bytes.Contains(out, []byte(canaryEmail)) {
+		b.Fatal("benchmark input did not pass masking")
+	}
+	if _, err := t.ObserveRules(ctx, p.set.Engine.Observer(), domain.WireFormatClaude, body, limits); err != nil {
+		b.Fatal(err)
 	}
 }
 
