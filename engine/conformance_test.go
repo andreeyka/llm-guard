@@ -56,6 +56,16 @@ func TestConformance(t *testing.T) {
 		{"verify_handoff", "Verify rejects mutation/format/operation mismatch without remasking"},
 		{"invalid_framing", "Zero FramingInvalid refuses; Auto requires explicit opt-in"},
 		{"key_length", "Begin refuses marker material not exactly 32 bytes"},
+		{"field_sample_context", "Draft/examples scan raw text with literal EndpointID/Path/Key, without synthetic protocol JSON"},
+		{"field_sample_selector_only", "Explicit legacy mode bypasses contextual scopes but keeps selector/checks/budget; contextual input cannot silently choose it"},
+		{"field_sample_union", "Reject Document plus Sample and conflicting outer context; a nonnil empty-text Sample is valid"},
+		{"fingerprint_before_redaction", "Metadata/redacted findings get host-keyed fingerprints before originals are removed; sink never receives forbidden originals"},
+		{"fingerprint_unavailable", "Nil/failing callback marks fingerprint unknown without changing mask outcome or exposing callback errors"},
+		{"request_timings", "Measure processing/mask/observe/cache with explicit unknowns, nested intervals and cache-hit semantics; repeated events are cumulative"},
+		{"capture_stage_totals", "Preserve measured stage byte totals before privacy/truncation; unvisited stage is unknown, empty is known zero"},
+		{"attempt_identity", "Events preserve host AttemptID across one lifecycle; never derive attempts from trace or event order"},
+		{"typed_diagnostics", "Editor and compile faults carry sanitized Code/Field/Rule/File/Detail/Message; absent locators stay absent"},
+		{"control_policy_revision", "Control exposes only the source snapshot bound to the successfully compiled policy revision, never a failed reload candidate"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

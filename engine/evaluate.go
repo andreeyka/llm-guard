@@ -28,7 +28,36 @@ type EvaluationRequest struct {
 	Capture     CapturePolicy // Explicit authorization for returned finding values.
 }
 
-// EvaluationField is OUTPUT from the engine walker, never caller-extracted input.
+// SampleMode distinguishes explicit context from legacy selector-only evaluation.
+// Unknown values refuse. No mode fabricates a protocol document around sample text.
+type SampleMode uint8
+
+const (
+	ContextualSample   SampleMode = iota // Apply scope literally using EndpointID/Path/Key.
+	SelectorOnlySample                   // Legacy DetectSample: apply selector, bypass contextual scope.
+)
+
+// SampleSelector is the named rule's field selector, not an HTTP context. As in
+// legacy DetectSample, its first key and Structure describe the sample; nil reads
+// plain text. Control supplies the selector from the same pinned rule source.
+type SampleSelector struct {
+	Keys      []string
+	Structure string
+}
+
+// FieldSample is explicitly supplied free text, including an empty text sample.
+// ContextualSample uses EndpointID/Path/Key literally, without inferring omitted
+// values, and requires Selector=nil. SelectorOnlySample requires all three context
+// strings empty and uses Selector instead; it bypasses contextual scope filters,
+// not rule checks/boundaries or budgets. This represents legacy editor examples,
+// not production coverage and not structured JSON assembly (use Document for that).
+type FieldSample struct {
+	Text, EndpointID, Path, Key string
+	Mode                        SampleMode
+	Selector                    *SampleSelector
+}
+
+// EvaluationField is OUTPUT from the engine walker or explicit FieldSample.
 // Path uses the protocol walker's journal path syntax. Key is the JSON member name;
 // Structure identifies an assembled numeric structure (geo_point, geo_bbox, ...).
 // Text is returned only when Capture authorizes original values. SourceParts
@@ -60,12 +89,15 @@ type ExamplesRequest struct {
 	Hit    *HitExampleRequest
 }
 
-// ExampleCase declares whether a rule is expected to match a decoded field.
+// ExampleCase declares whether a rule is expected to match. Exactly one input is
+// allowed: Document with nonempty Format/Operation and EndpointID, or Sample with
+// a zero Document and empty outer EndpointID. A nonnil Sample permits empty text.
 type ExampleCase struct {
 	Name       string
 	Document   Document
 	EndpointID string
 	WantMatch  bool
+	Sample     *FieldSample
 }
 
 // DraftRequest evaluates a separately compiled draft/alone policy over a corpus
@@ -76,11 +108,14 @@ type DraftRequest struct {
 	Cases []EvaluationCase
 }
 
-// EvaluationCase is one complete saved request; the engine extracts its fields.
+// EvaluationCase is one saved request or explicit editor sample. Its input union
+// follows ExampleCase: Document+EndpointID XOR Sample. Draft's Current and Draft
+// evaluate the same input and mode; selector-only results never claim HTTP scope.
 type EvaluationCase struct {
 	ID         string
 	Document   Document
 	EndpointID string
+	Sample     *FieldSample
 }
 
 // HitExampleRequest extracts a snippet around a journal finding. Hit is a decoded
@@ -169,7 +204,7 @@ type RegistryEntry struct {
 type EditorResult struct {
 	Valid                                                            bool
 	ExpandedPattern                                                  string
-	Diagnostics                                                      []string
+	Diagnostics                                                      []Diagnostic
 	Templates, Macros                                                []RegistryEntry
 	Checks, Boundaries, Layouts, Structures                          []RegistryEntry
 	Categories, Actions, Specificities, Flags, Keywords, EntityTypes []RegistryEntry

@@ -31,7 +31,11 @@ type Scope struct{ Tenant, Client, Backend string }
 
 // Correlation links host events without implying retry or execution ownership.
 // ExchangeID must be unique per exchange; HostRequestID may repeat across retries.
-type Correlation struct{ ExchangeID, HostRequestID, TraceID string }
+// AttemptID is an opaque host-supplied execution-attempt identity, pinned at Begin
+// and copied unchanged into events. Empty means unknown, never derive it from
+// TraceID or event sequence. Reusing an Exchange does not create another attempt;
+// hosts needing separate retry attribution must use a separate exchange/lifecycle.
+type Correlation struct{ ExchangeID, HostRequestID, TraceID, AttemptID string }
 
 // Document contains decoded bytes in exactly the declared format and operation.
 // Mask requires both to equal BeginRequest; neither is inferred from another body.
@@ -44,7 +48,19 @@ type Document struct {
 // Fault is a safe diagnostic without secrets, raw payloads or dependency errors.
 // A nil *Fault means no fault. Only PassUpstream may carry a diagnostic Fault
 // together with output; every request Fault and every other response Fault refuses.
-type Fault struct{ Code, Stage, Reason string }
+type Fault struct {
+	Code, Stage, Reason string
+	Diagnostics         []Diagnostic
+}
+
+// Diagnostic is a machine-addressable, safe problem description for editors and
+// control adapters. Code is stable; Field is a schema field path, Rule a rule ID,
+// File a logical Layer.Name (not an arbitrary host filesystem path). Empty locator
+// fields mean unknown. Detail and Message are sanitized explanatory text, never
+// raw payloads, secret values, dependency errors or stack traces. Consumers must
+// not parse Message to invent locators. Compile/New/Reload errors use *Fault with
+// Diagnostics when available; editor validation uses the same type directly.
+type Diagnostic struct{ Code, Field, Rule, File, Detail, Message string }
 
 // Error implements error for control-plane and dependency failure reporting.
 // Success paths must still return a literal nil error, never a typed-nil *Fault.
