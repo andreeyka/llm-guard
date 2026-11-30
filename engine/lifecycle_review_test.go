@@ -2,6 +2,9 @@ package engine_test
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine"
@@ -64,4 +67,70 @@ func TestLifecycleWhitespaceJSONResponseMatrix(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Inspect the guard order instead of injecting a mutable hash hook into the hot
+// path or relying on timings. Each guard must return before the direct SHA call.
+func assertVerifyChecksBeforeHashing(t *testing.T) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "exchange.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "Verify" || fn.Recv == nil {
+			continue
+		}
+		guards := map[string]bool{"terminal": false, "finished": false, "Err": false, "Format": false, "Operation": false}
+		for _, stmt := range fn.Body.List {
+			if check, ok := stmt.(*ast.SwitchStmt); ok {
+				for _, clause := range check.Body.List {
+					c := clause.(*ast.CaseClause)
+					if len(c.Body) != 1 {
+						continue
+					}
+					if _, ok := c.Body[0].(*ast.ReturnStmt); !ok {
+						continue
+					}
+					for _, expr := range c.List {
+						ast.Inspect(expr, func(n ast.Node) bool {
+							if sel, ok := n.(*ast.SelectorExpr); ok {
+								if _, exists := guards[sel.Sel.Name]; exists {
+									guards[sel.Sel.Name] = true
+								}
+							}
+							return true
+						})
+					}
+				}
+			}
+			hashed := false
+			ast.Inspect(stmt, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pkg, ok := sel.X.(*ast.Ident)
+				if ok && pkg.Name == "sha256" && sel.Sel.Name == "Sum256" {
+					hashed = true
+				}
+				return true
+			})
+			if hashed {
+				for name, checked := range guards {
+					if !checked {
+						t.Errorf("Verify hashes before the %s refusal guard", name)
+					}
+				}
+				return
+			}
+		}
+		t.Fatal("Verify SHA-256 call not found")
+	}
+	t.Fatal("Verify method not found")
 }

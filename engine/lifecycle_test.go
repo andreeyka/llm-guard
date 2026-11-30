@@ -118,6 +118,7 @@ func TestRestoreAndStreamClassifyAlike(t *testing.T) {
 }
 
 func TestVerifyChecksStateBeforeHashing(t *testing.T) {
+	assertVerifyChecksBeforeHashing(t)
 	w := newWorld(t)
 	x := w.begin(engine.OpenAIChat, false)
 	w.mask(x, engine.OpenAIChat, chatRequest(email, false))
