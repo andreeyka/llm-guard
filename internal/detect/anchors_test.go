@@ -232,23 +232,34 @@ func measuredBudget(t *testing.T, verification int) *domain.WorkBudget {
 
 func TestAnchorFallbackChargesWork(t *testing.T) {
 	pattern := regexp.MustCompile("xx")
-	rule := compiledRule{pattern: pattern, anchorPlan: &anchorPlan{id: 0, pattern: pattern}}
+	matcher, err := compileMatcher(pattern)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := compiledRule{pattern: pattern, matcher: matcher, anchorPlan: &anchorPlan{id: 0, pattern: pattern}}
 	text := "a xx b ::xx::"
 	// The first window contains a complete match. The second touches an
-	// artificial boundary, requiring a retry over the entire original field.
+	// artificial boundary, so the fast matcher retries the original field
+	// and pays for the bytes it examines there.
 	const firstEnd, secondStart, secondEnd = 5, 9, 12
 	windowCost := firstEnd + 1 + secondEnd - secondStart + 1
-	needed := windowCost + len(text) + 1
+	probe := &scratch{validUTF8: true}
+	want := rule.matcher.find(text, probe, 100)
+	retryCost := probe.examined + 1
+	if !reflect.DeepEqual(want, pattern.FindAllStringSubmatchIndex(text, -1)) || probe.examined == 0 || probe.examined > len(text) {
+		t.Fatalf("fixture matcher: %v, examined %d", want, probe.examined)
+	}
+	needed := windowCost + retryCost
 	for _, limit := range []int{needed - 1, needed} {
 		b := measuredBudget(t, limit)
 		s := &scratch{validUTF8: true, anchored: []anchorHits{{windows: []searchWindow{{0, firstEnd}, {secondStart, secondEnd}}}}}
 		got, err := rule.findMatches(text, false, s, 100, b)
 		if limit < needed {
 			f := b.Failure()
-			if err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used != windowCost || f.Requested != len(text)+1 {
+			if err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used != windowCost || f.Requested != retryCost {
 				t.Fatalf("fallback at limit %d: %+v, err %v, got %v", limit, f, err, got)
 			}
-		} else if err != nil || !reflect.DeepEqual(got, pattern.FindAllStringSubmatchIndex(text, -1)) || b.Used().ScanBytes != needed {
+		} else if err != nil || !reflect.DeepEqual(got, want) || b.Used().ScanBytes != needed {
 			t.Fatalf("exact budget %d: used %d, got %v, err %v", needed, b.Used().ScanBytes, got, err)
 		}
 	}
