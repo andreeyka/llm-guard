@@ -11,6 +11,7 @@ const sources = new Map(), revisions = new Map()
 export const model = transport.model === 'S' && parent === window ? 'L' : transport.model
 export const scopes = () => capabilities?.scopes || []
 export const can = op => capabilities?.operations?.includes(op) || false
+export const isAuthenticated = () => !!token && !!capabilities
 export let reveal = false
 export function setReveal(value) { reveal = value && scopes().includes('reveal'); dispatchEvent(new Event(UNLOCKED)) }
 export function forget() { token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }

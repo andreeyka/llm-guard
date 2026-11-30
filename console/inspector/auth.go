@@ -39,10 +39,18 @@ func RequireKey(h *Handler, key Key, now func() time.Time, policy console.Sessio
 		Scopes: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit, console.ScopePromote}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		w.Header().Set("Cache-Control", "no-store")
 		switch {
 		case r.URL.Path == session:
 			a.session(w, r)
 		case a.authorized(r):
+			if r.Header.Get("Authorization") == "" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+				cookie, err := r.Cookie(sessionCookie)
+				if err != nil || !sameOrigin(r) || !hmac.Equal([]byte(r.Header.Get("X-CSRF-Token")), []byte(a.csrf(cookie.Value))) {
+					http.Error(w, "invalid CSRF proof", http.StatusForbidden)
+					return
+				}
+			}
 			ctx, err := console.WithPrincipal(r.Context(), principal)
 			if err != nil {
 				unauthorized(w)
@@ -88,6 +96,14 @@ func (a consoleAuth) authorized(r *http.Request) bool {
 func (a consoleAuth) sign(expires int64) string {
 	m := hmac.New(sha256.New, a.mac)
 	m.Write([]byte(strconv.FormatInt(expires, 10)))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// Bind the CSRF proof to this cookie with a separate HMAC domain. The proof
+// is returned only to the login caller, never persisted by the shared UI.
+func (a consoleAuth) csrf(cookie string) string {
+	m := hmac.New(sha256.New, a.mac)
+	m.Write([]byte("csrf\x00" + cookie))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
@@ -142,6 +158,7 @@ func (a consoleAuth) session(w http.ResponseWriter, r *http.Request) {
 	cookie.Value = strconv.FormatInt(expires, 10) + "." + a.sign(expires)
 	cookie.MaxAge = int(a.ttl / time.Second)
 	http.SetCookie(w, cookie)
+	w.Header().Set("X-CSRF-Token", a.csrf(cookie.Value))
 	w.WriteHeader(http.StatusNoContent)
 }
 

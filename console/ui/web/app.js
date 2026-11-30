@@ -1,4 +1,4 @@
-import { render, useEffect, useState } from './vendor/preact-htm.js'
+import { render, useEffect, useLayoutEffect, useState } from './vendor/preact-htm.js'
 import { api, html, href, useRoute, useFetch, getActor, setActor, cleanActor, formatBytes, formatCount, LOCKED } from './lib.js'
 import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
@@ -12,7 +12,7 @@ import { RuleEditor } from './rule-editor.js'
 import { RuleHistory } from './history.js'
 import { RulePage, RuleReport } from './analytics.js'
 
-import { UNLOCKED, can, transport, scopes, reveal, setReveal } from './transport.js'
+import { UNLOCKED, can, transport, scopes, reveal, setReveal, isAuthenticated } from './transport.js'
 
 function days(seconds) {
   const d = seconds / 86400
@@ -74,7 +74,7 @@ function App() {
   const { parts, query } = route
   const [section, id, tab, detail] = parts
   const [authTick, setAuthTick] = useState(0)
-  const [locked, setLocked] = useState(true)
+  const [locked, setLocked] = useState(() => !isAuthenticated())
   const [tick, setTick] = useState(0)
   const status = useFetch(locked ? null : api('status'), section + ':' + authTick + ':' + tick)
   const alerts = useFetch(locked || !can('alerts.list') ? null : api('alerts'), section + tick)
@@ -83,11 +83,14 @@ function App() {
     const timer = setInterval(() => setTick(n => n + 1), Math.max(1000, transport.poll_interval_ms || 5000))
     return () => clearInterval(timer)
   }, [locked])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const lock = () => setLocked(true)
     const unlock = () => { setLocked(false); setAuthTick(n => n + 1) }
     addEventListener(LOCKED, lock)
     addEventListener(UNLOCKED, unlock)
+    // S5 keeps the iframe hidden until the exchange ACK. Deferred effects
+    // may miss that ACK's login event; reconcile with the memory credential.
+    setLocked(!isAuthenticated())
     return () => { removeEventListener(LOCKED, lock); removeEventListener(UNLOCKED, unlock) }
   }, [])
   if (locked) return html`<${Login}/>`

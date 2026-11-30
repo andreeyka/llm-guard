@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/andreeyka/llm-guard/console"
+	"github.com/andreeyka/llm-guard/console/portal"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -89,6 +90,18 @@ func TestPortalRegistrationAndLifecycle(t *testing.T) {
 	if response.StatusCode != 503 {
 		t.Fatal("management admitted after quiesce", response.StatusCode)
 	}
+	h.register("journal: {store: portal-test}\nportal:\n  enabled: true\n  instance_id: test\n  listen: " + m.listener.Addr().String() + "\n  listener_url: http://127.0.0.1:19081/console/\n  management_origin: https://cpa.test\n  key_env: S13_TEST_KEY\n")
+	if next := h.p.currentPortal(); next == nil || next == m || next.listener.Addr().String() != m.listener.Addr().String() {
+		t.Fatal("plugin did not rebind the drained listener", h.p.Status())
+	}
+	resp, e = http.DefaultClient.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal("rebound listener", resp.StatusCode)
+	}
 }
 
 func TestPortalRegistrationAcknowledgement(t *testing.T) {
@@ -168,6 +181,18 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			}))
 			defer srv.Close()
 			m.checkOrigin = srv.URL
+			m.broker, _ = portal.NewBroker(portal.BrokerConfig{InstanceID: "test", Origin: "https://listener.test", Grants: []console.Scope{console.ScopeRead}})
+			ctx, _ := console.WithPrincipal(context.Background(), m.managementPrincipal())
+			meta := console.Meta{Schema: 1, InstanceID: "test"}
+			binding := console.TicketBinding{Audience: console.TicketAudience, InstanceID: "test", Origin: "https://listener.test", Nonce: strings.Repeat("A", 43)}
+			ticket, issueErr := m.broker.Issue(ctx, console.TicketIssueRequest{Meta: meta, Binding: binding, Scopes: []console.Scope{console.ScopeRead}})
+			if issueErr != nil {
+				t.Fatal(issueErr)
+			}
+			session, exchangeErr := m.broker.Exchange(ctx, console.TicketExchangeRequest{Meta: meta, Ticket: ticket.Token, Binding: binding})
+			if exchangeErr != nil {
+				t.Fatal(exchangeErr)
+			}
 			err := m.checkRoutes(context.Background(), "Bearer admin")
 			if (err != nil) != conflict {
 				t.Fatal(err)
@@ -178,6 +203,10 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			}
 			if !conflict && s.PortalRegistration != "self_checked" {
 				t.Fatal(s)
+			}
+			_, authErr := m.broker.Authenticate(ctx, console.Credentials{Model: console.ModelS, InstanceID: "test", Session: session.Bearer})
+			if (authErr != nil) != conflict {
+				t.Fatal("self-check did not revoke S on conflict", authErr)
 			}
 		})
 	}

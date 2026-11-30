@@ -90,6 +90,9 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 	}
 	m.checked = true
 	if failed {
+		if m.broker != nil {
+			m.broker.SetEnabled(false)
+		}
 		slog.Error("console route verification failed", "instance", m.instance, "code", "route_conflict")
 		return fmt.Errorf("route_conflict")
 	}

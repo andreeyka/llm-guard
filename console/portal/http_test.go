@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type testService struct{}
@@ -130,5 +131,49 @@ func TestManagementBoundary(t *testing.T) {
 		if strings.ContainsAny(route.Path, "{*") {
 			t.Fatal("dynamic route", route)
 		}
+	}
+}
+
+func TestHTTPSessionExpiryAndCascade(t *testing.T) {
+	p, b, q, ctx := portalFixture(t)
+	now := time.Now()
+	b.cfg.Now = func() time.Time { return now }
+	issue := func() (console.Ticket, console.SessionWire) {
+		ticket, err := b.Issue(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := request(p, "POST", "/api/ticket/exchange", "", q.Binding.Origin, console.TicketExchangeWire{Meta: q.Meta, Ticket: ticket.Token, Binding: q.Binding})
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		var session console.SessionWire
+		if err := json.Unmarshal(w.Body.Bytes(), &session); err != nil {
+			t.Fatal(err)
+		}
+		return ticket, session
+	}
+	ticket, session := issue()
+	now = now.Add(console.TicketTTL + time.Second)
+	adapter, err := p.CPA(6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, _ := console.PrincipalFromContext(ctx)
+	body, _ := json.Marshal(console.RevokeRequest{Meta: q.Meta, TicketID: ticket.ID})
+	r := httptest.NewRequest("POST", "https://cpa.test/v0/management/llm-guard/ticket/revoke", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	adapter.Management(w, r, principal)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = request(p, "GET", "/api/status?schema=1&instance_id=one", session.Session, "", nil); w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("cascade", w.Code, w.Header())
+	}
+	_, session = issue()
+	now = now.Add(console.ScopedSessionTTL)
+	if w = request(p, "GET", "/api/status?schema=1&instance_id=one", session.Session, "", nil); w.Code != 401 {
+		t.Fatal("expired session", w.Code)
 	}
 }
