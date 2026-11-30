@@ -1,0 +1,204 @@
+# S8. Модуль консоли (W6)
+
+Дата: 2026-11-30. Ветка `andreeyka/s8-console` от `56ea3d2` (интеграционная ветка после S6/S7).
+
+Управляющая плоскость переехала из корня в модуль `github.com/andreeyka/llm-guard/console`, и на ней реализован контракт S3. Прокси работает с прежней конфигурацией: консоль на `admin.listen` (:9081), `/api/v1`, вход по ключу и сессия на 30 дней. Новое: правка правил, примеры, фрагменты и прогоны теперь идут через публичный `engine.Evaluate`. Пока S9 не влит, эти функции отвечают 501, остальная консоль работает как раньше (подробнее в «Что не сделано»).
+
+## Коммиты
+
+| Коммит | Что |
+|---|---|
+| `eef83ca` | только `git mv`: `internal/{inspector,journal,alerts,rulehistory,rulesmgr,rulebundle,endpoints}` → `console/<pkg>` |
+| `7b19256` | правка импортов, `console/go.mod`; разрез рёбер на корень (config, access) |
+| `2bb4b17` | журнал через `engine.EventSink`; `guard.Audited` стал временным адаптером; запрет молчаливого сброса журнала |
+| `e2b1657` | editor, examples, snippet, backtest и replay пакетов через `engine.Evaluate` (`console/evaluation`) |
+| `1128c51` | фронтенд: базовый путь от транспорта, ассеты по точным путям, `RequireKey` с `SessionPolicy` |
+| `92511ea` | сервисный слой S3, `Call`, HTTP-транспорт контракта, вход L, CAS |
+| `cd766d8` | сборка консоли в `cmd/llm-guard`, документация |
+| этот | отчёт |
+
+## Что сделано
+
+### 1. Перенос
+
+Пакеты переехали через `git mv` вместе с тестами, отдельным коммитом. Импорты правились следующим коммитом, поэтому `git log --follow` и слияния идут по переименованиям.
+
+| Было | Стало |
+|---|---|
+| `internal/inspector` (с Preact-фронтендом `web/`) | `console/inspector` |
+| `internal/journal` | `console/journal` |
+| `internal/alerts` | `console/alerts` |
+| `internal/rulehistory` | `console/rulehistory` |
+| `internal/rulesmgr` | `console/rulesmgr` |
+| `internal/rulebundle` | `console/rulebundle` |
+| `internal/endpoints` | `console/endpoints` — **вне зоны**, см. ниже |
+
+Модуль console не импортирует `llm-guard/internal/*`: проверено через `go list -deps ./...` в `console/`, вывод пуст. Корень подключает его через `require` и `replace => ./console`. `go.work` уже содержал `./console`. Сборка проходит и с `GOWORK=off`.
+
+Разрез рёбер на корень:
+- `config.AlertsConfig` → `alerts.Config`, `DefaultConfig()`, `Validate()`. Тип живёт у потребителя, а `internal/config` встраивает его в YAML без изменений формата.
+- `config.RemoteConfig`, `PackConfig`, `SourceInterval` → `rulebundle.Remote`, `Pack`, `Interval`. Проверка `validateRuleSources` осталась в `internal/config`.
+- `access.Key` → интерфейс `inspector.Key{Match, Derive}`. `access.Key` его реализует, поэтому консоль не видит ключ и не импортирует прокси.
+- `endpoints` переехал в console. `rulesmgr` управляет слоями `endpoints.d` на ФС так же, как `rules.d`, и включает таблицу маршрутов в ревизию. Если оставить пакет в корне, понадобилась бы прослойка-интерфейс для `Snapshot.Endpoints`, которую guard всё равно приводил бы к конкретному типу. Guard импортирует `console/endpoints` для `Match`.
+
+### 2. Сервисный слой S3
+
+`inspector.Services` реализует `JournalReader`, `RulesService`, `Analytics`, `Verdicts`, `Health`, `Capabilities`, `Alerts` и `console.UITransport` (`Call`). Его собирают теми же `inspector.Option`, что и HTTP L, поэтому представления журнала, privacy-фильтры, управление правилами и оценка общие, без второй копии логики. Зачем сервисы лежат в пакете `inspector`: они переиспользуют разбор диалога, представления `PrivateView`/`MetadataView`, отображение ошибок редактора и фрагменты.
+
+- **Контракт в корневом пакете `console`:**
+  - `ErrUnauthenticated`/`ErrForbidden`/… и `ServiceError`;
+  - `ProblemFor` → код и HTTP-статус по таблице контракта; 504 на deadline, текст внутренних ошибок не выдаётся;
+  - `CheckMeta`;
+  - `UITransportConfig.Validate`;
+  - `WithPrincipal`/`PrincipalFromContext` реализованы; `Principal.Validate` проверяет, что reveal и edit идут только с read, а promote — только с edit; `Principal.Allows`;
+  - `LocalIdentity{Credential, Subject, InstanceID, Grants}` — рабочий вход L. Нулевое значение никого не пускает.
+- **Авторизация в каждом вызове:**
+  - schema и instance;
+  - principal и его instance;
+  - scopes операции из `console.Routes`;
+  - `reveal=true` дополнительно требует scope `reveal`.
+- **Privacy без reveal:** скрыты оригиналы, пути и `source_parts` находок, путь обмена, а также тела с оригиналами (`omission_reason: reveal_required`). Ещё скрыты примеры в исходниках, версиях и истории правил, значения и шаблоны исключений, примеры и пути в аналитике. `sent_request` без reveal отдаётся только для полностью просканированного masked, redacted или clean. Сохранить поверх правила с примерами без reveal нельзя: read-view не затирает скрытые примеры.
+- **Мутации — CAS:**
+  - `expected_revision` обязателен; сравнение идёт под замком rulesmgr через новые `rulesmgr.Audit.ExpectedRevision` и `ErrRevisionChanged` — в console, packs и promote;
+  - Save и Delete дополнительно сверяют `expected_version`;
+  - TTL 0 или 60…2592000;
+  - `Audit.Actor` = `<model>:<subject>` из аутентификации; label хранится в причине как `[label]`.
+- **Курсоры** непрозрачны, привязаны к instance и к хэшу запроса. Лимит: по умолчанию 50, не больше 500.
+- **`Services.ContractHandler(base, Authenticator)`** монтирует session-маршруты manifest под любым base path. Запрос: строгий JSON до 2 MiB, проверка same-origin на записях, неизвестные или повторённые query-параметры отвергаются. Ответ — `ErrorResponse`. `inspector.BearerL(LocalIdentity)` — вход L по Bearer. В прокси этот wire **не смонтирован**: прежний JS работает на `/api/v1`, новый UI и вход L/M/S на этом wire — работа S13.
+
+### 3. Журнал через движок
+
+- `journal.Sink` реализует `engine.EventSink`. `journal.Translate` переводит `engine.Event` в запись журнала. Транспортные поля (метод, путь, endpoint, формат, статус прокси, стиль маркеров, исходники правил закреплённой ревизии) хост передаёт через `journal.WithExchange(ctx, *Exchange)` в контексте `Emit`. Публичного ingest нет.
+- `journal.Fingerprinter` реализует `engine.Fingerprinter` на соли журнала.
+- **Временный адаптер (удаляется в S11):** `guard.Audited` (`internal/guard/audit.go`, `guard.WithEvents`). Он собирает `engine.Event` из `Turn` и вызывает `Sink.Emit`. Логику записи он не дублирует: Record строит только `Translate`, лимиты и privacy применяет только `Writer`. В адаптере осталось то, что в S11 станет работой движка: findings из occurrences, захват тел и privateCopy через `maskcore.RevealsNothing`. По контракту S2 live-privateCopy — это `CaptureRedacted` внутри движка, а не `Evaluate`. В S11 адаптер удаляется вместе с путём через `Turn`.
+- `journal.Open` больше не удаляет журнал с другой схемой: запуск останавливается с ошибкой (требование контракта S3).
+
+### 4. Функции на Evaluate
+
+`console/evaluation.Service` компилирует политики через `engine.Compile` (политика текущей ревизии кешируется) и вызывает `Engine.Evaluate`. Отказ, `Fault` или `Accepted=false` становится ошибкой, а не пустым успехом. `rulesmgr.Snapshot.Spec()` описывает слои как `engine.PolicySpec`. `rulesmgr.Draft` теперь несёт `Candidate`/`Current` и `Alone` (spec) вместо `detect.Engine`.
+
+| Функция | Вызов |
+|---|---|
+| песочница редактора (`rule-drafts`, `Services.Draft`) | `EvaluateDraft`: кандидат и правило в одиночку против текущей политики; образец — `FieldSample` (selector-only без контекста, contextual с endpoint/path/key, либо `Document`) |
+| имена групп захвата | `EvaluateEditor.CaptureNames` |
+| backtest, прогон в предпросмотре набора | `EvaluateReplay` по сохранённым оригиналам, `IncludeObserve` |
+| фрагмент для примера из аналитики (`hit-snippet`) | `EvaluateExamples.Hit` (`HitExampleRequest`, исторический YAML правила) |
+| `Services.Examples` | `EvaluateExamples.Cases` на политике «правило в одиночку» |
+| `Services.Validate` | `EvaluateEditor` + компиляция каталога rulesmgr; без движка решает компиляция |
+
+Пакеты `detect` и `protocol` в этих путях больше не используются.
+
+**Тесты на настоящем Evaluate.** `console/evaluation/evaluationtest.Service(t)` пропускает тест с причиной `needs engine.Evaluate (S9)…`, пока `engine.Compile`/`engine.New` отказывают. Как только они заработают, тесты запустятся без правок. Помечены:
+- `TestEditorDraftPreviewsSample`, `TestEditorBacktestReplaysJournal`, `TestEditorDraftInObserveMode`, `TestEditorBacktestScope`;
+- `TestSnippetUsesVerifiedNestedFieldAndWireCoordinates`;
+- `TestPackPreviewEffectiveRulesAndJournal`, `TestReplayToolArgumentFields`.
+
+`cmd/llm-guard` создаёт движок для оценки так же: после S9 функции включатся без правок кода. **Ветку S9 влить к себе не удалось:** на момент сдачи в `andreeyka/s9-engine-api` нет коммитов поверх `56ea3d2`. После её слияния нужен прогон помеченных тестов, см. открытые вопросы.
+
+### 5. Фронтенд
+
+- В JS нет `/api/v1`: все URL строятся через `api(path)` из `base_path`. Транспорт кладёт bootstrap (`console.UITransportConfig`, без секретов) в `<meta name="llm-guard-transport">` через `html/template`. Inline-скрипта нет, CSP `script-src 'self'` сохранена.
+- Ассеты и favicon подключаются относительными путями.
+- `inspector.WithTransport` монтирует API под `BasePath` (по умолчанию `/api/v1/`), а каждый файл интерфейса — по точному пути под `AssetBasePath` (по умолчанию `/`). Catch-all нет: неизвестный путь — 404, `index.html` напрямую не отдаётся. Это задел для M и S, их доставку делает S13.
+- `RequireKey(*Handler, Key, now, console.SessionPolicy)`: путь сессии следует за base path, срок задаётся `LocalTTL`, по умолчанию 30 дней.
+
+### 6. Корень
+
+`cmd/llm-guard/console.go` собирает портал L из модуля console: журнал и его представления, управление правилами, история, алерты, оценка. Ключ консоли в публичном режиме и `/ca.pem` — как раньше. Конфигурация не менялась. `docs/configuration.md` описывает: где теперь код, bootstrap базового пути, точные пути ассетов, остановку на чужой схеме журнала и зависимость функций редактора от Evaluate.
+
+## Что не сделано
+
+- **Функции на Evaluate недоступны до S9:** песочница, backtest, прогон в предпросмотре набора, подсказка групп захвата, фрагменты из аналитики. Они отвечают 501 или `evaluation_unavailable`. Так требовало задание («код против API сразу»), но это регресс работающего прокси до слияния S9.
+- **Схема редактора (`rule-schema`, `Services.Schema`) не на Evaluate.** `engine.RegistryEntry` не содержит категорию типа и группу проверки, а UI фильтрует по ним типы и проверки. Схема по-прежнему строится из `engine/catalog`, `engine/domain` и `detect.Macros()`. Это единственные импорты `engine/detect` в console вне тестов, вместе с `detect.CostSample` в `rulesmgr.Costs`. Компиляция в rulesmgr идёт через `engine/ruleset`, как и сказано в задании. После S15 эти места нужно перевести.
+- **`Sessions` на новом wire нет:** L входит cookie через прежний `/api/v1/session`. M, S и билеты — S5 и S13.
+- **Новый wire в прокси не смонтирован** (`ContractHandler` готов, решение за S13).
+- Аудит отказанных мутаций и reveal не ведётся. `AuditID` в ответе мутации не сохраняется в истории, фильтр Audit по `operation` отвергается: в rulehistory нет этих полей.
+- `Templates`/`Layouts` схемы пусты. `RequestID`, `AttemptID`, фазы Timing и счётчики Coverage, кроме `Complete`/`ObserveSkipped`, отдаются как nil, ноль или `complete=false`: в журнале их нет.
+- Browser-тесты Playwright (`test/browser`) не запускал: в рабочей копии нет `node_modules`. Fixture компилируется (`go vet -tags browserfixture`). Синтаксис всех JS проверен `node --check`. Живой прогон прокси показан ниже.
+- Тесты `TestCompoundSnippet*` (подбор контекста фрагмента по историческому шаблону) удалены вместе с кодом. Это теперь обязанность `EvaluateExamples.Hit` движка, их случаи стоит перенести в conformance S9, см. открытые вопросы.
+
+## Проверки
+
+`GOCACHE=/home/user/llmguard-research/gocache-s8`, `GOTMPDIR=/home/user/llmguard-research/gotmp-s8`. Вывод vet по cgo-предупреждениям sqlite3 отфильтрован (они были и до S8).
+
+```
+# корень
+$ gofmt -l cmd internal test console engine plugins      # пусто
+$ go vet ./...                                            # без замечаний
+$ go test ./...
+ok llm-guard/cmd/llm-guard   ok internal/access   ok internal/acmeip   ok internal/config
+ok internal/gitleaks         ok internal/guard 15.1s
+$ go test -tags acceptance ./test/acceptance/
+ok  llm-guard/test/acceptance 4.5s
+$ GOWORK=off go build ./...                               # OK
+
+# console
+$ cd console && gofmt -l . && go vet ./...                # пусто
+$ go test ./...
+ok console   ok console/alerts   ok console/endpoints   ok console/inspector
+ok console/journal   ok console/rulebundle   ok console/rulehistory   ok console/rulesmgr
+$ go test ./inspector -v | grep SKIP                      # 7 тестов ждут S9 (список выше)
+$ go list -deps ./... | grep '^llm-guard/'                # пусто
+$ GOWORK=off go build ./...                               # OK
+
+# соседние модули (не менялись)
+$ cd plugins/cliproxy && go vet ./... && go test ./...    # ok
+$ cd engine && go vet ./... && go test ./...              # ok
+```
+
+Живой прогон собранного прокси (`rules.console: write`, admin на отдельном порту):
+
+```
+GET /api/v1/status  → {"store_originals":true,...,"rule_control":true,"console_auth":false}
+GET /               → <meta name="llm-guard-transport" content="{&#34;schema&#34;:1,...,&#34;base_path&#34;:&#34;/api/v1/&#34;,...}">
+GET /app.js 200     GET /nope.js 404
+POST /api/v1/rule-drafts (с sample) → canonical yaml + "error":{"kind":"evaluation_unavailable",...}
+log: INFO console rule evaluation unavailable reason=not_implemented
+```
+
+Новые тесты:
+- `journal/sink_test.go`: перевод события с транспортными полями, nil-метрики непросканного запроса, отказ закрытого writer, отказ на чужой схеме без потери истории;
+- `inspector/transport_test.go`: монтирование под другим base path, bootstrap, отсутствие абсолютных путей в JS, валидация путей;
+- `inspector/service_test.go`: авторизация и meta, privacy, привязка курсоров, CAS и TTL, read-view исходников, 501 до S9, contract HTTP и `Call`;
+- `console/identity_test.go`: вход L, principal, отображение ошибок.
+
+## Правки вне зоны (минимальные)
+
+- `internal/endpoints` → `console/endpoints` (причина в п. 1).
+- `internal/config/{config,rule_sources}.go`: типы алертов и источников наборов берутся из console; `internal/config/alerts.go` переехал в `console/alerts/config.go`.
+- `internal/guard/addon.go`: три присваивания полей записи заменены на поля адаптера (`event.Partial`, `requestBytes`, `requestFindings`). Остальные файлы `internal/guard` и тесты: только импорты и `WithJournal` → `WithEvents`.
+- `go.mod`/`go.sum` корня, `test/acceptance/masking_limits_test.go`, `test/browser/fixture/main.go` — подключение модуля и новые сигнатуры.
+
+## Ломающие изменения и миграция
+
+Для пользователей прокси:
+- конфигурация, адреса консоли (`/api/v1`, `/`), вход и срок сессии прежние;
+- журнал с другой схемой таблиц больше не сбрасывается молча: запуск останавливается — перенесите `journal.db` или смените `journal.dir`;
+- функции редактора на Evaluate недоступны до S9;
+- в карточке обмена счётчик «Наблюдение» показывается и для каталога без правил в режиме наблюдения (0 вместо скрытого поля): в `engine.Event` нет признака «наблюдатели не запускались»;
+- путь, отличный от файлов интерфейса и API, теперь 404, а не отдача `index.html`/файла по совпадению.
+
+Для разработчиков:
+- пути пакетов `llm-guard/internal/{inspector,journal,alerts,rulehistory,rulesmgr,rulebundle,endpoints}` → `github.com/andreeyka/llm-guard/console/<pkg>`;
+- `config.AlertsConfig` → `alerts.Config`; `config.{RemoteConfig,PackConfig,SourceInterval}` → `rulebundle.{Remote,Pack,Interval}` (встроенное поле `RemoteConfig` → `Remote`);
+- `guard.WithJournal(a, w, o, b)` → `guard.WithEvents(a, journal.NewSink(w), w.Fingerprinter(), o, b)`; `Writer.Fingerprint` → `Writer.Fingerprinter()`;
+- `inspector.NewHandler` возвращает `*inspector.Handler`; `RequireKey(h *Handler, key inspector.Key, now, console.SessionPolicy)`;
+- `rulesmgr.Draft{Engine,Alone,Current}` → `{Candidate, Current *Snapshot; Alone engine.PolicySpec}`;
+- в контракте `console`: `LocalIdentity` получил поля, `WithPrincipal`/`PrincipalFromContext` больше не заглушки (contract-тесты обновлены).
+
+## Открытые вопросы
+
+1. **S9 (движок):**
+   - `PolicySpec.Builtins` объявлен необязательным, но нынешний загрузчик отвергает пустой встроенный каталог. Политика «правило в одиночку» (`Draft.Alone`) рассчитывает на поддержку `Builtins=nil`.
+   - Нужно поле `Group`/`Category` в `RegistryEntry`, чтобы схему редактора можно было отдавать из `EvaluateEditor`.
+   - Какой span у находок `FieldSample`: console берёт `Decoded`, иначе `Source`.
+   - Случаи удалённых `TestCompoundSnippet*` (контекст по ключевому слову без соседней находки; шаблон с макросом `{{known_city}}`) стоит добавить в conformance `EvaluateExamples.Hit`.
+2. **После слияния S9:** влить интеграционную ветку в `andreeyka/s8-console` и прогнать 7 помеченных тестов. Возможна донастройка `evaluationtest.Service`, если `engine.New` потребует `Keys` даже для оценки.
+3. **S11:**
+   - удалить адаптер `guard.Audited`;
+   - хост передаёт `journal.Exchange` в контексте Emit; нужно решить, где брать `RuleSources` — сейчас это `x.policy.RuleYAML` закреплённого снимка;
+   - нужен признак «наблюдатели не запускались» для nil в `ObservedFindings`, либо принять 0;
+   - `Document.Operation` в журнале не хранится, replay считает все записи прокси `generate`.
+4. **S13:** смонтировать `ContractHandler` и перевести UI на новый wire, `Sessions` для L, M/S. Base path нового wire не должен пересекаться со старым `/api/v1` — пути совпадают (`status`, `flows`, …).
+5. **S10:** `console/go.mod` у обоих потоков требует `go-sqlite3 v1.14.32` и engine; при слиянии конфликт только в порядке строк.
+6. **S15:** заменить в console `engine/ruleset`, `engine/catalog`, `engine/domain` (типы записи журнала и rulehistory) и `detect.Macros`/`CostSample` публичным API, иначе после запечатывания модуль не соберётся.
