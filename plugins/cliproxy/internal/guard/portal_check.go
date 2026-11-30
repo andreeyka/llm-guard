@@ -170,7 +170,15 @@ func (m *portalMount) checkRoutes(parent context.Context, cred probeCredential) 
 	return nil
 }
 
-func (m *portalMount) routeStatus() (string, map[string]string) {
+type portalRouteStatus struct {
+	fault        string
+	registration string
+	generation   uint64
+	routes       map[string]string
+}
+
+// routeStatus captures every registration field under the same lock.
+func (m *portalMount) routeStatus() portalRouteStatus {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
 	checks := map[string]string{}
@@ -184,5 +192,11 @@ func (m *portalMount) routeStatus() (string, map[string]string) {
 	for k, v := range m.checks {
 		checks[k] = v
 	}
-	return fault, checks
+	registration := "unconfirmed"
+	if m.confirmed {
+		registration = "host_confirmed"
+	} else if m.checked && fault == "" {
+		registration = "self_checked"
+	}
+	return portalRouteStatus{fault: fault, registration: registration, generation: m.generation, routes: checks}
 }

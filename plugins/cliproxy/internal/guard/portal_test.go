@@ -2,13 +2,17 @@ package guard
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/portal"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -369,12 +373,33 @@ func stockPortal(t *testing.T, intercept func(http.ResponseWriter, *http.Request
 		store, err := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
 		return portalJournal{store}, err
 	})
-	h := newRealHarness(t, "journal: {store: portal-regression}\nportal: {enabled: true, instance_id: test, management_origin: 'https://cpa.test'}\n")
+	t.Setenv("PL1_SCOPED_KEY", strings.Repeat("k", 32))
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := tlsServer.TLS.Certificates[0]
+	tlsServer.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, block := range map[string]*pem.Block{
+		certPath: {Type: "CERTIFICATE", Bytes: cert.Certificate[0]},
+		keyPath:  {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := fmt.Sprintf("journal: {store: portal-regression}\nportal: {enabled: true, instance_id: test, management_origin: 'https://cpa.test', listen: '127.0.0.1:0', listener_url: 'https://listener.test/console/', mc_origins: ['https://mc.test'], key_env: PL1_SCOPED_KEY, scoped: true, scopes: [read], tls_cert: %q, tls_key: %q}\n", certPath, keyPath)
+	h := newRealHarness(t, cfg)
 	m := h.p.currentPortal()
 	if m == nil {
 		t.Fatal(h.p.Status())
 	}
-	m.broker, _ = portal.NewBroker(portal.BrokerConfig{InstanceID: "test", Origin: "https://listener.test", Grants: []console.Scope{console.ScopeRead}})
+	if m.broker == nil {
+		t.Fatal("scoped broker not configured")
+	}
 	m.broker.SetEnabled(false)
 	count := &atomic.Int64{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -421,7 +446,7 @@ func assertPortalConflict(t *testing.T, p *Plugin, m *portalMount) {
 }
 
 func TestPortalStockSelfCheckCoversEveryRoute(t *testing.T) {
-	for _, kind := range []string{"management", "last_asset", "portal_s"} {
+	for _, kind := range []string{"management", "ticket", "last_asset", "portal_s"} {
 		t.Run(kind, func(t *testing.T) {
 			target := ""
 			var mount *portalMount
@@ -429,7 +454,7 @@ func TestPortalStockSelfCheckCoversEveryRoute(t *testing.T) {
 				if r.URL.Path != target {
 					return false
 				}
-				if kind == "management" {
+				if kind == "management" || kind == "ticket" {
 					w.WriteHeader(409)
 				} else {
 					expected := httptest.NewRecorder()
@@ -449,6 +474,8 @@ func TestPortalStockSelfCheckCoversEveryRoute(t *testing.T) {
 			switch kind {
 			case "management":
 				target = "/v0/management/llm-guard/rule-actions"
+			case "ticket":
+				target = "/v0/management/llm-guard/ticket"
 			case "last_asset":
 				target = m.resources[len(m.resources)-1].Path
 			case "portal_s":
@@ -557,4 +584,18 @@ func acceptPortalRegistration(p *Plugin, m *portalMount) {
 		result.Routes = append(result.Routes, registrationRoute{Kind: "resource", Method: "GET", Path: r.Path, FullPath: r.Path, Accepted: true})
 	}
 	p.managementRegistered(context.Background(), result)
+}
+
+func TestPortalStockSelfCheckIncludesScopedRoutes(t *testing.T) {
+	_, m, _ := stockPortal(t, nil)
+	routes, _ := m.registration()
+	registered := map[string]bool{}
+	for _, route := range routes {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, route := range []string{"POST /llm-guard/ticket", "POST /llm-guard/ticket/revoke", "GET /llm-guard/portal-s"} {
+		if !registered[route] {
+			t.Errorf("missing scoped route %s", route)
+		}
+	}
 }
