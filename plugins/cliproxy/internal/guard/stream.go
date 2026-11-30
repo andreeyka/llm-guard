@@ -82,7 +82,7 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		return fail(p.execRefusal(http.StatusBadGateway, code, "the response stream could not be started"))
 	}
 	f.s = st.s
-	go f.run()
+	spawn(p.counters.inc, "stream", f.run)
 	return executorStreamHeaders{Headers: contentType(up.Headers, "text/event-stream")}, nil
 }
 

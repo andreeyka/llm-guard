@@ -260,10 +260,11 @@ func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (plugin
 	if r.RequestID != "" {
 		key.requestID = r.RequestID
 	}
-	e := p.table.get(key)
+	e := p.table.retain(key)
 	if e == nil {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
+	defer p.table.release(e)
 	if cred := credentialFromMetadata(r.Metadata); cred != nil {
 		if !p.serveCredential(e, cred) {
 			out := p.refuse(e.format.refusalBody, http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")

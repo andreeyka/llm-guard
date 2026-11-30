@@ -29,6 +29,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/store"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/guard"
+	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/safego"
 )
 
 // Name is the history.store value of the durable store.
@@ -93,11 +94,10 @@ func Open(ctx context.Context, c guard.StoreConfig) (engine.StateStore, func() e
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() {
+	safego.Spawn(c.Report, "history", func() {
 		defer close(done)
-		defer func() { _ = recover() }()
 		_ = s.Run(runCtx)
-	}()
+	})
 	return s, sync.OnceValue(func() error {
 		cancel()
 		<-done

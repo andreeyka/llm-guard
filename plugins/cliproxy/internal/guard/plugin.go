@@ -114,6 +114,7 @@ func New(o Options) *Plugin {
 	p.table = newTable(func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), p.runtime().cfg.Limits.CleanupTimeout)
 	})
+	p.table.onPanic = p.counters.inc
 	p.endpoints = p.builtinEndpoints()
 	p.dispatch = p.buildDispatcher()
 	return p
@@ -235,15 +236,17 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	}
 	if accepted && prev != next {
 		replaced := previousPortal != nil && previousPortal != p.currentPortal()
-		go func() {
+		spawn(p.counters.inc, "retire", func() {
 			if replaced {
 				previousPortal.mu.Lock()
 				idle := previousPortal.idle
 				previousPortal.mu.Unlock()
-				<-idle
+				if idle != nil {
+					<-idle
+				}
 			}
 			p.retire(prev)
-		}()
+		})
 	}
 	p.portalMu.Lock()
 	p.portalFault = ""
@@ -486,19 +489,28 @@ func (p *Plugin) Shutdown() (drained bool) {
 // engine between runtimes; there is no deadline: closing an engine under
 // live work is never safe, and quiesce reports such work as busy.
 func (p *Plugin) retire(rt *runtime) {
-	defer guarded(func() {})
+	defer func() {
+		p.gate.Lock()
+		delete(p.retired, rt)
+		p.gate.Unlock()
+	}()
 	t := time.NewTicker(50 * time.Millisecond)
 	defer t.Stop()
 	for rt.active() > 0 {
 		<-t.C
 	}
-	p.gate.Lock()
-	delete(p.retired, rt)
-	inUse := rt.ready() && p.runtime().eng == rt.eng
-	for other := range p.retired {
-		inUse = inUse || other.eng == rt.eng && rt.ready()
-	}
-	p.gate.Unlock()
+	inUse := func() bool {
+		p.gate.Lock()
+		defer p.gate.Unlock()
+		// Remove under the same lock as the usage check so the last retiring
+		// runtime closes a shared engine. The outer defer also covers panics.
+		delete(p.retired, rt)
+		used := rt.ready() && p.runtime().eng == rt.eng
+		for other := range p.retired {
+			used = used || other.eng == rt.eng && rt.ready()
+		}
+		return used
+	}()
 	if !inUse {
 		rt.close(rt.cfg.Limits.CleanupTimeout)
 	}
@@ -510,8 +522,7 @@ func (p *Plugin) startReaper() {
 	}
 	stop := make(chan struct{})
 	p.reaper = stop
-	go func() {
-		defer func() { _ = recover() }()
+	spawn(p.counters.inc, "reaper", func() {
 		t := time.NewTicker(p.sweep)
 		defer t.Stop()
 		for {
@@ -524,7 +535,7 @@ func (p *Plugin) startReaper() {
 				}
 			}
 		}
-	}()
+	})
 }
 
 func (p *Plugin) stopReaper() {
