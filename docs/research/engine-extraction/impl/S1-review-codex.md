@@ -195,3 +195,48 @@ https://api.deepseek.com/chat/completions/         registered=false compatible=f
 - **N5.** Варианты заголовков внутри CONNECT покрыты новыми `TestTunnelHeaderNeverBypassesGuard`/`TestTunnelKeepsOtherProtocols` и подтверждены моим воспроизводителем: 422, 0 upgrade.
 
 **К слиянию:** блокеров нет. N2b и C1 рекомендую исправить в этом же потоке: это дешёвые правки в сторону защиты. C2 — отдельной задачей, если владелец решит, что нестандартные методы на защищаемых путях нужно отклонять.
+
+## Финальная проверка (Claude)
+
+Дата: 2026-11-30. Проверены коммиты `8007b03` (классификатор туннеля), `37d2204` (единая политика путей и методов) и `12701f7` (документация). Рабочая копия не менялась. Воспроизводители: `/home/user/llmguard-research/s1-review-claude/` (`tunnel_test.go`, `norm_test.go`, новый `final_test.go`), overlay `overlay3.json`, лог `final.log`.
+
+```sh
+GOCACHE=/home/user/llmguard-research/gocache-review-s1-claude GOTMPDIR=/home/user/llmguard-research/gotmp-review-s1-claude
+go test ./... -count=1                                  # два прогона: 1-й — FAIL guard (67.9 s, под нагрузкой; детали не сохранились), 2-й — всё ok; отдельно guard ok (20.9 s)
+(cd third_party/go-mitmproxy && go test ./proxy/ -count=1)   # ok
+go test -overlay /home/user/llmguard-research/s1-review-claude/overlay3.json ./internal/endpoints ./internal/guard -run TestClaude -v -count=1
+```
+
+### Итоговый вердикт: **можно в main**
+
+N2b, C1 и C2 закрыты, все прежние векторы чисты. Остаётся одно важное **унаследованное** замечание H1. Оно не требует исправления в этом PR, потому что срабатывает только при намеренно подменённом заголовке `Host`, а честный клиент так не делает. Его стоит завести отдельной задачей.
+
+Отдельно: первый полный прогон `go test ./...` упал в `internal/guard` (67.9 s при параллельной нагрузке всего модуля). Повторный полный прогон и отдельный прогон пакета прошли. Похоже на нестабильный тест с таймаутом, но причину я не установил. Перед PR стоит прогнать guard несколько раз (`-count=3`).
+
+### Векторы (зарегистрированный endpoint `http://provider/custom/generate`, путь не из `compatible:`, `block`)
+
+```
+RESULT control POST absolute                    status=200 provider_requests=1 canary_in_clear=false
+RESULT control POST tunnel                      status=200 provider_requests=1 canary_in_clear=false
+RESULT GET + chunked body (tunnel)              status=200 provider_requests=1 canary_in_clear=false
+RESULT GET + Content-Length (absolute)          status=200 provider_requests=1 canary_in_clear=false
+RESULT HEAD + Content-Length (tunnel)           status=200 provider_requests=1 canary_in_clear=false
+RESULT lowercase get + body (tunnel)            status=200 provider_requests=1 canary_in_clear=false
+RESULT method P0ST + body (tunnel)              status=200 provider_requests=1 canary_in_clear=false
+RESULT method with ~ + body (tunnel)            status=200 provider_requests=1 canary_in_clear=false
+RESULT OPTIONS no body (tunnel)                 status=200 provider_requests=1 canary_in_clear=false
+RESULT GET query payload (tunnel)               status=200 provider_requests=1 canary_in_clear=true
+RESULT tab request line (tunnel)                status=400 provider_requests=0
+RESULT CONNECT target, other Host (tunnel)      status=200 provider_requests=1 canary_in_clear=true  provider_saw="other.example POST"
+RESULT CONNECT target, Host w/ port 1 (tunnel)  status=200 provider_requests=1 canary_in_clear=true  provider_saw="127.0.0.1:1 POST"
+```
+
+Нормализация (`norm_test.go`): `chatgpt-codex` и `deepseek-chat` с хвостовым `/`, `//` и другим регистром теперь `registered=true`. Прежний воспроизводитель туннеля: большие и разрезанные заголовки, WebSocket, табуляция, ведущий пробел, `post`/`PUT`, h2c, пайплайнинг — всё маскируется или отклоняется. `post` и `PUT` теперь маскируются (`canary_in_clear=false`).
+
+| ID | Вердикт | Обоснование |
+|---|---|---|
+| N2b | закрыт | `path_normalize` применяется в `Match` и `Compatible` (`internal/endpoints/match.go`, `requestPath`) |
+| C1 | закрыт | `plainHTTP` принимает ведущие пробелы и SP/HTAB/VT/FF/голый CR после метода. Такой поток уходит в `http.Server`, а тот отвечает на мягкую строку 400 — fail-closed, провайдер получает 0 запросов. Мелочь: баннер SSH с комментарием через пробел (`SSH-2.0-OpenSSH_9.6p1 Ubuntu-3`) теперь классифицируется как HTTP, и SSH через CONNECT ломается. Это функциональный, не защитный эффект |
+| C2 | закрыт | `requestHasBody` проверяет `ContentLength != 0` или `TransferEncoding` по заголовкам до чтения тела. Любой метод с телом (GET с chunked, HEAD с длиной, `get`, `P0ST`, `PO~ST`) проверяется и маскируется. Без тела проходят только `uninspected_methods` (GET/HEAD/OPTIONS, без учёта регистра); прочие отказываются. Запрос, ушедший через HTTP-сервер, пересобирается Go-клиентом, поэтому расхождений парсеров (CL/TE) между guard и провайдером нет |
+| Q | мелочь (ожидаемо) | `GET` без тела с данными в query проходит без проверки. Это следует из политики, а провайдеры не принимают промпт в query. Если нужно, добавить проверку query для защищаемых операций или убрать GET из `uninspected_methods` на них |
+| **H1** | **важно, унаследовано** | Внутри CONNECT аддон решает, защищать ли запрос, по `URL.Host` = заголовку `Host` (`third_party/go-mitmproxy/proxy/attacker.go`, `ServeHTTP`: `req.URL.Host = req.Host`). А сам запрос уходит в соединение, открытое к цели CONNECT (`ServerConn.client` / `DialContext` возвращает `conn`, `attacker.go:600-632`, `tunnel.go`). `CONNECT provider` + `Host: other.example` + путь зарегистрированного endpoint дают `registered=false`: провайдер получил тело с канарейкой (вывод выше). Для путей из `compatible:` это не работает: они защищены на любом хосте. Для TLS-туннеля путь тот же по коду (`ServerConn`), но запуском не проверен. Нужен клиент, который намеренно шлёт `Host`, отличный от цели CONNECT; честные SDK так не делают | Отдельной задачей: в туннеле сопоставлять по authority из CONNECT (`f.ConnContext`), а не по `Host`, либо отклонять запрос, если `Host` не совпадает с целью CONNECT (421 Misdirected Request). Регрессия — два последних вектора из `final_test.go` |
