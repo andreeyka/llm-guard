@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/protocol"
 )
 
 // Entries are immutable. Positions and paths refer only to the fragment. The

@@ -17,9 +17,9 @@ import (
 	"github.com/andreeyka/llm-guard/engine/geocoord"
 	"github.com/andreeyka/llm-guard/engine/payload"
 	"github.com/andreeyka/llm-guard/engine/placeholder"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/protocol"
 )
 
 // Turn is one request and its response. It owns the pairs that let the

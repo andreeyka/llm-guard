@@ -6,8 +6,8 @@ import (
 	"slices"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/protocol"
 )
 
 type fieldRecord struct {

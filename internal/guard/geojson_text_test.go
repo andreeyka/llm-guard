@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 )
 
 func TestRawGeoJSONPointInTextAndStream(t *testing.T) {

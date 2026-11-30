@@ -3,10 +3,10 @@ package guard
 import (
 	"bytes"
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"llm-guard/internal/journal"
-	"llm-guard/internal/protocol"
 	"sync"
 	"sync/atomic"
 	"time"

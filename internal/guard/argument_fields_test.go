@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/journal"
-	"llm-guard/internal/protocol"
 )
 
 // rulesFrom builds an engine from the built-in rules that keep returns true

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 )
 
 // Numbers get aliases of the same shape in every style, since a marker cannot

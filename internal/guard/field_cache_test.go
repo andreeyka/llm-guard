@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/config"
-	"llm-guard/internal/protocol"
 )
 
 func TestFieldCacheReplay(t *testing.T) {

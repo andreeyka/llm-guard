@@ -6,9 +6,9 @@ import (
 
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/payload"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 	"llm-guard/internal/config"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/protocol"
 )
 
 // Style is how a turn replaces what the rules find. It never changes what
