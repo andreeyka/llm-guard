@@ -909,6 +909,11 @@ func (x *Exchange) event(ctx context.Context, kind, stage string, responseHits [
 				break
 			}
 			f := finding(o, p.revision, values)
+			if p.mode == ObserveMode && o.Direction == "request" && !o.Observed {
+				// The forwarded body is the input: a proposed replacement
+				// has no place in it, so its output span is the source.
+				f.Output = f.Source
+			}
 			x.fingerprint(ctx, &f, o)
 			ev.Findings = append(ev.Findings, f)
 		}
