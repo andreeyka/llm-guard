@@ -134,3 +134,35 @@ func assertVerifyChecksBeforeHashing(t *testing.T) {
 	}
 	t.Fatal("Verify method not found")
 }
+
+func TestLifecycleRawSSESplitBOMPreservesBytes(t *testing.T) {
+	w := newWorld(t)
+	for _, prefix := range []string{"", " ", "\n"} {
+		for _, malformed := range []bool{false, true} {
+			for size := 1; size <= 4; size++ {
+				t.Run(fmt.Sprintf("prefix=%q/malformed=%t/chunk=%d", prefix, malformed, size), func(t *testing.T) {
+					x, _ := w.streamedChat(email)
+					defer x.Finish(bg, engine.Delivery{})
+					input := []byte(prefix + "\xef\xbb\xbf" + chatFrame(0, "hello"))
+					// Valid UTF-8 BOM bytes alone do not cause pass-through. A malformed
+					// following frame exercises exact rollback as well as normal delivery.
+					if malformed {
+						input = append(input, []byte("data: not-json\n\n")...)
+					}
+					input = append(input, []byte(chatEnd(0)+chatDone)...)
+					var chunks []string
+					for i := 0; i < len(input); i += size {
+						chunks = append(chunks, string(input[i:min(i+size, len(input))]))
+					}
+					got, end := run(t, w.stream(x, sseInfo(engine.OpenAIChat)), chunks...)
+					if got != string(input) {
+						t.Fatalf("wire bytes changed:\nwant %x\n got %x", input, got)
+					}
+					if malformed && end.Action != engine.PassUpstream {
+						t.Fatalf("expected rollback: %+v", end)
+					}
+				})
+			}
+		}
+	}
+}
