@@ -213,5 +213,5 @@ func jsonResponse(status int, v any) pluginapi.ManagementResponse {
 	if err != nil {
 		status, body = http.StatusInternalServerError, []byte(`{"error":"encode"}`)
 	}
-	return pluginapi.ManagementResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}}, Body: body}
+	return pluginapi.ManagementResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}, Body: body}
 }

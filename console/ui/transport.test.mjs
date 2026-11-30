@@ -62,3 +62,9 @@ test('catalog marks only effective action overrides', () => {
  const rows=present('rules',{rules:[{action:'enforce',configured:'enforce'},{action:'observe',configured:'enforce'}]})
  assert.equal(rows[0].configured,''); assert.equal(rows[1].configured,'enforce')
 })
+
+test('existing rule source retains the editor identity', () => {
+ const info = present('rule-source', { rule: 'email', source: 'builtin', yaml: 'id: email', model: {id: 'email'} })
+ assert.equal(info.id, 'email')
+ assert.equal(info.builtin, true)
+})

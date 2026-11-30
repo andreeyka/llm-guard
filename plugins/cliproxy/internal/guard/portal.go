@@ -26,6 +26,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
+const scopedPortalHelp = "Open this portal using Management Center with the llmguard.portal_s.v1 bridge. Update Management Center if this instruction appears."
+
 type PortalConfig struct {
 	Enabled          bool            `yaml:"enabled"`
 	InstanceID       string          `yaml:"instance_id"`
@@ -173,9 +175,14 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 	// No independent rule manager is created: it would report edits that the
 	// production engine never uses. Capabilities expose installed services only.
 	opts := []inspector.Option{inspector.WithAnalytics(store, cfg.Journal.Capture == "originals", cfg.Journal.Capture != "metadata"), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000})}
-	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", store, status, opts...)
-	if real, ok := p.runtime().eng.(realEngine); ok {
-		svc = inspector.NewServices(c.InstanceID, "cpa", store, status, append(opts, inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
+	var reader inspector.Reader = store
+	if rules := p.Rules(); rules != nil {
+		reader = inspector.WithCatalog(store, rules)
+		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithRuleCosts(rules.Costs), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
+	}
+	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
+	if real, ok := p.runtime().eng.(*realEngine); ok {
+		svc = inspector.NewServices(c.InstanceID, "cpa", reader, status, append(opts, inspector.WithRuleHistory(real.ruleHistory), inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
 	}
 	if p.consoleServices != nil {
 		var err error
@@ -346,7 +353,7 @@ func (m *portalMount) handle(ctx context.Context, r pluginapi.ManagementRequest)
 	if r.Path == marker {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.WriteString("Open this portal using Management Center with the llmguard.portal_s.v1 bridge. Update Management Center if this instruction appears.")
+		_, _ = w.WriteString(scopedPortalHelp)
 	} else if resource {
 		m.adapter.Resource(w, req)
 	} else {

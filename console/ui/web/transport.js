@@ -68,7 +68,7 @@ export function present(path, data, input = {}, caps = capabilities) {
   if (path === 'flow-conversation') return { ...data, messages: data.items }
   if (path === 'rule-hits') return { ...data, items: data.items.map(hit) }
   if (path === 'rules') return data.rules.map(r => ({ ...r, configured: r.configured !== r.action ? r.configured : '' }))
-  if (path === 'rule-source' || path === 'rule-version') return { ...data, source: data.yaml }
+  if (path === 'rule-source' || path === 'rule-version') return { ...data, id: data.rule, builtin: data.source === 'builtin', source: data.yaml }
   if (path === 'hit-snippet') return { ...data, value: data.fingerprint }
   if (path === 'rule-verdicts') return (data.items || []).map(v => ({ ...v, value: v.fingerprint }))
   if (path === 'exceptions') return (data.items || []).map(e => ({ ...JSON.parse(e.yaml), console: e.source === 'console', yaml: e.yaml }))

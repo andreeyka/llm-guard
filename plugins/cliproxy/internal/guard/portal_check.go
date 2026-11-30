@@ -42,7 +42,6 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		}
 		req.Header.Set("Authorization", authorization)
 		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
-		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
 		resp, err := client.Do(req)
 		if err != nil {
 			m.checks[key] = "unreachable"
@@ -58,7 +57,8 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 			m.checks[key] = "accepted"
 		}
 	}
-	for _, route := range m.resources {
+	_, resources := m.registration()
+	for _, route := range resources {
 		key := "GET " + route.Path
 		req, err := http.NewRequestWithContext(ctx, "GET", m.checkOrigin+route.Path, nil)
 		if err != nil {
@@ -76,7 +76,11 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 		resp.Body.Close()
 		expected := httptest.NewRecorder()
-		m.adapter.Resource(expected, req)
+		if route.Path == "/v0/resource/plugins/llm-guard/portal-s" {
+			expected.WriteString(scopedPortalHelp)
+		} else {
+			m.adapter.Resource(expected, req)
+		}
 		if err != nil || resp.StatusCode != 200 || !bytes.Equal(body, expected.Body.Bytes()) {
 			m.checks[key] = "route_conflict"
 			failed = true

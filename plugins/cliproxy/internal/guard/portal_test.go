@@ -2,7 +2,9 @@ package guard
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -180,3 +182,50 @@ func TestPortalStockSelfCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
+	_ = RegisterJournal("portal-control", func(_ context.Context, s JournalSpec) (Journal, error) {
+		store, e := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+		return portalJournal{store}, e
+	})
+	h := newRealHarness(t, "journal: {store: portal-control}\nportal: {enabled: true, instance_id: test, management_origin: https://cpa.test}\n")
+	m := h.p.currentPortal()
+	if m == nil {
+		t.Fatal(h.p.Status())
+	}
+	call := func(method, path string, body []byte) pluginapi.ManagementResponse {
+		query := url.Values{}
+		if method == "GET" {
+			query = url.Values{"schema": {"1"}, "instance_id": {"test"}}
+		}
+		out, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: method, Path: "/v0/management/llm-guard/" + path, Query: query, Headers: http.Header{"Content-Type": {"application/json"}}, Body: body})
+		if !ok || out.StatusCode != 200 {
+			t.Fatalf("%s: %v %s", path, ok, out.Body)
+		}
+		return out
+	}
+	out := call("GET", "capabilities", nil)
+	var caps console.CapabilitySet
+	if err := json.Unmarshal(out.Body, &caps); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, op := range caps.Operations {
+		found = found || op == console.OpRulesActions
+	}
+	if !found {
+		t.Fatal("write service not installed")
+	}
+	before := h.p.Status().Revision
+	body := mustJSON(map[string]any{"schema": 1, "instance_id": "test", "expected_revision": h.p.Rules().Snapshot().Revision, "rules": []string{"github_token"}, "action": "disabled", "note": map[string]string{"reason": "portal integration"}})
+	call("PUT", "rule-actions", body)
+	if h.p.Status().Revision == before {
+		t.Fatal("engine did not publish portal edit")
+	}
+	out = call("GET", "rule-history", nil)
+	if !strings.Contains(string(out.Body), `"subject":"cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {
+		t.Fatal("missing verified audit", string(out.Body))
+	}
+}
+
+func (j portalJournal) EmitDurable(context.Context, engine.Event) error { return nil }

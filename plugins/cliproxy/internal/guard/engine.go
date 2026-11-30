@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 )
@@ -153,8 +154,18 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		report = func(string) {}
 	}
 	r := &realEngine{key: resourceKey(cfg), cfg: cfg, report: report}
+	r.ruleHistory, err = rulehistory.Open(filepath.Join(cfg.DataDir, "rules-history.db"))
+	if err != nil {
+		return nil, fmt.Errorf("rule history: %w", err)
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = r.ruleHistory.Close()
+		}
+	}()
 	r.rules, err = rulesmgr.NewWithSources(filepath.Join(cfg.DataDir, rulesDir), true,
-		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.onRules)
+		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.onRules, r.recordRules)
 	if err != nil {
 		return nil, fmt.Errorf("rules: %w", err)
 	}
@@ -187,6 +198,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	}
 	r.e, r.closeStore = e, closeStore
 	r.runRules()
+	complete = true
 	return r, nil
 }
 
@@ -247,13 +259,14 @@ func resourceKey(cfg Config) string {
 // compiles a policy and publishes it with engine.Reload. Exchanges keep the
 // revision they began with (Begin pins it).
 type realEngine struct {
-	e          *engine.Engine
-	closeStore func() error
-	rules      *rulesmgr.Manager
-	key        string
-	report     func(string)
-	stop       context.CancelFunc
-	done       chan struct{}
+	e           *engine.Engine
+	closeStore  func() error
+	rules       *rulesmgr.Manager
+	ruleHistory *rulehistory.Store
+	key         string
+	report      func(string)
+	stop        context.CancelFunc
+	done        chan struct{}
 
 	mu       sync.Mutex // serializes publications
 	cfg      Config
@@ -356,7 +369,7 @@ func (r *realEngine) Status() engine.Status { return r.e.Status() }
 func (r *realEngine) Close(ctx context.Context) error {
 	r.stop()
 	<-r.done
-	err := r.e.Close(ctx)
+	err := errors.Join(r.e.Close(ctx), r.ruleHistory.Close())
 	if cerr := r.closeStore(); err == nil {
 		err = cerr
 	}

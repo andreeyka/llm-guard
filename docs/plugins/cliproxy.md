@@ -347,10 +347,12 @@ LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html;
 обновления. Ключ CPA не передаётся iframe. Subject общего администратора CPA —
 cpa-management; список scopes S ограничивает делегирование (по умолчанию read).
 
-Базовый plugin portal пока предоставляет чтение и аналитику: write-маршруты
-не регистрируются, capabilities не обещает edit/promote. guard.Options.Console
-позволяет подключить Services с общим production publisher. Независимый rulesmgr
-для UI не создаётся: его изменения не управляли бы production engine.
+Портал использует `Plugin.Rules()` рабочего движка: правки, действия, паки и
+promote публикуются через `engine.Reload`. Promote недоступен с rules.remote.
+История правил хранится в `data_dir/rules-history.db` и содержит проверенную
+identity, audit ID, операцию и комментарий; remount не добавляет повторных
+подписок. `guard.Options.Console` позволяет заменить сборку сервисов. Отдельного
+менеджера правил для UI нет.
 
 При замене runtime портал прекращает приём, отзывает сессии, дожидается HTTP и
 management-операций, освобождает listener и только затем разрешает rebind. Timeout
