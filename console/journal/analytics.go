@@ -102,14 +102,29 @@ func (s *Store) migrateFingerprintKey() error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	return s.finishFingerprintCheckpoint()
+}
+
+// finishFingerprintCheckpoint records completion only after the legacy salt is
+// removed from database/WAL pages. A crash or busy reader leaves no completion
+// marker, so the next Open retries even though schema 5 is already committed.
+func (s *Store) finishFingerprintCheckpoint() error {
+	var complete int
+	if err := s.db.QueryRow("SELECT count(*) FROM meta WHERE key='fingerprint_checkpoint_done'").Scan(&complete); err != nil {
+		return err
+	}
+	if complete != 0 {
+		return nil
+	}
 	var busy, frames, done int
-	if err = s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done); err != nil {
+	if err := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done); err != nil {
 		return err
 	}
 	if busy != 0 {
-		return fmt.Errorf("journal fingerprint migration checkpoint busy; stop other journal users and retry")
+		return fmt.Errorf("journal schema 5 committed but fingerprint checkpoint busy; cleanup pending, stop other journal readers and retry")
 	}
-	return nil
+	_, err := s.db.Exec("INSERT INTO meta VALUES('fingerprint_checkpoint_done',x'01')")
+	return err
 }
 
 // Fingerprint identifies a value without revealing it: a keyed hash whose

@@ -167,6 +167,9 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if err == nil {
 		err = s.initFingerprintKey(context.Background())
 	}
+	if err == nil {
+		err = s.finishFingerprintCheckpoint()
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

@@ -234,7 +234,7 @@ func TestLegacySchema3ForcesFreshEpoch(t *testing.T) {
 	s, e := Open(dir, time.Hour, time.Now)
 	must(t, e)
 	must(t, s.Put(ctx, Record{ID: "old", OriginalRequest: Body{Text: "kept"}}))
-	_, e = s.db.Exec("DROP TABLE epoch_usage; DROP TABLE epoch_heads; DELETE FROM meta WHERE key='fingerprint_key_check'; INSERT INTO meta VALUES('value_salt',?); PRAGMA user_version=3", s.salt)
+	_, e = s.db.Exec("DROP TABLE epoch_usage; DROP TABLE epoch_heads; DELETE FROM meta WHERE key IN ('fingerprint_key_check','fingerprint_checkpoint_done'); INSERT INTO meta VALUES('value_salt',?); PRAGMA user_version=3", s.salt)
 	must(t, e)
 	must(t, s.Close())
 	s, e = Open(dir, time.Hour, time.Now)

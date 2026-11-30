@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -234,4 +235,34 @@ func TestFingerprintMigrationRejectsWrongKeyDirectory(t *testing.T) {
 			must(t, s.Close())
 		})
 	}
+}
+
+// A pinned snapshot prevents a truncating checkpoint even after the migration
+// commits. Keep the reader connection alive after rollback so Close cannot hide
+// a missing retry by checkpointing the last connection automatically.
+func TestFingerprintMigrationRetriesBusyCheckpoint(t *testing.T) {
+	dir, k, salt, _ := legacyFingerprintFixture(t)
+	reader, err := sql.Open(journalDriver, filepath.Join(dir, "journal.db"))
+	must(t, err)
+	reader.SetMaxOpenConns(1)
+	defer reader.Close()
+	tx, err := reader.Begin()
+	must(t, err)
+	defer tx.Rollback()
+	var stored []byte
+	must(t, tx.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&stored))
+	for attempt := 0; attempt < 2; attempt++ {
+		s, err := Open(dir, time.Hour, time.Now, k)
+		if s != nil {
+			s.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "checkpoint") {
+			t.Errorf("attempt %d: expected pending checkpoint error, got %v", attempt, err)
+		}
+	}
+	must(t, tx.Rollback())
+	s, err := Open(dir, time.Hour, time.Now, k)
+	must(t, err)
+	defer s.Close()
+	assertNoFingerprintOnDisk(t, dir, salt)
 }
