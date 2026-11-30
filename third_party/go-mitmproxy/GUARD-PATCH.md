@@ -49,7 +49,11 @@ or arrived in two writes failed to parse, was classed as "other" and copied
 by the raw transfer, past every addon. plainHTTP reads ahead until the bytes
 leave the shape of an HTTP request line (optional empty lines, a method
 token, a space), so the client's write boundaries and the header size no
-longer matter, and a stream that may still be HTTP counts as HTTP. Such a
+longer matter, and a stream that may still be HTTP counts as HTTP. As RFC
+9112 allows a lenient server, leading whitespace and SP, HTAB, VT, FF or a
+bare CR after the method are accepted; only a stream whose first significant
+byte is not a token byte, or whose first token ends the line (an SSH banner),
+is not HTTP. Such a
 tunnel is served by the attacker's HTTP server, which reads headers of any
 length (up to MaxHeaderBytes) and routes WebSocket upgrades through
 ServeHTTP and the addons' Requestheaders. Only a stream that cannot be HTTP,

@@ -11,12 +11,13 @@ import (
 )
 
 // plainHTTP decides whether a non-TLS stream inside a CONNECT tunnel may be
-// HTTP. An HTTP server reads a request line as optional empty lines, a method
-// token and a space, so the bytes up to the first one outside that shape
-// decide. The decision never depends on how the client split its writes or
-// on the header length: it reads until the shape is broken. Anything that
-// can still become a request line counts as HTTP, so a doubtful stream goes
-// to the HTTP server and its addons, never to the raw tunnel.
+// HTTP. RFC 9112 lets a lenient server skip leading whitespace and split the
+// request line on any of SP, HTAB, VT, FF or a bare CR, so a stream that may
+// still become "whitespace, method token, separator" counts as HTTP. The
+// bytes are read until that shape is decided, so neither the client's write
+// boundaries nor the header size matter. Only a stream whose first
+// significant byte is not a token byte, or whose first token ends a line,
+// as an SSH banner does, keeps the raw tunnel.
 func plainHTTP(c *wrapClientConn) (bool, error) {
 	for n := 1; ; n++ {
 		b, err := c.Peek(n)
@@ -27,17 +28,33 @@ func plainHTTP(c *wrapClientConn) (bool, error) {
 			return false, err
 		}
 		i := 0
-		for i < len(b) && (b[i] == '\r' || b[i] == '\n') {
+		for i < len(b) && (isSeparatorByte(b[i]) || b[i] == '\r' || b[i] == '\n') {
 			i++
 		}
 		j := i
 		for j < len(b) && isTokenByte(b[j]) {
 			j++
 		}
-		if j < len(b) {
-			return j > i && b[j] == ' ', nil
+		switch {
+		case j == len(b):
+			continue
+		case j == i:
+			return false, nil
+		case isSeparatorByte(b[j]):
+			return true, nil
+		case b[j] != '\r':
+			return false, nil
+		case j+1 < len(b):
+			// A bare CR separates; CR LF ends a one-token line.
+			return b[j+1] != '\n', nil
 		}
 	}
+}
+
+// isSeparatorByte reports whitespace a lenient server accepts between the
+// parts of a request line, except CR, which depends on the next byte.
+func isSeparatorByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\v' || b == '\f'
 }
 
 // isTokenByte reports an RFC 9110 tchar.

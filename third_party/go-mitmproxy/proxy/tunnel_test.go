@@ -23,7 +23,15 @@ func TestPlainHTTP(t *testing.T) {
 		{[]string{strings.Repeat("A", 5000)}, true},
 		{[]string{"SSH-2.0-OpenSSH_9.6\r\n"}, false},
 		{[]string{"\x00\x01binary"}, false},
-		{[]string{" GET / HTTP/1.1\r\n"}, false},
+		{[]string{" GET / HTTP/1.1\r\n"}, true},
+		{[]string{"\tPOST / HTTP/1.1\r\n"}, true},
+		{[]string{"POST\t/ HTTP/1.1\r\n"}, true},
+		{[]string{"post / HTTP/1.1\r\n"}, true},
+		{[]string{"PUT\v/ HTTP/1.1\r\n"}, true},
+		{[]string{"PUT\f/ HTTP/1.1\r\n"}, true},
+		{[]string{"PUT\r/ HTTP/1.1\r\n"}, true},
+		{[]string{"PUT\r", "/ HTTP/1.1\r\n"}, true},
+		{[]string{"SSH-2.0-OpenSSH_9.6\r", "\n"}, false},
 	} {
 		client, server := net.Pipe()
 		go func() {
