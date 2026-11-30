@@ -1,0 +1,132 @@
+package guard
+
+import (
+	"context"
+	"io"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+)
+
+type flowKey struct{}
+
+// withFlow lets the event sink find the host state of the exchange whose
+// engine call emits the event.
+func withFlow(ctx context.Context, fl *flow) context.Context {
+	return context.WithValue(ctx, flowKey{}, fl)
+}
+
+// hostEvents is the engine's event sink in the proxy. Every event is a
+// cumulative snapshot of its exchange; the journal keeps one record per
+// exchange, so only the final event, emitted by Exchange.Finish, reaches it,
+// together with what only the host knows (journal.WithExchange).
+type hostEvents struct{ a *Addon }
+
+func (h hostEvents) Emit(ctx context.Context, ev engine.Event) error {
+	fl, _ := ctx.Value(flowKey{}).(*flow)
+	if fl == nil {
+		return nil
+	}
+	switch ev.Kind {
+	case engine.EventRequest:
+		if fl.status == statusObserved && ev.RequestFindings == 0 {
+			fl.status = statusClean
+		}
+		return nil
+	case engine.EventFinish:
+		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord(fl.pinned)), ev)
+	}
+	return nil
+}
+
+// journalRecord completes the host fields of the flow's journal record.
+func (fl *flow) journalRecord(gen *generation) *journal.Exchange {
+	r := &fl.record
+	r.Format, r.Status, r.Reason, r.Partial = string(fl.format), fl.status, fl.reason, fl.partial
+	r.RuleSources = gen.sources
+	return r
+}
+
+// refusal reports a flow the engine never saw: refused or passed by the host
+// before an exchange began. It carries what the host measured, and the
+// request body only when the capture policy keeps originals.
+func (a *Addon) refusal(ctx context.Context, f *proxy.Flow, fl *flow, d engine.Delivery) {
+	if a.journal == nil {
+		return
+	}
+	ev := engine.Event{Schema: engine.EventSchema, Revision: fl.gen.policy.Revision(), Mode: engine.Mode(a.cfg.Mode),
+		At: time.Now(), Kind: engine.EventFinish, Stage: "admission", Reason: fl.reason, Partial: fl.partial, Delivery: d}
+	if f.Id.ID() != 0 || f.Id.Version() != 0 {
+		ev.Correlation.ExchangeID = f.Id.String()
+	}
+	ev.Timing.Processing = fl.processing
+	if fl.requestSize != nil {
+		fl.requestBytes = fl.requestSize.complete.Load()
+	}
+	c := &engine.Capture{OriginalsOmitted: a.capture.Mode != engine.CaptureOriginals}
+	if fl.requestBytes != nil {
+		c.OriginalRequest = a.captured(fl.original, *fl.requestBytes)
+	}
+	c.BodiesOmitted = c.OriginalRequest.TotalBytes > 0 && !c.OriginalRequest.Available
+	ev.Capture = c
+	_ = a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord(fl.gen)), ev)
+}
+
+// captured keeps a request body under the capture policy, as the engine keeps
+// its stages: a UTF-8 safe prefix of at most MaxBodyBytes, originals only.
+func (a *Addon) captured(body []byte, total uint64) engine.CapturedBody {
+	out := engine.CapturedBody{TotalBytes: total, TotalBytesKnown: true}
+	p := a.capture
+	if p.Mode != engine.CaptureOriginals || p.MaxBodyBytes == 0 || body == nil {
+		return out
+	}
+	b := body[:min(uint64(len(body)), p.MaxBodyBytes)]
+	out.Truncated = len(b) < len(body)
+	for out.Truncated && len(b) > 0 && !utf8.Valid(b[max(len(b)-utf8.UTFMax, 0):]) {
+		b = b[:len(b)-1]
+	}
+	if !utf8.Valid(b) {
+		return out
+	}
+	out.Body, out.Available = append([]byte(nil), b...), true
+	return out
+}
+
+// requestSizeReader measures a request body forwarded unread. The upstream
+// transport may still be reading when a response finishes early, so the size
+// is published only once the whole body has been read.
+type requestSizeReader struct {
+	src      io.Reader
+	read     uint64
+	complete atomic.Pointer[uint64]
+}
+
+func (r *requestSizeReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	r.read += uint64(n)
+	if err == io.EOF {
+		r.complete.Store(new(r.read))
+	}
+	return n, err
+}
+
+// JournalCapture is the capture policy of the journal settings: originals
+// keep every body and finding value within the journal limits; without
+// originals a body is kept only when no rule finds anything in it (the
+// engine's privateCopy check); without bodies only metadata is kept.
+func JournalCapture(originals, bodies bool) engine.CapturePolicy {
+	p := engine.CapturePolicy{MaxBodyBytes: journal.BodyLimit, MaxFindings: journal.HitLimit}
+	switch {
+	case !bodies:
+		p.Mode = engine.CaptureMetadata
+	case originals:
+		p.Mode, p.IncludeFindingValues = engine.CaptureOriginals, true
+	default:
+		p.Mode = engine.CaptureRedacted
+	}
+	return p
+}

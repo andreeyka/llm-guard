@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,7 +13,6 @@ import (
 )
 
 func TestEndpointAdmission(t *testing.T) {
-	a, _ := fixtureAddon(t)
 	d := t.TempDir()
 	if err := os.WriteFile(filepath.Join(d, "team.yaml"), []byte(`endpoints:
   - {id: team, url: https://ai.test/team/ask}
@@ -22,11 +20,11 @@ func TestEndpointAdmission(t *testing.T) {
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	a.rules, err = rulesmgr.NewWithEndpoints(t.TempDir(), false, d, false)
+	rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, d, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a := newAddon(t, fixtureConfig(t), rules, Services{})
 	const messages = `{"model":"test","messages":[{"role":"user","content":"ada@lab.test"}]}`
 	const responses = `{"input":"ada@lab.test"}`
 	for _, tc := range []struct {
@@ -81,7 +79,7 @@ func TestRouteContinuations(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &m); err != nil {
 			t.Fatal(err)
 		}
-		got, reason := route(endpoints.Entry{Format: domain.WireFormatOpenAIResponses, Support: "supported"}, http.Header{}, m, true)
+		got, reason := route(endpoints.Entry{Format: "openai-responses", Support: "supported"}, http.Header{}, m, true)
 		if string(got) != want || want == "" && reason != "format_conflict" {
 			t.Errorf("%s: %q %q", body, got, reason)
 		}
@@ -93,7 +91,7 @@ func TestRouteContinuations(t *testing.T) {
 	} {
 		var m inputMeta
 		json.Unmarshal([]byte(body), &m)
-		if got, _ := route(endpoints.Entry{Format: domain.WireFormatGemini, Support: "supported"}, http.Header{}, m, true); string(got) != want {
+		if got, _ := route(endpoints.Entry{Format: "gemini", Support: "supported"}, http.Header{}, m, true); string(got) != want {
 			t.Errorf("%s: %q", body, got)
 		}
 	}

@@ -44,13 +44,13 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := newRecordingProvider(t)
-			a := guardWithEndpoint(t, "max_body_bytes: 256", provider)
 			store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 			if err != nil {
 				t.Fatal(err)
 			}
 			w := journal.NewWriter(store, true, true)
-			addr := startGuardProxy(t, withJournal(a, w, true, true), a.cfg.MaxBodyBytes)
+			a := guardWithEndpoint(t, "max_body_bytes: 256", provider, w)
+			addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
 			pu, _ := url.Parse("http://" + addr)
 			tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()

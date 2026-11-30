@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -13,12 +14,17 @@ import (
 // and the pinned control snapshot. The engine never sees these fields; the host
 // attaches them to the context it hands to EventSink.Emit (see WithExchange).
 type Exchange struct {
-	Started   time.Time
-	Method    string
-	Path      string // Request path; the writer drops it unless originals are kept.
-	Endpoint  string
-	Format    string
-	Status    string // Proxy outcome: passed, clean, masked, redacted, observed or blocked.
+	Started  time.Time
+	Method   string
+	Path     string // Request path; the writer drops it unless originals are kept.
+	Endpoint string
+	Format   string
+	Status   string // Proxy outcome: passed, clean, masked, redacted, observed or blocked.
+	// Reason and Partial report what the host decided on its own: a refusal
+	// before or after masking, or a response it delivered without the engine.
+	// The engine never saw these; its own reason applies when Reason is empty.
+	Reason    string
+	Partial   bool
 	MaskStyle string
 	// RuleSources maps rule IDs to the YAML of the pinned policy revision, so
 	// the journal can show the version that produced a hit.
@@ -67,7 +73,7 @@ func (s *Sink) Dropped() uint64 { return s.w.Dropped() }
 func Translate(ev engine.Event, x *Exchange) Record {
 	r := Record{
 		ID: ev.Correlation.ExchangeID, Revision: string(ev.Revision), Mode: string(ev.Mode),
-		Reason: ev.Reason, Partial: ev.Partial, Started: x.Started, Finished: ev.At,
+		Reason: cmp.Or(x.Reason, ev.Reason), Partial: ev.Partial || x.Partial, Started: x.Started, Finished: ev.At,
 		Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, Status: x.Status,
 		MaskStyle: x.MaskStyle, RuleYAML: x.RuleSources,
 		ObserveSkipped: ev.Coverage.ObserveSkipped > 0,

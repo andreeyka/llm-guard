@@ -14,11 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
 )
@@ -72,7 +69,7 @@ func websocketGuard(t *testing.T, source string, provider *echoProvider) (string
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	a := newAddon(t, cfg, m, Services{State: memoryStore(t, nil)})
 	ca := t.TempDir()
 	addr := startGuardProxyCA(t, a, a.cfg.MaxBodyBytes, ca)
 	raw, err := os.ReadFile(filepath.Join(ca, "mitmproxy-ca-cert.pem"))
@@ -132,8 +129,8 @@ func TestWebSocketTransport(t *testing.T) {
 			scheme = "wss"
 		}
 		t.Run(scheme, func(t *testing.T) {
-			// The proxy verifies the provider against the fallback roots.
-			t.Setenv("GODEBUG", "x509usefallbackroots=1")
+			// The proxy verifies the provider against the fallback roots
+			// (see trustForTest).
 			provider := newEchoProvider(t, secure)
 			host := strings.TrimPrefix(strings.TrimPrefix(provider.URL, "http://"), "https://")
 			addr, roots := websocketGuard(t, "{}", provider)

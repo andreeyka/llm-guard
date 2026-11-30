@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"llm-guard/internal/config"
 )
 
 func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, func(c *config.Config) { c.MaskStyle = "enhanced" })
 	for _, box := range []string{"[160,-45,-170,10]", "[-120.10,15.1,123,-81.50,44.80,321]"} {
 		args := `{"type":"FeatureCollection","features":[],"bbox":` + box + `}`
 		body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"c","input":` + args + ` }]}]}`
@@ -45,7 +47,7 @@ func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
 		if !strings.Contains(out, args) {
 			t.Fatalf("unable to restore %s to %s", out, args)
 		}
-		if copy := privateCopy(t.Context(), a.rules.Engine(), textBody([]byte(args), false), nil); copy.Available {
+		if !revealing(t, a, engine.Claude, body) {
 			t.Fatal("private journal retained raw extent")
 		}
 	}

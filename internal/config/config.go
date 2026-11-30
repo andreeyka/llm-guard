@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/rulebundle"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"gopkg.in/yaml.v3"
 	"io"
 	"math"
@@ -41,25 +40,23 @@ type EgressConfig struct {
 }
 
 type Config struct {
-	Alerts        alerts.Config     `yaml:"alerts"`
-	TLS           *TLSConfig        `yaml:"tls"`
-	Egress        *EgressConfig     `yaml:"egress"`
-	Work          domain.WorkPolicy `yaml:"work"`
-	Cache         *CacheConfig      `yaml:"cache"`
-	Journal       JournalConfig     `yaml:"journal"`
-	Admin         AdminConfig       `yaml:"admin"`
-	Listen        string            `yaml:"listen"`
-	Mode          string            `yaml:"mode"`
-	MaskStyle     string            `yaml:"mask_style"`
-	MaskDomain    string            `yaml:"mask_domain"`
-	MaxBodyBytes  int64             `yaml:"max_body_bytes"`
-	Unsupported   string            `yaml:"on_unsupported"`
-	CADir         string            `yaml:"ca_dir"`
-	TrustedClient string            `yaml:"trusted_client"`
-	State         struct {
-		TTL time.Duration `yaml:"session_ttl"`
-	} `yaml:"state"`
-	Endpoints struct {
+	Alerts        alerts.Config `yaml:"alerts"`
+	TLS           *TLSConfig    `yaml:"tls"`
+	Egress        *EgressConfig `yaml:"egress"`
+	Work          WorkConfig    `yaml:"work"`
+	Cache         *CacheConfig  `yaml:"cache"`
+	Journal       JournalConfig `yaml:"journal"`
+	Admin         AdminConfig   `yaml:"admin"`
+	Listen        string        `yaml:"listen"`
+	Mode          string        `yaml:"mode"`
+	MaskStyle     string        `yaml:"mask_style"`
+	MaskDomain    string        `yaml:"mask_domain"`
+	MaxBodyBytes  int64         `yaml:"max_body_bytes"`
+	Unsupported   string        `yaml:"on_unsupported"`
+	CADir         string        `yaml:"ca_dir"`
+	TrustedClient string        `yaml:"trusted_client"`
+	State         StateConfig   `yaml:"state"`
+	Endpoints     struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
 	Rules struct {
@@ -90,11 +87,11 @@ const (
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: domain.DefaultWorkPolicy(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, CADir: ".llm-guard-ca"}
+	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, CADir: ".llm-guard-ca"}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
-	c.State.TTL = 24 * time.Hour
+	c.State = StateConfig{TTL: 24 * time.Hour, Tenant: DefaultTenant, Store: StoreMemory}
 	c.Intercept.Sniff = true
 	c.Rules.Console = RulesConsoleRead
 	c.Rules.Promote = true
@@ -131,8 +128,11 @@ func Read(r io.Reader) (Config, error) {
 	if len(c.MaskDomain) > 200 || !maskDomainPattern.MatchString(c.MaskDomain) {
 		return c, errors.New("mask_domain must be a DNS suffix such as aliases.example.am")
 	}
-	if err := c.Work.Validate(); err != nil {
-		return c, errors.New("invalid work limits: each max_scan_bytes and max_candidates needs base > 0, per_kib >= 0 and hard_cap >= base; other limits must be positive")
+	if err := c.Work.validate(); err != nil {
+		return c, err
+	}
+	if err := c.State.validate(); err != nil {
+		return c, err
 	}
 	if v := c.Cache; v != nil && (v.MaxBytes <= 0 || v.MaxEntries <= 0 || v.TTL <= 0) {
 		return c, errors.New("cache requires positive max_bytes, max_entries and ttl")
@@ -230,15 +230,24 @@ func (c Config) Bypassed(host string) bool {
 	}
 	return false
 }
-func ProjectKey(mode, encoded string) (domain.SessionKey, error) {
+
+// ProjectKey decodes the marker key. Mask mode requires it; other modes
+// mint no markers and accept its absence (nil).
+func ProjectKey(mode, encoded string) ([]byte, error) {
 	if encoded == "" && mode != "mask" {
-		return domain.SessionKey{}, nil
+		return nil, nil
 	}
+	return SecretKey("LLM_GUARD_PROJECT_KEY", encoded)
+}
+
+// SecretKey decodes a 32-byte key given in Base64 by the environment
+// variable name.
+func SecretKey(name, encoded string) ([]byte, error) {
 	b, e := base64.StdEncoding.Strict().DecodeString(encoded)
 	if e != nil || len(b) != 32 {
-		return domain.SessionKey{}, errors.New("LLM_GUARD_PROJECT_KEY requires 32 base64-encoded bytes")
+		return nil, errors.New(name + " requires 32 base64-encoded bytes")
 	}
-	return domain.NewSessionKey([32]byte(b)), nil
+	return b, nil
 }
 
 // Interval is a duration written as "2s", or 0 / "off" to turn something off.
