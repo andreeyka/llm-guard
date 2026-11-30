@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/config"
 	"llm-guard/internal/gitleaks"
-	"llm-guard/internal/rulebundle"
-	"llm-guard/internal/rulesmgr"
 )
 
 const rulesUsage = `usage: llm-guard rules check [-config config.yaml | -dir rules.d] [-endpoints endpoints.d]

@@ -1,10 +1,14 @@
 # Контракт консоли v1 (S3)
 
-Статус: компилируемый контракт, **не работающая консоль**. Модуль
-`github.com/andreeyka/llm-guard/console`, Go 1.26.0, только стандартная библиотека.
-Все поставляемые тела функций возвращают `ErrNotImplemented = errors.New("not implemented")`,
-нулевой результат и не имеют побочных эффектов. Авторизация ничего не разрешает.
-Ни HTTP-сервер, ни SQLite, ни браузерный клиент здесь не реализованы.
+Статус после S8: контракт **реализован** в модуле
+`github.com/andreeyka/llm-guard/console`, Go 1.26.0. Корневой пакет `console`
+(DTO, manifest, вход) по-прежнему использует только стандартную библиотеку.
+Реализация лежит в подпакетах: `inspector` (сервисы, `Call`, HTTP L),
+`journal` (SQLite, `engine.EventSink`), `rulesmgr`, `rulehistory`, `alerts`,
+`rulebundle`, `endpoints`, `evaluation`. Как устроена реализация и что ещё
+осталось заглушкой, описано в разделе «Реализация S8» в конце документа.
+`UnimplementedServices`, `ManagementIdentity`, `ScopedIdentity` и `UnimplementedTicketBroker`
+остаются безопасными заглушками для M/S (S5, S13).
 
 Основания: [план 10](../research/engine-extraction/10-execution-plan.md),
 [05 §1, §3, приложение A и сверка v2](../research/engine-extraction/05-analyst-portal.md),
@@ -72,7 +76,7 @@ unavailable=503. Отмена контекста прекращает работ
 `UnimplementedServices` реализует все эти интерфейсы и `Sessions`.
 Сервисы получают context с проверенным principal: middleware вызывает
 `IdentityProvider.Authenticate`, `Authorize`, затем `WithPrincipal`;
-`PrincipalFromContext` доступен сервисам. Эти функции сейчас тоже заглушки.
+`PrincipalFromContext` доступен сервисам. Обе функции реализованы в S8.
 Principal из JSON запрещён. Внутренний ingest доверяет wiring,
 а не browser identity. Обязательны серверная проверка прав и повторное
 privacy filtering на выходе; capability-кнопки не являются авторизацией.
@@ -273,7 +277,7 @@ L, M и S: updates=poll, pagination и конечные JSON-ответы. Defau
 На 401 опрос останавливается, credential удаляется из памяти, показывается вход;
 автоматически повторять тот же ключ нельзя из-за CPA IP-ban за неудачи.
 CPA буферизует response; SSE через него запрещён. В v1 нет SSE capability. `UITransport.Call`
-сейчас только контракт/заглушка, браузерный adapter и UI делает S13.
+реализует `inspector.Services` (S8); браузерный adapter и UI на новом wire делает S13.
 При wire encoding OperationRequest.Body является typed request DTO, а Query
 содержит query-поля. Повторяющиеся/противоречивые идентификаторы и schema/instance
 в query/body/header отвергаются, а не выбираются произвольно.
@@ -372,3 +376,58 @@ Contract tests проверяют exact/unique routing, перенос query-п�
 существование service methods, число legacy маршрутов, fail-closed всех
 заглушек, omission credentials в generic JSON и сохранность mutation CAS.
 Они не подтверждают безопасность будущей реализации auth либо MC браузера.
+
+## Реализация S8
+
+**Где что.** `inspector.Services` реализует `JournalReader`, `RulesService`,
+`Analytics`, `Verdicts`, `Health`, `Capabilities`, `Alerts` и `UITransport.Call`.
+Сервисы и прежний HTTP L (`/api/v1`) собираются одними `inspector.Option`
+и делят представления журнала, privacy-фильтры, управление правилами и оценку.
+`Services.ContractHandler(base, Authenticator)` монтирует маршруты manifest
+с `AuthSession` для поверхности listener под любым base path и отвечает
+`ErrorResponse`. `inspector.BearerL(console.LocalIdentity)` — аутентификация L
+по `Authorization: Bearer`. Прокси пока монтирует только прежний `/api/v1`:
+новый wire подключает S13 вместе с UI.
+
+**Авторизация.** Каждый вызов проверяет `schema`/`instance_id` (`console.CheckMeta`),
+principal из контекста и scopes операции из `Routes`. Запрос с `reveal=true`
+дополнительно требует scope `reveal`. Без reveal скрыты оригиналы, пути и
+`source_parts` находок, путь обмена, тела с оригиналами (`omission_reason:
+reveal_required`), примеры в исходниках правил и истории, значения и шаблоны
+исключений, примеры аналитики. `sent_request` без reveal отдаётся только
+для полностью просканированного запроса со статусом masked, redacted или clean.
+Сохранение поверх правила с примерами без reveal отвергается (`forbidden`).
+Изменения исключений и предпросмотр promote требуют reveal: они содержат значения.
+
+**Мутации.** `expected_revision` обязателен. Сравнение с ревизией выполняется
+под замком rulesmgr (`rulesmgr.Audit.ExpectedRevision`, `ErrRevisionChanged`),
+а не отдельной проверкой. Save и Delete дополнительно сверяют `expected_version`.
+Для create версия должна быть пустой. TTL: 0 или 60…2592000 с.
+`Audit.Actor` = `<model>:<subject>` из аутентификации, `ChangeNote.Label`
+сохраняется как `[label]` в причине и не выдаётся за проверенную личность.
+
+**Курсоры** непрозрачны и привязаны к instance и запросу (хэш фильтров).
+Курсор другого списка или фильтра даёт `invalid`. Лимит: по умолчанию 50,
+не больше 500; журнал отдаёт до 200 за раз и курсор продолжения.
+
+**Оценка.** Draft, Validate, Examples, Backtest, HitSnippet и прогон пакетов
+идут через публичный `engine.Evaluate` (`console/evaluation`), а политики
+собираются через `engine.Compile` из `rulesmgr.Snapshot.Spec()`. Пока S9 не влит,
+результат — `not_implemented` (501). Validate без движка проверяет правило
+компиляцией каталога.
+
+**Журнал.** Записи поступают только через `journal.Sink` (`engine.EventSink`).
+Транспортные поля хост передаёт через `journal.WithExchange` в контексте Emit.
+Ключ отпечатков — `journal.Fingerprinter` (`engine.Fingerprinter`). Журнал
+с чужой схемой таблиц не удаляется: запуск останавливается с ошибкой.
+
+**Не реализовано в S8:**
+- `Sessions` и выпуск сессий L на новом wire: L по-прежнему входит cookie через
+  прежний `/api/v1/session`;
+- M, S и билеты — S5 и S13;
+- `Templates` и `Layouts` схемы редактора пусты;
+- операции не пишутся в аудит (фильтр `operation` в Audit отвергается), аудит
+  отказанных мутаций и reveal не ведётся, `AuditID` в ответе не сохраняется в истории;
+- метрики, которых нет в журнале (`RequestID`, `AttemptID`, фазы Timing,
+  счётчики Coverage кроме Complete и ObserveSkipped), отдаются как nil или ноль
+  с `complete=false`.

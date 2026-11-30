@@ -5,7 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"io"
+	"llm-guard/internal/access"
+	"llm-guard/internal/config"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +222,71 @@ func TestCADownload(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status", nil))
 	if w.Code != 404 {
 		t.Fatal("other paths must reach the viewer", w.Code)
+	}
+}
+
+// Model L requires the console key on loopback too: the local proxy build
+// (no tls section) must not serve the journal anonymously.
+func TestLocalConsoleRequiresKey(t *testing.T) {
+	t.Setenv("LLM_GUARD_ADMIN_KEY", "")
+	project := domain.NewSessionKey([32]byte{1, 2, 3})
+	var printed strings.Builder
+	key, err := consoleKey(nil, project, &printed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := strings.TrimSpace(printed.String()[strings.LastIndex(printed.String(), " ")+1:])
+	if !key.Match(shown) {
+		t.Fatal("the printed key does not open the console")
+	}
+	again, _ := consoleKey(nil, project, io.Discard)
+	if !again.Equal(key) {
+		t.Fatal("derived console key changes across restarts")
+	}
+	raw := project.Reveal()
+	if key.Equal(access.KeyFromBytes(raw[:])) {
+		t.Fatal("console key equals the project key")
+	}
+	t.Setenv("LLM_GUARD_ADMIN_KEY", testAdminKey)
+	if k, _ := consoleKey(nil, project, io.Discard); !k.Match(testAdminKey) {
+		t.Fatal("LLM_GUARD_ADMIN_KEY is not used in local mode")
+	}
+
+	cfg, err := config.Read(strings.NewReader("rules: {console: write}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	writer := journal.NewWriter(store, true, true)
+	defer writer.Close()
+	rules, err := rulesmgr.New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := consolePortal(cfg, nil, key, consoleParts{store: store, writer: writer, rules: rules, detector: alerts.New(alerts.DefaultConfig(), time.Now)})
+	for _, path := range []string{"/api/v1/status", "/api/v1/flows", "/api/v1/rules"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", path, nil)
+		r.RemoteAddr = "127.0.0.1:50000"
+		h.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Fatalf("anonymous loopback %s: %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/v1/status", nil)
+	r.Header.Set("Authorization", "Bearer "+shown)
+	h.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"console_auth":true`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 200 {
+		t.Fatal("sign-in screen must stay public:", w.Code)
 	}
 }

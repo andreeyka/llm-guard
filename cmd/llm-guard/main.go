@@ -5,16 +5,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/access"
-	"llm-guard/internal/alerts"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
-	"llm-guard/internal/inspector"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulehistory"
-	"llm-guard/internal/rulesmgr"
 	"log/slog"
 	"net"
 	"net/http"
@@ -110,36 +109,15 @@ func run(file string) (result error) {
 		alertJournal = store
 		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
 		defer func() { result = errors.Join(result, writer.Close()) }()
-		p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
+		p.AddAddon(guard.WithEvents(addon, journal.NewSink(writer), writer.Fingerprinter(), cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
 		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
-		reader := inspector.WithCatalog(store, rules)
-		if !cfg.Journal.StoreOriginals {
-			reader = inspector.PrivateView{Reader: reader}
+		adminKey, err := consoleKey(pub, key, os.Stderr)
+		if err != nil {
+			return err
 		}
-		if !cfg.Journal.StoreBodies {
-			reader = inspector.MetadataView{Reader: reader}
-		}
-		status := func() inspector.Status {
-			return inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
-				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: pub != nil}
-		}
-		if pub != nil && pub.acme != nil {
-			base := status
-			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
-		}
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
-			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
-		if cfg.Rules.Console == config.RulesConsoleWrite {
-			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
-		}
-		handler := inspector.NewHandler(reader, status, opts...)
-		if pub != nil {
-			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
-			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
-		}
+		handler := consolePortal(cfg, pub, adminKey, consoleParts{store: store, writer: writer, history: ruleLog, rules: rules, detector: detector})
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 		if pub != nil {
 			viewer.TLSConfig = pub.certs.Config()
@@ -216,7 +194,7 @@ func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
 		for id, deadline := range c.Next.Expires {
 			deadlines[string(id)] = deadline
 		}
-		details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
+		details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 			slog.Warn("rule history not recorded", "error", err)
 		} else if n > 0 {

@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
 )
 
 // tunnelProvider records every request and every WebSocket upgrade it sees,

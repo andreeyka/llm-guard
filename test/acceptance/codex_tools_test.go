@@ -31,6 +31,9 @@ import (
 	"time"
 )
 
+// consoleKey opens the journal console of the proxy under test.
+const consoleKey = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -174,7 +177,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	}
 	guard := exec.Command(guardBin, "-config", config)
 	guard.Dir = tmp
-	guard.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + tmp, "HTTPS_PROXY=" + route, "HTTP_PROXY=" + route, "SSL_CERT_FILE=" + providerCA, "SSL_CERT_DIR=" + dir(t, filepath.Join(tmp, "cert-dir")), "LLM_GUARD_PROJECT_KEY=" + base64.StdEncoding.EncodeToString(key[:])}
+	guard.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + tmp, "HTTPS_PROXY=" + route, "HTTP_PROXY=" + route, "SSL_CERT_FILE=" + providerCA, "SSL_CERT_DIR=" + dir(t, filepath.Join(tmp, "cert-dir")), "LLM_GUARD_PROJECT_KEY=" + base64.StdEncoding.EncodeToString(key[:]), "LLM_GUARD_ADMIN_KEY=" + consoleKey}
 	logFile, e := os.Create(filepath.Join(tmp, "guard.log"))
 	must(t, e)
 	defer logFile.Close()
@@ -198,7 +201,13 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	browser := &http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}
 	defer browser.CloseIdleConnections()
 	get := func(path string, v any) bool {
-		res, err := browser.Get("http://" + admin + path)
+		req, err := http.NewRequest("GET", "http://"+admin+path, nil)
+		if err != nil {
+			return false
+		}
+		// Model L: the console needs its key on loopback too.
+		req.Header.Set("Authorization", "Bearer "+consoleKey)
+		res, err := browser.Do(req)
 		if err != nil {
 			return false
 		}

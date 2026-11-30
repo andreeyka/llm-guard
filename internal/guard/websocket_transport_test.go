@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
 )
 
 // echoProvider is a real WebSocket server that returns every frame.

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/inspector"
-	"llm-guard/internal/rulehistory"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/inspector"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 func TestConsoleAuditHistory(t *testing.T) {

@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/maskcore"
 	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
 )
 
 // Exercise the Addon's final admission boundary, after Turn.Mask returned

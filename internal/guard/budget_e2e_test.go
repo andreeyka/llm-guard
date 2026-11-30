@@ -17,13 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 // recordingProvider stands for the model provider and keeps every byte and
@@ -205,7 +205,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := withJournal(a, w, true, true)
 	u, _ := url.Parse(provider.URL + "/v1/responses")
 	f := &proxy.Flow{Id: uuid.New(), StartTime: time.Now(), Request: &proxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"}}}}
 	audit.Requestheaders(f)

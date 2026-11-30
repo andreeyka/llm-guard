@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 // A compatible AI path on a host outside the catalog is protected before
@@ -50,7 +50,7 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := journal.NewWriter(store, true, true)
-			addr := startGuardProxy(t, WithJournal(a, w, true, true), a.cfg.MaxBodyBytes)
+			addr := startGuardProxy(t, withJournal(a, w, true, true), a.cfg.MaxBodyBytes)
 			pu, _ := url.Parse("http://" + addr)
 			tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()

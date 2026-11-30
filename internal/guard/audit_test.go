@@ -3,12 +3,12 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/maskcore"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/journal"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -24,7 +24,7 @@ func TestJournalSafeCapture(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, originals, true)
-		audit := WithJournal(a, w, originals, true)
+		audit := withJournal(a, w, originals, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
 		f.StartTime = time.Now().Add(-time.Hour)
@@ -116,7 +116,7 @@ func TestJournalRecordsMaskStyle(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := WithJournal(a, w, true, true)
+		audit := withJournal(a, w, true, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
 		audit.Requestheaders(f)
@@ -142,7 +142,7 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	}
 	defer store.Close()
 	writer := journal.NewWriter(store, false, true)
-	audit := WithJournal(a, writer, false, true)
+	audit := withJournal(a, writer, false, true)
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
 	zipped, err := encode([]byte(body), "gzip")
 	if err != nil {
@@ -216,8 +216,8 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	for _, text := range []string{`{"metadata":{"geohash":"u4pruydqqvj"}}`, `{"metadata":{"coords":"55, 37"}}`, `{"metadata":{"lat":55.7,"lon":37.61}}`, `{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
-		if b := privateCopy(context.Background(), a.rules.Engine(), journal.LimitedBody(text), nil); b.Available {
-			t.Fatalf("unsafe copy retained: %s", b.Text)
+		if b := privateCopy(context.Background(), a.rules.Engine(), textBody([]byte(text), false), nil); b.Available {
+			t.Fatalf("unsafe copy retained: %s", b.Body)
 		}
 	}
 }
@@ -231,7 +231,7 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := WithJournal(a, w, true, true)
+		audit := withJournal(a, w, true, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Id = uuid.New()
 		f.Request.URL.Host = "api.openai.com"
@@ -291,7 +291,7 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, false, true)
-	audit := WithJournal(a, w, false, true)
+	audit := withJournal(a, w, false, true)
 	const emails = journal.HitLimit/2 + 20
 	f := flowFor("/v1/responses", `{"input":"`+strings.Repeat("ada@lab.test ", emails)+`"}`)
 	f.Id = uuid.New()
@@ -329,19 +329,19 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, false)
-	audit := WithJournal(a, w, true, false)
+	audit := withJournal(a, w, true, false)
 	f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 	f.Id = uuid.New()
 	audit.Requestheaders(f)
 	audit.Request(f)
 	c := audit.capture(f)
-	if c == nil || c.record.OriginalRequest.Available || c.record.SentRequest.Available {
+	if c == nil || c.bodies.OriginalRequest.Available || c.bodies.ProtectedRequest.Available {
 		t.Fatal("metadata-only journal buffered a request body")
 	}
 	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"status":"completed","id":"A","output":[]}`)}
 	audit.Responseheaders(f)
 	audit.Response(f)
-	if c.record.ReceivedResponse.Available || c.record.ClientResponse.Available {
+	if c.bodies.ReceivedResponse.Available || c.bodies.ClientResponse.Available {
 		t.Fatal("metadata-only journal buffered a response body")
 	}
 	audit.FlowFinished(f, int64(len(f.Response.Body)), true)
@@ -367,4 +367,9 @@ func TestShadowedLimitFitsJournal(t *testing.T) {
 	if maskcore.ShadowedLimit > journal.ShadowedLimit {
 		t.Fatalf("turns keep %d shadowed pairs, the journal stores %d", maskcore.ShadowedLimit, journal.ShadowedLimit)
 	}
+}
+
+// withJournal wires the adapter to the console journal the way the proxy does.
+func withJournal(a *Addon, w *journal.Writer, originals, bodies bool) *Audited {
+	return WithEvents(a, journal.NewSink(w), w.Fingerprinter(), originals, bodies)
 }

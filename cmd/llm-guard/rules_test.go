@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 func TestRulesCheck(t *testing.T) {
