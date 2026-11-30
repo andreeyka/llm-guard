@@ -3,6 +3,7 @@ package inspector
 import (
 	"cmp"
 	"context"
+	"github.com/andreeyka/llm-guard/console"
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/evaluation"
@@ -98,6 +99,14 @@ func (h handlers) replay(ctx context.Context, limit int, current, against *engin
 	limit = min(limit, maxBacktest)
 	ctx, cancel := context.WithTimeout(ctx, backtestBudget)
 	defer cancel()
+	if h.replaySlots != nil {
+		select {
+		case h.replaySlots <- struct{}{}:
+			defer func() { <-h.replaySlots }()
+		case <-ctx.Done():
+			return out, &console.ServiceError{Kind: console.ErrUnavailable, Message: "journal replays are busy; retry later"}
+		}
+	}
 	cursor := ""
 	for out.Flows+out.Skipped < limit {
 		page, err := h.reader.Flows(ctx, journal.FlowQuery{Limit: min(journal.MaxPage, limit-out.Flows-out.Skipped), Cursor: cursor})

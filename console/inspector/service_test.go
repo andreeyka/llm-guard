@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/engine"
@@ -704,5 +705,164 @@ func TestServicesKeepEngineEventData(t *testing.T) {
 	legacy, err := f.svc.Flow(as(t, console.ScopeRead), console.FlowRequest{Meta: meta, Flow: "masked"})
 	if err != nil || legacy.Coverage.Complete || legacy.Coverage.Reason != "coverage_unknown" {
 		t.Fatalf("legacy coverage %+v %v", legacy.Coverage, err)
+	}
+}
+
+// The contract pack preview carries what the legacy one shows: changed
+// fields, exception changes and the journal replay (review I7).
+func TestServicesPackPreviewParity(t *testing.T) {
+	f := newServiceFixture(t)
+	before := f.manager.Snapshot()
+	if err := f.manager.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, 0, rulesmgr.Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	after := f.manager.Snapshot()
+	svc := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithSnapshots(f.manager.Snapshot), WithEvaluation(evaluationtest.Service(t)),
+		WithAnalytics(f.store, true, true), WithPackPreview(func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error) {
+			return before, after, "digest", nil
+		}))
+	p, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Digest != "digest" || p.Revision != after.Revision || len(p.Changes) != 1 || p.Changes[0].Rule != "email" || !slices.Contains(p.Changes[0].Fields, "action") ||
+		p.Changes[0].Before != "enforce" || p.Changes[0].After != "observe" || p.Changes[0].JournalHits != 1 {
+		t.Fatalf("changes %+v", p)
+	}
+	if !p.Replay.Available || p.Replay.Flows != 1 || len(p.Replay.Rules) != 1 || p.Replay.Rules[0].Before == 0 || p.Replay.Rules[0].After != 0 || p.Replay.Rules[0].ObservedAfter != p.Replay.Rules[0].Before {
+		t.Fatalf("replay %+v", p.Replay)
+	}
+	if _, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 501}); !errors.Is(err, console.ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+// fakeEvaluator answers every evaluation with a fixed result.
+type fakeEvaluator struct {
+	result func(context.Context) engine.EvaluationResult
+}
+
+func (f fakeEvaluator) Evaluate(ctx context.Context, _ *engine.Policy, _ engine.EvaluationRequest) engine.EvaluationResult {
+	return f.result(ctx)
+}
+
+// A refused, failed or timed-out editor evaluation is an error, never a valid
+// rule, even when the catalog compile accepts the draft (review I8).
+func TestServicesValidateNeverHidesEngineRefusal(t *testing.T) {
+	f := newServiceFixture(t)
+	for name, result := range map[string]func(context.Context) engine.EvaluationResult{
+		"fault": func(context.Context) engine.EvaluationResult {
+			return engine.EvaluationResult{Fault: &engine.Fault{Code: "invalid_input"}}
+		},
+		"budget": func(context.Context) engine.EvaluationResult {
+			return engine.EvaluationResult{Fault: &engine.Fault{Code: "budget_exceeded"}}
+		},
+		"not-accept": func(context.Context) engine.EvaluationResult {
+			return engine.EvaluationResult{Kind: engine.EvaluateEditor, Editor: &engine.EditorResult{Valid: true}}
+		},
+		"deadline": func(ctx context.Context) engine.EvaluationResult {
+			<-ctx.Done()
+			return engine.EvaluationResult{Fault: &engine.Fault{Code: "canceled"}}
+		},
+	} {
+		svc := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager),
+			WithEvaluation(evaluation.New(fakeEvaluator{result}, engine.Compile)))
+		v, err := svc.Validate(as(t, console.ScopeRead, console.ScopeEdit), console.DraftRequest{Meta: meta, Source: inventoryRule, Limits: console.EvaluationLimits{TimeoutMS: 50}})
+		if err == nil || v.Valid {
+			t.Errorf("%s: validation %+v err=%v", name, v, err)
+		}
+	}
+}
+
+// Evaluation limits from the request lower the server's ceilings and are
+// applied, not only validated; replays are bounded in number (review I10).
+func TestServicesApplyEvaluationLimits(t *testing.T) {
+	f := newServiceFixture(t)
+	edit := as(t, console.ScopeRead, console.ScopeEdit)
+	if _, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345 INV-67890", Limits: console.EvaluationLimits{MaxBytes: 8}}); !errors.Is(err, console.ErrInvalid) {
+		t.Fatal("sample above max_bytes:", err)
+	}
+	d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345 INV-67890 INV-11111", Limits: console.EvaluationLimits{MaxFindings: 1}})
+	if err != nil || len(d.Candidate.Findings) != 1 || d.Candidate.Complete || d.Candidate.Reason != "max_findings" {
+		t.Fatalf("max_findings: %+v %v", d.Candidate, err)
+	}
+	if _, err := f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Limits: console.EvaluationLimits{TimeoutMS: -1}}); !errors.Is(err, console.ErrInvalid) {
+		t.Fatal("negative limit:", err)
+	}
+	// All replay slots taken: a backtest waits until its deadline, then fails retryably.
+	for range cap(f.svc.h.replaySlots) {
+		f.svc.h.replaySlots <- struct{}{}
+	}
+	_, err = f.svc.Backtest(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule,
+		Limits: console.EvaluationLimits{TimeoutMS: 100}}})
+	if p, _ := console.ProblemFor(err); !errors.Is(err, console.ErrUnavailable) || !p.Retryable {
+		t.Fatalf("busy replay: %v", err)
+	}
+}
+
+// snippetFor stores one request hit and asks the service for its snippet.
+func snippetFor(t *testing.T, f *serviceFixture, content, rule, typ, original string, at int) (console.Snippet, error) {
+	t.Helper()
+	raw, _ := json.Marshal(content)
+	body := `{"messages":[{"role":"user","content":` + string(raw) + `}]}`
+	rev := f.manager.Snapshot().Revision
+	hit := journal.Hit{ID: "c1", RuleID: rule, Revision: rev, Direction: "request", Type: typ, Original: original, Path: "/messages/0/content",
+		DecodedStart: at, DecodedEnd: at + len(original), Value: "0123456789abcdef"}
+	now := time.Now()
+	if err := f.store.Put(context.Background(), journal.Record{ID: "compound", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
+		Revision: rev, OriginalRequest: journal.Body{Text: body, Available: true}, Hits: []journal.Hit{hit}}); err != nil {
+		t.Fatal(err)
+	}
+	return f.svc.HitSnippet(as(t, console.ScopeRead, console.ScopeReveal), console.SnippetRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "compound"}, Hit: "c1"})
+}
+
+// Former TestCompoundSnippet* (review I9), now on EvaluateExamples.Hit: a
+// rule that needs a keyword gets it as context, and an adjacent secret of
+// another value is never part of the example.
+func TestSnippetCompoundContextOnEngine(t *testing.T) {
+	f := newServiceFixture(t)
+	src, err := f.manager.Source("email")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyed := strings.TrimSpace(src.YAML) + "\nkeywords:\n  - value: mailbox\n    boundary: both\n"
+	if _, err := f.manager.SaveRule([]byte(keyed), "email"); err != nil {
+		t.Fatal(err)
+	}
+	const field = "token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA mailbox ada@lab.test"
+	s, err := snippetFor(t, f, field, "email", "email_local_part", "ada", strings.Index(field, "ada@"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s.Text, "mailbox") || !strings.Contains(s.Text, "ada@lab.test") || strings.Contains(s.Text, "sk-ant") {
+		t.Fatalf("context lost or adjacent secret disclosed: %q", s.Text)
+	}
+}
+
+func TestSnippetCatalogMacroOnEngine(t *testing.T) {
+	f := newServiceFixture(t)
+	rule := `{"id":"city_route","category":"PII","action":"enforce","pattern":"(?P<from>{{known_city}})/(?P<to>{{known_city}})","flags":["IGNORECASE"],` +
+		`"layout":{"value":"$match","parts":[{"hide":{"capture":"from","type":"city"}},{"literal":"/"},{"hide":{"capture":"to","type":"city"}}]}}`
+	if _, err := f.manager.SaveRule([]byte(rule), ""); err != nil {
+		t.Fatal(err)
+	}
+	const field = "москва/Москва"
+	s, err := snippetFor(t, f, field, "city_route", "city", "Москва", len("москва/"))
+	if err != nil || s.Text != field {
+		t.Fatalf("got %q, %v; want %q", s.Text, err, field)
+	}
+}
+
+// A read-only console (no rule control) still reports the catalog revision.
+func TestServicesRevisionWithoutRuleControl(t *testing.T) {
+	f := newServiceFixture(t)
+	ro := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithSnapshots(f.manager.Snapshot))
+	c, err := ro.Catalog(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || c.Revision != f.manager.Snapshot().Revision {
+		t.Fatalf("%q %v", c.Revision, err)
+	}
+	h, err := ro.Status(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || h.Revision == "" {
+		t.Fatalf("%+v %v", h, err)
 	}
 }

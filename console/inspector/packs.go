@@ -1,6 +1,7 @@
 package inspector
 
 import (
+	"context"
 	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/engine"
 	"maps"
@@ -84,15 +85,38 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Укажите источник и число обменов от 1 до 500.", http.StatusBadRequest)
 		return
 	}
-	before, after, digest, err := h.previewPack(req.Source, req.Rollback)
+	out, _, err := h.packPreviewResult(r.Context(), req.Source, req.Rollback, req.Flows)
 	if err != nil {
-		sendProblem(w, err)
+		if _, _, known := rulePackError(err); known {
+			sendProblem(w, err)
+			return
+		}
+		send(w, nil, err)
 		return
+	}
+	send(w, out, nil)
+}
+
+// rulePackError tells a preview failure of the pack itself from a journal failure.
+func rulePackError(err error) (ruleProblem, int, bool) {
+	if _, ok := ruleError(err); ok {
+		p, code := problem(err)
+		return p, code, true
+	}
+	return ruleProblem{}, 0, false
+}
+
+// packPreviewResult is the one pack preview of both transports: the
+// effective rule diff, exception changes and, when the engine and retained
+// originals allow it, the journal replay under both catalogs.
+func (h handlers) packPreviewResult(ctx context.Context, source string, rollback bool, flows int) (packPreview, string, error) {
+	before, after, digest, err := h.previewPack(source, rollback)
+	if err != nil {
+		return packPreview{}, "", err
 	}
 	changes, err := packDiff(before, after)
 	if err != nil {
-		sendProblem(w, err)
-		return
+		return packPreview{}, "", err
 	}
 	out := packPreview{
 		Digest:            digest,
@@ -115,21 +139,20 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The catalog diff stands on its own; replay counts need the engine.
-	beforePolicy, err := h.eval.Compile(r.Context(), before.Spec())
+	beforePolicy, err := h.eval.Compile(ctx, before.Spec())
 	var afterPolicy *engine.Policy
 	if err == nil {
-		afterPolicy, err = h.eval.Compile(r.Context(), after.Spec())
+		afterPolicy, err = h.eval.Compile(ctx, after.Spec())
 	}
 	if err == nil {
-		out.Replay.replayCounts, err = h.replay(r.Context(), req.Flows, beforePolicy, afterPolicy, true,
+		out.Replay.replayCounts, err = h.replay(ctx, flows, beforePolicy, afterPolicy, true,
 			func(_, _, _ string, old, next replayFindings) {
 				add(current, old)
 				add(candidate, next)
 			})
 	}
 	if err != nil && !evaluation.NotImplemented(err) {
-		send(w, nil, err)
-		return
+		return packPreview{}, "", err
 	}
 	ids := slices.AppendSeq(slices.Collect(maps.Keys(current)), maps.Keys(candidate))
 	slices.Sort(ids)
@@ -142,7 +165,7 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	send(w, out, nil)
+	return out, after.Revision, nil
 }
 
 func (h handlers) packChange(rollback bool) http.HandlerFunc {

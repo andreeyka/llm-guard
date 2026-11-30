@@ -120,6 +120,10 @@ func WithEvaluation(s *evaluation.Service) Option { return func(h *handlers) { h
 // WithRulePromotion controls project file writes when rule control is enabled.
 func WithRulePromotion(enabled bool) Option { return func(h *handlers) { h.promote = enabled } }
 
+// maxReplays is how many journal replays run at once; more wait for a slot
+// until their deadline.
+const maxReplays = 2
+
 // WithTransport mounts the API under BasePath and the viewer under
 // AssetBasePath, and publishes the config to the viewer as its bootstrap.
 // The default is the L listener of the proxy: /api/v1/ and /.
@@ -151,7 +155,7 @@ func (h *Handler) Public(r *http.Request) bool {
 // NewHandler builds the transport. It panics on an invalid transport, which
 // the host validates with UITransportConfig.Validate while reading its config.
 func NewHandler(reader Reader, status func() Status, opts ...Option) *Handler {
-	api := handlers{reader: reader, info: status, promote: true, eval: evaluation.New(nil, nil), transport: DefaultTransport()}
+	api := handlers{reader: reader, info: status, promote: true, eval: evaluation.New(nil, nil), transport: DefaultTransport(), replaySlots: make(chan struct{}, maxReplays)}
 	for _, o := range opts {
 		o(&api)
 	}

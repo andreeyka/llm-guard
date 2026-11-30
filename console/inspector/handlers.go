@@ -37,6 +37,8 @@ type handlers struct {
 	costs       func() rulesmgr.Costs
 	eval        *evaluation.Service
 	snapshot    func() *rulesmgr.Snapshot
+	// replaySlots bounds concurrent journal replays (backtests, pack previews).
+	replaySlots chan struct{}
 	transport   console.UITransportConfig
 }
 

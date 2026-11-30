@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"maps"
 	"slices"
@@ -242,11 +243,17 @@ func (s *Services) Validate(ctx context.Context, req console.DraftRequest) (cons
 }
 
 func (s *Services) validate(ctx context.Context, req console.DraftRequest) (console.Validation, error) {
+	timeout, err := limitsTimeout(req.Limits, draftTimeout)
+	if err != nil {
+		return console.Validation{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if len(req.Source) > maxRuleSource {
 		return console.Validation{}, console.Fail(console.ErrInvalid, "rule source too large")
 	}
 	out := console.Validation{Meta: s.meta(), Problems: []console.Problem{}, Captures: []string{}}
-	_, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	_, err = s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	out.Problems = problemsOf(err)
 	// The editor checks the rule's examples with the exceptions of the catalog in service.
 	policy, err := s.policy(ctx)
@@ -255,9 +262,9 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 	}
 	res, err := s.h.eval.Evaluate(ctx, policy, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(req.Source)}})
 	if err != nil {
-		// Without the engine's editor the catalog compile still decides validity.
-		out.Valid = len(out.Problems) == 0
-		return out, nil
+		// A refused, failed or timed-out editor evaluation is an error, never
+		// a valid rule: without the engine's checks validity is unknown.
+		return console.Validation{}, mapped(err)
 	}
 	ed := res.Editor
 	out.ExpandedPattern, out.Captures = ed.ExpandedPattern, nonNil(slices.Clone(ed.CaptureNames))
@@ -272,8 +279,11 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 // document walked by the engine, or explicit field text. Text with endpoint,
 // path or key keeps that context literally; bare text is the legacy
 // selector-only sample. Both inputs together are invalid.
-func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key string, field *catalog.FieldSelector) (engine.EvaluationCase, error) {
+func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key string, field *catalog.FieldSelector, maxBytes int) (engine.EvaluationCase, error) {
 	if doc != nil {
+		if len(doc.Body) > maxBytes {
+			return engine.EvaluationCase{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "document.body", Message: "document exceeds limits.max_bytes"}
+		}
 		if text != "" || path != "" || key != "" {
 			return engine.EvaluationCase{}, console.Fail(console.ErrInvalid, "document and text are exclusive")
 		}
@@ -282,8 +292,8 @@ func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key 
 		}
 		return engine.EvaluationCase{Document: engine.Document{Format: engine.Format(doc.Format), Operation: engine.Operation(doc.Operation), Body: []byte(doc.Body)}, EndpointID: endpoint}, nil
 	}
-	if len(text) > maxSample || !utf8.ValidString(text) {
-		return engine.EvaluationCase{}, console.Fail(console.ErrInvalid, "sample must be UTF-8 up to 64 KiB")
+	if len(text) > maxBytes || !utf8.ValidString(text) {
+		return engine.EvaluationCase{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "sample", Message: "sample must be UTF-8 within limits.max_bytes (at most 64 KiB)"}
 	}
 	if endpoint != "" || path != "" || key != "" {
 		return engine.EvaluationCase{Sample: &engine.FieldSample{Text: text, EndpointID: endpoint, Path: path, Key: key, Mode: engine.ContextualSample}}, nil
@@ -291,14 +301,50 @@ func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key 
 	return engine.EvaluationCase{Sample: &engine.FieldSample{Text: text, Mode: engine.SelectorOnlySample, Selector: selector(field)}}, nil
 }
 
-func limitsTimeout(l console.EvaluationLimits, ceiling time.Duration) (time.Duration, error) {
+// evalLimits are the request's evaluation limits lowered to the server's
+// ceilings: zero means the ceiling, a request may only lower it.
+type evalLimits struct {
+	timeout              time.Duration
+	maxBytes, maxResults int
+	maxFlows             int
+}
+
+func limitsOf(l console.EvaluationLimits, ceiling time.Duration) (evalLimits, error) {
 	if l.TimeoutMS < 0 || l.MaxBytes < 0 || l.MaxFindings < 0 || l.MaxFlows < 0 {
-		return 0, console.Fail(console.ErrInvalid, "limits must not be negative")
+		return evalLimits{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "limits", Message: "limits must not be negative"}
 	}
-	if l.TimeoutMS == 0 {
-		return ceiling, nil
+	lower := func(v, ceiling int64) int64 {
+		if v == 0 || v > ceiling {
+			return ceiling
+		}
+		return v
 	}
-	return min(time.Duration(l.TimeoutMS)*time.Millisecond, ceiling), nil
+	return evalLimits{
+		timeout:    time.Duration(lower(l.TimeoutMS, ceiling.Milliseconds())) * time.Millisecond,
+		maxBytes:   int(lower(l.MaxBytes, maxSample)),
+		maxResults: int(lower(int64(l.MaxFindings), journal.HitLimit)),
+		maxFlows:   int(lower(int64(l.MaxFlows), maxBacktest)),
+	}, nil
+}
+
+// capture lets an evaluation return field text and finding values, bounded
+// by the limits: the caller asks for analysis of its own input or of retained
+// originals it may reveal.
+func (l evalLimits) capture() engine.CapturePolicy {
+	return engine.CapturePolicy{Mode: engine.CaptureOriginals, MaxBodyBytes: uint64(max(l.maxBytes, journal.BodyLimit)), MaxFindings: uint64(l.maxResults), IncludeFindingValues: true}
+}
+
+func limitsTimeout(l console.EvaluationLimits, ceiling time.Duration) (time.Duration, error) {
+	lim, err := limitsOf(l, ceiling)
+	return lim.timeout, err
+}
+
+// truncate keeps at most n findings and reports whether it dropped any.
+func truncate(e console.Evaluation, n int) console.Evaluation {
+	if len(e.Findings) > n {
+		e.Findings, e.Complete, e.Reason = e.Findings[:n], false, "max_findings"
+	}
+	return e
 }
 
 func sampleFindingsOf(fields []engine.FieldEvaluation) []console.SampleFinding {
@@ -329,11 +375,11 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	if err := s.requireControl(); err != nil {
 		return console.DraftResult{}, err
 	}
-	timeout, err := limitsTimeout(req.Limits, draftTimeout)
+	lim, err := limitsOf(req.Limits, draftTimeout)
 	if err != nil {
 		return console.DraftResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
 	v, err := s.validate(ctx, req)
 	if err != nil {
@@ -352,7 +398,7 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	if req.Document == nil && req.Sample == "" {
 		return out, nil
 	}
-	in, err := evaluationInput(req.Document, req.Sample, req.Endpoint, req.Path, req.Key, d.Rule.Field)
+	in, err := evaluationInput(req.Document, req.Sample, req.Endpoint, req.Path, req.Key, d.Rule.Field, lim.maxBytes)
 	if err != nil {
 		return console.DraftResult{}, err
 	}
@@ -362,7 +408,7 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	}
 	in.ID = "draft"
 	run := func(draft *engine.Policy) (engine.BacktestResult, error) {
-		res, err := s.h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Capture: replayCapture,
+		res, err := s.h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Capture: lim.capture(),
 			Draft: &engine.DraftRequest{Draft: draft, Cases: []engine.EvaluationCase{in}}})
 		if err != nil {
 			return engine.BacktestResult{}, mapped(err)
@@ -380,7 +426,7 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	if err != nil {
 		return console.DraftResult{}, err
 	}
-	out.Current, out.Candidate, out.Alone = evaluationOf(with.Current), evaluationOf(with.Draft), evaluationOf(alone.Draft)
+	out.Current, out.Candidate, out.Alone = truncate(evaluationOf(with.Current), lim.maxResults), truncate(evaluationOf(with.Draft), lim.maxResults), truncate(evaluationOf(alone.Draft), lim.maxResults)
 	drafted := split(findingsOf(with.Draft)).masked
 	for _, f := range split(findingsOf(alone.Draft)).masked {
 		if g := findingAt(drafted, sampleSpan(f)); g == nil || g.RuleID != string(d.Rule.ID) {
@@ -414,11 +460,11 @@ func (s *Services) Examples(ctx context.Context, req console.ExamplesRequest) (c
 	if len(req.Examples) == 0 || len(req.Examples) > maxExampleCount {
 		return console.ExamplesResult{}, console.Fail(console.ErrInvalid, "between 1 and 50 examples are required")
 	}
-	timeout, err := limitsTimeout(req.Limits, draftTimeout)
+	lim, err := limitsOf(req.Limits, draftTimeout)
 	if err != nil {
 		return console.ExamplesResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
 	d, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	if err != nil {
@@ -429,7 +475,7 @@ func (s *Services) Examples(ctx context.Context, req console.ExamplesRequest) (c
 		if len(e.Text) > maxExampleBytes {
 			return console.ExamplesResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "examples[" + strconv.Itoa(i) + "]", Message: "example longer than 4096 bytes"}
 		}
-		in, err := evaluationInput(e.Document, e.Text, e.Endpoint, e.Path, e.Key, d.Rule.Field)
+		in, err := evaluationInput(e.Document, e.Text, e.Endpoint, e.Path, e.Key, d.Rule.Field, min(lim.maxBytes, maxExampleBytes))
 		if err != nil {
 			return console.ExamplesResult{}, err
 		}
@@ -439,14 +485,14 @@ func (s *Services) Examples(ctx context.Context, req console.ExamplesRequest) (c
 	if err != nil {
 		return console.ExamplesResult{}, mapped(err)
 	}
-	res, err := s.h.eval.Evaluate(ctx, solo, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Capture: replayCapture,
+	res, err := s.h.eval.Evaluate(ctx, solo, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Capture: lim.capture(),
 		Examples: &engine.ExamplesRequest{RuleID: string(d.Rule.ID), Cases: cases}})
 	if err != nil {
 		return console.ExamplesResult{}, mapped(err)
 	}
 	out := console.ExamplesResult{Meta: s.meta(), Results: []console.ExampleResult{}, Complete: len(res.Examples) == len(cases)}
 	for i, r := range res.Examples {
-		out.Results = append(out.Results, console.ExampleResult{Index: i, Passed: r.Passed, Evaluation: console.Evaluation{Complete: true, Findings: sampleFindingsOf([]engine.FieldEvaluation{{Findings: r.Findings}})}})
+		out.Results = append(out.Results, console.ExampleResult{Index: i, Passed: r.Passed, Evaluation: truncate(console.Evaluation{Complete: true, Findings: sampleFindingsOf([]engine.FieldEvaluation{{Findings: r.Findings}})}, lim.maxResults)})
 	}
 	return out, nil
 }
@@ -463,11 +509,11 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	if req.Query.Status != "" || req.Query.Endpoint != "" || req.Query.WithFindings || req.Query.Cursor != "" {
 		return console.BacktestResult{}, console.Fail(console.ErrInvalid, "backtest replays the latest flows; filters are not supported yet")
 	}
-	timeout, err := limitsTimeout(req.Limits, backtestTimeout)
+	lim, err := limitsOf(req.Limits, backtestTimeout)
 	if err != nil {
 		return console.BacktestResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
 	d, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	if err != nil {
@@ -477,7 +523,8 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	if err != nil {
 		return console.BacktestResult{}, mapped(err)
 	}
-	limit := min(cmpInt(req.Limits.MaxFlows, req.Query.Limit, maxBacktest), maxBacktest)
+	limit := min(cmpInt(req.Query.Limit, lim.maxFlows), lim.maxFlows)
+	examples := min(maxExamples, lim.maxResults)
 	id := string(d.Rule.ID)
 	before, after, observed := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	out := console.BacktestResult{Meta: s.meta(), Revision: s.revision(), SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
@@ -485,7 +532,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
 				before[f.RuleID]++
-				if len(out.Gone) < maxExamples && !sameFinding(now.masked, f) {
+				if len(out.Gone) < examples && !sameFinding(now.masked, f) {
 					out.Gone = append(out.Gone, exampleOf(flow, path, text, f))
 				}
 			}
@@ -494,7 +541,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 			}
 			for _, f := range now.masked {
 				after[f.RuleID]++
-				if len(out.Added) < maxExamples && !sameFinding(old.masked, f) {
+				if len(out.Added) < examples && !sameFinding(old.masked, f) {
 					out.Added = append(out.Added, exampleOf(flow, path, text, f))
 				}
 			}
@@ -747,17 +794,41 @@ func (s *Services) PackPreview(ctx context.Context, req console.PackPreviewReque
 	if req.Source == "" {
 		return console.PackPreview{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "source", Message: "source is required"}
 	}
-	before, after, digest, err := s.h.previewPack(req.Source, req.Rollback)
+	if req.Flows < 0 || req.Flows > maxBacktest {
+		return console.PackPreview{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "flows", Message: "flows must be between 0 and 500"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, backtestTimeout)
+	defer cancel()
+	p, revision, err := s.h.packPreviewResult(ctx, req.Source, req.Rollback, req.Flows)
 	if err != nil {
 		return console.PackPreview{}, mapped(err)
 	}
-	changes, err := packDiff(before, after)
-	if err != nil {
-		return console.PackPreview{}, mapped(err)
+	hits := map[string]int64{}
+	if rows, err := s.h.reader.Rules(ctx); err == nil {
+		for _, r := range rows {
+			hits[r.ID] = int64(r.Count)
+		}
 	}
-	out := console.PackPreview{Meta: s.meta(), Source: req.Source, Revision: after.Revision, Digest: digest, Rollback: req.Rollback, Changes: []console.RuleChange{}, Problems: []console.Problem{}}
-	for _, c := range changes {
-		out.Changes = append(out.Changes, console.RuleChange{Rule: string(c.Rule), Change: c.Change, Before: string(c.BeforeAction), After: string(c.AfterAction)})
+	out := console.PackPreview{Meta: s.meta(), Source: req.Source, Revision: revision, Digest: p.Digest, Rollback: req.Rollback,
+		Changes: []console.RuleChange{}, ExceptionsChanged: p.ExceptionsChanged, Problems: []console.Problem{},
+		Replay: console.PackReplay{Available: p.Replay.Available, Flows: p.Replay.Flows, Fields: p.Replay.Fields, Skipped: p.Replay.Skipped,
+			SkipReasons: map[string]int{}, Partial: p.Replay.Partial, Rules: []console.PackRuleDelta{}}}
+	for k, v := range p.Replay.SkipReasons {
+		out.Replay.SkipReasons[k] = v
+	}
+	switch {
+	case !s.h.eval.Available():
+		out.Replay.Reason = "evaluation_unavailable"
+	case s.h.hideReplay:
+		out.Replay.Reason = "originals_not_stored"
+	}
+	for _, c := range p.Changes {
+		out.Changes = append(out.Changes, console.RuleChange{Rule: string(c.Rule), Change: c.Change, Fields: nonNil(slices.Clone(c.Fields)),
+			Before: string(c.BeforeAction), After: string(c.AfterAction), JournalHits: hits[string(c.Rule)]})
+	}
+	for _, d := range p.Replay.Rules {
+		out.Replay.Rules = append(out.Replay.Rules, console.PackRuleDelta{Rule: string(d.Rule), Before: int64(d.Before), After: int64(d.After),
+			ObservedBefore: int64(d.ObservedBefore), ObservedAfter: int64(d.ObservedAfter)})
 	}
 	return out, nil
 }

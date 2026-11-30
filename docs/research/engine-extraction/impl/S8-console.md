@@ -264,3 +264,53 @@ plugins/cliproxy: go vet, go test ./... — ok
 - engine и плагин: vet и test — ok.
 
 Под нагрузкой машины (load average около 50 на 4 CPU, параллельные исполнители) один прогон дал `TestServicesEvaluateOnEngine` (лимит draft 5 с) и таймаут `rulesmgr` 10 мин. При обычной нагрузке оба зелёные: inspector 43 с, rulesmgr 124 с. `TestWebSocketTransport` S1 однажды упал в комбинированном прогоне и прошёл 5 из 5 при повторе. Это нестабильность под нагрузкой; к S8 тест не относится.
+
+## Исправления по рецензии Codex
+
+Рецензия: [S8-review-codex.md](S8-review-codex.md), проверен `783ff14`. Закоммичена вместе с исправлениями. Пробы рецензента превращены в регрессионные тесты.
+
+| Находка | Решение | Тест |
+|---|---|---|
+| B1 — локальная консоль без ключа | Портал L всегда за `RequireKey`, loopback не исключение. Ключ: `LLM_GUARD_ADMIN_KEY`, иначе HMAC от ключа проекта (стабилен, отличается от ключа проекта), без ключа проекта — случайный на запуск. Ключ, который не задал оператор, печатается при старте. Описано в README, `docs/configuration.md` и миграционной заметке. Acceptance-тест Codex передаёт ключ | `cmd/llm-guard TestLocalConsoleRequiresKey` (сборка локального прокси: 401 без ключа на loopback, 200 с напечатанным ключом, ключ стабилен) |
+| B2 — оригиналы observe-находок без reveal | `sent_request` без reveal выдаётся только как полный masked view: без observe-находок, без `observe_skipped`, с полным Coverage. Кроме того, он должен пройти `EvaluatePrivateCopy` по всем членам JSON под **текущей** политикой control (`WithSnapshots`). Иначе `reveal_required` для Body, Conversation и метаданных Flow. Находки, исключения, сниппеты и примеры аналитики уже требовали reveal | `TestServicesObservedOriginalsNeedReveal` (проба рецензента: observe-правило оставило e-mail; observe_skipped), `TestServicesSentRequestNeedsPrivateCopy` |
+| I1 — зависимость от `engine/<pkg>` | Inspector больше не импортирует `detect` и `protocol`: схема редактора, сниппеты, replay, draft, examples и privateCopy идут через `Evaluate`. Остаются: `catalog` (19 файлов: разбор и патчи правил, слои, `Exception`, `Source`), `domain` (16: имена `RuleID`/`RuleAction`/`Category`, `Shadowed`, `WireFormat`), `ruleset` и `detect` в `rulesmgr/manager.go` (компиляция снимка control, `Engine()` для прокси, `CostSample`) | см. список ниже |
+| I2 — `rule-action?rule=` и `rule-verdicts?rule=` | Явные адаптеры путевых идентификаторов: `rule` → `Rules=[rule]` и `Verdict.Rule`; расхождение с телом — `invalid` | `TestManifestQueryDecodesForEveryOperation` (все параметры manifest для всех операций, включая мутации), `TestPathAdaptersAndStrictBodies` |
+| I3 — CAS у Reload и Verdict вне замка | `rulesmgr.ReloadAudited(audit)`: сравнение и перечитывание под одним замком. `rulesmgr.Guard(expected, f)`: compare-and-apply для изменений вне каталога (verdict). `Audit.Applied` получает ревизию, которую опубликовала сама операция, и её возвращает `ChangeResult.Revision` | `TestGuardHoldsCatalogChanges` (барьер: изменение не публикуется, пока держит Guard; устаревшая ревизия у reload) |
+| I4 — поддельная личность в аудите | История правил v3 (миграция v2→v3 сохраняет историю): `principal` (проверенный `model:subject`) отдельно от `actor` (подпись). Старый HTTP L ставит principal `L:console-key` через `RequireKey`; заголовок `X-LLM-Guard-Actor` — только подпись. Audit берёт Provider/Subject только из principal | `TestServicesAuditIdentity` (проба рецензента `L:forged-admin` и подделка через `ChangeNote.Label`) |
+| I5 — фиктивный AuditID, нет operation | `audit_id` и `operation` пишутся в историю. `ChangeResult.AuditID` — ID записи. `Audit` фильтрует по subject и operation в SQL (`rulehistory.Find`) | `TestServicesAuditIdentity` |
+| I6 — потеря данных Event, ложная полнота | Record хранит Coverage целиком, RequestID/AttemptID, фазы Timing и CacheHit, `TotalBytes` всех тел (и у опущенных privacy), `SourceRevision`, `FingerprintKeyID`, `ShadowedTruncated`, `ConfirmedThrough`. Service берёт Coverage как есть; у старых записей — `complete=false`, `coverage_unknown` | `TestServicesKeepEngineEventData` (Event → Sink → store → Services) |
+| I7 — PackPreview беднее legacy | DTO S3 расширен: `PackPreviewRequest.Flows`, `RuleChange.Fields`, `PackPreview.ExceptionsChanged`, `PackReplay` (available, flows, fields, skip_reasons, partial, reason, дельты masked/observed). Одна реализация `packPreviewResult` для обоих транспортов; `JournalHits` из журнала | `TestServicesPackPreviewParity`, `TestPackPreviewEffectiveRulesAndJournal` |
+| I8 — Validate поглощал ошибки Evaluate | Любой отказ, Fault, `Accepted=false` или deadline editor-оценки — ошибка, а не `Valid=true`. Validate получил собственный deadline | `TestServicesValidateNeverHidesEngineRefusal` (fake evaluator: fault, budget, не-accepted, deadline) |
+| I9 — skip на любой ошибке; удалённые compound-тесты | `evaluationtest.Service` падает, а не пропускает тест. Оба случая перенесены на `EvaluateExamples.Hit`: нужный keyword-контекст без соседнего секрета; шаблон с `{{known_city}}` | `TestSnippetCompoundContextOnEngine`, `TestSnippetCatalogMacroOnEngine` |
+| I10 — лимиты не применялись | `limitsOf`: каждый лимит — минимум запроса и потолка сервера. `max_bytes` ограничивает sample и document, `max_findings` — CapturePolicy и результат (`complete=false`, `max_findings`), `max_flows` — backtest, `timeout_ms` — deadline всех операций, включая Validate. Не больше 2 одновременных replay, сверх — ожидание до deadline, затем `unavailable` с retry | `TestServicesApplyEvaluationLimits` |
+| M1 — лишняя `}` после JSON | Второй `Decode` обязан вернуть `io.EOF` | `TestPathAdaptersAndStrictBodies` |
+| M2 — пустая ревизия без RuleControl | Ревизия и политика для оценок берутся из `WithSnapshots`, его задаёт и сборка прокси | `TestServicesRevisionWithoutRuleControl` |
+
+**Чего не хватает публичному API для S15 (I1, архитектору):**
+1. **Интроспекция скомпилированной политики для control:** правила с action/configured, scope, tags и types, источники по слоям, версии, сроки, orphans, эффективные исключения. Сейчас это `ruleset.Set`, а у `engine.Policy` есть только `Revision`.
+2. **Операции над исходниками правил:** `DecodeRule`, патч поверх нижних слоёв (overlay консоли), `EffectiveYAML`, `RuleVersion`, тип `Exception` и слои. Это либо публичный пакет схемы правил, либо control-API движка.
+3. **Стоимость правил:** `Engine.Costs()` и частота выборки (`CostSample`).
+4. **Имена `RuleID`, `RuleAction`, `Category`, `WireFormat`, `Shadowed`:** либо публичные типы engine, либо строки, которыми владеет console.
+
+`Engine()` у rulesmgr нужен прокси до S11; после S11 его можно удалить. Перевод остальных мест — после того как эти операции появятся (S15).
+
+**Не сделано:**
+- аудит **отказанных** мутаций и операций reveal: история правил пишет только опубликованные изменения каталога, а verdict-разметка хранится в журнале без записи аудита. Это требует отдельного журнала операций;
+- пространство имён отпечатков (`FingerprintKeyID`) хранится в журнале, но в DTO S3 такого поля нет.
+
+**Проверки:** см. раздел ниже.
+
+### Проверки после исправлений
+
+`GOCACHE=/home/user/llmguard-research/gocache-s8`, `GOTMPDIR=…/gotmp-s8`; load average во время прогона 7–10.
+
+```
+gofmt -l cmd internal test console engine plugins   # пусто
+корень:  go vet ./... и -tags acceptance — чисто
+         go test ./... — ok (cmd 9.4s, guard 28.4s, …); go test -tags acceptance ./test/acceptance/ — ok 5.8s
+console: gofmt/vet чисто; go test ./... — 8 пакетов ok; inspector -v: 0 SKIP
+engine:  vet, test — ok
+plugins/cliproxy: vet, test — ok
+```
+
+Регрессии S1 в полном прогоне `internal/guard` зелёные. Есть одна особенность, и она не связана с S8. Прогон только подмножества `go test ./internal/guard -run 'Tunnel|Admission|WebSocket|Budget|CompatibleGateway'` стабильно роняет `TestWebSocketTransport` (`registered upgrade: status 0, err EOF`). Ровно так же он падает в чистой интеграционной ветке — и на `6f79b17`, и на последнем `a577264`. Отдельно (`-run TestWebSocketTransport`, 5 из 5) и в полном прогоне пакета тест проходит. Это изоляция тестов S1, передаю координатору.

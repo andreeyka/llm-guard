@@ -42,7 +42,7 @@ var (
 // NewServices builds the services of one console instance. host names the
 // host kind reported by Health ("proxy" or "cpa").
 func NewServices(instance, host string, reader Reader, status func() Status, opts ...Option) *Services {
-	h := handlers{reader: reader, info: status, promote: true, eval: nil, transport: DefaultTransport()}
+	h := handlers{reader: reader, info: status, promote: true, eval: nil, transport: DefaultTransport(), replaySlots: make(chan struct{}, maxReplays)}
 	h.transport.InstanceID = instance
 	for _, o := range opts {
 		o(&h)
