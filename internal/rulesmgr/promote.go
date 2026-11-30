@@ -130,8 +130,8 @@ func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.R
 		return nil, err
 	}
 	if next.Revision != snap.Revision {
-		for pos, r := range snap.catalog.Rules {
-			if snap.RuleYAML[r.ID] != next.RuleYAML[r.ID] || r.ID != next.catalog.Rules[pos].ID {
+		for pos, r := range snap.Catalog.Rules {
+			if snap.RuleYAML[r.ID] != next.RuleYAML[r.ID] || r.ID != next.Catalog.Rules[pos].ID {
 				return nil, fmt.Errorf("%w: %s изменит определение или порядок правила %s (%s)", ErrPromotionConflict, target, r.ID, strings.Join(snap.Sources[r.ID].Layers, ", "))
 			}
 		}

@@ -1,7 +1,8 @@
 // Package rulesmgr owns the running rule catalog. It reads the rule layers
-// from disk, compiles them into an immutable snapshot and swaps it in
-// atomically: on any error the running snapshot stays. The console edits the
-// top layer, console-rules.yaml, through the same path.
+// from disk and rule bundles, compiles them with engine/ruleset into an
+// immutable snapshot and swaps it in atomically: on any error the running
+// snapshot stays. The console edits the top layer, console-rules.yaml,
+// through the same path.
 package rulesmgr
 
 import (
@@ -22,41 +23,21 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/rules"
+	"github.com/andreeyka/llm-guard/engine/ruleset"
 	"llm-guard/internal/config"
 	"llm-guard/internal/endpoints"
 )
 
 // Snapshot is immutable after publication. Consumers retain it for a whole flow.
 type Snapshot struct {
-	Engine    *detect.Engine
+	ruleset.Set
 	Endpoints *endpoints.Catalog
-	Revision  string
-	RuleYAML  map[domain.RuleID]string
-	// ExceptionsYAML is the effective exception list for revision history.
-	ExceptionsYAML string
-	// Versions is a short hash of each rule's YAML: it changes only when that rule does.
-	Versions map[domain.RuleID]string
-	// Configured holds the action defined below the console layer for each
-	// rule whose action the console changed.
-	Configured map[domain.RuleID]domain.RuleAction
-	// Expires holds active deadlines, including those on orphaned patches.
-	Expires map[domain.RuleID]time.Time
-	// Sources tells which layers define each rule.
-	Sources map[domain.RuleID]catalog.Source
-	// Orphans are console overrides of rules no longer in the catalog. They
-	// stay in the console file and apply again once the rule returns.
-	Orphans []domain.RuleID
 
-	in      inputs
-	catalog catalog.Catalog
-	// below is the catalog without the console layer: console patches are relative to it.
-	below catalog.Catalog
+	in inputs
 }
 
 // inputs is everything a snapshot is built from, as read from disk.
@@ -442,7 +423,7 @@ func (m *Manager) reloadLocked(trigger Trigger) error {
 		m.recordChange(expiry)
 	}
 	if previous == nil || previous.Revision != next.Revision {
-		slog.Info("rules loaded", "trigger", trigger, "rules", len(next.catalog.Rules), "revision", next.Revision[:12])
+		slog.Info("rules loaded", "trigger", trigger, "rules", len(next.Catalog.Rules), "revision", next.Revision[:12])
 	}
 	return nil
 }
@@ -488,84 +469,17 @@ func (m *Manager) recordChange(c Change) {
 }
 
 // build compiles a snapshot: the hand-written layers, then the console layer.
+// The endpoint routes are part of its revision.
 func (m *Manager) build(in inputs) (*Snapshot, error) {
-	below, err := catalog.LoadLayerFiles(rules.FS, slices.Concat(in.bundles, in.layers))
-	if err != nil {
-		return nil, err
-	}
-	full := below.Clone()
-	configured := map[domain.RuleID]domain.RuleAction{}
+	var console *catalog.LayerFile
 	if in.console != nil {
-		if err = full.Apply(catalog.LayerFile{Name: RulesFile, Data: in.console}); err != nil {
-			return nil, err
-		}
-		// Apply updates existing rules in place and appends new definitions.
-		for i, rule := range below.Rules {
-			if full.Rules[i].Action != rule.Action {
-				configured[rule.ID] = rule.Action
-			}
-		}
+		console = &catalog.LayerFile{Name: RulesFile, Data: in.console}
 	}
-	if err = checkExamples(full); err != nil {
-		return nil, err
-	}
-	engine, err := detect.New(full)
-	if err != nil {
-		var ce *catalog.ConfigError
-		if errors.As(err, &ce) {
-			if file := full.Sources[ce.RuleID].File; file != "" {
-				return nil, &catalog.LayerError{File: file, Err: err}
-			}
-		}
-		return nil, err
-	}
-	source, err := full.EffectiveYAML()
+	set, err := ruleset.Compile(ruleset.Input{Builtins: rules.FS, Layers: slices.Concat(in.bundles, in.layers), Console: console, Bound: []any{in.routes.Entries()}})
 	if err != nil {
 		return nil, err
 	}
-	versions := make(map[domain.RuleID]string, len(source))
-	h := sha256.New()
-	enc := json.NewEncoder(h)
-	// Rule order participates in detection precedence.
-	for _, r := range full.Rules {
-		versions[r.ID] = catalog.RuleVersion(source[r.ID])
-		if err = enc.Encode(source[r.ID]); err != nil {
-			return nil, err
-		}
-	}
-	var exceptionsYAML string
-	if len(full.Exceptions) > 0 {
-		data, err := yaml.Marshal(full.Exceptions)
-		if err != nil {
-			return nil, err
-		}
-		exceptionsYAML = string(data)
-		if err := enc.Encode(exceptionsYAML); err != nil {
-			return nil, err
-		}
-	}
-	if err = enc.Encode(in.routes.Entries()); err != nil {
-		return nil, err
-	}
-	return &Snapshot{Engine: engine, Endpoints: in.routes, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, ExceptionsYAML: exceptionsYAML,
-		Versions: versions, Configured: configured, Expires: full.Expires, Sources: full.Sources, Orphans: full.Orphans,
-		in: in, catalog: full, below: below}, nil
-}
-
-// Rule returns the rule as running, or false.
-func (s *Snapshot) Rule(id domain.RuleID) (catalog.Rule, bool) {
-	if i := s.catalog.Index(id); i >= 0 {
-		return s.catalog.Rules[i], true
-	}
-	return catalog.Rule{}, false
-}
-
-// Base returns the rule as the layers below the console define it.
-func (s *Snapshot) Base(id domain.RuleID) (catalog.Rule, bool) {
-	if i := s.below.Index(id); i >= 0 {
-		return s.below.Rules[i], true
-	}
-	return catalog.Rule{}, false
+	return &Snapshot{Set: *set, Endpoints: in.routes, in: in}, nil
 }
 
 // Watch reloads the rules when their files change on disk, checking every
@@ -786,23 +700,6 @@ func (m *Manager) Status() Status {
 	}
 	sort.Strings(out.Orphans)
 	return out
-}
-
-// checkExamples runs each rule that declares examples on its own.
-func checkExamples(c catalog.Catalog) error {
-	for _, r := range c.Rules {
-		if r.Examples == nil {
-			continue
-		}
-		file := c.Sources[r.ID].File
-		if file == "" {
-			file = c.Sources[r.ID].Set + ".yaml"
-		}
-		if err := RunExamples(r, c.Exceptions...); err != nil {
-			return &catalog.LayerError{File: file, Err: err}
-		}
-	}
-	return nil
 }
 
 // Costs is the sampled scanning cost of each rule since the running catalog was built.

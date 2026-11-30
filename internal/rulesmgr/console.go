@@ -2,7 +2,6 @@ package rulesmgr
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -477,46 +476,11 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (
 	}
 	solo := rule
 	solo.Action = domain.Enforce
-	alone, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: next.catalog.Exceptions})
+	alone, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: next.Catalog.Exceptions})
 	if err != nil {
 		return nil, err
 	}
 	return &Draft{Rule: rule, Engine: next.Engine, Alone: alone, Current: snap.Engine, previous: snap, next: next}, nil
-}
-
-// RunExamples checks the examples of one rule, run on its own and enforced.
-func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
-	if r.Examples == nil {
-		return nil
-	}
-	solo := r
-	solo.Action = domain.Enforce
-	solo.Examples = nil
-	engine, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: exceptions})
-	if err != nil {
-		return err
-	}
-	run := func(list string, texts []string, want bool) error {
-		for i, text := range texts {
-			res, err := engine.DetectSample(context.Background(), text, r.Field)
-			if err != nil {
-				return err
-			}
-			found := slices.ContainsFunc(res.Findings, func(f domain.Finding) bool { return f.RuleID == r.ID })
-			if found != want {
-				detail := "the rule finds nothing in this text"
-				if found {
-					detail = "the rule finds a value in this text"
-				}
-				return &catalog.ConfigError{Kind: catalog.ConfigErrorExample, RuleID: r.ID, Field: fmt.Sprintf("examples.%s[%d]", list, i), Detail: detail}
-			}
-		}
-		return nil
-	}
-	if err = run("match", r.Examples.Match, true); err != nil {
-		return err
-	}
-	return run("skip", r.Examples.Skip, false)
 }
 
 // writeAtomic replaces dir/name so a crash never leaves half a file.
