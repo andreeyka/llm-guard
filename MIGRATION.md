@@ -596,3 +596,24 @@ history: {store: sqlite}
 
 На stock CPA самопроверка охватывает все зарегистрированные маршруты; при конфликте management- и resource-маршруты M/S отвечают `503`, включая запросы с `X-Management-Key`.
 Подробности: [миграция плагина CPA](docs/plugins/cliproxy.md#аудит-v010).
+
+## Аудит v0.1.0, PX-3: WebSocket API форка и ошибки соединения
+
+**Было:** форк сохранял все сообщения обычной WebSocket-сессии в
+`WebSocketData.Messages` и вызывал `Addon.WebSocketMessage`; при ошибке
+upstream клиент мог получить пустой HTTP 200, а рукопожатие не имело таймаута.
+
+**Стало:** удалены тип `WebSocketMessage`, поле `WebSocketData.Messages` и
+колбэк `WebSocketMessage` из `Addon`, `BaseAddon` и `LogAddon`. Нерелейные
+сообщения передаются потоком без записи; `Flow.WebSocket` остаётся маркером
+сессии, `WebSocketStart` и `WebSocketEnd` сохранены. При отказе upstream в
+апгрейде клиент получает HTTP 502 `upstream_refused_upgrade`, при таймауте —
+504 `upstream_timeout`, при иной ошибке подключения — 502
+`upstream_unavailable`; тело и заголовки upstream не передаются. Таймаут
+рукопожатия — 30 секунд, минимальная версия upstream TLS — 1.2.
+
+**Что делать:** пользователям форка убрать чтение `Messages` и старый колбэк;
+для обработки сообщений использовать `WebSocketRelayer` / `WebSocketRelay`
+с явным `MaxMessageBytes`. Сам llm-guard уже использует этот API, менять его
+конфигурацию не требуется. Клиентам учитывать HTTP 502/504 при неудачном
+WebSocket-апгрейде вместо прежнего пустого 200.
