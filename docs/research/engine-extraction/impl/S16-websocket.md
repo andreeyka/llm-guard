@@ -12,8 +12,8 @@ Codex и другие клиенты OpenAI Responses, работающие по
 |---|---|
 | `a80685a` | WIP первого исполнителя после восстановления: реестр, relay в go-mitmproxy, `internal/guard/websocket.go`, тесты; исправлена гонка в проверке журнала |
 | `8e63437` | слияние интеграционной ветки (`0ca1961`), без конфликтов |
-| следующий | `response.append` (действие `continue`) и `response.interrupt`; `BeginRequest.Continues`, `Completion.ResponseID`; документация |
-| этот | отчёт |
+| `5cc9e7d` | `response.append` (действие `continue`) и `response.interrupt`; `BeginRequest.Continues`, `Completion.ResponseID`; документация |
+| `45d2532` | отчёт |
 
 ## Что сделано
 
