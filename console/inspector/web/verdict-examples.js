@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, sendJSON, ReasonField, Notice } from './lib.js'
+import { api, html, sendJSON, ReasonField, Notice } from './lib.js'
 import { changeError } from './exceptions.js'
 
 const size = new TextEncoder()
@@ -8,7 +8,7 @@ const maxBytes = 4 * 1024
 
 // Build one editor save for the entire selection, including marks outside the top list.
 async function prepareExamples(rule, mark) {
-  const path = '/api/v1/rules/' + encodeURIComponent(rule)
+  const path = api('rules/') + encodeURIComponent(rule)
   const src = await sendJSON('GET', path + '/source')
   const marks = mark ? [mark] : await sendJSON('GET', path + '/verdicts')
   const examples = { match: [...(src.model.examples?.match || [])], skip: [...(src.model.examples?.skip || [])] }
@@ -18,7 +18,7 @@ async function prepareExamples(rule, mark) {
     let text
     if (!v.flow_id || !v.hit_id) { unavailable++; continue }
     try {
-      const snippet = await sendJSON('GET', `/api/v1/flows/${encodeURIComponent(v.flow_id)}/hits/${encodeURIComponent(v.hit_id)}/snippet`)
+      const snippet = await sendJSON('GET', api(`flows/${encodeURIComponent(v.flow_id)}/hits/${encodeURIComponent(v.hit_id)}/snippet`))
       if (snippet.rule !== rule || snippet.value !== v.value) throw new Error('Срабатывание не соответствует отмеченному значению.')
       text = snippet.text
     } catch (e) {

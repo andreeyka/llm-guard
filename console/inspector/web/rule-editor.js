@@ -2,7 +2,7 @@
 // sandbox and a replay of recent journal requests. The server compiles every
 // draft against the whole catalog; nothing is applied until "Save".
 import { useEffect, useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, stored, store, formatCount, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, sendJSON, stored, store, formatCount, ReasonField, Notice, Loading } from './lib.js'
 import { PromoteDialog } from './rule-promote.js'
 
 // --- Labels -----------------------------------------------------------------
@@ -444,7 +444,7 @@ function Backtest({ source, replaces, disabled, originals }) {
   const [state, setState] = useState({})
   const run = () => {
     setState({ loading: true })
-    sendJSON('POST', '/api/v1/rule-drafts/backtest', { source, replaces, flows: Number(flows) }).then(
+    sendJSON('POST', api('rule-drafts/backtest'), { source, replaces, flows: Number(flows) }).then(
       data => setState({ data, source }),
       e => setState({ error: e.data?.error ? label(problemLabels, e.data.error.kind, e.data.error.message) : e.message }))
   }
@@ -511,7 +511,7 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status, onMov
   useEffect(() => {
     const ctl = new AbortController()
     setPending(true)
-    const t = setTimeout(() => sendJSON('POST', '/api/v1/rule-drafts', { source, replaces, sample }, ctl.signal).then(
+    const t = setTimeout(() => sendJSON('POST', api('rule-drafts'), { source, replaces, sample }, ctl.signal).then(
       d => {
         if (ctl.signal.aborted) return
         setDraft(d)
@@ -542,14 +542,14 @@ function EditorBody({ schema, info, initial, initialSample, isNew, status, onMov
     const target = isNew ? ruleId : id
     setSaving(true)
     setFailure(null)
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(target)}`, { source, create: isNew, reason: reason.trim() || undefined }).then(
+    sendJSON('PUT', api(`rules/${encodeURIComponent(target)}`), { source, create: isNew, reason: reason.trim() || undefined }).then(
       () => { location.hash = href(['rules'], { q: target, saved: target }) },
       e => { setSaving(false); setFailure(e.data?.error ? `${label(problemLabels, e.data.error.kind, e.data.error.message)}${e.data.error.field ? ` (${fieldName(e.data.error.field)})` : ''}` : e.message) })
   }
   const remove = () => {
     setAsking(false)
     setSaving(true)
-    sendJSON('DELETE', `/api/v1/rules/${encodeURIComponent(id)}`, reason.trim() ? { reason: reason.trim() } : undefined).then(
+    sendJSON('DELETE', api(`rules/${encodeURIComponent(id)}`), reason.trim() ? { reason: reason.trim() } : undefined).then(
       () => { location.hash = href(['rules'], { q: id }) },
       e => { setSaving(false); setFailure(e.data?.error ? label(problemLabels, e.data.error.kind) : e.message) })
   }
@@ -611,8 +611,8 @@ export function RuleEditor({ id, query, status }) {
   const isNew = !id
   const from = query.get('from')
   const [movedTo, setMovedTo] = useState('')
-  const schema = useFetch('/api/v1/rule-schema')
-  const src = useFetch(id ? `/api/v1/rules/${encodeURIComponent(id)}/source` : from ? `/api/v1/rules/${encodeURIComponent(from)}/source` : null, movedTo)
+  const schema = useFetch(api('rule-schema'))
+  const src = useFetch(id ? api(`rules/${encodeURIComponent(id)}/source`) : from ? api(`rules/${encodeURIComponent(from)}/source`) : null, movedTo)
   const [template, setTemplate] = useState(templates[0].id)
   if (status && !status.rule_control) {
     return html`<section class="page"><a class="back" href="#/rules">← Все правила</a>

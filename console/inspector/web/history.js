@@ -1,7 +1,7 @@
 // Rule history: every change of the running catalog, with a diff and a way
 // to bring an earlier version back through the console editor's save.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, formatTime, formatCount, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, sendJSON, formatTime, formatCount, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 
 const triggers = {
   startup: ['Запуск', 'Изменилось, пока сервер был остановлен'], signal: ['SIGHUP', 'Перечитано по сигналу'],
@@ -53,7 +53,7 @@ function Event({ e, control, active }) {
   // Restoring writes the old version as the console layer, as a save in the editor does.
   const restore = () => {
     setState({ busy: true })
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(e.rule)}`, { source: e.before, create: !active, reason: reason.trim() || undefined }).then(
+    sendJSON('PUT', api(`rules/${encodeURIComponent(e.rule)}`), { source: e.before, create: !active, reason: reason.trim() || undefined }).then(
       () => setState({ done: true }),
       err => setState({ error: err.data?.error ? `${err.data.error.message}${err.data.error.field ? ` (${err.data.error.field})` : ''}` : err.message }))
   }
@@ -89,9 +89,9 @@ export function RuleHistory({ query, control }) {
   const rule = query.get('rule') || ''
   const [pages, setPages] = useState([0])
   const [filter, setFilter] = useState(rule)
-  const active = useFetch('/api/v1/rules')
+  const active = useFetch(api('rules'))
   const ids = new Set((active.data || []).filter(r => r.active).map(r => r.id))
-  const list = pages.map(before => ({ before, page: useFetch(`/api/v1/rule-history?limit=50${rule ? '&rule=' + encodeURIComponent(rule) : ''}${before ? '&before=' + before : ''}`) }))
+  const list = pages.map(before => ({ before, page: useFetch(api(`rule-history?limit=50${rule ? '&rule=' + encodeURIComponent(rule) : ''}${before ? '&before=' + before : ''}`)) }))
   const items = list.flatMap(p => p.page.data?.items || [])
   const last = list[list.length - 1].page
   const since = list[0].page.data?.since && formatTime(list[0].page.data.since)

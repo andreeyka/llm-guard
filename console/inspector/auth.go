@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"io/fs"
+	"github.com/andreeyka/llm-guard/console"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -15,29 +15,27 @@ import (
 	"time"
 )
 
-const (
-	sessionCookie   = "__Host-llmguard"
-	sessionPath     = "/api/v1/session"
-	sessionLifetime = 30 * 24 * time.Hour
-)
+const sessionCookie = "__Host-llmguard"
 
-// RequireKey puts the console behind key. The viewer's static files stay
-// public so the browser can draw the sign-in screen; they hold no journal data.
-// Everything else needs a session cookie from POST /api/v1/session or an
-// Authorization: Bearer header. Loopback clients get no exemption.
-func RequireKey(next http.Handler, key Key, now func() time.Time) http.Handler {
-	assets, err := fs.Sub(webFiles, "web")
-	if err != nil {
-		panic(err)
+// RequireKey puts the console behind key: model L of the console contract.
+// The viewer's assets stay public so the browser can draw the sign-in screen;
+// they hold no journal data. Everything else needs a session cookie from
+// POST {base}session or an Authorization: Bearer header. Loopback clients get
+// no exemption. A session lasts policy.LocalTTL, by default 30 days.
+func RequireKey(h *Handler, key Key, now func() time.Time, policy console.SessionPolicy) http.Handler {
+	ttl := policy.LocalTTL
+	if ttl <= 0 {
+		ttl = console.DefaultLocalSessionTTL
 	}
-	a := consoleAuth{key: key, mac: key.Derive("llm-guard/console-cookie/v1"), now: now}
+	a := consoleAuth{key: key, mac: key.Derive("llm-guard/console-cookie/v1"), now: now, ttl: ttl}
+	session := h.Transport().BasePath + "session"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		switch {
-		case r.URL.Path == sessionPath:
+		case r.URL.Path == session:
 			a.session(w, r)
-		case a.authorized(r) || publicAsset(assets, r):
-			next.ServeHTTP(w, r)
+		case a.authorized(r) || h.Public(r):
+			h.ServeHTTP(w, r)
 		default:
 			unauthorized(w)
 		}
@@ -56,21 +54,7 @@ type consoleAuth struct {
 	key Key
 	mac []byte
 	now func() time.Time
-}
-
-func publicAsset(assets fs.FS, r *http.Request) bool {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		return false
-	}
-	name := strings.TrimPrefix(r.URL.Path, "/")
-	if name == "" {
-		return true
-	}
-	if strings.HasPrefix(name, "api/") || !fs.ValidPath(name) {
-		return false
-	}
-	info, err := fs.Stat(assets, name)
-	return err == nil && !info.IsDir()
+	ttl time.Duration
 }
 
 func (a consoleAuth) authorized(r *http.Request) bool {
@@ -139,9 +123,9 @@ func (a consoleAuth) session(w http.ResponseWriter, r *http.Request) {
 		unauthorized(w)
 		return
 	}
-	expires := a.now().Add(sessionLifetime).Unix()
+	expires := a.now().Add(a.ttl).Unix()
 	cookie.Value = strconv.FormatInt(expires, 10) + "." + a.sign(expires)
-	cookie.MaxAge = int(sessionLifetime / time.Second)
+	cookie.MaxAge = int(a.ttl / time.Second)
 	http.SetCookie(w, cookie)
 	w.WriteHeader(http.StatusNoContent)
 }

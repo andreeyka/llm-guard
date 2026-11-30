@@ -3,6 +3,24 @@ import { html, useEffect, useState } from './vendor/preact-htm.js'
 
 export { html }
 
+// The transport that serves the console publishes its public bootstrap in
+// <meta name="llm-guard-transport">: same-origin mount paths, never secrets.
+// API URLs are built from its base_path; the console hardcodes no prefix, so
+// the same files work under the proxy listener, CPA management or a scoped
+// listener.
+const transport = (() => {
+  try {
+    return JSON.parse(document.querySelector('meta[name="llm-guard-transport"]')?.content || 'null')
+  } catch {
+    return null
+  }
+})()
+
+export function api(path) {
+  if (typeof transport?.base_path !== 'string' || !transport.base_path.endsWith('/')) throw new Error('Транспорт консоли не передал base_path.')
+  return transport.base_path + path
+}
+
 // Routes live in the hash: #/section/id/tab/detail?filters.
 export function parseRoute() {
   const raw = location.hash.slice(1) || '/flows'

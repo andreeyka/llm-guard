@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
 import { Replacement } from './findings.js'
 import { RemoteStatus } from './rule-packs.js'
@@ -212,7 +212,7 @@ const fileName = f => f.replace(/^rules\//, '').replace(/^endpoints\//, 'энд�
 // LoadStatus tells whether the rule files on disk are what runs, and why not.
 export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTemporary = false }) {
   const [tick, setTick] = useState(0)
-  const status = useFetch('/api/v1/rule-status', tick + ':' + refresh)
+  const status = useFetch(api('rule-status'), tick + ':' + refresh)
   const [reloading, setReloading] = useState(false)
   const [failure, setFailure] = useState(null)
   // Poll so files changed on disk and automatic reloads show up without a refresh.
@@ -235,7 +235,7 @@ export function LoadStatus({ control, onLoaded, onPromoteAll, refresh = 0, hasTe
   const reload = () => {
     setReloading(true)
     setFailure(null)
-    sendJSON('POST', '/api/v1/rule-reload', {}).then(
+    sendJSON('POST', api('rule-reload'), {}).then(
       () => { setReloading(false); setTick(n => n + 1) },
       e => { setReloading(false); setFailure(e.message) })
   }
@@ -304,7 +304,7 @@ function BulkBar({ selected, rows, consoleIds, onSelect, onApply, onPromote, bus
 
 export function RuleList({ query = new URLSearchParams(), control = false, promote = false }) {
   const [tick, setTick] = useState(0)
-  const rules = useFetch('/api/v1/rules', tick)
+  const rules = useFetch(api('rules'), tick)
   const [busy, setBusy] = useState({})
   const [failure, setFailure] = useState(null)
   // A switch stays pending until the refreshed list shows its result.
@@ -325,7 +325,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
     setAsking(null)
     setFailure(null)
     setBulkBusy(true)
-    sendJSON('PUT', '/api/v1/rule-actions', { ids, action, ...options }).then(
+    sendJSON('PUT', api('rule-actions'), { ids, action, ...options }).then(
       () => { setBulkBusy(false); setSelected(new Set()); setTick(t => t + 1) },
       e => { setBulkBusy(false); setFailure(`Правила не переключены: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
@@ -339,7 +339,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
     setAsking(null)
     setFailure(null)
     setBusy(b => ({ ...b, [rule.id]: action }))
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/action`, { action, ...options }).then(
+    sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/action`), { action, ...options }).then(
       () => setTick(t => t + 1),
       e => { setBusy(b => { const n = { ...b }; delete n[rule.id]; return n }); setFailure(`${rule.id}: ${e.data?.error?.message || switchErrors[e.status] || e.message}`) })
   }
@@ -450,7 +450,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
 
 export function RuleHits({ rule, query, selected }) {
   const size = 50
-  const list = useCursorList(`/api/v1/rules/${encodeURIComponent(rule)}/hits?limit=${size}`)
+  const list = useCursorList(api(`rules/${encodeURIComponent(rule)}/hits?limit=${size}`))
   return html`
     <div class="toolbar"><h2 class="toolbar-title">Срабатывания правила <code>${rule}</code></h2><span class="spacer"></span>
       <a class="btn" href="#/rules">Все правила</a></div>
@@ -472,7 +472,7 @@ export function RuleHits({ rule, query, selected }) {
 }
 
 export function RuleVersion({ rule, revision, control }) {
-  const v = useFetch(`/api/v1/rules/${encodeURIComponent(rule)}/versions/${encodeURIComponent(revision || '')}`)
+  const v = useFetch(api(`rules/${encodeURIComponent(rule)}/versions/${encodeURIComponent(revision || '')}`))
   return html`<section class="page">
     <a class="back" href="#/rules">← Все правила</a>
     <div class="editor-head"><h1>Правило <code>${rule}</code></h1><span class="spacer"></span>

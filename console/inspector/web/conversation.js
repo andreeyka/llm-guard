@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, getJSON, formatBytes, formatCount, Masked, replacements, Notice, Loading } from './lib.js'
+import { api, html, getJSON, formatBytes, formatCount, Masked, replacements, Notice, Loading } from './lib.js'
 
 const batch = 10
 const collapseAt = 1600
@@ -39,7 +39,7 @@ export function Conversation({ flow }) {
   const [source, setSource] = useState(sources[0])
   const [state, setState] = useState(null)
   const ctl = useRef(null)
-  const base = `/api/v1/flows/${encodeURIComponent(flow.id)}/conversation/${source}?limit=${batch}`
+  const base = api(`flows/${encodeURIComponent(flow.id)}/conversation/${source}?limit=${batch}`)
   const load = (before) => {
     ctl.current?.abort()
     const c = ctl.current = new AbortController()

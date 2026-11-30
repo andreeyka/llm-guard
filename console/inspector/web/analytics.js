@@ -1,7 +1,7 @@
 // Rule analytics: what one rule finds over the journal window, and a report
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
 import { VerdictExamples } from './verdict-examples.js'
 import { changeException, changeError } from './exceptions.js'
 import { consoleFile, PromoteDialog } from './rule-promote.js'
@@ -123,17 +123,17 @@ function ValueRow({ v, rule, total, control, onChanged, canBan, canPromote, whol
   const mark = verdict => {
     setBusy(true)
     setError(null)
-    sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
+    sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/verdicts`), { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
       .then(() => { setBusy(false); onChanged() }, e => { setBusy(false); setError(e.message) })
   }
   // The value goes to the rule's banlist through the console, like a save in the editor.
   const ban = () => {
     setBusy(true)
     setError(null)
-    sendJSON('GET', `/api/v1/rules/${encodeURIComponent(rule.id)}/source`).then(src => {
+    sendJSON('GET', api(`rules/${encodeURIComponent(rule.id)}/source`)).then(src => {
       const model = { ...src.model, banlist: [...new Set([...(src.model.banlist || []), v.example])] }
-      return sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}`, { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
-    }).then(() => sendJSON('PUT', `/api/v1/rules/${encodeURIComponent(rule.id)}/verdicts`, { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
+      return sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}`), { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
+    }).then(() => sendJSON('PUT', api(`rules/${encodeURIComponent(rule.id)}/verdicts`), { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
       .then(() => { setBusy(false); setAction(''); setReason(''); onChanged('Значение добавлено в banlist правила и отмечено как ложное.') }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
   }
   const exclude = async () => {
@@ -193,9 +193,9 @@ const wholeValue = model => {
 function Analytics({ rule, control, onRuleChanged }) {
   const [tick, setTick] = useState(0)
   const [saved, setSaved] = useState('')
-  const a = useFetch(`/api/v1/rules/${encodeURIComponent(rule.id)}/analytics?top=20`, tick)
-  const costs = useFetch('/api/v1/rule-costs')
-  const source = useFetch(control && rule.active ? `/api/v1/rules/${encodeURIComponent(rule.id)}/source` : null, tick)
+  const a = useFetch(api(`rules/${encodeURIComponent(rule.id)}/analytics?top=20`), tick)
+  const costs = useFetch(api('rule-costs'))
+  const source = useFetch(control && rule.active ? api(`rules/${encodeURIComponent(rule.id)}/source`) : null, tick)
   if (a.error) return html`<${Notice} tone="danger">${a.error}<//>`
   if (!a.data) return html`<${Loading}/>`
   const d = a.data
@@ -258,7 +258,7 @@ export function RulePage({ id, tab, query, control, promote }) {
   const [movedTo, setMovedTo] = useState('')
   const [tick, setTick] = useState(0)
   const refreshRule = () => setTick(n => n + 1)
-  const rules = useFetch('/api/v1/rules', tick)
+  const rules = useFetch(api('rules'), tick)
   const rule = rules.data?.find(r => r.id === id) || { id, active: false }
   const [label, tone] = states[rule.action] || []
   const tabs = [['analytics', 'Аналитика'], ['hits', 'Срабатывания']]
@@ -311,8 +311,8 @@ function LostRules({ title, hint, rows }) {
 }
 
 export function RuleReport() {
-  const report = useFetch('/api/v1/rule-report')
-  const catalog = useFetch('/api/v1/rules')
+  const report = useFetch(api('rule-report'))
+  const catalog = useFetch(api('rules'))
   if (report.error || catalog.error) return html`<section class="page"><${Notice} tone="danger">${report.error || catalog.error}<//></section>`
   if (!report.data || !catalog.data) return html`<section class="page"><${Loading}/></section>`
   const rules = Object.fromEntries(catalog.data.filter(r => r.active).map(r => [r.id, r]))

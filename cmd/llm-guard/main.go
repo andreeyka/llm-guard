@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/inspector"
 	"github.com/andreeyka/llm-guard/console/journal"
@@ -135,9 +136,10 @@ func run(file string) (result error) {
 		if cfg.Rules.Console == config.RulesConsoleWrite {
 			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
 		}
-		handler := inspector.NewHandler(reader, status, opts...)
+		portal := inspector.NewHandler(reader, status, opts...)
+		var handler http.Handler = portal
 		if pub != nil {
-			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
+			handler = inspector.RequireKey(portal, pub.adminKey, time.Now, console.SessionPolicy{})
 			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
 		}
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}

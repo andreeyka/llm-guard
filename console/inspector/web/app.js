@@ -1,5 +1,5 @@
 import { render, useEffect, useState } from './vendor/preact-htm.js'
-import { html, href, useRoute, useFetch, getActor, setActor, cleanActor, formatBytes, formatCount, LOCKED } from './lib.js'
+import { api, html, href, useRoute, useFetch, getActor, setActor, cleanActor, formatBytes, formatCount, LOCKED } from './lib.js'
 import { Login, signOut } from './login.js'
 import { FlowList } from './flows.js'
 import { FlowCard } from './flow.js'
@@ -50,7 +50,7 @@ function Header({ section, status, alerts }) {
   const s = status.data
   const nav = [['flows', 'Обмены'], ['rules', 'Правила'], ['stats', 'Статистика']]
   return html`<header class="top">
-    <a class="brand" href="#/flows"><img src="/favicon.svg" alt="" width="22" height="22"/><span>LLM Guard</span><small>журнал</small></a>
+    <a class="brand" href="#/flows"><img src="favicon.svg" alt="" width="22" height="22"/><span>LLM Guard</span><small>журнал</small></a>
     <nav class="tabs" aria-label="Разделы">
       ${nav.map(([id, label]) => html`<a href=${'#/' + id} aria-current=${section === id ? 'page' : null}>${label}</a>`)}
     </nav>
@@ -70,10 +70,10 @@ function App() {
   const route = useRoute()
   const { parts, query } = route
   const [section, id, tab, detail] = parts
-  const status = useFetch('/api/v1/status', section)
+  const status = useFetch(api('status'), section)
   const [locked, setLocked] = useState(false)
   const [tick, setTick] = useState(0)
-  const alerts = useFetch(locked ? null : '/api/v1/alerts', section + tick)
+  const alerts = useFetch(locked ? null : api('alerts'), section + tick)
   useEffect(() => {
     if (locked) return
     const timer = setInterval(() => setTick(n => n + 1), 30000)

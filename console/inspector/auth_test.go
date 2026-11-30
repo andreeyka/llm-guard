@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	consoleKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	otherKey   = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	sessionPath = "/api/v1/session"
+	consoleKey  = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	otherKey    = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 )
 
 type authFixture struct {
@@ -29,7 +31,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 	f := &authFixture{t: t, now: time.Unix(1_800_000_000, 0)}
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses"}}
 	inner := NewHandler(store, func() Status { return Status{ConsoleAuth: true} })
-	f.handler = RequireKey(inner, key, func() time.Time { return f.now })
+	f.handler = RequireKey(inner, key, func() time.Time { return f.now }, console.SessionPolicy{})
 	return f
 }
 

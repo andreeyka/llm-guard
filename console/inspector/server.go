@@ -3,15 +3,18 @@
 package inspector
 
 import (
+	"bytes"
 	"context"
 	"embed"
-	"github.com/andreeyka/llm-guard/console/evaluation"
+	"encoding/json"
+	"html/template"
 	"io/fs"
 	"net/http"
-	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
@@ -109,91 +112,150 @@ func WithEvaluation(s *evaluation.Service) Option { return func(h *handlers) { h
 // WithRulePromotion controls project file writes when rule control is enabled.
 func WithRulePromotion(enabled bool) Option { return func(h *handlers) { h.promote = enabled } }
 
-func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
-	api := handlers{reader: reader, info: status, promote: true, eval: evaluation.New(nil, nil)}
+// WithTransport mounts the API under BasePath and the viewer under
+// AssetBasePath, and publishes the config to the viewer as its bootstrap.
+// The default is the L listener of the proxy: /api/v1/ and /.
+func WithTransport(c console.UITransportConfig) Option { return func(h *handlers) { h.transport = c } }
+
+// DefaultTransport is the L listener layout of the proxy.
+func DefaultTransport() console.UITransportConfig {
+	return console.UITransportConfig{Meta: console.Meta{Schema: console.SchemaV1}, BasePath: "/api/v1/", AssetBasePath: "/",
+		Model: console.ModelL, Updates: console.UpdatePoll, PollIntervalMS: 5000}
+}
+
+// Handler is the console's HTTP transport for one mount: the API routes under
+// the base path and each viewer asset at its exact path under the asset base.
+type Handler struct {
+	http.Handler
+	transport console.UITransportConfig
+	assets    map[string]bool
+}
+
+// Transport is the mount and bootstrap configuration this handler serves.
+func (h *Handler) Transport() console.UITransportConfig { return h.transport }
+
+// Public reports whether r asks for a viewer asset. Assets hold no journal
+// data, so a sign-in screen can load before authentication.
+func (h *Handler) Public(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && h.assets[r.URL.Path]
+}
+
+// NewHandler builds the transport. It panics on an invalid transport, which
+// the host validates with UITransportConfig.Validate while reading its config.
+func NewHandler(reader Reader, status func() Status, opts ...Option) *Handler {
+	api := handlers{reader: reader, info: status, promote: true, eval: evaluation.New(nil, nil), transport: DefaultTransport()}
 	for _, o := range opts {
 		o(&api)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/status", api.status)
-	if api.alerts != nil {
-		mux.HandleFunc("GET /api/v1/alerts", func(w http.ResponseWriter, r *http.Request) { send(w, api.alerts(), nil) })
+	if err := api.transport.Validate(); err != nil {
+		panic(err)
 	}
-	mux.HandleFunc("GET /api/v1/stats", api.stats)
-	mux.HandleFunc("GET /api/v1/facets", api.facets)
-	mux.HandleFunc("GET /api/v1/flows", api.flows)
-	mux.HandleFunc("GET /api/v1/flows/{flow}", api.flow)
-	mux.HandleFunc("GET /api/v1/flows/{flow}/bodies/{kind}", api.body)
-	mux.HandleFunc("GET /api/v1/flows/{flow}/conversation/{kind}", api.conversation)
-	mux.HandleFunc("GET /api/v1/rules", api.rules)
-	mux.HandleFunc("GET /api/v1/rules/{rule}/hits", api.hits)
-	mux.HandleFunc("GET /api/v1/rules/{rule}/versions/{revision}", api.version)
+	base := api.transport.BasePath
+	mux := http.NewServeMux()
+	route := func(method, path string, h http.HandlerFunc) { mux.HandleFunc(method+" "+base+path, h) }
+	route("GET", "status", api.status)
+	if api.alerts != nil {
+		route("GET", "alerts", func(w http.ResponseWriter, r *http.Request) { send(w, api.alerts(), nil) })
+	}
+	route("GET", "stats", api.stats)
+	route("GET", "facets", api.facets)
+	route("GET", "flows", api.flows)
+	route("GET", "flows/{flow}", api.flow)
+	route("GET", "flows/{flow}/bodies/{kind}", api.body)
+	route("GET", "flows/{flow}/conversation/{kind}", api.conversation)
+	route("GET", "rules", api.rules)
+	route("GET", "rules/{rule}/hits", api.hits)
+	route("GET", "rules/{rule}/versions/{revision}", api.version)
 	if api.exceptions != nil {
-		mux.HandleFunc("GET /api/v1/exceptions", func(w http.ResponseWriter, r *http.Request) { send(w, api.exceptions(), nil) })
+		route("GET", "exceptions", func(w http.ResponseWriter, r *http.Request) { send(w, api.exceptions(), nil) })
 	}
 	if api.ruleStatus != nil {
-		mux.HandleFunc("GET /api/v1/rule-status", api.loadStatus)
+		route("GET", "rule-status", api.loadStatus)
 	}
 	if api.previewPack != nil {
-		mux.HandleFunc("POST /api/v1/rule-packs/preview", api.packPreview)
+		route("POST", "rule-packs/preview", api.packPreview)
 	}
 	if api.history != nil {
-		mux.HandleFunc("GET /api/v1/rule-history", api.ruleHistory)
+		route("GET", "rule-history", api.ruleHistory)
 	}
 	if api.analytics.Analytics != nil {
-		mux.HandleFunc("GET /api/v1/rules/{rule}/analytics", api.ruleAnalytics)
-		mux.HandleFunc("GET /api/v1/rule-report", api.ruleReport)
+		route("GET", "rules/{rule}/analytics", api.ruleAnalytics)
+		route("GET", "rule-report", api.ruleReport)
 		if api.control != nil {
-			mux.HandleFunc("PUT /api/v1/rules/{rule}/verdicts", api.setVerdict)
-			mux.HandleFunc("GET /api/v1/rules/{rule}/verdicts", api.markedValues)
-			mux.HandleFunc("GET /api/v1/flows/{flow}/hits/{hit}/snippet", api.hitSnippet)
+			route("PUT", "rules/{rule}/verdicts", api.setVerdict)
+			route("GET", "rules/{rule}/verdicts", api.markedValues)
+			route("GET", "flows/{flow}/hits/{hit}/snippet", api.hitSnippet)
 		}
 	}
 	if api.costs != nil {
-		mux.HandleFunc("GET /api/v1/rule-costs", api.ruleCosts)
+		route("GET", "rule-costs", api.ruleCosts)
 	}
 	if api.control != nil {
-		mux.HandleFunc("POST /api/v1/rule-packs/apply", api.packChange(false))
-		mux.HandleFunc("POST /api/v1/rule-packs/rollback", api.packChange(true))
-		mux.HandleFunc("POST /api/v1/exceptions", api.changeException)
-		mux.HandleFunc("DELETE /api/v1/exceptions", api.changeException)
-		mux.HandleFunc("PUT /api/v1/rules/{rule}/action", api.setAction)
-		mux.HandleFunc("PUT /api/v1/rule-actions", api.setActions)
-		mux.HandleFunc("POST /api/v1/rule-reload", api.reloadRules)
-		mux.HandleFunc("GET /api/v1/rule-promote", api.promotionPatch)
+		route("POST", "rule-packs/apply", api.packChange(false))
+		route("POST", "rule-packs/rollback", api.packChange(true))
+		route("POST", "exceptions", api.changeException)
+		route("DELETE", "exceptions", api.changeException)
+		route("PUT", "rules/{rule}/action", api.setAction)
+		route("PUT", "rule-actions", api.setActions)
+		route("POST", "rule-reload", api.reloadRules)
+		route("GET", "rule-promote", api.promotionPatch)
 		if api.promote {
-			mux.HandleFunc("POST /api/v1/rule-promote", api.promoteRules)
+			route("POST", "rule-promote", api.promoteRules)
 		}
-		mux.HandleFunc("GET /api/v1/rule-schema", api.ruleSchema)
-		mux.HandleFunc("GET /api/v1/rules/{rule}/source", api.ruleSource)
-		mux.HandleFunc("POST /api/v1/rule-drafts", api.ruleDraft)
-		mux.HandleFunc("POST /api/v1/rule-drafts/backtest", api.ruleBacktest)
-		mux.HandleFunc("PUT /api/v1/rules/{rule}", api.saveRule)
-		mux.HandleFunc("DELETE /api/v1/rules/{rule}", api.deleteRule)
+		route("GET", "rule-schema", api.ruleSchema)
+		route("GET", "rules/{rule}/source", api.ruleSource)
+		route("POST", "rule-drafts", api.ruleDraft)
+		route("POST", "rule-drafts/backtest", api.ruleBacktest)
+		route("PUT", "rules/{rule}", api.saveRule)
+		route("DELETE", "rules/{rule}", api.deleteRule)
 	}
-	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
-
-	assets, err := fs.Sub(webFiles, "web")
-	if err != nil {
-		panic(err)
-	}
-	static := http.FileServerFS(assets)
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		path := strings.TrimPrefix(r.URL.Path, "/")
-		if path != "" {
-			info, err := fs.Stat(assets, path)
-			if err != nil || info.IsDir() {
-				http.NotFound(w, r)
-				return
-			}
-		}
-		static.ServeHTTP(w, r)
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := &Handler{transport: api.transport, assets: map[string]bool{}}
+	h.mountAssets(mux)
+	h.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
+	return h
+}
+
+var indexTemplate = template.Must(template.ParseFS(webFiles, "web/index.html"))
+
+// mountAssets registers every viewer file at its exact path. There is no
+// catch-all: an unknown path is 404, not the viewer or a directory listing.
+// The index page carries the transport bootstrap in a meta tag, so the
+// viewer needs no inline script and CSP keeps script-src 'self'.
+func (h *Handler) mountAssets(mux *http.ServeMux) {
+	assets, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		panic(err)
+	}
+	bootstrap, err := json.Marshal(h.transport)
+	if err != nil {
+		panic(err)
+	}
+	var index bytes.Buffer
+	if err := indexTemplate.Execute(&index, string(bootstrap)); err != nil {
+		panic(err)
+	}
+	page := index.Bytes()
+	root := h.transport.AssetBasePath
+	mux.HandleFunc("GET "+root+"{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(page)
+	})
+	h.assets[root] = true
+	err = fs.WalkDir(assets, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || name == "index.html" {
+			return err
+		}
+		h.assets[root+name] = true
+		mux.HandleFunc("GET "+root+name, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, name) })
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
 }

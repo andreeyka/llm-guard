@@ -1,6 +1,6 @@
 // Sign-in screen for a console protected by LLM_GUARD_ADMIN_KEY.
 import { useState } from './vendor/preact-htm.js'
-import { html, actorHeaders } from './lib.js'
+import { api, html, actorHeaders } from './lib.js'
 
 // The key is exchanged once for an HttpOnly cookie, so page scripts never keep it.
 export function Login() {
@@ -11,7 +11,7 @@ export function Login() {
     if (!key) return
     setState({ busy: true })
     try {
-      const res = await fetch('/api/v1/session', {
+      const res = await fetch(api('session'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...actorHeaders() },
         body: JSON.stringify({ key }),
@@ -27,7 +27,7 @@ export function Login() {
   }
   return html`<main class="login">
     <form class="login-card" onSubmit=${submit}>
-      <img src="/favicon.svg" alt="" width="32" height="32"/>
+      <img src="favicon.svg" alt="" width="32" height="32"/>
       <h1>Журнал LLM Guard</h1>
       <p class="muted">Введите ключ консоли — значение <code>LLM_GUARD_ADMIN_KEY</code>.</p>
       <input type="text" name="username" autocomplete="username" value="llm-guard" hidden/>
@@ -41,7 +41,7 @@ export function Login() {
 
 export async function signOut() {
   try {
-    await fetch('/api/v1/session', { method: 'DELETE', headers: actorHeaders() })
+    await fetch(api('session'), { method: 'DELETE', headers: actorHeaders() })
   } finally {
     location.reload()
   }

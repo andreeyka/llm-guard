@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from './vendor/preact-htm.js'
-import { html, href, parseRoute, getJSON, useFetch, stored, store, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Notice, Loading } from './lib.js'
+import { api, html, href, parseRoute, getJSON, useFetch, stored, store, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Notice, Loading } from './lib.js'
 
 export const pageSizes = [20, 50, 100]
 
@@ -36,7 +36,7 @@ function setQuery(query, key, value) {
 }
 
 function Filters({ query, size, setSize, onRefresh, loading }) {
-  const facets = useFetch('/api/v1/facets')
+  const facets = useFetch(api('facets'))
   const f = facets.data || { endpoints: [], statuses: [] }
   return html`<div class="toolbar" role="search">
     <label><span>Статус</span>
@@ -64,7 +64,7 @@ export function FlowList({ query, selected }) {
   const setSize = n => { store('page-size', n); setSizeState(n) }
   const params = new URLSearchParams({ limit: size })
   for (const k of ['status', 'endpoint', 'findings']) if (query.get(k)) params.set(k, query.get(k))
-  const list = useCursorList('/api/v1/flows?' + params)
+  const list = useCursorList(api('flows?') + params)
   const filtered = ['status', 'endpoint', 'findings'].some(k => query.get(k))
   return html`
     <${Filters} query=${query} size=${size} setSize=${setSize} onRefresh=${list.refresh} loading=${list.loading}/>

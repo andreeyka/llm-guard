@@ -1,7 +1,7 @@
-import { html, useFetch, formatBytes, formatCount, formatDuration, Notice, Loading } from './lib.js'
+import { api, html, useFetch, formatBytes, formatCount, formatDuration, Notice, Loading } from './lib.js'
 
 export function Stats({ status }) {
-  const stats = useFetch('/api/v1/stats')
+  const stats = useFetch(api('stats'))
   const s = stats.data
   let body
   if (stats.error) body = html`<${Notice} tone="danger">${stats.error}<//>`

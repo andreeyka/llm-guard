@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console"
 	"math/big"
 	"net"
 	"net/http"
@@ -157,7 +158,7 @@ func run() error {
 		return err
 	}
 	keyed := func() inspector.Status { s := status(); s.ConsoleAuth = true; return s }
-	secure := http.Server{Addr: "127.0.0.1:19443", Handler: inspector.RequireKey(inspector.NewHandler(reopened, keyed), key, time.Now),
+	secure := http.Server{Addr: "127.0.0.1:19443", Handler: inspector.RequireKey(inspector.NewHandler(reopened, keyed), key, time.Now, console.SessionPolicy{}),
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
 	go func() { <-ctx.Done(); secure.Close() }()
 	go func() {

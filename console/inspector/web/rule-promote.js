@@ -1,9 +1,9 @@
 // Move saved console entries into a project layer, or export the reviewed diff.
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, useFetch, sendJSON, HTTPError, LOCKED, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, useFetch, sendJSON, HTTPError, LOCKED, ReasonField, Notice, Loading } from './lib.js'
 
 export const consoleFile = 'console-rules.yaml'
-const endpoint = '/api/v1/rule-promote'
+const endpoint = api('rule-promote')
 const problems = {
   console_changed: 'Файл консоли изменился на диске. Перечитайте правила.',
   target_changed: 'Файл проекта изменился на диске. Перечитайте правила.',
@@ -45,7 +45,7 @@ export function PromoteDialog({ ids, writable, onClose, onMoved }) {
   const [name, setName] = useState('')
   const [reason, setReason] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const status = useFetch('/api/v1/rule-status', attempt)
+  const status = useFetch(api('rule-status'), attempt)
   const files = (status.data?.files || []).filter(f => f.kind === 'project').map(f => f.name)
   const file = choice ?? files[0] ?? ''
   const target = file || name

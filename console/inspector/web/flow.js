@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
 import { Conversation } from './conversation.js'
 import { Findings } from './findings.js'
 
@@ -18,7 +18,7 @@ function pretty(text) {
 function RawBody({ id, kind, info, hits }) {
   const [open, setOpen] = useState(true)
   const [formatted, setFormatted] = useState(true)
-  const body = useFetch(open && info?.available ? `/api/v1/flows/${encodeURIComponent(id)}/bodies/${kind}` : null)
+  const body = useFetch(open && info?.available ? api(`flows/${encodeURIComponent(id)}/bodies/${kind}`) : null)
   const text = body.data?.text ?? ''
   const nice = formatted && body.data ? pretty(text) : null
   return html`<details class="body" open=${open} onToggle=${e => setOpen(e.currentTarget.open)}>
@@ -57,7 +57,7 @@ function Details({ flow }) {
 }
 
 export function FlowCard({ id, tab, detail, query }) {
-  const flow = useFetch('/api/v1/flows/' + encodeURIComponent(id))
+  const flow = useFetch(api('flows/') + encodeURIComponent(id))
   const rule = query.get('rule')
   const close = href(['flows'], query)
   const f = flow.data

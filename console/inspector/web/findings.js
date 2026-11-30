@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useFetch, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, Notice, Loading } from './lib.js'
 
 const context = 240
 
@@ -41,7 +41,7 @@ function Excerpt({ parts }) {
 
 function Side({ flow, kind, label, hit, output }) {
   const info = flow.bodies[kind]
-  const body = useFetch(info?.available ? `/api/v1/flows/${encodeURIComponent(flow.id)}/bodies/${kind}` : null)
+  const body = useFetch(info?.available ? api(`flows/${encodeURIComponent(flow.id)}/bodies/${kind}`) : null)
   let content
   if (!info?.available) content = html`<${Notice}>Текст не сохранён.<//>`
   else if (body.error) content = html`<${Notice} tone="danger">${body.error}<//>`

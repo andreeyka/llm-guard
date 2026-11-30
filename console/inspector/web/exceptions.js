@@ -1,8 +1,8 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, useFetch, sendJSON, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, useFetch, sendJSON, ReasonField, Notice, Loading } from './lib.js'
 
 export const changeException = (method, exception, reason) =>
-  sendJSON(method, '/api/v1/exceptions', { exception, reason: reason.trim() || undefined })
+  sendJSON(method, api('exceptions'), { exception, reason: reason.trim() || undefined })
 
 export function changeError(err) {
   const p = err.data?.error
@@ -80,7 +80,7 @@ function ExceptionRow({ entry, control, onSaved }) {
 export function Exceptions({ control }) {
   const [tick, setTick] = useState(0)
   const [notice, setNotice] = useState('')
-  const result = useFetch('/api/v1/exceptions', tick)
+  const result = useFetch(api('exceptions'), tick)
   const saved = msg => { setNotice(msg); setTick(n => n + 1) }
   return html`<section class="page"><a class="back" href="#/rules">← Все правила</a>
     <div class="editor-head"><h1>Исключения</h1><span class="spacer"></span><a class="btn" href="#/rule-history">История изменений</a></div>

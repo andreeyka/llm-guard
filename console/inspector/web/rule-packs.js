@@ -1,5 +1,5 @@
 import { useEffect, useState } from './vendor/preact-htm.js'
-import { html, useFetch, sendJSON, formatCount, formatTime, ReasonField, Notice, Loading } from './lib.js'
+import { api, html, useFetch, sendJSON, formatCount, formatTime, ReasonField, Notice, Loading } from './lib.js'
 
 const actionNames = { enforce: 'Маскирование', observe: 'Наблюдение', disabled: 'Выключено' }
 const changes = { added: 'Добавлено', changed: 'Изменено', removed: 'Удалено' }
@@ -44,7 +44,7 @@ function PackPreview({ pack, rollback, control, submitting, setSubmitting, onSav
     const ctl = new AbortController()
     setResult(null)
     setFailure('')
-    sendJSON('POST', '/api/v1/rule-packs/preview', { source, rollback, flows: Number(flows) }, ctl.signal).then(
+    sendJSON('POST', api('rule-packs/preview'), { source, rollback, flows: Number(flows) }, ctl.signal).then(
       data => { if (!ctl.signal.aborted) setResult(data) },
       err => { if (!ctl.signal.aborted) setFailure(err.data?.error ? problem(err.data.error) : err.message) })
     return () => ctl.abort()
@@ -54,7 +54,7 @@ function PackPreview({ pack, rollback, control, submitting, setSubmitting, onSav
     if (!result || submitting || !control) return
     setSubmitting(true)
     try {
-      await sendJSON('POST', '/api/v1/rule-packs/' + (rollback ? 'rollback' : 'apply'),
+      await sendJSON('POST', api('rule-packs/') + (rollback ? 'rollback' : 'apply'),
         { source, digest: result.digest, reason: reason.trim() || undefined })
       onSaved()
     } catch (err) {
@@ -117,7 +117,7 @@ function Pack({ pack, control, onSaved }) {
 export function RulePacks({ control }) {
   const [tick, setTick] = useState(0)
   const [notice, setNotice] = useState('')
-  const state = useFetch('/api/v1/rule-status', tick)
+  const state = useFetch(api('rule-status'), tick)
   useEffect(() => { const timer = setInterval(() => setTick(n => n + 1), 5000); return () => clearInterval(timer) }, [])
   const saved = message => { setNotice(message); setTick(n => n + 1) }
   return html`<section class="page"><a class="back" href="#/rules">← Все правила</a>
