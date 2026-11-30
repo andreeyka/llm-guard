@@ -1134,7 +1134,7 @@ alerts:
 | ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact` |
 | Anthropic | Messages, `count_tokens` |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
-| Google Vertex AI | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
+| Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
 | DeepSeek | Chat Completions, FIM (`/beta/completions`), Anthropic-совместимый Messages |
 | Mistral | Chat Completions, FIM, Embeddings |

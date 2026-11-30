@@ -34,6 +34,8 @@
 
 Совместимые пути (любой хост): `/v1/messages/count_tokens`, `/v1/responses/compact`, `/v1/responses/input_tokens`, `/v1/completions`, `/v1/embeddings`, `/v1/models/*:countTokens`, `/v1beta/models/*:countTokens`.
 
+**Vertex AI global.** Глобальная точка `aiplatform.googleapis.com` (локация `global`, без регионального префикса; её использует Claude Code на Vertex с регионом `global`) не подходила под `*-aiplatform.googleapis.com`. Она не была хостом провайдера, и запросы к ней уходили немаскированными — это было и до S17. Теперь для неё добавлены те же семь операций, что и для региональных точек: `vertex-global-*`.
+
 Записи сверх списка задания (xAI Chat и Messages, Gemini и Vertex OpenAI-совместимый Chat, Claude на Vertex, FIM DeepSeek и Mistral, embeddings и completions Azure) добавлены потому, что отказ по умолчанию иначе сломал бы их у агентов. До S17 они уходили немаскированными.
 
 **Адаптеры формата (реестр `requestMembers`, `engine/internal/protocol`).** Новых форматов нет, члены добавлены в реестры существующих:
@@ -65,7 +67,7 @@
   - `uninspected_operations` с `POST` проходит;
   - `GET /v1/models` проходит;
   - неизвестная операция при `block` отклоняется, при `pass` пересылается.
-- `TestSyntheticProviderMatrix` и `…Native` (TLS с обеих сторон): фикстура на **каждую** запись встроенного каталога, 33 новые в `testdata/providers`. Проверяется точное тело у провайдера (каждый e-mail стал маркером), ответ клиенту (generate — восстановлен, прочие — как есть), операция и support записи, `files` при `block` (0 запросов, `file_operation`) и `allow` (как есть).
+- `TestSyntheticProviderMatrix` и `…Native` (TLS с обеих сторон): фикстура на **каждую** запись встроенного каталога (58), 42 новые в `testdata/providers`. Проверяется точное тело у провайдера (каждый e-mail стал маркером), ответ клиенту (generate — восстановлен, прочие — как есть), операция и support записи, `files` при `block` (0 запросов, `file_operation`) и `allow` (как есть).
 - Реестры:
   - `TestRegistryCoversEveryFormat`: фикстуры новых членов и 10 новых отказов по форме;
   - `TestWebSocketProtocols` и тесты каталога.
@@ -73,7 +75,24 @@
 
 ## Проверки
 
-RESULTS_PLACEHOLDER
+Все прогоны с `-p 1`, `GOCACHE=/home/user/llmguard-research/gocache-shared`, `internal/guard` с `-timeout 40m`. Скрипт — `/home/user/llmguard-research/s17-scripts/checks.sh`, логи — `s16-logs/s17-*.log`.
+
+| Проверка | Результат |
+|---|---|
+| `gofmt -l` (корень без third_party, engine, console, plugins/cliproxy) | пусто |
+| `go vet ./...` в четырёх модулях, `go vet -tags 'acceptance loadtest' ./test/acceptance/` | чисто |
+| `go test ./...` engine | ok (12 пакетов) |
+| `go test ./...` console | ok (11) |
+| `go test ./...` корень | ok (6, `internal/guard` ≈ 40 s) |
+| `go test ./...` plugins/cliproxy | ok (4) |
+| `go test -tags acceptance ./test/acceptance/` | ok |
+| `scripts/check-engine-module.sh` | ok (223 пакета, внешний модуль без replace маскирует 310 правилами, `engine/internal` закрыт) |
+
+Первый полный прогон нашёл два теста, исправленных по смыслу:
+- конформанс `operation_mismatch` использовал `"embed"` как неизвестную операцию — теперь `"translate"`;
+- `TestWebSocketAppendAfterUnknownAnswerRefused` читал журнал до записи. После W6 сообщение, пропущенное по `pass`, журналируется после отправки, и тест теперь ждёт запись (5 прогонов подряд — ok).
+
+`-race` в этом потоке не гонялся.
 
 ## Ломающие изменения
 
