@@ -32,7 +32,7 @@ CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$RESEARCH/cpa-patches}
 CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard/required-and-selected-executor}
 CPA_PORT=${CPA_PORT:-18717}
 UP_PORT=${UP_PORT:-18700}
-SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload"}
+SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable"}
 export GOCACHE=${GOCACHE:-$RESEARCH/gocache-s7}
 export GOTMPDIR=${GOTMPDIR:-$RESEARCH/gotmp-s7}
 mkdir -p "$GOCACHE" "$GOTMPDIR" "$STAND/bin" "$STAND/run"
@@ -52,7 +52,8 @@ fail() { log "  FAIL: $*"; FAILED=$((FAILED + 1)); }
 
 build_plugin() {
 	log "== build plugin"
-	(cd "$HERE" && go build -buildmode=c-shared -o "$SO" .) || exit 1
+	"$HERE/scripts/build.sh" "$SO" 2>&1 | grep -v 'sqlite3-binding\|warning:\|^ *[0-9]* |\|^ *|\|In function\|go-sqlite3' || exit 1
+	[ -f "$SO" ] || exit 1
 	(cd "$HERE" && go build -o "$STAND/bin/fakeup" ./internal/e2e/fakeup) || exit 1
 	(cd "$HERE" && go build -buildmode=c-shared -o "$STAND/bin/observer.so" ./internal/e2e/observer) || exit 1
 }
@@ -458,6 +459,38 @@ bench() {
 	bench_one strict 100
 	bench_one strict 1600
 	log "  plugin timings: $(bench_status)"
+}
+
+# Durable history (S10 SQLite) in the production .so, and two copies of that
+# .so with their own statically linked SQLite in one CPA (state.md smoke).
+scenario_durable() {
+	# Two copies are two "router + executor" plugins: on stock CPA they recurse
+	# (09 G2), so the smoke runs on the patched host; each copy's attested route
+	# targets the other copy's executor, hence strict: off.
+	log "== patched CPA, history.store: sqlite, two production copies of the plugin"
+	mkconfig "$RUN/durable.yaml" "      strict: \"off\"
+      history: {store: sqlite, backend: stand}
+    guard-two:
+      enabled: true
+      priority: 50
+      id: guard-two
+      strict: \"off\"
+      data_dir: \"$RUN/data-two\"
+      history: {store: sqlite, backend: stand}"
+	start "$STAND/bin/cpa-patched" "$RUN/durable.yaml"
+	cp "$SO" "$RUN/plugins/linux/amd64/guard-two.so"
+	sed -i 's/priority: 50/priority: 51/' "$RUN/durable.yaml"
+	for _ in $(seq 1 40); do grep -qa "plugin_id=guard-two" "$RUN/cpa.log" && break; sleep 0.5; done
+	grep -a "plugin registered" "$RUN/cpa.log" | sed 's/.*pluginhost: /  host: /' | cut -c1-110
+	grep -qa "plugin registered plugin_id=guard-two" "$RUN/cpa.log" || fail "second copy did not register"
+	matrix
+	local db
+	for db in "$RUN/data/history-v2.sqlite" "$RUN/data-two/history-v2.sqlite"; do
+		[ -s "$db" ] || fail "no durable store at $db"
+		! grep -qa "$SECRET" "$db"* || fail "plaintext secret in $db"
+	done
+	log "  durable stores: $(ls -la "$RUN/data/history-v2.sqlite" "$RUN/data-two/history-v2.sqlite" | awk '{print $5}' | paste -sd' ') bytes, plaintext secret: none"
+	alive
 }
 
 if [ "${1:-}" = bench ]; then

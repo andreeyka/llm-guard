@@ -81,6 +81,16 @@ type HistoryConfig struct {
 	Store   string        `yaml:"store"`
 	TTL     time.Duration `yaml:"ttl"`
 	Backend string        `yaml:"backend"`
+	// Durable store settings (history.store: sqlite). Path is absolute or
+	// relative to data_dir. Epoch names the current storage key epoch; keys
+	// live in data_dir/keys, never in YAML.
+	Path               string `yaml:"path"`
+	Epoch              string `yaml:"epoch"`
+	Readers            int    `yaml:"readers"`
+	MaxPairs           int    `yaml:"max_pairs"`
+	MaxSnapshotBytes   int    `yaml:"max_snapshot_bytes"`
+	MaxEntriesPerChain int    `yaml:"max_entries_per_chain"`
+	MaxEntriesPerScope int    `yaml:"max_entries_per_scope"`
 }
 
 // JournalConfig maps to engine.CapturePolicy and the event fan-out.

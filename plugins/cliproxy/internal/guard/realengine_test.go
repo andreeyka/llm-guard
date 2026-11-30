@@ -309,3 +309,66 @@ func (h *harness) beforeStream(id, format string) pluginapi.RequestInterceptResp
 	}
 	return out
 }
+
+func responsesResponse(id, text string) []byte {
+	return mustJSON(map[string]any{"id": id, "object": "response", "status": "completed", "output": []any{map[string]any{
+		"type": "message", "id": "m1", "role": "assistant", "status": "completed",
+		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}}}})
+}
+
+// responsesTurn runs one buffered Responses exchange through the plugin and
+// returns the client payload; previous continues a stored response.
+func (h *harness) responsesTurn(id, input, previous, respID string) (pluginapi.RequestInterceptResponse, []byte, *pluginabi.Error) {
+	h.t.Helper()
+	req := map[string]any{"model": "echo", "input": input}
+	if previous != "" {
+		req["previous_response_id"] = previous
+	}
+	var out pluginapi.RequestInterceptResponse
+	h.call(pluginabi.MethodRequestInterceptBefore, interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+		RequestID: id, SourceFormat: "openai-response", Body: mustJSON(req), CallerScope: "scope-1", Metadata: meta(id)}}, &out)
+	if out.Terminate {
+		return out, nil, nil
+	}
+	h.host.respond = func(body []byte) pluginapi.HostModelExecutionResponse {
+		return pluginapi.HostModelExecutionResponse{StatusCode: 200, Headers: http.Header{"Content-Type": {"application/json"}},
+			Body: responsesResponse(respID, "ok "+strings.Join(markerRE.FindAllString(string(body), -1), " ")+" "+previousMarker)}
+	}
+	var resp executorResponse
+	perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq(id, "openai-response", out.Body, nil), &resp)
+	h.complete(id, pluginapi.RequestCompletionSucceeded)
+	h.idle()
+	return out, resp.Payload, perr
+}
+
+// previousMarker is echoed by the fake provider in every response: the
+// marker the first turn issued, as a model would quote earlier context.
+var previousMarker string
+
+// Continuity (contract "История"): a response published under its ID lets a
+// previous_response_id continuation restore the parent's markers. Without
+// history.backend the continuation is refused, never guessed.
+func TestRealEngineContinuity(t *testing.T) {
+	t.Run("backend bound", func(t *testing.T) {
+		h := newRealHarness(t, "history: {backend: acct-1}\n")
+		out, payload, perr := h.responsesTurn("r1", "token "+secret+" please", "", "resp_1")
+		if perr != nil || out.Terminate || !contains(payload, secret) {
+			t.Fatalf("turn 1: %+v %v %s", out, perr, payload)
+		}
+		previousMarker = markerRE.FindString(string(out.Body))
+		defer func() { previousMarker = "" }()
+		out, payload, perr = h.responsesTurn("r2", "again", "resp_1", "resp_2")
+		if perr != nil || out.Terminate || !contains(payload, secret) {
+			t.Fatalf("continuation did not restore the parent's marker: %+v %v %s", out, perr, payload)
+		}
+	})
+	t.Run("no backend", func(t *testing.T) {
+		h := newRealHarness(t, "")
+		h.responsesTurn("r1", "token "+secret+" please", "", "resp_1")
+		out, _, _ := h.responsesTurn("r2", "again", "resp_1", "resp_2")
+		if !out.Terminate {
+			t.Fatal("continuation without a bound backend was forwarded")
+		}
+		t.Logf("refusal %d %s", out.StatusCode, out.ResponseBody)
+	})
+}

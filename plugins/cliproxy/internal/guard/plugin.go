@@ -217,7 +217,7 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 			}
 		}()
 		p.events.sync.Store(cfg.Failure.AuditRequired)
-		eng, err = p.factory(ctx, cfg, Resources{Events: p.events})
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Report: p.counters.inc})
 		return err
 	}()
 	if guardErr != nil || eng == nil {

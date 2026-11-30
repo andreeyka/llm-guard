@@ -23,7 +23,10 @@ func TestReviewLatePanicLeaksSlot(t *testing.T) {
 	h := newHarness(t, "limits: {mask_timeout: 10ms, drain_timeout: 10ms}\n")
 	h.eng.onMask = func(context.Context) { time.Sleep(50 * time.Millisecond); panic("late") }
 	out := h.before("r1", "openai", nil)
-	if !out.Terminate || out.StatusCode != http.StatusGatewayTimeout {
+	// Under load the worker may finish (panicking) before the timer fires:
+	// then the caller sees the panic (500) instead of the deadline (504).
+	// Either way the slot and the exchange must be released exactly once.
+	if !out.Terminate || out.StatusCode != http.StatusGatewayTimeout && out.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("%+v", out)
 	}
 	h.idle()

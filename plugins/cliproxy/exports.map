@@ -1,0 +1,8 @@
+/* Production export list of llm-guard.so: CPA resolves only the ABI init
+   entry point. Everything else, including the statically linked SQLite of
+   the durable history store (sqlite3_*), stays local so two plugins with
+   their own SQLite cannot clash in one CPA process (docs/console/state.md). */
+{
+  global: cliproxy_plugin_init;
+  local: *;
+};

@@ -40,6 +40,7 @@ type Stream interface {
 // outlive a single engine: reconfiguration builds a new engine over them.
 type Resources struct {
 	Events engine.EventSink
+	Report func(code string) // secret-free problem counter
 }
 
 // Factory builds an engine from a validated configuration. A failure leaves
@@ -50,8 +51,18 @@ type Factory func(context.Context, Config, Resources) (Engine, error)
 // StoreConfig is what a continuity store is built from.
 type StoreConfig struct {
 	DataDir string
+	History HistoryConfig
 	TTL     time.Duration
 	Clock   func() time.Time
+	// Report counts a secret-free store problem (for example a failed
+	// background maintenance) on the status page.
+	Report func(code string)
+}
+
+// ResolvePath maps a configured path like rule layers do: absolute as is,
+// relative under data_dir without escaping it.
+func (c StoreConfig) ResolvePath(p string) (string, error) {
+	return Config{DataDir: c.DataDir}.resolve(p)
 }
 
 // StateStoreFactory builds a continuity store. close releases it after the
@@ -76,7 +87,7 @@ func RegisterStateStore(name string, f StateStoreFactory) error {
 	return nil
 }
 
-func stateStore(ctx context.Context, cfg Config) (engine.StateStore, func() error, error) {
+func stateStore(ctx context.Context, cfg Config, report func(string)) (engine.StateStore, func() error, error) {
 	if cfg.History.Store == historyOff {
 		return nil, func() error { return nil }, nil
 	}
@@ -86,7 +97,7 @@ func stateStore(ctx context.Context, cfg Config) (engine.StateStore, func() erro
 	if !ok {
 		return nil, nil, fmt.Errorf("history.store %q is not registered", cfg.History.Store)
 	}
-	return f(ctx, StoreConfig{DataDir: cfg.DataDir, TTL: cfg.History.TTL, Clock: time.Now})
+	return f(ctx, StoreConfig{DataDir: cfg.DataDir, History: cfg.History, TTL: cfg.History.TTL, Clock: time.Now, Report: report})
 }
 
 // newMemoryStore is the default continuity store with periodic Prune
@@ -138,7 +149,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, closeStore, err := stateStore(ctx, cfg)
+	store, closeStore, err := stateStore(ctx, cfg, res.Report)
 	if err != nil {
 		return nil, err
 	}
