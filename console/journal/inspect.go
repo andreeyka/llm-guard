@@ -19,6 +19,8 @@ type EpochReport struct {
 }
 
 // Inspect reads a consistent snapshot without migrating or pruning the journal.
+// Stop hosts before offline inspection: switching to a live WAL during the
+// filesystem checks below is unsupported.
 func Inspect(ctx context.Context, dir, baseEpoch string) (EpochReport, error) {
 	var report EpochReport
 	path, err := filepath.Abs(filepath.Join(dir, "journal.db"))
@@ -33,6 +35,24 @@ func Inspect(ctx context.Context, dir, baseEpoch string) (EpochReport, error) {
 		return report, errors.New("journal must be a regular file")
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_query_only=on&_busy_timeout=2500"}
+	// An immutable, checkpointed database needs neither WAL nor shared memory.
+	// Never use immutable mode for a nonempty WAL: SQLite would ignore its data.
+	wal, walErr := os.Lstat(path + "-wal")
+	if errors.Is(walErr, os.ErrNotExist) || walErr == nil && wal.Mode().IsRegular() && wal.Size() == 0 {
+		uri.RawQuery += "&immutable=1"
+	} else {
+		if walErr != nil {
+			return report, walErr
+		}
+		if !wal.Mode().IsRegular() {
+			return report, errors.New("journal WAL must be a regular file")
+		}
+		shm, err := os.Lstat(path + "-shm")
+		if err != nil || !shm.Mode().IsRegular() {
+			return report, errors.New("journal WAL inspection requires existing shared memory; stop hosts and checkpoint before inspecting")
+		}
+	}
+
 	db, err := sql.Open(journalDriver, uri.String())
 	if err != nil {
 		return report, err
