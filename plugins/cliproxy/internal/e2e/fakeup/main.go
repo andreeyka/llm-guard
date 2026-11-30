@@ -62,6 +62,8 @@ func lastUser(body []byte) string {
 	return ""
 }
 
+var respSeq atomic.Int64
+
 func chunk(content string, finish bool) []byte {
 	ch := map[string]any{"index": 0, "delta": map[string]any{"content": content}}
 	if finish {
@@ -102,7 +104,7 @@ func main() {
 		mu.Unlock()
 		if !meta.Stream {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "echo-model",
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": fmt.Sprintf("chatcmpl-%d", respSeq.Add(1)), "object": "chat.completion", "created": 1, "model": "echo-model",
 				"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
 				"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
 			return

@@ -43,6 +43,12 @@ func Open(_ context.Context, spec guard.JournalSpec) (guard.Journal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("journal: %w", err)
 	}
+	// Every commit reaches stable storage: the audit path promises it, and
+	// asynchronous writes are off the request path anyway.
+	if err := store.SetDurable(); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("journal: %w", err)
+	}
 	originals := spec.Config.Capture == "originals"
 	bodies := spec.Config.Capture != "metadata"
 	w := console.NewWriter(store, originals, bodies)
@@ -56,6 +62,11 @@ type journal struct {
 }
 
 func (j *journal) Emit(ctx context.Context, ev engine.Event) error { return j.sink.Emit(ctx, ev) }
+
+// EmitDurable is the audit path: it returns after the record committed.
+func (j *journal) EmitDurable(ctx context.Context, ev engine.Event) error {
+	return j.sink.EmitDurable(ctx, ev)
+}
 
 func (j *journal) Fingerprinter() engine.Fingerprinter { return j.writer.Fingerprinter() }
 

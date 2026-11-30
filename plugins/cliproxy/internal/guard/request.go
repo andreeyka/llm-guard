@@ -25,6 +25,9 @@ type routeRequest struct {
 // cannot see the router decision (07 §3.1). count_tokens is never routed to
 // self because CPA has no host.model.count_tokens callback (06 §2.3).
 func (p *Plugin) route(_ context.Context, r routeRequest) (pluginapi.ModelRouteResponse, *pluginabi.Error) {
+	if r.PluginID != "" {
+		p.hostPluginID.Store(r.PluginID)
+	}
 	if _, ok := formatBySDK(r.SourceFormat); !ok {
 		return pluginapi.ModelRouteResponse{}, nil
 	}
@@ -116,7 +119,14 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID, e.annotate = strict, att.routeID, annotate
 	defer p.table.release(e)
-	if cfg.History.Store != historyOff {
+	if cfg.History.Store != historyOff && key.scope == "" {
+		// No downstream API key: no trusted client scope. Continuity is
+		// off for such callers instead of a shared anonymous history: no
+		// Backend is bound, so nothing is published and a parent ID is
+		// refused by the engine (backend_required).
+		p.counters.inc("history_anonymous")
+	}
+	if cfg.History.Store != historyOff && key.scope != "" {
 		// The credential is chosen after Mask; the StateStore wrapper resolves
 		// the pending Backend per exchange (credential.go).
 		if cfg.History.Backend != "" {
