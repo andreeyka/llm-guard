@@ -1,0 +1,4 @@
+{
+  global: cliproxy_plugin_init; StateStoreABIProbe;
+  local: *;
+};

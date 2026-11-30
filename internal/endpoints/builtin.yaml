@@ -32,3 +32,13 @@ compatible:
   - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
   - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+# Before it is compared with any route above, registered or compatible, a
+# request path is normalized by these steps, in this order, so that spelling
+# variants a lenient server accepts stay protected: /V1//chat/./completions/
+# is /v1/chat/completions. A layer that sets the list replaces it as a whole.
+path_normalize: [decode_percent, resolve_dots, collapse_slashes, trim_trailing_slash, fold_case]
+# A request to a protected operation is inspected whatever its method, when
+# it has a body. Without a body, these methods, compared without case, pass
+# uninspected; every other method is inspected and refused if it cannot be
+# masked. A layer that sets the list replaces it as a whole.
+uninspected_methods: [GET, HEAD, OPTIONS]
