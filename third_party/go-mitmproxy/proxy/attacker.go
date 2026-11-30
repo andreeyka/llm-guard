@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -209,7 +210,10 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 		serverConn.client = &http.Client{
 			Transport: &http.Transport{
 				// Absolute-form HTTPS starts TLS over cw; DialContext never opens another socket.
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				DialContext: func(ctx context.Context, network, dialAddr string) (net.Conn, error) {
+					if !strings.EqualFold(dialAddr, addr) {
+						return nil, errPinnedTransport
+					}
 					return cw, nil
 				},
 				ForceAttemptHTTP2:  false, // disable http2
@@ -230,13 +234,17 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 	}
 }
 
-// Clients omit TLS SNI for IP literals. The CONNECT authority still
-// identifies the certificate name to issue and to verify upstream.
-func connectTLSName(authority, sni string) string {
-	if sni != "" {
-		return sni
+// connectTLSName is the one TLS name of a tunnel: the CONNECT host.
+// A ClientHello may omit SNI but may not name another host.
+func connectTLSName(authority, sni string) (string, error) {
+	host := strings.TrimSuffix(strings.ToLower((&url.URL{Host: authority}).Hostname()), ".")
+	if host == "" {
+		return "", errors.New("proxy: empty CONNECT TLS name")
 	}
-	return (&url.URL{Host: authority}).Hostname()
+	if sni != "" && strings.TrimSuffix(strings.ToLower(sni), ".") != host {
+		return "", fmt.Errorf("proxy: TLS SNI %q does not match CONNECT host %q", sni, host)
+	}
+	return host, nil
 }
 
 // send clientHello to server, server handshake
@@ -244,19 +252,23 @@ func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext)
 	proxy := a.proxy
 	clientHello := connCtx.ClientConn.clientHello
 	serverConn := connCtx.ServerConn
+	name, err := connectTLSName(serverConn.Address, clientHello.ServerName)
+	if err != nil {
+		return err
+	}
 
 	serverTlsConfig := &tls.Config{
 		InsecureSkipVerify: proxy.Opts.SslInsecure,
 		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
-		ServerName:         connectTLSName(serverConn.Address, clientHello.ServerName),
+		ServerName:         name,
+		MinVersion:         tls.VersionTLS12,
 		NextProtos:         clientHello.SupportedProtos,
 		// CurvePreferences:   clientHello.SupportedCurves, // todo: 如果打开会出错
-		CipherSuites: clientHello.CipherSuites,
 	}
 	if len(clientHello.SupportedVersions) > 0 {
 		minVersion, maxVersion := uint16(0xffff), uint16(0)
 		for _, v := range clientHello.SupportedVersions {
-			if v&0x0F0F == 0x0A0A && v&0xff == v>>8 { // skip GREASE
+			if v < tls.VersionTLS12 || (v&0x0F0F == 0x0A0A && v&0xff == v>>8) { // skip old versions and GREASE
 				continue
 			}
 			if v < minVersion {
@@ -354,6 +366,7 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 	clientHandshakeDoneChan := make(chan struct{})
 
 	clientTlsConn := tls.Server(cconn, &tls.Config{
+		MinVersion:             tls.VersionTLS12,
 		SessionTicketsDisabled: true, // 设置此值为 true ，确保每次都会调用下面的 GetConfigForClient 方法
 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
 			clientHelloChan <- chi
@@ -369,11 +382,16 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 				}
 			}
 
-			c, err := a.ca.GetCert(connectTLSName(connCtx.ServerConn.Address, chi.ServerName))
+			name, err := connectTLSName(connCtx.ServerConn.Address, chi.ServerName)
+			if err != nil {
+				return nil, err
+			}
+			c, err := a.ca.GetCert(name)
 			if err != nil {
 				return nil, err
 			}
 			return &tls.Config{
+				MinVersion:             tls.VersionTLS12,
 				SessionTicketsDisabled: true,
 				Certificates:           []tls.Certificate{*c},
 				NextProtos:             nextProtos,
@@ -397,6 +415,13 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 		log.Error(err)
 		return
 	case clientHello = <-clientHelloChan:
+	}
+	if _, err := connectTLSName(connCtx.ServerConn.Address, clientHello.ServerName); err != nil {
+		errChan2 <- err
+		cconn.Close()
+		conn.Close()
+		log.Error(err)
+		return
 	}
 	connCtx.ClientConn.clientHello = clientHello
 
@@ -431,14 +456,20 @@ func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *htt
 	})
 
 	clientTlsConn := tls.Server(cconn, &tls.Config{
+		MinVersion:             tls.VersionTLS12,
 		SessionTicketsDisabled: true, // 设置此值为 true ，确保每次都会调用下面的 GetConfigForClient 方法
 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
 			connCtx.ClientConn.clientHello = chi
-			c, err := a.ca.GetCert(connectTLSName(req.Host, chi.ServerName))
+			name, err := connectTLSName(req.Host, chi.ServerName)
+			if err != nil {
+				return nil, err
+			}
+			c, err := a.ca.GetCert(name)
 			if err != nil {
 				return nil, err
 			}
 			return &tls.Config{
+				MinVersion:             tls.VersionTLS12,
 				SessionTicketsDisabled: true,
 				Certificates:           []tls.Certificate{*c},
 				NextProtos:             []string{"http/1.1"}, // only support http/1.1
@@ -608,6 +639,22 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	if !useSeparateClient {
 		if rawReqUrlHost != f.Request.URL.Host || rawReqUrlScheme != f.Request.URL.Scheme {
 			useSeparateClient = true
+		}
+	}
+
+	// A plain proxy connection carries requests to any host. Its pinned
+	// upstream serves only the address it was dialed for.
+	if !useSeparateClient && f.ConnContext.ServerConn != nil &&
+		!strings.EqualFold(f.ConnContext.ServerConn.Address, helper.CanonicalAddr(f.Request.URL)) {
+		useSeparateClient = true
+	}
+	// An idle upstream may close while the downstream connection stays alive.
+	// Redial through the controlled transport, never return a closed pinned socket.
+	if !useSeparateClient && f.ConnContext.ServerConn != nil {
+		if pinned, ok := f.ConnContext.ServerConn.Conn.(*wrapServerConn); ok {
+			pinned.closeMu.Lock()
+			useSeparateClient = pinned.closed
+			pinned.closeMu.Unlock()
 		}
 	}
 

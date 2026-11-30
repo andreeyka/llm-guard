@@ -58,6 +58,11 @@ func splitURL(u *url.URL) (host, path []string) {
 // equivalent literals here is defense in depth. Numeric resolver aliases
 // are invalid configuration rather than DNS names.
 func canonicalHost(host string) (string, bool) {
+	for _, c := range host {
+		if c > 127 {
+			return "", false
+		}
+	}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.Unmap().String(), true
 	}
@@ -89,7 +94,7 @@ func compile(e Entry) (route, error) {
 		return route{}, errors.New("expected an HTTP(S) route without credentials, query or fragment")
 	}
 	if _, ok := canonicalHost(u.Hostname()); !ok {
-		return route{}, errors.New("invalid endpoint host: use a canonical IP address or DNS name")
+		return route{}, errors.New("invalid endpoint host: use a canonical IP address or ASCII DNS name (punycode for international names)")
 	}
 	p, err := strconv.Atoi(effectivePort(u))
 	if err != nil || p < 1 || p > 65535 || strings.HasSuffix(u.Host, ":") {
