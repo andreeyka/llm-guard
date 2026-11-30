@@ -46,7 +46,8 @@
  плагин CPA ───────┘   журнал, портал)      └─ engine/rules (модель правил)
 ```
 
-`go.work` в корне связывает модули для разработки. Тесты запускаются в каждом
+`go.work` в корне связывает модули для разработки; выпуск модулей —
+[docs/release.md](docs/release.md). Тесты запускаются в каждом
 модуле отдельно (`go test ./...` в `engine/`, `console/`, `plugins/cliproxy/` и
 в корне). Контракты: [движок](docs/engine/contract.md),
 [консоль](docs/console/contract.md). Ломающие изменения относительно прежней
@@ -136,7 +137,8 @@ NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
 | [Подключение клиентов](docs/clients.md) | Codex, Claude Code, постоянная настройка, проверка, частые ошибки |
 | [Сертификаты](docs/certificates.md) | MITM CA и сертификат сервера: что это, где берутся, как обновляются |
 | [Конфигурация](docs/configuration.md) | все параметры, режимы маскирования, ключи, правила, журнал |
-| [Миграция](MIGRATION.md) | ломающие изменения и конфигурация «было → стало» |
+| [Миграция](MIGRATION.md) | ломающие изменения, конфигурация «было → стало», решения владельца |
 | [Движок](docs/engine/contract.md) | публичный API `engine` и `engine/rules`, гарантии и коды отказа |
 | [Консоль](docs/console/contract.md) | API консоли, входы L/M/S, [постоянная история](docs/console/state.md) |
-| [Плагин CPA](docs/plugins/cliproxy.md) | установка, конфигурация, портал, стенд |
+| [Плагин CPA](docs/plugins/cliproxy.md) | развёртывание с чистого checkout, конфигурация, портал, стенд |
+| [Выпуск](docs/release.md) | теги `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`, `require` на опубликованные версии |
