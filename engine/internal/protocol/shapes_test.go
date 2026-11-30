@@ -71,9 +71,7 @@ func TestShapesReadStructures(t *testing.T) {
 			if f.Structure != "" {
 				count++
 			}
-			if f.Text == "AUTO" {
-				t.Error("read option")
-			}
+
 			return nil, nil
 		})
 		if err != nil || count != 1 {
@@ -353,5 +351,51 @@ func TestShapesTokenValidationAllocations(t *testing.T) {
 	})
 	if allocations != 0 {
 		t.Fatalf("model token validator allocates: %g", allocations)
+	}
+}
+
+func TestReviewKeyAndValuePathsAreDistinct(t *testing.T) {
+	doc, err := PrepareRequestDocument([]byte(`{"messages":[{"content":"value","extra":{"~key":"literal"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	_, err = doc.RedactFields(domain.WireFormatOpenAIChat, func(f Field) ([]domain.BodyEdit, error) {
+		if _, ok := seen[f.Path]; ok {
+			t.Errorf("ambiguous path %s", f.Path)
+		}
+		seen[f.Path] = f.Text
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"/messages/0/content": "value", "/messages/0/content/~key": "content", "/messages/0/extra/~0key": "literal", "/messages/0/extra/~0key/~key": "~key"} {
+		if seen[path] != want {
+			t.Errorf("%s = %q, want %q", path, seen[path], want)
+		}
+	}
+}
+
+func TestReviewSyntaxFindingsRefuse(t *testing.T) {
+	for _, tc := range []struct{ body, target string }{
+		{`{"model":"secret"}`, "secret"},
+		{`{"tool_choice":{"secret":"auto"}}`, "secret"},
+		{`{"messages":[{"content":"safe"}]}`, "content"},
+		{`{"messages":[{"tool_call_id":"secret"}]}`, "secret"},
+	} {
+		doc, err := PrepareRequestDocument([]byte(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := doc.RedactFields(domain.WireFormatOpenAIChat, func(f Field) ([]domain.BodyEdit, error) {
+			if f.Text == tc.target {
+				return []domain.BodyEdit{{Start: 0, End: len(f.Text), Replacement: "MASK"}}, nil
+			}
+			return nil, nil
+		})
+		if err == nil || len(out.Edits) != 0 {
+			t.Errorf("syntax finding forwarded: %s (%v)", tc.body, err)
+		}
 	}
 }

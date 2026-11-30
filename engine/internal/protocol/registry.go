@@ -401,11 +401,14 @@ func (r *redaction) members(o *jsonObject, path string) bool {
 			continue
 		}
 		h, listed := registry[key]
+		if listed {
+			r.immutableText(key, memberPath(joinPath(path, key)))
+		}
 		if !listed {
 			{
 				for i, k := range o.keys {
 					if k == key {
-						changed = r.text(o.names[i], joinPath(path, key)) || changed
+						changed = r.text(o.names[i], memberPath(joinPath(path, key))) || changed
 						break
 					}
 				}
@@ -463,56 +466,65 @@ func exceptCredentials(h partHandler) partHandler {
 // index supplies original key nodes to fieldWalker without rewriting JSON.
 func readWhole(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
-		if r.err != nil {
-			return false
-		}
-		path = joinPath(path, key)
-		names := map[string]*jsonString{}
-		var collect func(any, string)
-		collect = func(v any, p string) {
-			switch v := v.(type) {
-			case *jsonObject:
-				for i, k := range v.keys {
-					at := joinPath(p, k)
-					names[at] = v.names[i]
-					collect(v.fields[k], at)
-				}
-			case *jsonArray:
-				for i, item := range v.items {
-					collect(item, indexPath(p, i))
-				}
+		return r.readWholeValue(m[key], joinPath(path, key), key)
+	}
+}
+func (r *redaction) readWholeValue(value any, path, key string) bool {
+	if r.err != nil {
+		return false
+	}
+	names := map[string]*jsonString{}
+	var collect func(any, string)
+	collect = func(v any, p string) {
+		switch v := v.(type) {
+		case *jsonObject:
+			for i, k := range v.keys {
+				at := joinPath(p, k)
+				names[at] = v.names[i]
+				collect(v.fields[k], at)
+			}
+		case *jsonArray:
+			for i, item := range v.items {
+				collect(item, indexPath(p, i))
 			}
 		}
-		collect(m[key], path)
-		before := len(r.edits)
-		r.err = (fieldWalker{
-			text: func(n *jsonString, f Field) error {
-				if !r.skip[n] {
-					return r.field(n, f)
-				}
-				return nil
-			},
-			structure: func(f Field) error {
-				return r.structure(f)
-			},
-			member: func(p, k string) error {
-				if n := names[p]; n != nil {
-					r.text(n, p)
-				}
-				return r.err
-			},
-		}).walk(m[key], path, key)
-		return len(r.edits) > before
 	}
+	collect(value, path)
+	before := len(r.edits)
+	r.err = (fieldWalker{
+		text: func(n *jsonString, f Field) error {
+			if !r.skip[n] {
+				return r.field(n, f)
+			}
+			return nil
+		},
+		structure: func(f Field) error {
+			return r.structure(f)
+		},
+		member: func(p, k string) error {
+			if n := names[p]; n != nil {
+				r.text(n, memberPath(p))
+			}
+			return r.err
+		},
+	}).walk(value, path, key)
+	return len(r.edits) > before
 }
 
 // identifierOf checks a member holding a reference: a token of letters,
 // digits and . _ : - / of at most 256 bytes. It is never rewritten.
 func identifierOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, _ string) bool {
-		if _, null := m[key].(jsonNull); !null && !identifier(m[key]) {
-			r.invalid()
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+			return false
+		default:
+			if !identifier(v) {
+				r.invalid()
+				return false
+			}
 		}
+		r.immutableText(str(m[key]), joinPath(path, key))
 		return false
 	}
 }
@@ -528,7 +540,7 @@ func identifierText(s string) bool {
 // conversationOf checks a Responses conversation: an identifier or an
 // object whose only member is its id.
 func conversationOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, _ string) bool {
+	return func(r *redaction, m map[string]any, path string) bool {
 		switch v := m[key].(type) {
 		case jsonNull:
 		case *jsonObject:
@@ -540,6 +552,7 @@ func conversationOf(key string) partHandler {
 				r.invalid()
 			}
 		}
+		r.immutableValue(m[key], joinPath(path, key))
 		return false
 	}
 }
@@ -558,15 +571,18 @@ func promptOf(key string) partHandler {
 		}
 		changed := false
 		for _, name := range prompt.keys {
+			r.immutableText(name, memberPath(joinPath(path, name)))
 			switch value := prompt.fields[name]; name {
 			case "id":
 				if !identifier(value) {
 					r.invalid()
 				}
+				r.immutableValue(value, joinPath(path, name))
 			case "version":
 				if _, null := value.(jsonNull); !null && !identifier(value) {
 					r.invalid()
 				}
+				r.immutableValue(value, joinPath(path, name))
 			case "variables":
 				changed = r.promptVariables(value, joinPath(path, name)) || changed
 			default:
@@ -588,6 +604,7 @@ func (r *redaction) promptVariables(v any, path string) bool {
 	changed := false
 	for _, name := range vars.keys {
 		p := joinPath(path, name)
+		r.immutableText(name, memberPath(p))
 		switch value := vars.fields[name].(type) {
 		case *jsonString:
 			changed = r.text(value, p) || changed
@@ -637,6 +654,9 @@ func predictionOf(key string) partHandler {
 				r.invalid()
 				return false
 			}
+			r.immutableText("type", memberPath(joinPath(joinPath(path, key), "type")))
+			r.immutableValue(v.field("type"), joinPath(joinPath(path, key), "type"))
+			r.immutableText("content", memberPath(joinPath(joinPath(path, key), "content")))
 			return r.contentField(v.fields, "content", joinPath(path, key))
 		}
 		r.invalid()
@@ -656,7 +676,7 @@ func stringMapOf(key string) partHandler {
 		case *jsonObject:
 			changed := false
 			for i, name := range v.keys {
-				changed = r.text(v.names[i], joinPath(path, name)) || changed
+				changed = r.text(v.names[i], memberPath(joinPath(path, name))) || changed
 				changed = r.stringField(v.fields, name, joinPath(path, name)) || changed
 				if _, ok := v.fields[name].(*jsonString); !ok {
 					r.invalid()
@@ -713,8 +733,11 @@ func (r *redaction) object(s shape, o *jsonObject, path string) bool {
 	changed := false
 	for i, key := range o.keys {
 		h, listed := s[key]
+		if listed {
+			r.immutableText(key, memberPath(joinPath(path, key)))
+		}
 		if !listed {
-			changed = r.text(o.names[i], joinPath(path, key)) || changed
+			changed = r.text(o.names[i], memberPath(joinPath(path, key))) || changed
 			h = readWhole(key)
 		}
 		if h != nil {
@@ -776,11 +799,34 @@ func scalar(key string) partHandler {
 	}
 }
 func token(key string) partHandler {
-	return func(r *redaction, m map[string]any, _ string) bool {
+	return func(r *redaction, m map[string]any, path string) bool {
 		if !tokenValue(m[key]) {
 			r.invalid()
+			return false
 		}
+		r.immutableValue(m[key], joinPath(path, key))
 		return false
+	}
+}
+
+// immutableValue reads every string and key without changing protocol syntax.
+func (r *redaction) immutableValue(v any, path string) {
+	if r.err != nil {
+		return
+	}
+	switch v := v.(type) {
+	case *jsonString:
+		r.immutableText(v.value, path)
+	case *jsonObject:
+		for _, key := range v.keys {
+			p := joinPath(path, key)
+			r.immutableText(key, memberPath(p))
+			r.immutableValue(v.fields[key], p)
+		}
+	case *jsonArray:
+		for i, item := range v.items {
+			r.immutableValue(item, indexPath(path, i))
+		}
 	}
 }
 func tokenValue(v any) bool {

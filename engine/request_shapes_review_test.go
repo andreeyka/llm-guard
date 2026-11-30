@@ -16,6 +16,11 @@ func TestReviewEN2Protection(t *testing.T) {
 		body   string
 	}{
 		{"control-content", engine.OpenAIResponses, `{"model":"gpt-5","input":"KEY ada@lab.test"}`},
+		{"audit-4.6-reasoning-extra", engine.OpenAIResponses, `{"model":"gpt-5","reasoning":{"summary":"auto","extra":"KEY"},"input":"hi"}`},
+		{"tool_choice-name-key", engine.OpenAIResponses, `{"model":"gpt-5","tool_choice":{"type":"function","name":"KEY"},"input":"hi"}`},
+		{"model-key-claude-fast", engine.Claude, `{"model":"KEY","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`},
+		{"chat-tool_call_id-key", engine.OpenAIChat, `{"model":"m","messages":[{"role":"tool","tool_call_id":"KEY","content":"ok"}]}`},
+
 		{"claude-top-signature", engine.Claude, `{"model":"m","max_tokens":5,"signature":"ada@lab.test KEY","messages":[{"role":"user","content":"hi"}]}`},
 		{"claude-top-encrypted-obj", engine.Claude, `{"model":"m","max_tokens":5,"encrypted_content":{"note":"ada@lab.test"},"messages":[{"role":"user","content":"hi"}]}`},
 		{"claude-mcp-signature", engine.Claude, `{"model":"m","max_tokens":5,"mcp_servers":[{"type":"url","url":"https://x","name":"x","signature":"ada@lab.test"}],"messages":[{"role":"user","content":"hi"}]}`},
@@ -30,7 +35,7 @@ func TestReviewEN2Protection(t *testing.T) {
 		{"claude-store-fast", engine.Claude, `{"model":"m","store":true,"max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`},
 	} {
 		body := strings.ReplaceAll(tc.body, "KEY", probeKey)
-		w := newWorld(t)
+		w := newWorld(t, withCache())
 		x := w.begin(tc.format, false)
 		r := x.Mask(bg, doc(tc.format, body))
 

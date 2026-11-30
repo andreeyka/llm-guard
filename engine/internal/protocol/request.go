@@ -117,6 +117,7 @@ func (r *redaction) modelPayload(m map[string]any, path string) bool {
 	changed := false
 	for _, key := range order {
 		if m[key] != nil {
+			r.immutableText(key, memberPath(joinPath(path, key)))
 			changed = requestMembers[r.format][key](r, m, path) || changed
 		}
 	}
@@ -300,14 +301,7 @@ func joinPath(path, key string) string {
 }
 func indexPath(path string, index int) string { return path + "/" + strconv.Itoa(index) }
 
-func (r *redaction) argumentValues(v any, path string) bool {
-	if r.err != nil {
-		return false
-	}
-	before := len(r.edits)
-	r.err = fieldWalker{text: r.field, structure: r.structure}.walk(v, path, "")
-	return len(r.edits) > before
-}
+func (r *redaction) argumentValues(v any, path string) bool { return r.readWholeValue(v, path, "") }
 
 // document reads a JSON object without a model protocol: every string value
 // is user data, read in key order. Keys are names, not data.
@@ -323,3 +317,7 @@ func (r *redaction) document(m map[string]any) bool {
 	}
 	return changed
 }
+
+// memberPath distinguishes a key literal from the value it names. The reserved
+// ~key segment cannot collide with a JSON pointer, where literal ~ is ~0.
+func memberPath(path string) string { return path + "/~key" }
