@@ -84,6 +84,9 @@ type Catalog struct {
 	// uninspected is the uninspected_methods policy: methods that leave a
 	// protected operation uninspected when the request has no body.
 	uninspected []string
+	// credentials is the credentials policy: where a client may present
+	// the credential its provider receives.
+	credentials CredentialPolicy
 	// websockets are the WebSocket protocols by ID.
 	websockets map[string]WebSocket
 }
@@ -127,13 +130,15 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				Normalize  []string     `yaml:"path_normalize"`
 				Methods    []string     `yaml:"uninspected_methods"`
 				WebSocket  []WebSocket  `yaml:"websocket"`
+				// Credentials names the sources of the provider credential.
+				Credentials *CredentialPolicy `yaml:"credentials"`
 			}
 			d := yaml.NewDecoder(bytes.NewReader(raw))
 			d.KnownFields(true)
 			if err = d.Decode(&doc); err != nil {
 				return nil, fmt.Errorf("%s: %w", file.Name(), err)
 			}
-			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil && doc.Methods == nil && doc.WebSocket == nil {
+			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil && doc.Methods == nil && doc.WebSocket == nil && doc.Credentials == nil {
 				return nil, fmt.Errorf("%s: expected one endpoints document", file.Name())
 			}
 			if doc.Normalize != nil {
@@ -152,6 +157,12 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 					}
 				}
 				c.uninspected = doc.Methods
+			}
+			if doc.Credentials != nil {
+				if err := doc.Credentials.validate(); err != nil {
+					return nil, fmt.Errorf("%s: %w", file.Name(), err)
+				}
+				c.credentials = *doc.Credentials
 			}
 			for _, w := range doc.WebSocket {
 				if err := w.validate(); err != nil {

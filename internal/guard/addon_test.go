@@ -64,9 +64,9 @@ func TestServerHistory(t *testing.T) {
 			body = `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`
 		}
 		f := startTurn(a, p, body)
-		key := a.scope(f.Request, engine.OpenAIResponses)
+		key := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
 		if claude {
-			key = a.scope(f.Request, engine.Claude)
+			key = a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
 		}
 		d := markerIn(t, string(f.Request.Body), "domain")
 		response := `{"id":"A","status":"completed","output":[]}`
@@ -139,7 +139,7 @@ func TestClaudeConflictingStart(t *testing.T) {
 	}
 	stop := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	f := startTurn(a, "/v1/messages", `{"stream":true,"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
-	scope := a.scope(f.Request, engine.Claude)
+	scope := a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
 	streamThrough(t, a, f, strings.NewReader(start("A")+stop+start("B")))
 	for _, id := range []string{"A", "B"} {
 		if _, ok, _ := h.Load(t.Context(), scope, id); ok {
@@ -152,7 +152,7 @@ func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
 	h := memoryStore(t, func() time.Time { return now })
 	a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 	first := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)
-	scope := a.scope(first.Request, engine.OpenAIResponses)
+	scope := a.scope(first.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
 	finishJSON(t, a, first, `{"id":"A","status":"completed","output":[]}`)
 	now = now.Add(time.Hour - time.Second)
 	next := startTurn(a, "/v1/responses", `{"previous_response_id":"A","store":false,"input":"bob@other.test"}`)
@@ -177,12 +177,13 @@ func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
 func TestScopeKeepsCredentialFieldsSeparate(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	f := flowFor("/v1/responses", "{}")
-	f.Request.Header["Authorization"] = []string{"first", "Authorization"}
-	f.Request.Header["X-Api-Key"] = []string{"last"}
-	first := a.scope(f.Request, engine.OpenAIResponses)
-	f.Request.Header["Authorization"] = []string{"first"}
-	f.Request.Header["X-Api-Key"] = []string{"Authorization", "last"}
-	if a.scope(f.Request, engine.OpenAIResponses) == first {
+	// Plain concatenation would make both sets the same string.
+	f.Request.Header["Authorization"] = []string{"key"}
+	f.Request.Header["X-Api-Key"] = []string{"Authorization"}
+	first := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+	f.Request.Header["Authorization"] = []string{"keyheader:X-Api-KeyAuthorization"}
+	delete(f.Request.Header, "X-Api-Key")
+	if second := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints); first.Backend == "" || second.Backend == "" || second == first {
 		t.Fatal("distinct credential sets shared a scope")
 	}
 }
@@ -202,7 +203,7 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 			h := memoryStore(t, func() time.Time { return now })
 			a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 			first := startTurn(a, tc.path, tc.first)
-			scope := a.scope(first.Request, tc.format)
+			scope := a.scope(first.Request, tc.format, a.current().snap.Endpoints)
 			finishJSON(t, a, first, tc.ok)
 			root, exists, _ := h.Load(t.Context(), scope, "A")
 			if !exists {

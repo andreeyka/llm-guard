@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -301,11 +302,12 @@ func (a *Addon) Request(f *proxy.Flow) {
 	fl.forwarded = true
 }
 
-// masked records the journal status of a Mask result, or names the reason
-// a refused request cannot be forwarded.
+// masked records the journal status of a Mask result the host may forward
+// (forwardable), or names the reason a refused one cannot be forwarded.
 func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
-	switch res.Action {
-	case engine.ForwardProtected:
+	switch {
+	case !a.forwardable(res):
+	case res.Action == engine.ForwardProtected:
 		fl.status = statusClean
 		if res.Changed {
 			fl.status = statusMasked
@@ -314,8 +316,8 @@ func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
 			}
 		}
 		return "", true
-	case engine.ForwardObserved:
-		// Clean when the event reports no findings (hostEvents).
+	default:
+		// Clean when the final event reports no findings (hostEvents).
 		fl.status = statusObserved
 		return "", true
 	}
@@ -329,10 +331,26 @@ func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
 	return reason, false
 }
 
+// forwardable checks a Mask result at the host boundary: only a complete,
+// faultless ForwardProtected, or ForwardObserved in observe mode, may leave
+// the proxy. Anything else, unknown actions included, is a refusal.
+func (a *Addon) forwardable(r engine.RequestResult) bool {
+	if r.Fault != nil || !r.Coverage.Complete {
+		return false
+	}
+	switch r.Action {
+	case engine.ForwardProtected:
+		return a.cfg.Mode != string(engine.ObserveMode)
+	case engine.ForwardObserved:
+		return a.cfg.Mode == string(engine.ObserveMode) && !r.Changed
+	}
+	return false
+}
+
 // begin opens the exchange on the current generation: scope, endpoint and
 // declared streaming come from HTTP, never from the body.
 func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
-	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
+	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, fl.gen.snap.Endpoints), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: streaming}
 	return a.beginWith(flowContext(f), fl, r)
 }
@@ -364,8 +382,8 @@ func (a *Addon) Response(f *proxy.Flow) {
 	}
 	info := engine.ResponseInfo{Format: fl.format, StatusCode: res.StatusCode, Framing: engine.Auto, MediaType: res.Header.Get("Content-Type")}
 	r := fl.exchange.Restore(withFlow(fl.ctx, fl), info, body)
-	switch r.Action {
-	case engine.Deliver:
+	switch {
+	case r.Action == engine.Deliver && r.Fault == nil:
 		fl.identity = enc == "" || enc == "identity"
 		if !r.Changed {
 			return
@@ -377,11 +395,12 @@ func (a *Addon) Response(f *proxy.Flow) {
 		}
 		res.Body = wire
 		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
-	case engine.PassUpstream:
-		// The upstream wire bytes stay as they are.
+	case r.Action == engine.PassUpstream && r.Partial && bytes.Equal(r.Body, body):
+		// The upstream wire bytes stay as they are: they decode to exactly
+		// the body the engine passes back.
 		fl.identity = enc == "" || enc == "identity"
 		if r.Fault != nil {
-			slog.Debug("response passed without restoration", "reason", r.Fault.Code)
+			fl.reason = cmp.Or(fl.reason, r.Fault.Code)
 		}
 	default:
 		reason := engine.CodeUnavailable
@@ -453,8 +472,8 @@ func (a *Addon) finish(f *proxy.Flow, d engine.Delivery) {
 
 // complete reports the end of a flow: the exchange publishes history for a
 // delivered response and emits its final event; a flow the engine never saw
-// is reported by the host. It returns the ID of the published response.
-func (a *Addon) complete(fl *flow, d engine.Delivery) string {
+// is reported by the host. It returns the exchange's completion.
+func (a *Addon) complete(fl *flow, d engine.Delivery) engine.Completion {
 	ctx, cancel := context.WithTimeout(fl.ctx, finishTimeout)
 	defer cancel()
 	if fl.status == "" {
@@ -462,13 +481,13 @@ func (a *Addon) complete(fl *flow, d engine.Delivery) string {
 	}
 	if fl.exchange == nil {
 		a.refusal(ctx, fl, d)
-		return ""
+		return engine.Completion{}
 	}
 	c := fl.exchange.Finish(withFlow(ctx, fl), d)
 	if c.Fault != nil {
 		slog.Warn("could not update completed response history", "reason", c.Fault.Code)
 	}
-	return c.ResponseID
+	return c
 }
 
 // finishTimeout bounds history publication and the final event.

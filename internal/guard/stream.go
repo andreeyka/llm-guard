@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"mime"
@@ -132,12 +133,10 @@ func (s *engineStream) fill() {
 	}
 }
 
+// take carries out one stream result checked by acceptStream.
 func (s *engineStream) take(r engine.StreamResult) {
-	if r.Action == engine.Abort {
+	if !acceptStream(s.fl, r) {
 		s.out, s.err = nil, errStreamAborted
-		if r.Fault != nil {
-			s.fl.reason = r.Fault.Code
-		}
 		return
 	}
 	for _, b := range r.Output {
@@ -145,4 +144,28 @@ func (s *engineStream) take(r engine.StreamResult) {
 			s.out = append(s.out, b)
 		}
 	}
+}
+
+// acceptStream checks a stream result at the host boundary and keeps its
+// diagnosis as the flow reason. Only the combinations the contract allows
+// emit bytes: Deliver without a fault, PassUpstream marked partial (its
+// fault is a diagnosis), Hold with neither output nor fault. Anything else,
+// Abort and unknown actions included, ends the transport with nothing sent.
+func acceptStream(fl *flow, r engine.StreamResult) bool {
+	valid := false
+	switch r.Action {
+	case engine.Deliver:
+		valid = r.Fault == nil
+	case engine.PassUpstream:
+		valid = r.Partial
+	case engine.Hold:
+		valid = r.Fault == nil && len(r.Output) == 0
+	}
+	if r.Fault != nil {
+		fl.reason = cmp.Or(fl.reason, r.Fault.Code)
+	}
+	if !valid && r.Action != engine.Abort {
+		fl.reason = cmp.Or(fl.reason, "invalid_stream_result")
+	}
+	return valid
 }

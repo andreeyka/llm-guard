@@ -99,7 +99,7 @@ func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
 	if chainSize == 0 || chainSize > 1024 || uint64(chainSize) > uint64(len(data)-12) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	if version != schemaVersion || n == 0 || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
+	if version != schemaVersion || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	p := engine.StateSnapshot{ChainID: string(data[12 : 12+int(chainSize)]), Pairs: make([]engine.ReplacementPair, int(n))}

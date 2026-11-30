@@ -160,17 +160,26 @@ func socketURL(p *httptest.Server) string {
 	return u.String()
 }
 
+// dialSocket opens a session with the provider credential of the tests:
+// history is bound to it.
 func dialSocket(t *testing.T, addr string, roots *x509.CertPool, target string, edit ...func(*websocket.Dialer)) (*websocket.Conn, *http.Response) {
+	t.Helper()
+	return dialSocketAs(t, addr, roots, target, http.Header{"Authorization": {"Bearer ws-test"}}, edit...)
+}
+
+func dialSocketAs(t *testing.T, addr string, roots *x509.CertPool, target string, header http.Header, edit ...func(*websocket.Dialer)) (*websocket.Conn, *http.Response) {
 	t.Helper()
 	pu, _ := url.Parse("http://" + addr)
 	d := websocket.Dialer{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: roots}}
 	for _, e := range edit {
 		e(&d)
 	}
-	c, res, err := d.DialContext(t.Context(), target, nil)
+	c, res, err := d.DialContext(t.Context(), target, header)
 	if err != nil {
 		t.Fatalf("dial %s: %v", target, err)
 	}
+	// A session the proxy should have closed fails the test, not hangs it.
+	c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	stop := context.AfterFunc(t.Context(), func() { c.Close() })
 	t.Cleanup(func() { stop(); c.Close() })
 	return c, res
@@ -450,5 +459,107 @@ func TestWebSocketAppendContinuesLastResponse(t *testing.T) {
 	got := provider.messages()
 	if len(got) != 3 || strings.Contains(strings.Join(got, ""), canaryEmail) || got[2] != interrupt {
 		t.Fatalf("provider read %q", got)
+	}
+}
+
+// WebSocket sessions are bound to the provider credential of their
+// handshake by the same registry policy as HTTP: without one, neither an
+// implicit response.append nor previous_response_id continues anything, and
+// one credential never continues another's response. Each refusal closes
+// the session before the provider reads the continuation.
+func TestWebSocketCredentialsIsolateHistory(t *testing.T) {
+	provider := newResponsesSocket(t, false)
+	addr, roots, _ := socketGuard(t, "{}", provider.Server)
+	target := socketURL(provider.Server)
+	write := func(c *websocket.Conn, msg []byte) {
+		t.Helper()
+		if err := c.WriteMessage(websocket.TextMessage, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(c *websocket.Conn, want string) {
+		t.Helper()
+		if code, reason := closeReason(t, c); code != websocket.ClosePolicyViolation || reason != want {
+			t.Fatalf("closed %d %q, want %q", code, reason, want)
+		}
+	}
+	text := "mail " + canaryEmail
+	for name, next := range map[string][]byte{
+		"append":   []byte(`{"type":"response.append","input":[{"role":"user","content":"more"}]}`),
+		"previous": nil, // filled below with the ID of the first answer
+	} {
+		t.Run("anonymous "+name, func(t *testing.T) {
+			c, _ := dialSocketAs(t, addr, roots, target, nil)
+			write(c, create(text))
+			readAnswer(t, c)
+			before := len(provider.messages())
+			if next == nil {
+				next = create("again", fmt.Sprintf(`,"previous_response_id":"resp_%d"`, before))
+			}
+			write(c, next)
+			refused(c, engine.CodeBackendRequired)
+			if got := provider.messages(); len(got) != before {
+				t.Fatalf("provider read the continuation: %q", got[before:])
+			}
+		})
+	}
+
+	alice, _ := dialSocketAs(t, addr, roots, target, http.Header{"Authorization": {"Bearer alice"}})
+	write(alice, create(text))
+	readAnswer(t, alice)
+	parent := fmt.Sprintf("resp_%d", len(provider.messages()))
+	bob, _ := dialSocketAs(t, addr, roots, target, http.Header{"Authorization": {"Bearer bob"}})
+	before := len(provider.messages())
+	write(bob, create("again", `,"previous_response_id":"`+parent+`"`))
+	refused(bob, engine.CodeMissingParent)
+	if len(provider.messages()) != before {
+		t.Fatal("provider read Bob's continuation of Alice's response")
+	}
+	// Alice herself continues it, restored.
+	write(alice, create("again", `,"previous_response_id":"`+parent+`"`))
+	if deltas, _, _ := readAnswer(t, alice); deltas != text {
+		t.Fatalf("Alice's continuation: %q", deltas)
+	}
+}
+
+// A message forwarded unmasked under pass gets an answer the relay never
+// read: a response.append after it has no known parent and is refused, not
+// masked as a fresh conversation.
+func TestWebSocketAppendAfterUnknownAnswerRefused(t *testing.T) {
+	provider := newResponsesSocket(t, false)
+	addr, roots, rec := socketGuard(t, "on_unsupported: pass\n", provider.Server)
+	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
+	// An unmaskable part: passed to the provider as it is.
+	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","input":[{"type":"mystery","text":"x"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, msg, err := c.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(msg, []byte(`"response.completed"`)) {
+			break
+		}
+	}
+	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.append","input":[{"role":"user","content":"more"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	// Under pass the refusal forwards the append as it is: the provider
+	// reads it, unmasked, rather than a continuation of a wrong parent.
+	readAnswer(t, c)
+	if got := provider.messages(); len(got) != 2 || !strings.Contains(got[1], `"more"`) {
+		t.Fatalf("provider read %q", got)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var reasons []string
+	for id, ev := range rec.events {
+		if strings.HasSuffix(id, "/2") {
+			reasons = append(reasons, ev.Reason)
+		}
+	}
+	if len(reasons) != 1 || reasons[0] != engine.CodeMissingParent {
+		t.Fatalf("append journaled with %q", reasons)
 	}
 }

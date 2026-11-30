@@ -804,6 +804,13 @@ type Completion struct {
 	// ResponseID names the response whose history Finish published, so a
 	// later request may continue it; empty when nothing was published.
 	ResponseID string
+	// Completed names the response the provider completed in this exchange
+	// as the engine read it, published or not. A transport whose provider
+	// keeps every response (BeginRequest.ProviderRetains) continues it next:
+	// naming it as Continues lets the engine refuse a continuation it holds
+	// no history for (no credential, failed delivery) instead of starting a
+	// fresh conversation.
+	Completed string
 }
 
 // Finish is idempotent and publishes history only for an eligible, successfully
@@ -836,6 +843,7 @@ func (x *Exchange) Finish(ctx context.Context, d Delivery) Completion {
 	if err := x.emitFinish(ctx, d); err != nil && c.Fault == nil {
 		c = Completion{Fault: fault(CodeAuditFailed, StageFinish)}
 	}
+	c.Completed = x.resp.completedID
 	x.completion = c
 	x.turn, x.body, x.ancestor, x.fingerprints = maskcore.Turn{}, nil, nil, nil
 	x.resp.hits, x.resp.confirmed = nil, nil

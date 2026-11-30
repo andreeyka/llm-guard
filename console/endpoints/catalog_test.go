@@ -1,7 +1,9 @@
 package endpoints
 
 import (
+	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"testing/fstest"
 )
@@ -172,6 +174,54 @@ func TestInspectedMethods(t *testing.T) {
 	}
 	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("uninspected_methods: ['GE T']\n")}}); err == nil {
 		t.Error("accepted an invalid method")
+	}
+}
+
+func TestCredentialSources(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := func(raw string, h http.Header) ([]string, CredentialState) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Credential(u, h)
+	}
+	alice, s := req("http://alice:key-a@h/v1/responses", http.Header{})
+	bob, _ := req("http://bob:key-b@h/v1/responses", http.Header{})
+	if s != CredentialPresent || slices.Equal(alice, bob) {
+		t.Fatal("userinfo is not part of the credential", alice, bob)
+	}
+	for name, tc := range map[string]struct {
+		url  string
+		h    http.Header
+		want CredentialState
+	}{
+		"none":              {"http://h/v1/responses", http.Header{"Content-Type": {"application/json"}}, CredentialNone},
+		"header":            {"http://h/v1/responses", http.Header{"X-Api-Key": {"k"}}, CredentialPresent},
+		"query key":         {"http://h/v1/responses?key=k", http.Header{}, CredentialPresent},
+		"repeated header":   {"http://h/v1/responses", http.Header{"Authorization": {"a", "b"}}, CredentialAmbiguous},
+		"repeated query":    {"http://h/v1/responses?key=a&key=b", http.Header{}, CredentialAmbiguous},
+		"userinfo + header": {"http://u:p@h/v1/responses", http.Header{"Authorization": {"Bearer x"}}, CredentialAmbiguous},
+	} {
+		if _, got := req(tc.url, tc.h); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	bad := fstest.MapFS{"c.yaml": {Data: []byte("credentials: {headers: [Authorization], userinfo: X-Other}\n")}}
+	if _, err := Load(Builtin, bad); err == nil {
+		t.Fatal("userinfo outside the headers accepted")
+	}
+	custom := fstest.MapFS{"c.yaml": {Data: []byte("credentials: {headers: [X-Team-Token], userinfo: X-Team-Token}\n")}}
+	c2, err := Load(Builtin, custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("http://h/v1/responses")
+	if _, s := c2.Credential(u, http.Header{"Authorization": {"Bearer x"}}); s != CredentialNone {
+		t.Fatal("a replaced policy kept the built-in headers")
 	}
 }
 

@@ -574,11 +574,12 @@ func publishIdentical(t *testing.T) {
 	if _, ok, _ := store.Load(bg, scope, "r1"); ok {
 		t.Fatal("identical publish renewed the TTL")
 	}
+	// A clean response is a known parent with no mapping.
 	if err := store.Publish(bg, scope, "r2", engine.StateSnapshot{}); err != nil {
-		t.Fatal("empty publish must be a no-op")
+		t.Fatal(err)
 	}
-	if _, ok, _ := store.Load(bg, scope, "r2"); ok {
-		t.Fatal("empty publish stored a snapshot")
+	if got, ok, _ := store.Load(bg, scope, "r2"); !ok || len(got.Pairs) != 0 || got.ChainID == "" {
+		t.Fatal("empty publish did not record a known parent", got, ok)
 	}
 }
 
@@ -675,7 +676,8 @@ func providerRetains(t *testing.T) {
 			t.Fatalf("stream: %+v %s", res, out)
 		}
 		c := x.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded})
-		if _, ok, _ := w.store.Load(bg, scope, "resp_w"); ok != retains || (c.ResponseID == "resp_w") != retains {
+		// Completed names the response whether or not it was published.
+		if _, ok, _ := w.store.Load(bg, scope, "resp_w"); ok != retains || (c.ResponseID == "resp_w") != retains || c.Completed != "resp_w" {
 			t.Fatalf("retains %v: published %v, completion %+v", retains, ok, c)
 		}
 	}

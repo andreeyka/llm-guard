@@ -51,8 +51,13 @@ type socket struct {
 	// history, which happens before its end event leaves the lock.
 	mu   sync.Mutex
 	turn *turn
-	n    int    // messages journaled so far
-	last string // the last response whose history the session published
+	n    int // messages journaled so far
+	// last is the session's latest response the provider keeps, the one a
+	// continue message continues; lost marks a message the provider
+	// answered without the relay learning that response (passed unmasked,
+	// broken or closed answer): its continuation has no known parent.
+	last string
+	lost bool
 }
 
 // turn is the answer to one masked client message.
@@ -113,6 +118,11 @@ func (s *socket) refused(fl *flow, kind int, data []byte, reason string, send pr
 	pass := s.a.refuse(fl, reason)
 	s.a.complete(fl, engine.Delivery{Outcome: engine.DeliveryRejected})
 	if pass {
+		if a := s.proto.Client[s.typeOf(kind, data)]; a == endpoints.WebSocketMask || a == endpoints.WebSocketContinue {
+			s.mu.Lock()
+			s.last, s.lost = "", true
+			s.mu.Unlock()
+		}
 		return send(kind, data)
 	}
 	return &proxy.WebSocketClose{Code: websocket.ClosePolicyViolation, Reason: reason}
@@ -130,9 +140,13 @@ func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocke
 		s.mu.Unlock()
 		return s.refused(fl, websocket.TextMessage, data, "websocket_overlapping_message", send)
 	}
-	r := engine.BeginRequest{Scope: s.a.scope(s.upgrade, fl.format), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
+	r := engine.BeginRequest{Scope: s.a.scope(s.upgrade, fl.format, fl.gen.snap.Endpoints), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: true, ProviderRetains: s.proto.RetainsResponses}
 	if continues {
+		if s.lost && s.a.cfg.Mode == string(engine.MaskMode) {
+			s.mu.Unlock()
+			return s.refused(fl, websocket.TextMessage, data, engine.CodeMissingParent, send)
+		}
 		r.Continues = s.last
 	}
 	if fault := s.a.beginWith(fl.ctx, fl, r); fault != nil {
@@ -200,20 +214,15 @@ func (s *socket) Server(kind int, data []byte, send proxy.WebSocketSend) error {
 
 // deliver writes the engine output of one stream call, one message per
 // output element: under JSONDocument framing each element is one whole event,
-// restored or as upstream sent it. Abort ends the session with nothing sent.
+// restored or as upstream sent it. A result the host boundary does not
+// accept (acceptStream), Abort included, ends the session with nothing sent.
 func (s *socket) deliver(t *turn, r engine.StreamResult, send proxy.WebSocketSend) error {
-	if r.Action == engine.Abort {
-		reason := engine.CodeUnavailable
-		if r.Fault != nil {
-			reason = r.Fault.Code
-		}
+	if !acceptStream(t.fl, r) {
+		reason := cmp.Or(t.fl.reason, engine.CodeUnavailable)
 		t.fl.reason = reason
 		slog.Warn("response withheld", "reason", reason)
 		s.end(t, engine.DeliveryFailed)
 		return &proxy.WebSocketClose{Code: websocket.CloseInternalServerErr, Reason: reason}
-	}
-	if r.Action == engine.PassUpstream && r.Fault != nil {
-		slog.Debug("response passed without restoration", "reason", r.Fault.Code)
 	}
 	for _, b := range r.Output {
 		if err := send(websocket.TextMessage, b); err != nil {
@@ -232,9 +241,11 @@ func (s *socket) end(t *turn, outcome engine.Outcome) {
 		return
 	}
 	s.turn = nil
-	if id := s.a.complete(t.fl, engine.Delivery{Outcome: outcome, StatusCode: 200, WrittenBytes: t.written, WrittenBytesKnown: true}); id != "" {
-		s.last = id
-	}
+	// The provider keeps the response whether or not its history was
+	// published: the engine refuses a continuation of one it has no history
+	// for (backend_required without a credential, missing_parent otherwise).
+	c := s.a.complete(t.fl, engine.Delivery{Outcome: outcome, StatusCode: 200, WrittenBytes: t.written, WrittenBytesKnown: true})
+	s.last, s.lost = c.Completed, c.Completed == ""
 }
 
 // End closes the session: an answer still open is canceled by a normal
@@ -297,4 +308,10 @@ func (s *socket) messageType(kind int, data []byte) (string, string) {
 		return "", "websocket_unknown_message"
 	}
 	return typ, ""
+}
+
+// typeOf is the protocol type of a message, empty when it has none.
+func (s *socket) typeOf(kind int, data []byte) string {
+	t, _ := s.messageType(kind, data)
+	return t
 }

@@ -67,7 +67,8 @@ Codex и другие клиенты OpenAI Responses, работающие по
 - **Продолжения.**
   - Мьютекс упорядочивает обмены: следующее сообщение клиента маскируется только после того, как предыдущий ответ опубликовал историю.
   - `previous_response_id` внутри сессии продолжает ответ через историю того же scope, в том числе при `store: false`, благодаря `retains_responses`.
-  - `response.append` без родителя продолжает последний опубликованный ответ сессии.
+  - `response.append` без родителя продолжает последний ответ сессии (`Completion.Completed`, после слияния с S11). Ответ без истории (нет учётных данных, ответ оборван, сообщение ушло по `pass`) не продолжается: `backend_required`/`missing_parent`.
+  - История сессии привязана к учётным данным рукопожатия политикой `credentials` реестра (S11, Backend v2): `TestWebSocketCredentialsIsolateHistory`, `TestWebSocketAppendAfterUnknownAnswerRefused`.
 - **fail-closed.** Отказ по `on_unsupported` получают:
   - неизвестный тип, отсутствие типа, два члена типа (в том числе отличающиеся регистром);
   - двоичное сообщение, не-JSON, отказ `Mask` или `StartStream`;
@@ -82,7 +83,8 @@ Codex и другие клиенты OpenAI Responses, работающие по
 
 - `BeginRequest.ProviderRetains` — провайдер хранит каждый ответ соединения независимо от `store`. Завершённый ответ публикует историю как сохранённый (`meta.keep ||= retains`).
 - `BeginRequest.Continues` — родитель для тела, которое его не называет. `previous_response_id` из тела важнее. Родитель загружается обычным путём, без истории — `missing_parent`.
-- `Completion.ResponseID` — ID, под которым Finish опубликовал или продлил историю. Из него релей берёт следующий `Continues`.
+- `Completion.ResponseID` — ID, под которым Finish опубликовал или продлил историю.
+- `Completion.Completed` (слияние с S11) — ID завершённого ответа, опубликован он или нет. Из него релей берёт следующий `Continues`, и движок отклоняет продолжение ответа без истории.
 
 Конформанс-сценарии `provider_retains` и `transport_continues`, таблица — 62 сценария. Контракт описан в `docs/engine/contract.md`, раздел «Запрос».
 

@@ -76,8 +76,9 @@ func TestHistoryIsolationAndReplay(t *testing.T) {
 	if e = h.Save(ctx, scope, "empty", Snapshot{}); e != nil {
 		t.Fatal(e)
 	}
-	if _, ok, _ = h.Load(ctx, scope, "empty"); ok {
-		t.Fatal("empty root persisted")
+	// A clean root is a known parent without pairs (S11).
+	if got, ok, _ := h.Load(ctx, scope, "empty"); !ok || got.ChainID == "" {
+		t.Fatal("empty root not recorded")
 	}
 }
 func TestSlidingTTL(t *testing.T) {

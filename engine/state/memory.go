@@ -55,9 +55,6 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 	if id == "" || scope.Client == "" || scope.Project == "" || scope.Upstream == "" {
 		return errors.New("missing history scope or response id")
 	}
-	if len(s.Pairs.values) == 0 {
-		return nil
-	}
 	key := responseKey{scope, id}
 	now := h.now()
 	if old, ok := h.responses[key]; ok {
@@ -91,7 +88,7 @@ func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, comple
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if parentID == "" || completedID == "" || parent.ChainID == "" || len(parent.Pairs.values) == 0 ||
+	if parentID == "" || completedID == "" || parent.ChainID == "" ||
 		scope.Client == "" || scope.Project == "" || scope.Upstream == "" {
 		return errors.New("missing parent snapshot, scope or response id")
 	}

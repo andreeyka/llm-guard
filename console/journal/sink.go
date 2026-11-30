@@ -23,13 +23,26 @@ type Exchange struct {
 	// Reason and Partial report what the host decided on its own: a refusal
 	// before or after masking, or a response it delivered without the engine.
 	// The engine never saw these; its own reason applies when Reason is empty.
-	Reason    string
-	Partial   bool
+	Reason  string
+	Partial bool
+	// Sent is what the host forwarded upstream when it overrode the engine
+	// result: nothing (a refusal) or the original request (an explicit pass).
+	// Empty means the engine's protected request, as the event reports it.
+	Sent      Sent
 	MaskStyle string
 	// RuleSources maps rule IDs to the YAML of the pinned policy revision, so
 	// the journal can show the version that produced a hit.
 	RuleSources map[string]string
 }
+
+// Sent names the request body a host forwarded instead of the engine output.
+type Sent uint8
+
+const (
+	SentProtected Sent = iota // the engine's protected request
+	SentNothing               // refused: no request left the host
+	SentOriginal              // passed: the original request, unprotected
+)
 
 type exchangeKey struct{}
 
@@ -105,7 +118,15 @@ func Translate(ev engine.Event, x *Exchange) Record {
 			r.RequestBodyBytes = new(saturate(c.OriginalRequest.TotalBytes))
 		}
 		r.OriginalRequest = body(c.OriginalRequest)
-		r.SentRequest = body(c.ProtectedRequest)
+		switch x.Sent {
+		case SentNothing:
+			// The protected request was generated but never sent.
+			r.SentRequest = Body{}
+		case SentOriginal:
+			r.SentRequest = body(c.OriginalRequest)
+		default:
+			r.SentRequest = body(c.ProtectedRequest)
+		}
 		r.ReceivedResponse = body(c.ReceivedResponse)
 		r.ClientResponse = body(c.ClientResponse)
 	}

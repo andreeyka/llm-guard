@@ -132,6 +132,10 @@ func (s *limitsTLS) post(path string, b []byte, headers http.Header) (int, []byt
 		req.Header = make(http.Header)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if req.Header.Get("Authorization") == "" {
+		// Continuations are bound to the provider credential.
+		req.Header.Set("Authorization", "Bearer acceptance")
+	}
 	res, err := s.client.Do(req)
 	if err != nil {
 		return 0, nil, err

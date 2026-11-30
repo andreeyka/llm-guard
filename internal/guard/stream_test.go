@@ -72,7 +72,7 @@ func TestStreamWire(t *testing.T) {
 func TestStreamLifecycle(t *testing.T) {
 	a, h := fixtureAddon(t)
 	f := startTurn(a, "/v1/responses", `{"input":"ada@lab.test","stream":true}`)
-	scope := a.scope(f.Request, engine.OpenAIResponses)
+	scope := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
 	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
 	a.Responseheaders(f)
 	f.Stream = true
@@ -159,7 +159,7 @@ func TestClaudeStreamExpiryAndEncoding(t *testing.T) {
 	hist := memoryStore(t, func() time.Time { return now })
 	a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: hist})
 	f := startTurn(a, "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
-	scope := a.scope(f.Request, engine.Claude)
+	scope := a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
 	token := markerIn(t, string(f.Request.Body), "domain")
 	finishJSON(t, a, f, `{"id":"A","stop_reason":"end_turn","content":[]}`)
 	now = now.Add(time.Hour - time.Second)
