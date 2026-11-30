@@ -354,7 +354,7 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	p := x.p
 	body := d.Body
-	x.capture[stageOriginalRequest].addRequest(x.format, body)
+	credentials := x.capture[stageOriginalRequest].addRequest(x.format, body)
 	switch {
 	case x.terminal != nil:
 		return x.terminal
@@ -463,7 +463,13 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	if p.mode == ObserveMode {
 		x.action = ForwardObserved
 	}
-	x.capture[stageProtectedRequest].addRequest(x.format, out)
+	// Masking only replaces text with markers: a request located free of
+	// credentials is sent free of them, and needs no second search.
+	if credentials {
+		x.capture[stageProtectedRequest].addRequest(x.format, out)
+	} else {
+		x.capture[stageProtectedRequest].add(out)
+	}
 	return nil
 }
 

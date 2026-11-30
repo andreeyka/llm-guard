@@ -115,6 +115,7 @@ plugins:
       required: true            # только патченный CPA (патч (а)); стоковый молча игнорирует
       data_dir: /srv/llm-guard  # обязательно, только чистый абсолютный путь
       mode: mask                # mask | redact | observe
+      provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
       strict: auto              # auto | off | required
       fallback: true            # запасное восстановление в response-хуках
       tenant: cliproxy

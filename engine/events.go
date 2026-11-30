@@ -251,22 +251,24 @@ func RedactProviderCredentials(format Format, body []byte) ([]byte, bool) {
 }
 
 // addRequest captures a request body with every provider credential
-// replaced by its mark; a body whose credentials cannot be located is
-// measured, never kept.
-func (c *capturedStage) addRequest(format Format, b []byte) {
+// replaced by its mark, and reports whether it may carry one: false only
+// for a body located free of credentials. A body whose credentials cannot
+// be located is measured, never kept.
+func (c *capturedStage) addRequest(format Format, b []byte) bool {
 	if !c.keep {
 		c.add(b)
-		return
+		return true
 	}
-	redacted, _, ok := protocol.RedactProviderCredentials(domain.WireFormat(format), b)
+	redacted, n, ok := protocol.RedactProviderCredentials(domain.WireFormat(format), b)
 	if !ok {
 		c.visited, c.withheld = true, true
 		c.total += uint64(len(b))
-		return
+		return true
 	}
 	total := c.total + uint64(len(b))
 	c.add(redacted)
 	c.total = total
+	return n > 0
 }
 
 func (c *capturedStage) truncated() bool { return c.total > c.limit }
