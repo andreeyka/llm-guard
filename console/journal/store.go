@@ -17,16 +17,18 @@ import (
 )
 
 type Store struct {
-	db   *sql.DB
-	path string
-	ttl  time.Duration
-	now  func() time.Time
+	db     *sql.DB
+	readDB *sql.DB
+	path   string
+	ttl    time.Duration
+	now    func() time.Time
 	// salt keys the value fingerprints. It survives journal resets so a
 	// value keeps its fingerprint, and verdicts keep their meaning.
 	salt             []byte
 	keys             KeyProvider
 	rewrapMu         sync.Mutex
 	rewrapAfter      [2]int64
+	rewrapPassFailed bool
 	healthMu         sync.RWMutex
 	maintenanceError string
 }
@@ -82,7 +84,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if err = os.Chmod(path, 0600); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=2500&_secure_delete=on&_synchronous=FULL"}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on&_synchronous=FULL&_txlock=immediate"}
 	db, err := sql.Open(journalDriver, uri.String())
 	if err != nil {
 		return nil, err
@@ -172,6 +174,18 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	}
 	if err != nil {
 		db.Close()
+		return nil, err
+	}
+	uri.RawQuery = "mode=ro&_query_only=on&_foreign_keys=on&_txlock=deferred&_busy_timeout=5000"
+	s.readDB, err = sql.Open(journalDriver, uri.String())
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.readDB.SetMaxOpenConns(4)
+	s.readDB.SetMaxIdleConns(4)
+	if err = s.readDB.Ping(); err != nil {
+		s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -329,7 +343,7 @@ func (s *Store) migrate() error {
 	return tx.Commit()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.readDB.Close(), s.db.Close()) }
 
 // SetDurable explicitly confirms synchronous=FULL. All journal connections
 // already enforce FULL, including nonce-budget reservations; audit hosts may
@@ -448,11 +462,12 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	var r Record
 	var summary, bodies []byte
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return r, err
 	}
 	defer tx.Rollback()
+	cache := aeadCache{keys: s.keys}
 	err = tx.QueryRowContext(ctx, "SELECT summary,bodies FROM flows WHERE id=? AND finished>?", id, s.cutoff()).Scan(&summary, &bodies)
 	if err != nil {
 		return r, err
@@ -467,11 +482,11 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	if err = json.Unmarshal(bodies, &b); err != nil {
 		return r, err
 	}
-	if r.Path, err = s.secret(ctx, tx, id, "path"); err != nil {
+	if r.Path, err = s.secret(ctx, tx, &cache, id, "path"); err != nil {
 		return Record{}, err
 	}
 	for i, kind := range []string{"original_request", "sent_request", "received_response", "client_response"} {
-		if b[i].Text, err = s.secret(ctx, tx, id, kind); err != nil {
+		if b[i].Text, err = s.secret(ctx, tx, &cache, id, kind); err != nil {
 			return Record{}, err
 		}
 	}
@@ -485,7 +500,7 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 		return Record{}, err
 	}
 	for i := range r.Hits {
-		if err = s.revealHit(ctx, tx, &r.Hits[i]); err != nil {
+		if err = s.revealHit(ctx, tx, &cache, &r.Hits[i]); err != nil {
 			return Record{}, err
 		}
 	}
@@ -582,7 +597,7 @@ func (s *Store) Flows(ctx context.Context, q FlowQuery) (FlowPage, error) {
 		where = append(where, "findings>0")
 	}
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT summary FROM flows WHERE "+strings.Join(where, " AND ")+" ORDER BY finished DESC, id DESC LIMIT ?", args...)
+	rows, err := s.readDB.QueryContext(ctx, "SELECT summary FROM flows WHERE "+strings.Join(where, " AND ")+" ORDER BY finished DESC, id DESC LIMIT ?", args...)
 	if err != nil {
 		return FlowPage{}, err
 	}
@@ -607,11 +622,17 @@ type Facets struct {
 // Facets returns the distinct filter values present in the retained journal.
 func (s *Store) Facets(ctx context.Context) (Facets, error) {
 	f := Facets{Endpoints: []string{}, Statuses: []string{}}
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return f, err
+	}
+	defer tx.Rollback()
+	cut := s.cutoff()
 	for _, c := range []struct {
 		column string
 		out    *[]string
 	}{{"endpoint", &f.Endpoints}, {"status", &f.Statuses}} {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT "+c.column+" FROM flows WHERE finished>? AND "+c.column+"<>'' ORDER BY 1", s.cutoff())
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT "+c.column+" FROM flows WHERE finished>? AND "+c.column+"<>'' ORDER BY 1", cut)
 		if err != nil {
 			return f, err
 		}
@@ -633,7 +654,7 @@ func (s *Store) Facets(ctx context.Context) (Facets, error) {
 
 func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) {
 	var stats RequestSizeStats
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
 		COUNT(processing_ns), COALESCE(SUM(processing_ns), 0), MAX(processing_ns),
 		COUNT(findings), COALESCE(SUM(findings), 0)
 		FROM flows WHERE finished>?`, s.cutoff()).
@@ -649,11 +670,12 @@ type HitPage struct {
 
 // Hits lists one rule's occurrences, newest exchange first.
 func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string) (HitPage, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return HitPage{}, err
 	}
 	defer tx.Rollback()
+	cache := aeadCache{keys: s.keys}
 
 	limit = pageSize(limit)
 	where := "h.rule_id=? AND f.finished>?"
@@ -710,7 +732,7 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 		return HitPage{}, err
 	}
 	for i := range page.Items {
-		if err = s.revealHit(ctx, tx, &page.Items[i]); err != nil {
+		if err = s.revealHit(ctx, tx, &cache, &page.Items[i]); err != nil {
 			return HitPage{}, err
 		}
 	}
@@ -723,7 +745,7 @@ func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error)
 	}
 	var data []byte
 	var epoch string
-	err := s.db.QueryRowContext(ctx, `SELECT yaml,epoch FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&data, &epoch)
+	err := s.readDB.QueryRowContext(ctx, `SELECT yaml,epoch FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&data, &epoch)
 	if err != nil {
 		return "", err
 	}
@@ -736,7 +758,7 @@ func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error)
 }
 
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
-	rows, err := s.db.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
+	rows, err := s.readDB.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
  catalog AS (SELECT v.rule_id, v.revision,MAX(f.finished) AS t FROM versions v JOIN live f USING(revision) GROUP BY v.rule_id,v.revision),
  ids AS (SELECT rule_id FROM catalog UNION SELECT rule_id FROM hits JOIN live ON hits.flow_id=live.id),
  ranked AS (SELECT h.rule_id,h.revision,h.flow_id,h.id,f.finished,COUNT(*) OVER (PARTITION BY h.rule_id) n,ROW_NUMBER() OVER(PARTITION BY h.rule_id ORDER BY f.finished DESC,f.id DESC,h.seq DESC) pos FROM hits h JOIN live f ON f.id=h.flow_id)

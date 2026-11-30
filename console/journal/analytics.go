@@ -171,7 +171,7 @@ func (s *Store) SetVerdict(ctx context.Context, v Verdict) error {
 
 // Verdicts lists the verdicts of one rule, or of all rules for an empty rule.
 func (s *Store) Verdicts(ctx context.Context, rule string) ([]Verdict, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT rule_id, value, verdict, at, flow_id, hit_id FROM verdicts WHERE ?='' OR rule_id=? ORDER BY at DESC", rule, rule)
+	rows, err := s.readDB.QueryContext(ctx, "SELECT rule_id, value, verdict, at, flow_id, hit_id FROM verdicts WHERE ?='' OR rule_id=? ORDER BY at DESC", rule, rule)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func (s *Store) Verdicts(ctx context.Context, rule string) ([]Verdict, error) {
 // that was marked if its original survives, then the newest available one.
 // Expired values remain visible with empty references.
 func (s *Store) MarkedValues(ctx context.Context, rule string) ([]Verdict, error) {
-	rows, err := s.db.QueryContext(ctx, sprintf(ruleHits, "AND h.rule_id=?")+`, ranked AS (
+	rows, err := s.readDB.QueryContext(ctx, sprintf(ruleHits, "AND h.rule_id=?")+`, ranked AS (
   SELECT x.val, x.flow, x.hit, ROW_NUMBER() OVER (PARTITION BY x.val ORDER BY
     x.orig='' ASC, (x.flow=d.flow_id AND x.hit=d.hit_id) DESC, x.finished DESC, x.flow, x.hit) pos
   FROM x JOIN verdicts d ON d.value=x.val AND d.rule_id=x.rule WHERE x.dir='request')
@@ -288,8 +288,8 @@ const ruleHits = `WITH x AS (SELECT h.rule_id rule, h.id hit, f.id flow, f.finis
 const shadowedEntries = `SELECT p.value->>'$.rule' rule, p.value->>'$.by' winner,
   p.value->>'$.count' n, f.finished FROM flows f, json_each(f.summary,'$.shadowed') p WHERE f.finished>?`
 
-func (s *Store) counts(ctx context.Context, query string, args ...any) ([]Count, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+func (s *Store) counts(ctx context.Context, q queryer, query string, args ...any) ([]Count, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -305,13 +305,21 @@ func (s *Store) counts(ctx context.Context, query string, args ...any) ([]Count,
 	return out, rows.Err()
 }
 
+var testHookAfterTop func()
+
 // RuleAnalytics aggregates the hits of one rule.
 func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAnalytics, error) {
 	cut := s.cutoff()
 	a := RuleAnalytics{Rule: rule, Since: time.Unix(0, cut).UTC(), Days: []DayCount{}, Top: []ValueCount{}}
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return a, err
+	}
+	defer tx.Rollback()
+	cache := aeadCache{keys: s.keys}
 	with := sprintf(ruleHits, "AND h.rule_id=?")
 	args := []any{cut, rule}
-	err := s.db.QueryRowContext(ctx, with+`SELECT COUNT(*),
+	err = tx.QueryRowContext(ctx, with+`SELECT COUNT(*),
   COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0), COALESCE(SUM(obs<>0 AND cov<>''),0),
   COALESCE(SUM(dir='response'),0), COUNT(DISTINCT flow),
   COUNT(DISTINCT CASE WHEN dir='request' AND val<>'' THEN val END), COALESCE(SUM(dir='request' AND val<>''),0) FROM x`, args...).
@@ -319,7 +327,7 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 	if err != nil {
 		return a, err
 	}
-	rows, err := s.db.QueryContext(ctx, with+`SELECT date(finished/1000000000,'unixepoch') d,
+	rows, err := tx.QueryContext(ctx, with+`SELECT date(finished/1000000000,'unixepoch') d,
   COALESCE(SUM(dir='request' AND obs=0),0), COALESCE(SUM(dir='request' AND obs<>0),0), COALESCE(SUM(dir='response'),0)
   FROM x GROUP BY d ORDER BY d`, args...)
 	if err != nil {
@@ -333,7 +341,11 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 		}
 		a.Days = append(a.Days, d)
 	}
+	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return a, err
+	}
 	for _, b := range []struct {
 		out   *[]Count
 		query string
@@ -342,17 +354,17 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 		{&a.Types, "SELECT typ, COUNT(*) FROM x WHERE dir='request' GROUP BY typ ORDER BY 2 DESC, 1 LIMIT 15"},
 		{&a.CoveredBy, "SELECT cov, COUNT(*) FROM x WHERE obs<>0 AND cov<>'' GROUP BY cov ORDER BY 2 DESC, 1 LIMIT 15"},
 	} {
-		if *b.out, err = s.counts(ctx, with+b.query, args...); err != nil {
+		if *b.out, err = s.counts(ctx, tx, with+b.query, args...); err != nil {
 			return a, err
 		}
 	}
 	if disclose(ctx) {
-		a.Paths, err = s.pathCounts(ctx, rule)
+		a.Paths, err = s.pathCounts(ctx, tx, &cache, rule, cut)
 		if err != nil {
 			return a, err
 		}
 	}
-	a.LostTo, err = s.counts(ctx, `WITH losses AS (`+shadowedEntries+`)
+	a.LostTo, err = s.counts(ctx, tx, `WITH losses AS (`+shadowedEntries+`)
  SELECT winner, SUM(n) FROM losses WHERE rule=? GROUP BY winner ORDER BY 2 DESC, winner`, cut, rule)
 	if err != nil {
 		return a, err
@@ -360,7 +372,7 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 	for _, c := range a.LostTo {
 		a.Lost += c.Count
 	}
-	vals, err := s.db.QueryContext(ctx, with+`, ranked AS (
+	vals, err := tx.QueryContext(ctx, with+`, ranked AS (
   SELECT val, orig, flow, hit, finished,
     ROW_NUMBER() OVER (PARTITION BY val ORDER BY finished DESC, flow, hit) pos,
     ROW_NUMBER() OVER (PARTITION BY val ORDER BY orig='' ASC, finished DESC, flow, hit) sample
@@ -388,15 +400,18 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 	if err = vals.Err(); err != nil {
 		return a, err
 	}
+	if testHookAfterTop != nil {
+		testHookAfterTop()
+	}
 	for i := range a.Top {
 		v := &a.Top[i]
 		if v.ExampleFlow != "" {
-			if v.Example, err = s.secret(ctx, s.db, v.ExampleFlow, hitKind(v.ExampleHit, "original")); err != nil {
+			if v.Example, err = s.secret(ctx, tx, &cache, v.ExampleFlow, hitKind(v.ExampleHit, "original")); err != nil {
 				return a, err
 			}
 		}
 	}
-	err = s.db.QueryRowContext(ctx, with+`SELECT
+	err = tx.QueryRowContext(ctx, with+`SELECT
   (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='false_positive'),
   (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='confirmed'),
   (SELECT COUNT(*) FROM x JOIN verdicts v ON v.rule_id=x.rule AND v.value=x.val WHERE x.dir='request' AND v.verdict='false_positive')`,
@@ -426,12 +441,17 @@ type RuleStats struct {
 // Report sums the hits of every rule seen in the retention window, and the
 // number of flows the window holds.
 func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
-	cut := s.cutoff()
-	var flows int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM flows WHERE finished>?", cut).Scan(&flows); err != nil {
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, sprintf(ruleHits, "")+`,
+	defer tx.Rollback()
+	cut := s.cutoff()
+	var flows int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM flows WHERE finished>?", cut).Scan(&flows); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, sprintf(ruleHits, "")+`,
  v AS (SELECT rule, val, COUNT(*) n FROM x WHERE dir='request' AND val<>'' GROUP BY rule, val),
  t AS (SELECT rule, MAX(n) top, COUNT(*) vals FROM v GROUP BY rule),
  fp AS (SELECT x.rule, COUNT(*) hits FROM x JOIN verdicts d ON d.rule_id=x.rule AND d.value=x.val WHERE x.dir='request' AND d.verdict='false_positive' GROUP BY x.rule),
@@ -468,30 +488,43 @@ func sprintf(format string, args ...any) string { return fmt.Sprintf(format, arg
 
 // pathCounts decrypts paths only for an authorized reader. Paths may contain
 // user-defined JSON keys, so they cannot be SQL grouping keys on disk.
-func (s *Store) pathCounts(ctx context.Context, rule string) ([]Count, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT h.flow_id,h.id,z.epoch,z.data FROM hits h JOIN flows f ON f.id=h.flow_id JOIN secrets z ON z.owner=h.flow_id AND CASE WHEN json_valid(z.kind) THEN json_extract(z.kind,'$[0]')='hit' AND json_extract(z.kind,'$[1]')=h.id AND json_extract(z.kind,'$[2]')='path' ELSE 0 END WHERE h.rule_id=? AND f.finished>? AND json_extract(h.data,'$.direction')='request'`, rule, s.cutoff())
+func (s *Store) pathCounts(ctx context.Context, q queryer, cache *aeadCache, rule string, cut int64) ([]Count, error) {
+	rows, err := q.QueryContext(ctx, `SELECT h.flow_id,h.id FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=? AND f.finished>? AND json_extract(h.data,'$.direction')='request'`, rule, cut)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	stmt, err := q.PrepareContext(ctx, "SELECT epoch,data FROM secrets WHERE owner=? AND kind=?")
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
 	counts := map[string]int{}
 	for rows.Next() {
 		var id, hit, epoch string
 		var data []byte
-		if err = rows.Scan(&id, &hit, &epoch, &data); err != nil {
+		if err = rows.Scan(&id, &hit); err != nil {
 			return nil, err
 		}
-		k, e := s.keys.Lookup(ctx, epoch)
-		if e != nil || k.ID != epoch {
-			return nil, ErrKeyUnavailable
+		kind := hitKind(hit, "path")
+		if err = stmt.QueryRowContext(ctx, id, kind).Scan(&epoch, &data); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("%w: missing encrypted cell", ErrCorrupt)
+			}
+			return nil, err
 		}
-		p, e := unseal(k, id, hitKind(hit, "path"), data)
-		if e != nil {
-			return nil, e
+		a, err := cache.get(ctx, epoch)
+		if err != nil {
+			return nil, err
 		}
-		if len(p) > 0 {
-			counts[string(p)]++
+		plaintext, err := unsealWith(a, id, kind, epoch, data)
+		if err != nil {
+			return nil, err
 		}
+		if len(plaintext) > 0 {
+			counts[string(plaintext)]++
+		}
+		clear(plaintext)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
