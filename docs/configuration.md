@@ -179,16 +179,25 @@ WebSocket (см. [WebSocket](#websocket)):
 | `websocket_unsupported` | WebSocket-upgrade к эндпоинту из каталога или к совместимому пути, для которых каталог не называет протокол WebSocket |
 | `websocket_unknown_message`, `websocket_unexpected_member`, `websocket_binary_message`, `websocket_overlapping_message` | сообщение внутри WebSocket-сессии, которое протокол не маскирует и не пропускает, см. [WebSocket](#websocket) |
 | `unsupported_operation` | эндпоинт с `support: unsupported` (Bedrock, Cohere) |
+| `unregistered_operation` | на хосте провайдера запрос с телом или WebSocket-upgrade к операции, которой нет в каталоге, см. [Операции провайдера и отказ по умолчанию](#операции-провайдера-и-отказ-по-умолчанию) |
+| `file_operation` | загрузка файла или пакет (`support: files`) при `file_operations: block` (по умолчанию); `on_unsupported: pass` такой запрос не пропускает |
+| `provider_credential` | тело передаёт провайдеру его собственные учётные данные (токен MCP-сервера) при `provider_credentials: block`, см. [Учётные данные для провайдера](#учётные-данные-для-провайдера); `on_unsupported: pass` такой запрос не пропускает |
 | `format_conflict` | JSON не той формы, которую задаёт эндпоинт или совместимый путь, например `messages` в `/v1/responses` |
 | `unsupported_media_type`, `invalid_json`, `unsupported_encoding`, `invalid_encoding` | тело не JSON или не распаковывается |
 | `body_limit` | тело больше `max_body_bytes` (HTTP 413) |
 | `signed_body` | подпись тела не переживёт правку |
+| `backend_required` | продолжение без учётных данных провайдера или с неоднозначными: истории без бэкенда нет, см. [История продолжений](#история-продолжений) |
 | `missing_parent` | продолжение (`previous_response_id`, `thread.type: continue`) без истории родителя: родитель неизвестен, истёк или продолжения выключены (нет `trusted_client`) |
 | `unsupported_input` | в контейнере содержимого есть тип части, которого реестр форматов движка не знает |
 | `unsupported_stream`, `history_unavailable` и другие | формат или состояние, которые прокси не может обработать безопасно |
 
-Остальной трафик, в том числе WebSocket к другим адресам, проходит как
-обычный, без проверки.
+Трафик вне каталога зависит от хоста. На хосте провайдера (хост любой записи
+`endpoints`) запрос с телом или WebSocket-upgrade к операции, которой нет в
+каталоге, отклоняется (`unregistered_operation`); проходят только
+`uninspected_operations` и запросы без тела по `uninspected_methods`, см.
+[Операции провайдера и отказ по умолчанию](#операции-провайдера-и-отказ-по-умолчанию).
+Запросы к остальным хостам, в том числе WebSocket, проходят как обычные,
+без проверки.
 
 ### Учётные данные для провайдера
 
@@ -1753,7 +1762,7 @@ rules:
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
 
-### Миграция: оставшиеся вызовы Codex и Claude Code (S19)
+### Миграция: оставшиеся вызовы Codex и Claude Code (S17, продолжение 2)
 
 Объявлены как JSON-документы:
 - Codex: `chatgpt.com/backend-api/record` (фрагменты транскрипта realtime),
@@ -1772,7 +1781,7 @@ rules:
 отклоняется (`unsupported_media_type`); телеметрию Codex можно выключить
 (`[analytics] enabled = false`).
 
-### Миграция: операции Codex, телеметрия Claude Code, ответы completions (S18)
+### Миграция: операции Codex, телеметрия Claude Code, ответы completions (S17, продолжение)
 
 1. **Формат `json`** для запросов без протокола модели: каждое строковое
    значение читается правилами. Новые записи:
@@ -1784,7 +1793,8 @@ rules:
      `api/eval/*` и `api/eval-authed/*`, `api/claude_code/metrics`,
      `api/claude_cli_feedback`.
 
-   Раньше (S17) эти запросы отклонялись, до S17 уходили как есть.
+   После первой части S17 эти запросы отклонялись (`unregistered_operation`),
+   до S17 уходили как есть.
 2. **Ответы `complete`** (устаревшие completions и FIM) восстанавливаются:
    `choices[].text` и потоковые фрагменты, как ответы `generate`.
 

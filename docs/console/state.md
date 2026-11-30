@@ -168,24 +168,13 @@ quota/отдельные файлы для доверенных границ). `
 жёсткий потолок снова создаёт cross-scope отказ; SQLite page_count не ограничивает
 WAL и не является строгой гарантией. Число Scope должен ограничивать admission хоста.
 
-Предложение конфигурации S11/S12 (парсер здесь не реализуется):
+Хранилище настраивают хосты; своего YAML у `console/store` нет. Фактические
+ключи:
 
-```yaml
-history:
-  driver: sqlite
-  path: /var/lib/llm-guard/history-v2.sqlite
-  ttl: 24h
-  cleanup_interval: 1m
-  readers: 4
-  max_pairs: 100000
-  max_snapshot_bytes: 33554432
-  max_entries_per_chain: 10000
-  max_entries_per_scope: 100000
-  encryption:
-    provider: host-keyring
-    current_epoch: history-2026-11
-    index_key_ref: history-index-master
-```
+| Хост | Где | Ключи | Секреты |
+|---|---|---|---|
+| прокси | `config.yaml` | `state.store: sqlite`, `state.path`, `state.session_ttl`, `state.tenant`, `trusted_client` | переменные окружения, см. [«Подключение в прокси»](#подключение-в-прокси-s11) |
+| плагин CPA | `plugins.configs.llm-guard` | `history.store: sqlite`, `history.path`, `history.ttl`, `history.epoch`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain`, `history.max_entries_per_scope` | файлы `data_dir/keys`, см. [справочник плагина](../plugins/cliproxy.md#история-продолжения-диалога) |
 
 Секретный материал — в keyring/secret manager, не YAML. Совместный файл требует
 общих index master, scope model и providers, способных обслуживать все Scope файла.

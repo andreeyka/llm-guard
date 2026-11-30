@@ -11,7 +11,7 @@
 | CPA | v8.1.8 (`dbe641f`), linux/amd64. Другие версии SDK меняются часто (02 §2.7) и не проверялись |
 | Сборка | Go 1.26.10+, cgo (gcc) |
 | Обязательная защита | CPA `dbe641f` с набором патчей `docs/research/engine-extraction/cpa-patches/0001–0009` (см. «Развёртывание с чистого checkout»). На стоковом CPA выгруженный или сломанный плагин пропускает трафик без маскирования |
-| Память | около 15 MB `.so` и около 50 MB в простое; маскирование 1.6 MB тела — сотни мегабайт пиковой памяти (раздел «Скорость» отчёта S12) |
+| Память | около 26 MB `.so` (25 882 736 байт на `d349dd4`) и около 50 MB в простое; маскирование 1.6 MB тела — сотни мегабайт пиковой памяти (раздел «Скорость» отчёта S12) |
 
 Что даёт каждый патч (файлы `docs/research/engine-extraction/cpa-patches/`, применяются по порядку поверх `dbe641f`):
 
@@ -46,9 +46,9 @@ git log --oneline dbe641f..HEAD | wc -l       # 9
 go build -o "$WORK/bin/cli-proxy-api" ./cmd/server
 ```
 
-Дерево после `git am` совпадает с деревом проверенной ветки
-`llmguard/required-and-selected-executor` (tree `332f5eb`), сборка хоста
-проходит (проверено в S19, Go 1.26.10, 41 с).
+После `git am` ветка `llmguard` содержит 9 коммитов поверх `dbe641f`, её дерево —
+tree `332f5eb` (`git rev-parse HEAD^{tree}`); сборка хоста проходит (проверено
+в S19 и в финальной релизной проверке, Go 1.26.10).
 Минимальный хост для истории — `git am` только 0001–0007: тогда нет
 подтверждения регистрации портала (0008) и закрытия обходных маршрутов (0009),
 см. «Известные ограничения». Для продакшна применяйте все девять.
@@ -106,14 +106,15 @@ plugins:
 **5. Стенд.** Сквозная проверка того же набора (см. «Сквозной стенд»):
 
 ```sh
-export CPA_STOCK_REPO="$WORK/cpa"   CPA_STOCK_REF=dbe641f
-export CPA_PATCHED_REPO="$WORK/cpa" CPA_PATCHED_REF=llmguard
-export STAND="$WORK/stand" GOCACHE="$WORK/gocache" GOTMPDIR="$WORK/gotmp"
-"$LLMGUARD"/plugins/cliproxy/scripts/e2e.sh      # all checks passed
+export CPA_STOCK_REPO="$WORK/cpa" STAND="$WORK/stand"   # обязательны
+# по умолчанию: CPA_STOCK_REF=dbe641f, CPA_PATCHED_REPO=$CPA_STOCK_REPO, CPA_PATCHED_REF=llmguard
+export GOCACHE="$WORK/gocache" GOTMPDIR="$WORK/gotmp"   # необязательно
+"$LLMGUARD"/plugins/cliproxy/scripts/e2e.sh      # EXPECT=mask, все сценарии: all checks passed
 ```
 
 Стенд собирает CPA через `git archive` из указанных ref и деревья не меняет.
-Порты — `CPA_PORT` (18717) и `UP_PORT` (18700), набор — `SCENARIOS`.
+Порты — `CPA_PORT` (18717) и `UP_PORT` (18700), набор — `SCENARIOS` (по
+умолчанию все 14 сценариев; список — в шапке `e2e.sh`).
 
 **6. Management Center для модели S.** Мост билетов S — отдельный патч MC
 `docs/research/engine-extraction/mc-patches/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`
@@ -256,6 +257,8 @@ plugins:
       journal:
         store: "off"            # off | console — журнал консоли S8 в dir
         dir: journal            # абсолютный или относительно data_dir; каталог 0700
+        key_dir: keys/journal   # ключи шифрования журнала (по умолчанию data_dir/keys/journal): абсолютный или относительно data_dir, вне dir; каталог 0700, ключи 0600
+        key_epoch: "1"          # базовая эпоха ключа журнала, 1–64 символа [A-Za-z0-9_-]; смена — ротация (docs/console/journal.md)
         ttl: 720h               # хранение записей журнала (30 дней, как в прокси)
         capture: metadata       # metadata | redacted | originals
         max_body_bytes: 0
@@ -377,7 +380,7 @@ Management Center видит только начальные настройки 
 - **Без патча (а) `required`** выгруженный или сломанный плагин пропускает трафик без маскирования. Это решается только на стороне хоста.
 - **Маршруты CPA мимо плагина.** Часть клиентских маршрутов CPA отправляет содержимое апстриму, не вызывая перехватчики и исполнитель плагина: Codex Alpha Search (`/v1/alpha/search`, `/backend-api/codex/alpha/search`), Codex live и realtime (`/v1/live*`, `/v1/realtime*`, WebRTC и WebSocket), туннель `/v1/tunnel` и Muse Code (`/muse-code/search`, `/muse-code/browser_open`). Плагин не видит эти запросы и защитить их не может.
   - **Стоковый CPA:** маршруты работают как обычно, содержимое уходит провайдеру без маскирования, даже в строгом режиме. Если они не нужны, закройте их на стороне развёртывания (обратный прокси, фильтр путей) или не выдавайте клиентам ключи, которые ими пользуются.
-  - **Патченный CPA (патч 0009, в исследовательской ветке `llmguard/required-and-selected-executor` — коммит `06d80c90`):** пока llm-guard настроен с `required: true`, эти маршруты отвечают `403` с `"type": "uninspectable_route"` до обработчика. Без `required` поведение как на стоковом CPA. Если функция нужна и владелец принимает, что она идёт без маскирования, маршрут можно открыть явно: `plugins.allow-uninspectable-routes: ["/v1/realtime/sessions"]` (шаблоны путей как в CPA).
+  - **Патченный CPA (`git am` 0001–0009 по рецепту «Развёртывание с чистого checkout», патч 0009):** пока llm-guard настроен с `required: true`, эти маршруты отвечают `403` с `"type": "uninspectable_route"` до обработчика. Без `required` поведение как на стоковом CPA. Если функция нужна и владелец принимает, что она идёт без маскирования, маршрут можно открыть явно: `plugins.allow-uninspectable-routes: ["/v1/realtime/sessions"]` (шаблоны путей как в CPA).
   - Список сверен с CPA v8.1.8. После обновления CPA тест `TestClientRouteInventory` из патча 0009 падает на каждом новом неклассифицированном маршруте.
 
 ## Сквозной стенд
@@ -389,7 +392,7 @@ plugins/cliproxy/scripts/e2e.sh selftest     # самопроверка вали
 plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка 100 KB / 1.6 MB
 ```
 
-Скрипт собирает `.so`, фейковый апстрим (`internal/e2e/fakeup`) и CPA из снимка `dbe641f` и из ветки патчей. Пути по умолчанию указывают на исследовательский стенд; для своего checkout задайте `CPA_STOCK_REPO`/`CPA_STOCK_REF`, `CPA_PATCHED_REPO`/`CPA_PATCHED_REF` и `STAND` (см. «Развёртывание с чистого checkout», шаг 5). Исходники извлекаются через `git archive`, сами деревья не меняются. Затем скрипт прогоняет сценарии:
+Скрипт собирает `.so`, фейковый апстрим (`internal/e2e/fakeup`) и CPA из снимка `dbe641f` и из ветки патчей. Обязательны `CPA_STOCK_REPO` (клон CPA) и `STAND` (каталог сборки и запуска); патченный хост по умолчанию — ветка `llmguard` того же клона (см. «Развёртывание с чистого checkout», шаг 5). Самопроверке `selftest` переменные не нужны. Исходники извлекаются через `git archive`, сами деревья не меняются. Затем скрипт прогоняет сценарии:
 
 - 8 форматов (4 протокола, буферно и в потоке) на стоковом и патченном CPA;
 - claude count_tokens и gemini countTokens;

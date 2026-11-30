@@ -1,41 +1,53 @@
 #!/usr/bin/env bash
-# Reproducible CPA stand for the llm-guard plugin (S7).
+# Reproducible CPA stand for the llm-guard plugin.
 #
-# Builds the c-shared plugin, CPA from the stock snapshot and from the local
-# patch branch (git archive, the source trees are never modified), and the
-# fake upstream; then runs the stage-0 scenarios of 03/07/09 and checks that
-# no secret reaches the upstream.
+# Builds the c-shared plugin, the fake upstream and CPA from two refs: stock
+# dbe641f and the patched host (dbe641f + git am 0001-0009, docs/plugins/
+# cliproxy.md "Развёртывание с чистого checkout"), each through git archive,
+# so the source trees are never modified. Then runs the scenarios and checks
+# that no secret reaches the upstream.
 #
-#   EXPECT=refuse  (default) engine is the S2 stub: every protected request
-#                  must be refused and the upstream must receive nothing.
-#   EXPECT=mask    real engine (S12): upstream sees markers; the client text,
-#                  assembled per protocol, equals the sent text; count_tokens
-#                  returns numbers of a masked request; a stream cut inside a
-#                  marker delivers exactly the retained upstream bytes.
-#   e2e.sh selftest  checks the validators on recorded protocol shapes only.
+#   EXPECT=mask    (default) real engine: upstream sees markers; the client
+#                  text, assembled per protocol, equals the sent text;
+#                  count_tokens returns numbers of a masked request; a stream
+#                  cut inside a marker delivers exactly the retained bytes.
+#   EXPECT=refuse  broken engine: every protected request must be refused and
+#                  the upstream must receive nothing.
+#   e2e.sh selftest  checks the validators on recorded protocol shapes only;
+#                  needs no CPA and no environment.
+#   e2e.sh bench     end-to-end overhead on 100 KB and 1.6 MB bodies.
 #
-# Environment (defaults in brackets):
-#   STAND            [/home/user/llmguard-research/s7-stand]  build and run directory
-#   CPA_STOCK_REPO   [/home/user/llmguard-research/CLIProxyAPI]  CPA_STOCK_REF   [dbe641f]
-#   CPA_PATCHED_REPO [/home/user/llmguard-research/cpa-patches]  CPA_PATCHED_REF [llmguard/required-and-selected-executor]
-#   CPA_PORT [18717]  UP_PORT [18700]  SCENARIOS ["stock strict-required patched required-missing management"]
-#   GOCACHE / GOTMPDIR  keep them on disk; /tmp is a small tmpfs.
+# Environment (required ones have no default):
+#   CPA_STOCK_REPO    required: a CPA clone holding CPA_STOCK_REF
+#   CPA_STOCK_REF     [dbe641f]
+#   CPA_PATCHED_REPO  [$CPA_STOCK_REPO]  a CPA clone holding CPA_PATCHED_REF
+#   CPA_PATCHED_REF   [llmguard]  the branch of git am 0001-0009 on dbe641f
+#   STAND             required: build and run directory (binaries, configs, logs)
+#   CPA_PORT [18717]  UP_PORT [18700]
+#   SCENARIOS         [all, in this order:] stock strict-required patched
+#                     required-missing management mutating pingpong-stock
+#                     pingpong-patched hotreload durable credential reconfigure
+#                     multiturn journal
+#   GOCACHE / GOTMPDIR  Go defaults unless set; keep them on disk if /tmp is a
+#                     small tmpfs.
 set -uo pipefail
 
 HERE=${PLUGIN_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
-RESEARCH=/home/user/llmguard-research
-STAND=${STAND:-$RESEARCH/s7-stand}
 EXPECT=${EXPECT:-mask}
-CPA_STOCK_REPO=${CPA_STOCK_REPO:-$RESEARCH/CLIProxyAPI}
+CPA_STOCK_REPO=${CPA_STOCK_REPO:-}
 CPA_STOCK_REF=${CPA_STOCK_REF:-dbe641f}
-CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$RESEARCH/cpa-patches}
-CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard/required-and-selected-executor}
+CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$CPA_STOCK_REPO}
+CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard}
 CPA_PORT=${CPA_PORT:-18717}
 UP_PORT=${UP_PORT:-18700}
 SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload durable credential reconfigure multiturn journal"}
-export GOCACHE=${GOCACHE:-$RESEARCH/gocache-s7}
-export GOTMPDIR=${GOTMPDIR:-$RESEARCH/gotmp-s7}
-mkdir -p "$GOCACHE" "$GOTMPDIR" "$STAND/bin" "$STAND/run"
+STAND=${STAND:-}
+if [ "${1:-}" != selftest ]; then
+	[ -n "$CPA_STOCK_REPO" ] || { echo "e2e.sh: set CPA_STOCK_REPO to a CPA clone (docs/plugins/cliproxy.md, step 5)" >&2; exit 2; }
+	[ -n "$STAND" ] || { echo "e2e.sh: set STAND to a build and run directory" >&2; exit 2; }
+	mkdir -p "$STAND/bin" "$STAND/run"
+fi
+for d in "${GOCACHE:-}" "${GOTMPDIR:-}"; do [ -z "$d" ] || mkdir -p "$d"; done
 
 RUN=$STAND/run
 UPLOG=$RUN/upstream-log

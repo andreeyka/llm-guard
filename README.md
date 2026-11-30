@@ -68,8 +68,8 @@ install -d -m 0700 /srv/llm-guard
 
 Затем в конфиг CPA добавляется секция `plugins.configs.llm-guard`
 (минимум — `data_dir: /srv/llm-guard`). Обязательную защиту (отказ 503, если
-плагин не загружен) даёт патченный CPA из ветки
-`llmguard/required-and-selected-executor`; на стоковом CPA выгруженный плагин
+плагин не загружен) даёт патченный CPA: `dbe641f` + `git am` патчей 0001–0009
+([рецепт](docs/plugins/cliproxy.md#развёртывание-с-чистого-checkout)); на стоковом CPA выгруженный плагин
 пропускает трафик без маскирования. Конфигурация, портал и стенд —
 в [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md).
 
