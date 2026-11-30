@@ -140,7 +140,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	}
 	if err == nil {
 		if k, ok := s.keys.(FileKeys); ok {
-			active, e := s.ActiveEpoch(context.Background())
+			active, e := s.activeEpoch(context.Background(), s.db)
 			if e != nil {
 				db.Close()
 				return nil, e
@@ -277,7 +277,7 @@ func (s *Store) authenticateMigrationKey(ctx context.Context, key Key) (bool, er
 }
 
 func (s *Store) checkEncryptionKey(ctx context.Context) error {
-	active, err := s.ActiveEpoch(ctx)
+	active, err := s.activeEpoch(ctx, s.db)
 	if err != nil {
 		return err
 	}

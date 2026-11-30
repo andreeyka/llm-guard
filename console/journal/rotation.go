@@ -70,16 +70,15 @@ func (s *Store) baseEpoch(ctx context.Context) (string, error) {
 
 // ActiveEpoch reports the automatic successor of the operator's configured key.
 func (s *Store) ActiveEpoch(ctx context.Context) (string, error) {
+	return s.activeEpoch(ctx, s.readDB)
+}
+
+func (s *Store) activeEpoch(ctx context.Context, q queryer) (string, error) {
 	base, err := s.baseEpoch(ctx)
 	if err != nil {
 		return "", err
 	}
 	var active string
-	// Open validates keys before the reader pool exists.
-	q := s.readDB
-	if q == nil {
-		q = s.db
-	}
 	err = q.QueryRowContext(ctx, "SELECT active FROM epoch_heads WHERE base=?", base).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return base, nil

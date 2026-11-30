@@ -187,6 +187,8 @@ func (s *Store) EpochReferences(ctx context.Context) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
+var testHookBeforeRewrapSnapshot func()
+
 // Rewrap rotates one bounded batch. Candidates are authenticated in a snapshot;
 // conditional updates never overwrite cells replaced or pruned by another writer.
 func (s *Store) Rewrap(ctx context.Context) (err error) {
@@ -203,15 +205,18 @@ func (s *Store) Rewrap(ctx context.Context) (err error) {
 			s.clearMaintenance()
 		}
 	}()
-	active, err := s.ActiveEpoch(ctx)
-	if err != nil {
-		return err
+	if testHookBeforeRewrapSnapshot != nil {
+		testHookBeforeRewrapSnapshot()
 	}
 	read, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer read.Rollback()
+	active, err := s.activeEpoch(ctx, read)
+	if err != nil {
+		return err
+	}
 	var needed bool
 	if err = read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM secrets WHERE epoch<>?) OR EXISTS(SELECT 1 FROM versions WHERE epoch<>?)`, active, active).Scan(&needed); err != nil {
 		return err
@@ -297,6 +302,12 @@ func (s *Store) Rewrap(ctx context.Context) (err error) {
 	defer tx.Rollback()
 	for i := range ready {
 		c := &ready[i]
+		// The head may change after the snapshot. A committed reservation is
+		// never refunded, but a cell already in that epoch needs no new seal.
+		if c.epoch == k.ID {
+			clear(c.plaintext)
+			continue
+		}
 		data, e := seal(k, c.id, c.kind, c.plaintext)
 		clear(c.plaintext)
 		if e != nil {

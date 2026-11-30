@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,64 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRewrapReadsActiveEpochInCandidateSnapshot(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "journal")
+	s, err := Open(dir, time.Hour, time.Now)
+	must(t, err)
+	defer s.Close()
+	other, err := Open(dir, time.Hour, time.Now)
+	must(t, err)
+	defer other.Close()
+	_, err = s.db.Exec("UPDATE epoch_usage SET seals=?", SealBudget)
+	must(t, err)
+	var rotated string
+	testHookBeforeRewrapSnapshot = func() {
+		must(t, other.Put(ctx, Record{ID: "new"}))
+		rotated, err = other.ActiveEpoch(ctx)
+		must(t, err)
+		if rotated == "1" {
+			t.Fatal("writer did not rotate")
+		}
+	}
+	defer func() { testHookBeforeRewrapSnapshot = nil }()
+	must(t, s.Rewrap(ctx))
+	if used := epochUsage(t, s, rotated); used != 5 {
+		t.Fatalf("new epoch spent %d nonce, want only the writer's 5", used)
+	}
+}
+
+func TestRewrapSkipsReservedEpochCells(t *testing.T) {
+	s, keys, _ := encryptedFixture(t)
+	ctx := context.Background()
+	must(t, s.Put(ctx, Record{ID: "old", Path: "kept"}))
+	_, err := s.db.Exec("UPDATE epoch_heads SET active='two' WHERE base='one'")
+	must(t, err)
+	var before []byte
+	must(t, s.db.QueryRow("SELECT data FROM secrets WHERE owner='old' AND kind='path'").Scan(&before))
+	hook := &lookupHookKeys{KeyProvider: keys}
+	s.keys = hook
+	called := false
+	hook.hook = func(epoch string) {
+		if epoch != "one" || called {
+			return
+		}
+		called = true
+		// Another process switches the head after the candidate snapshot.
+		_, err := s.db.Exec("UPDATE epoch_heads SET active='one' WHERE base='one'")
+		must(t, err)
+	}
+	must(t, s.Rewrap(ctx))
+	if !called {
+		t.Fatal("candidate lookup hook was not reached")
+	}
+	var after []byte
+	must(t, s.db.QueryRow("SELECT data FROM secrets WHERE owner='old' AND kind='path'").Scan(&after))
+	if !bytes.Equal(before, after) {
+		t.Fatal("rewrapped a cell into its existing epoch")
+	}
+}
 
 func analyticsRecord(s *Store, n int) Record {
 	r := Record{ID: "analytics"}
