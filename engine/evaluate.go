@@ -431,19 +431,23 @@ func (ev evaluation) sampleField(p *Policy, s *FieldSample, observe bool) ([]Fie
 	}
 	var applied []domain.Finding
 	for i, engine := range engines {
+		// Both modes spend the policy budget for a body of the sample's size.
+		budget, _ := domain.NewWorkBudget(p.work.Limits(len(s.Text)))
 		var res domain.ScanResult
 		var err error
 		if s.Mode == SelectorOnlySample {
-			res, err = engine.DetectSample(ev.ctx, s.Text, selector)
+			res, err = engine.DetectSampleWithBudget(ev.ctx, s.Text, selector, budget)
 		} else {
-			budget, _ := domain.NewWorkBudget(p.work.Limits(len(s.Text)))
 			res, err = engine.DetectField(ev.ctx, s.Text, budget, detect.FieldContext{Endpoint: s.EndpointID, Path: s.Path, Key: s.Key})
+		}
+		if i == 0 {
+			fe.Coverage.Work = work(budget.Used())
 		}
 		if err != nil {
 			if ev.ctx.Err() != nil {
 				return nil, contextFault(StageEvaluate, ev.ctx.Err())
 			}
-			fe.Coverage = Coverage{FieldsVisited: 1, Reason: coreFault(StageEvaluate, err).Code}
+			fe.Coverage = Coverage{FieldsVisited: 1, Reason: coreFault(StageEvaluate, err).Code, Work: fe.Coverage.Work}
 			break
 		}
 		if i == 0 {
@@ -636,7 +640,7 @@ func (ev evaluation) hitExample(r HitExampleRequest) (*HitExampleResult, *Fault)
 			others = append(others, o)
 		}
 	}
-	snippet, at, ok := compoundSnippet(ev.ctx, text, start, end, others, rule, limit)
+	snippet, at, ok := compoundSnippet(ev.ctx, text, start, end, others, rule, limit, ev.primary.work.Limits(len(text)))
 	if !ok {
 		return nil, &Fault{Code: CodeInvalidInput, Stage: StageEvaluate, Reason: "no example within the context limit"}
 	}
@@ -679,7 +683,7 @@ func (ev evaluation) hitRule(r HitExampleRequest) (catalog.Rule, *Fault) {
 // text. A layout that hides the whole value needs no context at all. Other
 // findings bound the context; one of another rule overlapping the match
 // beyond the hit would expose more sensitive bytes and refuses.
-func compoundSnippet(ctx context.Context, text string, start, end int, others []domain.Finding, rule catalog.Rule, limit int) (string, int, bool) {
+func compoundSnippet(ctx context.Context, text string, start, end int, others []domain.Finding, rule catalog.Rule, limit int, limits domain.WorkLimits) (string, int, bool) {
 	layout := rule.Layout
 	if layout.Format == "" && len(layout.Parts) == 1 && layout.Parts[0].Hide != nil && layout.Parts[0].Hide.Capture == catalog.CaptureValue {
 		return text[start:end], start, true
@@ -723,7 +727,8 @@ func compoundSnippet(ctx context.Context, text string, start, end int, others []
 				right--
 			}
 			sample := text[left:right]
-			res, err := engine.DetectSample(ctx, sample, rule.Field)
+			budget, _ := domain.NewWorkBudget(limits)
+			res, err := engine.DetectSampleWithBudget(ctx, sample, rule.Field, budget)
 			if err != nil {
 				return "", 0, false
 			}
@@ -796,7 +801,7 @@ func (ev evaluation) editor(r EditorRequest) (*EditorResult, *Fault) {
 		solo := rule
 		solo.Action, solo.Examples = domain.Enforce, nil
 		if _, err = detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}}); err == nil {
-			err = ruleset.RunExamples(rule, ev.primary.set.Catalog.Exceptions...)
+			err = ruleset.RunExamplesWithin(ev.ctx, rule, ev.primary.work.Ceiling(), ev.primary.set.Catalog.Exceptions...)
 		}
 	}
 	if err != nil {
