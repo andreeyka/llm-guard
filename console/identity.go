@@ -50,6 +50,10 @@ type Authorization struct {
 	Scopes     []Scope
 }
 
+// Identities of the three access models: L is LocalIdentity below; M is the
+// CPA management key, verified by the host before portal.CPA.Management; S is
+// a scoped session of portal.Broker, which implements IdentityProvider.
+
 // LocalIdentity uses a dedicated console credential even for loopback clients.
 // The host supplies the credential matcher, the subject it vouches for and its
 // grants; the zero value authenticates nobody.
@@ -59,13 +63,6 @@ type LocalIdentity struct {
 	InstanceID string
 	Grants     []Scope
 }
-
-// ManagementIdentity accepts a CPA management key. Neither adapter nor UI may
-// persist it; there is no localStorage, cookie, URL or file credential option.
-type ManagementIdentity struct{}
-
-// ScopedIdentity accepts only a limited session issued by the ticket gateway.
-type ScopedIdentity struct{}
 
 func (l LocalIdentity) Authenticate(_ context.Context, c Credentials) (Principal, error) {
 	if l.Credential == nil || l.Subject == "" || c.Model != ModelL || c.InstanceID != l.InstanceID || c.Credential == "" || !l.Credential.Match(c.Credential) {
@@ -82,18 +79,6 @@ func (l LocalIdentity) Authorize(_ context.Context, p Principal, a Authorization
 		return ErrForbidden
 	}
 	return p.Allows(a.Scopes...)
-}
-func (ManagementIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
-	return Principal{}, ErrNotImplemented
-}
-func (ManagementIdentity) Authorize(context.Context, Principal, Authorization) error {
-	return ErrNotImplemented
-}
-func (ScopedIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
-	return Principal{}, ErrNotImplemented
-}
-func (ScopedIdentity) Authorize(context.Context, Principal, Authorization) error {
-	return ErrNotImplemented
 }
 
 type Sessions interface {
@@ -194,8 +179,6 @@ func (UnimplementedTicketBroker) Revoke(context.Context, RevokeRequest) (Session
 
 var (
 	_ IdentityProvider = LocalIdentity{}
-	_ IdentityProvider = ManagementIdentity{}
-	_ IdentityProvider = ScopedIdentity{}
 	_ TicketBroker     = UnimplementedTicketBroker{}
 )
 

@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-runtime",
+  "url": "https://chatgpt.com/backend-api/runtime",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "workspace": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

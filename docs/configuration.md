@@ -5,7 +5,11 @@
 
 - [`config.example.yaml`](../config.example.yaml) — локальный режим;
 - [`config.public.example.yaml`](../config.public.example.yaml) — публичный
-  режим. Его же генерирует `scripts/run-public.sh`.
+  режим. Его же генерирует `scripts/run-public.sh`;
+- [`config.production.example.yaml`](../config.production.example.yaml) —
+  профиль продакшна: публичный режим, постоянная история `state.store: sqlite`,
+  `provider_credentials: block`, один владелец на прокси. Без всех ключей
+  истории (разных между собой и с ключом проекта) прокси не стартует.
 
 Секреты в конфиг не пишутся, они берутся из окружения:
 
@@ -13,7 +17,7 @@
 |---|---|---|
 | `LLM_GUARD_PROJECT_KEY` | режим `mask` | 32 байта в Base64; ключ маркеров, должен быть постоянным |
 | `LLM_GUARD_PROXY_KEY` | секция `tls` | ключ клиентов прокси, `openssl rand -hex 32` |
-| `LLM_GUARD_ADMIN_KEY` | секция `tls` и включённый журнал; в локальном режиме необязателен | ключ консоли, `openssl rand -hex 32`. Без него в локальном режиме ключ выводится из ключа проекта и печатается при старте |
+| `LLM_GUARD_ADMIN_KEY` | секция `tls` и включённый журнал; в локальном режиме необязателен | ключ консоли, `openssl rand -hex 32`. Без него в локальном режиме ключ берётся из `ca_dir/console.key` (0600; создаётся из ключа проекта, печатается только при создании или смене) |
 | `LLM_GUARD_HISTORY_KEY` | `state.store: sqlite` | 32 байта в Base64; ключ шифрования истории продолжений |
 | `LLM_GUARD_HISTORY_INDEX_KEY` | `state.store: sqlite` | 32 байта в Base64; постоянный ключ индексов файла истории, не меняется |
 | `LLM_GUARD_HISTORY_KEY_PREVIOUS` | ротация `LLM_GUARD_HISTORY_KEY` | прежние ключи истории через запятую, пока живы цепочки, зашифрованные ими |
@@ -264,6 +268,14 @@ state:
 `LLM_GUARD_HISTORY_KEY`, а прежний перенесите в `LLM_GUARD_HISTORY_KEY_PREVIOUS`:
 обслуживание перешифрует живые цепочки, после чего прежний ключ можно убрать.
 
+По умолчанию остаётся `memory`: `sqlite` требует ключей, резервного
+копирования ключей отдельно от файла и решения о сроке хранения, поэтому молча
+не включается. Для продакшна и для клиентов, которые продолжают ответы Responses
+(`previous_response_id`), рекомендуется готовый профиль
+[`config.production.example.yaml`](../config.production.example.yaml). `sqlite`
+не отменяет `session_ttl` и смену учётных данных провайдера: после них
+продолжение по-прежнему получает `missing_parent`.
+
 Внутри туннеля `CONNECT` запрос всегда уходит к цели `CONNECT`, поэтому
 прокси сверяет её с заголовком `Host` (и с адресом в абсолютной форме) без
 учёта регистра, завершающей точки и порта по умолчанию. При расхождении
@@ -302,19 +314,46 @@ journal:
 Для изменения правил и установки версий наборов через API нужен режим
 `rules.console: write` (см. «Включение и выключение из консоли»).
 
-Консоль закрыта ключом в любом режиме, loopback не исключение. В публичном
-режиме это `LLM_GUARD_ADMIN_KEY`. В локальном режиме, если переменная не
-задана, ключ выводится из `LLM_GUARD_PROJECT_KEY` (стабилен между
-перезапусками и отличается от ключа проекта) и печатается при старте:
+Консоль закрыта ключом в любом режиме, loopback не исключение.
+
+**Где ключ.**
+
+| Режим | Ключ консоли | Печатается |
+|---|---|---|
+| публичный (`tls`) | `LLM_GUARD_ADMIN_KEY`, обязателен | никогда |
+| `LLM_GUARD_ADMIN_KEY` задан | значение переменной | никогда |
+| локальный, есть `LLM_GUARD_PROJECT_KEY` | выводится из ключа проекта (отличается от него), хранится в `ca_dir/console.key` | при создании файла или когда выведенный ключ изменился (сменился ключ проекта) |
+| локальный без ключа проекта (observe/redact) | случайный, хранится в `ca_dir/console.key` и переживает перезапуск | только при создании файла |
+
+Файл `ca_dir/console.key` создаётся атомарно с правами 0600. На каждом старте
+ключ **не** печатается: строка
 
 ```
 console key (LLM_GUARD_ADMIN_KEY overrides): 3f9a…
 ```
 
-Без ключа проекта (режимы observe/redact) ключ случайный на каждый запуск.
-Браузер вводит ключ на экране входа и получает cookie на 30 дней, скрипты
-передают `Authorization: Bearer <ключ>`. Без ключа доступны только файлы
-экрана входа и, в публичном режиме, `/ca.pem`.
+появляется в stderr только при создании или смене файла. Чтобы снова увидеть
+ключ, прочитайте файл явно: `cat <ca_dir>/console.key`. Новый случайный ключ —
+удалить файл и перезапустить прокси.
+
+**Вход.** Скрипты передают `Authorization: Bearer <ключ>` с каждым запросом.
+Браузер вводит ключ на экране входа:
+
+- **HTTP на loopback** (`http://127.0.0.1:9081`) — ключ держится только в памяти
+  вкладки и уходит заголовком bearer; cookie нет. После перезагрузки страницы
+  ключ вводится снова.
+- **HTTPS** — `POST /api/v1/session` выдаёт cookie `__Host-llmguard` (Secure,
+  HttpOnly, SameSite=Strict) на 30 дней и `X-CSRF-Token`; перезагрузка страницы
+  восстанавливает вход. Мутации по cookie требуют `X-CSRF-Token` и same-origin.
+
+**Срок и выход.** Cookie подписана производным ключом консоли и действует до
+истечения 30 дней или смены ключа консоли. Выход (`DELETE /api/v1/session`)
+удаляет cookie **из браузера**; серверного отзыва в v0 нет: скопированная
+cookie остаётся действительной до срока или смены ключа. Чтобы отозвать все
+сеансы, смените ключ консоли (`LLM_GUARD_ADMIN_KEY`, ключ проекта или удалите
+`console.key`). Перезапуск с прежним ключом сеансы сохраняет.
+
+Без ключа доступны только файлы экрана входа и, в публичном режиме, `/ca.pem`.
 
 **Миграция.** Раньше локальная консоль открывалась без ключа. Теперь
 скрипты и закладки на `http://127.0.0.1:9081` должны передавать ключ.
@@ -1145,8 +1184,8 @@ alerts:
 | Провайдер | Операции |
 |---|---|
 | OpenAI | Chat Completions, Responses (и `compact`, `input_tokens`), Conversations (создание, элементы), Completions, Embeddings |
-| ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact` |
-| Anthropic | Messages, `count_tokens` |
+| ChatGPT (вход в Codex через аккаунт, в том числе ChatGPT Gov) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/*`, `record`, `runtime`, `plugins`, memories, аналитика, `api.chatgpt.com` turn-costs, OTLP на `ab.chatgpt.com`) как JSON-документы; остальной веб ChatGPT — отказ |
+| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики, отзывы и вызовы аккаунта Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`, `oauth/*`, onboarding, `privacy-consents`) как JSON-документы |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
 | Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
@@ -1168,7 +1207,12 @@ endpoints:
   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 ```
 
-Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini`. Каталог
+Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini` и `json` —
+JSON-объект без протокола модели: телеметрия, облачные задачи. В нём правила
+читают каждое строковое значение на любой глубине. Ключи не читаются, а тело,
+которое не является объектом, отклоняется. Ответ на такой запрос не
+восстанавливается, поэтому `json` требует операцию `count_tokens`, `embed` или
+`store`. Каталог
 тоже перечитывается по `SIGHUP`.
 
 ### Операции провайдера и отказ по умолчанию
@@ -1189,9 +1233,9 @@ WebSocket-upgrade к операции, которой нет в каталоге
 |---|---|---|---|
 | `generate` (по умолчанию) | генерация | маскируется | восстанавливается |
 | `count_tokens` | подсчёт токенов: Claude `count_tokens`, Responses `input_tokens`, Gemini `countTokens` | маскируется | доставляется как есть |
-| `complete` | устаревшие completions и FIM (`prompt`, `suffix`) | маскируется | доставляется как есть: маркеры в ответе клиент увидит маркерами |
+| `complete` | устаревшие completions и FIM (`prompt`, `suffix`) | маскируется | восстанавливается (`choices[].text`, в том числе в потоке) |
 | `embed` | эмбеддинги (`input`; Gemini `content`, `requests`) | маскируется | векторы, как есть |
-| `store` | элементы, которые провайдер хранит: Responses conversations | маскируется | как есть |
+| `store` | то, что провайдер хранит: Responses conversations, облачные задачи Codex, телеметрия | маскируется | как есть |
 
 Тело каждой операции читает реестр членов своего формата, как и тело
 генерации. `prompt` и `input` — строка или список строк. Список токенов
@@ -1222,6 +1266,39 @@ endpoints:
 uninspected_operations:
   - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
 ```
+
+**Телеметрия Codex (OTLP).** Codex отправляет метрики OpenTelemetry на
+`ab.chatgpt.com/otlp/v1/*`. Если тело — JSON (`application/json`), оно
+маскируется как любой JSON-документ. Protobuf (`application/x-protobuf`)
+прочитать нельзя, поэтому такой запрос отклоняется с причиной
+`unsupported_media_type`, и провайдер не получает ни байта. На работу Codex
+это не влияет. Чтобы отказов не было, телеметрию можно выключить в
+`~/.codex/config.toml`:
+
+```toml
+[analytics]
+enabled = false
+```
+
+Собственный экспорт OpenTelemetry (`[otel]`, `exporter`,
+`metrics_exporter`, `trace_exporter`) идёт на коллектор пользователя, а не к
+провайдеру, и прокси его не касается, если коллектор не на хосте провайдера.
+
+**ChatGPT в браузере.** `chatgpt.com` — хост провайдера: на нём работает
+Codex с входом через аккаунт ChatGPT. Описаны все операции Codex CLI на этом
+хосте; остальной веб ChatGPT (`/backend-api/conversation` и прочее) получает
+отказ `unregistered_operation`. Через `intercept.bypass` исключается только
+хост целиком:
+
+```yaml
+intercept:
+  bypass: ['chatgpt.com', '*.chatgpt.com']   # ВНИМАНИЕ: снимает защиту и с Codex
+```
+
+Это выключает и защиту Codex со входом через ChatGPT. Если нужен веб ChatGPT
+без прокси, а Codex — через прокси, направьте мимо прокси только браузер
+(исключение `chatgpt.com` в его настройках прокси или в PAC-файле) или
+запустите для браузера отдельный экземпляр прокси с этим `bypass`.
 
 Хост, где наряду с AI API работают другие сервисы, после добавления записи
 становится хостом провайдера целиком. Его прочие операции с телом нужно либо
@@ -1675,6 +1752,41 @@ rules:
    сравнивается без учёта регистра, запрос с телом к защищаемой операции
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+
+### Миграция: оставшиеся вызовы Codex и Claude Code (S19)
+
+Объявлены как JSON-документы:
+- Codex: `chatgpt.com/backend-api/record` (фрагменты транскрипта realtime),
+  `runtime` и `runtime/*`, `plugins/*`, `wham/remote/control/environments`,
+  `api.chatgpt.com/v1/analytics/codex/turn-costs`, OTLP
+  `ab.chatgpt.com/otlp/v1/{metrics,traces,logs}`;
+- Codex для ChatGPT Gov: Responses, `compact` и `runtime` на
+  `gov.chatgpt.com`;
+- Claude Code: `api/oauth/claude_cli/create_api_key`, `oauth/account/settings`,
+  `oauth/local_pairing`, onboarding организации, `overage_credit_grant`,
+  `referral/redemptions`, `admin_requests`, `plugin_ratings`,
+  `v1/privacy-consents`.
+
+`ab.chatgpt.com`, `api.chatgpt.com` и `gov.chatgpt.com` стали хостами
+провайдера: прочие их операции с телом отклоняются. OTLP в protobuf
+отклоняется (`unsupported_media_type`); телеметрию Codex можно выключить
+(`[analytics] enabled = false`).
+
+### Миграция: операции Codex, телеметрия Claude Code, ответы completions (S18)
+
+1. **Формат `json`** для запросов без протокола модели: каждое строковое
+   значение читается правилами. Новые записи:
+   - Codex CLI на `chatgpt.com`: `wham/tasks` (облачные задачи и их
+     действия), usage-запросы, настройки, кредиты, проверка аккаунта,
+     сообщения workspace, security setup, `codex/memories/*`,
+     `codex/analytics-events/events`, история коннекторов, agent identity;
+   - Claude Code на `api.anthropic.com`: `api/event_logging/batch` и `v2/batch`,
+     `api/eval/*` и `api/eval-authed/*`, `api/claude_code/metrics`,
+     `api/claude_cli_feedback`.
+
+   Раньше (S17) эти запросы отклонялись, до S17 уходили как есть.
+2. **Ответы `complete`** (устаревшие completions и FIM) восстанавливаются:
+   `choices[].text` и потоковые фрагменты, как ответы `generate`.
 
 ### Миграция: операции вне каталога (S17)
 

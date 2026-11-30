@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-feedback",
+  "url": "https://api.anthropic.com/api/claude_cli_feedback",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "content": "{\"description\":\"it printed ada@lab.test\"}"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

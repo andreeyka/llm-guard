@@ -251,3 +251,33 @@ Console inspector — 23.301 s, journal race — 3.618 s, inspector race —
 journal — 1.316 s, journal race — 7.999 s (остальные пакеты ok/cached либо
 без тестов). Блокирующих открытых вопросов нет; интеграция и операционный
 перенос существующих ключей остаются за координатором и владельцем хоста.
+
+## Согласование с S19 перед слиянием
+
+Влита интеграционная ветка на `5b3de82`. Шесть конфликтов разрешены по смыслу:
+в status обоих хостов сохранены PolicyRevision и JournalMaintenanceError;
+legacy HTTP-определения остаются только в тестах с явным WithOriginals;
+актуальный контракт S19 дополнен ограничением reveal для PackPreview и
+fail-closed Store; MIGRATION сохраняет раздел 6 и обновлён до schema 4.
+Production-профиль явно задаёт `/var/lib/llm-guard/keys/journal` вне каталога
+журнала и требует раздельных резервных копий ключей и данных.
+
+Проверки (те же GOCACHE/GOTMPDIR/TMPDIR, что выше):
+
+```sh
+for module in engine console plugins/cliproxy .; do
+  (cd "$module" && go build -p 1 ./... && go vet -p 1 ./... && go test -p 1 ./...)
+done
+go vet -p 1 -tags "acceptance loadtest" ./test/acceptance/
+go test -p 1 -tags acceptance ./test/acceptance/
+gofmt -l cmd console engine internal plugins/cliproxy
+git diff --check
+# После merge-коммита, внешний потребитель из HEAD:
+GOFLAGS=-p=1 scripts/check-engine-module.sh
+```
+
+Build/vet/test всех четырёх модулей — код 0; acceptance — ok (5.430 s),
+vet с acceptance/loadtest — чисто; gofmt и diff --check без вывода.
+check-engine-module.sh запущен после merge-коммита: код 0, 223 пакета без
+запрещённых зависимостей, внешний потребитель masked with 310 rules и declared
+3 typed rules in Go; импорт engine/internal ожидаемо запрещён.

@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-remote-control",
+  "url": "https://chatgpt.com/backend-api/wham/remote/control/environments",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "label": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

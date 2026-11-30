@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-privacy-consents",
+  "url": "https://api.anthropic.com/v1/privacy-consents",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "email": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -8,9 +8,12 @@
 // engine package: a Set carries the metadata of compiled rules and never the
 // detector, so nothing here masks, scans or bypasses a budget.
 //
-// The source types are the engine's own, under public names. They are plain
-// data: changing a decoded Rule or Catalog changes nothing that runs until
-// its YAML is compiled again (engine.Compile or Compile).
+// The source types are the engine's own, under public names (type aliases).
+// They are data with a fixed, deliberately accepted method set (YAML
+// encoding, validation, layer application): changing a decoded Rule or
+// Catalog changes nothing that runs until its YAML is compiled again
+// (engine.Compile or Compile). TestPublicSurface fails on any change of that
+// surface, including a new exported method of an engine-internal type.
 package rules
 
 import (
@@ -51,27 +54,93 @@ const (
 	CategorySecrets = domain.CategorySecrets
 )
 
-// Source model of a rule file.
+// Source model of a rule file. Every type a field or method of the model
+// mentions has a name here, so a rule can be declared in Go as well as in
+// YAML. The method set of these types is part of the public API and is
+// pinned by TestPublicSurface (testdata/api.txt).
 type (
-	Catalog       = catalog.Catalog
-	Rule          = catalog.Rule
-	Exception     = catalog.Exception
-	Source        = catalog.Source
-	Scope         = catalog.Scope
-	FieldSelector = catalog.FieldSelector
-	Keyword       = catalog.Keyword
-	Layout        = catalog.Layout
-	LayoutPart    = catalog.LayoutPart
-	Hide          = catalog.Hide
-	Capture       = catalog.Capture
-	LayerFile     = catalog.LayerFile
+	Document        = catalog.Document
+	Catalog         = catalog.Catalog
+	Rule            = catalog.Rule
+	Exception       = catalog.Exception
+	Source          = catalog.Source
+	Scope           = catalog.Scope
+	FieldSelector   = catalog.FieldSelector
+	Structure       = domain.Structure
+	RegexFlag       = catalog.RegexFlag
+	Boundary        = catalog.Boundary
+	Specificity     = catalog.Specificity
+	Keyword         = catalog.Keyword
+	KeywordBoundary = catalog.KeywordBoundary
+	Check           = catalog.Check
+	CheckID         = catalog.CheckID
+	AssignmentValue = catalog.AssignmentValue
+	Examples        = catalog.Examples
+	Layout          = catalog.Layout
+	LayoutPart      = catalog.LayoutPart
+	FieldPolicy     = catalog.FieldPolicy
+	KeepCapture     = catalog.KeepCapture
+	Hide            = catalog.Hide
+	Literal         = catalog.Literal
+	Capture         = catalog.Capture
+	LayerFile       = catalog.LayerFile
 )
+
+// Version is the schema version of a rule file (Document.Version).
+const Version = catalog.Version
 
 // Captures a layout can hide.
 const (
 	CaptureMatch = catalog.CaptureMatch
 	CaptureValue = catalog.CaptureValue
 )
+
+// Regular-expression flags.
+const (
+	RegexFlagIgnoreCase = catalog.RegexFlagIgnoreCase
+	RegexFlagMultiline  = catalog.RegexFlagMultiline
+)
+
+// Boundary checks around a match.
+const (
+	BoundaryNone       = catalog.BoundaryNone
+	BoundaryWord       = catalog.BoundaryWord
+	BoundaryDigits     = catalog.BoundaryDigits
+	BoundaryAlnum      = catalog.BoundaryAlnum
+	BoundaryPhone      = catalog.BoundaryPhone
+	BoundaryAddress    = catalog.BoundaryAddress
+	BoundaryIP         = catalog.BoundaryIP
+	BoundaryIdentifier = catalog.BoundaryIdentifier
+	BoundaryDNS        = catalog.BoundaryDNS
+	BoundaryCoordinate = catalog.BoundaryCoordinate
+	BoundaryUserHost   = catalog.BoundaryUserHost
+	BoundaryAuthority  = catalog.BoundaryAuthority
+)
+
+// Specificities.
+const (
+	SpecificityDefault         = catalog.SpecificityDefault
+	SpecificityExplicitContext = catalog.SpecificityExplicitContext
+)
+
+// Keyword guards.
+const (
+	KeywordBoth     = catalog.KeywordBoth
+	KeywordLeading  = catalog.KeywordLeading
+	KeywordTrailing = catalog.KeywordTrailing
+	KeywordNone     = catalog.KeywordNone
+)
+
+// Structures a field rule can select.
+const (
+	GeoPoint = domain.GeoPoint
+	GeoBox   = domain.GeoBox
+)
+
+// CheckAssignmentValue is the one check with parameters (Check.AssignmentValue).
+// Other checks are named by their YAML id, such as CheckID("luhn"); the
+// registry of checks with their groups is engine.Evaluate(EvaluateEditor).
+const CheckAssignmentValue = catalog.CheckAssignmentValue
 
 // ConsoleFile names the console-managed layer, applied last.
 const ConsoleFile = catalog.ConsoleFile
@@ -83,11 +152,20 @@ type (
 	LayerError      = catalog.LayerError
 )
 
-// Kinds of ConfigError the control plane distinguishes.
+// Kinds of ConfigError.
 const (
-	ConfigErrorInvalidYAML = catalog.ConfigErrorInvalidYAML
-	ConfigErrorInvalidRule = catalog.ConfigErrorInvalidRule
-	ConfigErrorExample     = catalog.ConfigErrorExample
+	ConfigErrorInvalidYAML      = catalog.ConfigErrorInvalidYAML
+	ConfigErrorInvalidVersion   = catalog.ConfigErrorInvalidVersion
+	ConfigErrorInvalidRule      = catalog.ConfigErrorInvalidRule
+	ConfigErrorInvalidScope     = catalog.ConfigErrorInvalidScope
+	ConfigErrorInvalidRegex     = catalog.ConfigErrorInvalidRegex
+	ConfigErrorUnknownFlag      = catalog.ConfigErrorUnknownFlag
+	ConfigErrorUnknownValidator = catalog.ConfigErrorUnknownValidator
+	ConfigErrorInvalidGroup     = catalog.ConfigErrorInvalidGroup
+	ConfigErrorInvalidLayout    = catalog.ConfigErrorInvalidLayout
+	ConfigErrorDuplicateRule    = catalog.ConfigErrorDuplicateRule
+	ConfigErrorMissingRule      = catalog.ConfigErrorMissingRule
+	ConfigErrorExample          = catalog.ConfigErrorExample
 )
 
 // Load returns the built-in catalog.

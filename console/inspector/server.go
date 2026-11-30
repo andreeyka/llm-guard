@@ -42,6 +42,9 @@ type Status struct {
 	BodyLimitBytes          int    `json:"body_limit_bytes"`
 	Dropped                 uint64 `json:"dropped"`
 	DiskBytes               int64  `json:"disk_bytes"`
+	// PolicyRevision is the engine policy revision new exchanges use, set by
+	// the host from the same publication as the rule snapshot.
+	PolicyRevision string `json:"policy_revision,omitempty"`
 	// RuleControl enables the editor, switches, and patch export.
 	RuleControl bool `json:"rule_control"`
 	// RulePromote tells the viewer it may write a patch into a project file.

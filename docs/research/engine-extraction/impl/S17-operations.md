@@ -109,3 +109,86 @@
 3. **Пакеты со встроенными запросами** (Anthropic `messages/batches`, OpenAI batches через `.jsonl`) — только политика `file_operations`. Маскирование `params` внутри Anthropic batches — отдельная задача.
 4. **Ответы `complete` не восстанавливаются**: маркер в тексте completion клиент увидит маркером. Восстановление устаревших completions потребовало бы адаптера ответа.
 5. **I1 рецензии** (маршруты CPA `alpha/search`, `realtime`, `live` мимо плагина) в объём S17 не входил.
+
+## Продолжение: решения координатора по открытым вопросам
+
+Интеграционная ветка влита (`f11cebe`, «Merge S17»).
+
+### Операции Codex CLI на chatgpt.com
+
+Список взят из бинарника Codex CLI на машине: `@openai/codex-linux-x64`, строки вызовов к `https://chatgpt.com/backend-api`. Codex обращается к:
+- `codex/responses` (HTTP и WS) и `codex/responses/compact` — были;
+- `wham/*` — облачные задачи `tasks`, `tasks/list`, usage-запросы `usage/thread_usage/query` и `usage/thread-estimates/query`, `settings/user`, `rate-limit-reset-credits/consume`, `accounts/check`, `accounts/send_add_credits_nudge_email`, `workspace-messages`, `security-setup`, а также `GET`-ресурсы `environments`, `profiles/me`, `config/bundle`, `agent-identities/jwks`;
+- `codex/memories/*`, `codex/analytics-events/events`, `connector_openaisupplied_history`;
+- `/codex-backend/agent-identity`.
+
+Все операции с телом объявлены в реестре с форматом `json` и операцией `store`; для облачных задач — `wham/tasks`, `wham/tasks/*` и `wham/tasks/*/*`. `GET`-операции без тела проходят по `uninspected_methods`. Остальной веб ChatGPT получает отказ.
+
+`intercept.bypass` работает по хосту и снимает защиту со всего `chatgpt.com`, включая Codex. Поэтому в `configuration.md` («ChatGPT в браузере») описаны оба варианта, а также рекомендация исключать `chatgpt.com` в настройках прокси браузера.
+
+Не объявлены, потому что по строкам бинарника неясны метод и тело: `/backend-api/record`, `/backend-api/runtime`, `/backend-api/plugins/…`, OTLP-метрики и `…/v1/analytics/codex/turn-costs`. Если Codex шлёт туда тело, запрос получит `unregistered_operation`, и путь можно добавить одной записью.
+
+### Телеметрия Claude Code
+
+По строкам бинарника Claude Code объявлены с форматом `json`:
+- `api/event_logging/batch` и `api/event_logging/v2/batch` — события;
+- `api/eval/*` и `api/eval-authed/*` — флаги GrowthBook с атрибутами пользователя, включая e-mail;
+- `api/claude_code/metrics`;
+- `api/claude_cli_feedback` — отзыв, может содержать фрагмент разговора.
+
+Каждое строковое значение проверяется правилами, так что Claude Code работает, а секреты из событий не уходят.
+
+### Формат `json` (минимальная правка ядра)
+
+- `engine.JSON` / `domain.WireFormatJSON`: JSON-объект без протокола модели. `redaction.document` читает каждое строковое значение на любой глубине в порядке ключей; ключи не читаются.
+- Тело, которое не является объектом, отклоняется (`unsupported_input`).
+- Ответ не восстанавливается: `Begin` отказывает `json` с `generate` или `complete`, каталог тоже.
+- Реестр членов для `json` не нужен: формат и есть «прочитать всё».
+
+### Ответы completions и FIM восстанавливаются
+
+`Operation.restored()` — это `Generate` и `Complete`: `restores()` в движке и проверка восстановимости потока. Restorer Chat читает `choices[].text`, а потоковый — `choices[].text` чанков в отдельной полосе `<index>/completion`. Маркер, разрезанный между чанками, восстанавливается.
+
+### Тесты (настоящий прокси)
+
+- `TestCodexTasksAndClaudeTelemetryMasked`: облачная задача Codex и пакет событий Claude Code уходят провайдеру без e-mail и ключа, ответ проходит как есть. POST веба ChatGPT (`/backend-api/conversation`) на том же хосте — 422 `unregistered_operation`, 0 запросов.
+- `TestCompletionAnswersRestored`: ответ completion восстанавливается одним телом и в потоке из чанков по 3 байта, где каждый маркер разрезан.
+- Матрица на все записи каталога, теперь 79, локально и через TLS. 21 новая фикстура `json`. Фикстуры completions/FIM переделаны: ответ несёт e-mail и восстанавливается, есть SSE-случай.
+- `TestJSONDocumentReadsEveryString` (engine/protocol): все строки на любой глубине, ключи не тронуты, корень не объект — отказ.
+
+### Проверки продолжения
+
+`/home/user/llmguard-research/s17-scripts/checks.sh`, все с `-p 1`, `internal/guard` с `-timeout 40m`:
+- `gofmt -l` пуст в четырёх модулях, `go vet` чисто, в том числе `-tags 'acceptance loadtest'`;
+- `go test ./...` ok: engine (12 пакетов), console (11), корень (6), plugins/cliproxy (4);
+- acceptance ok;
+- `scripts/check-engine-module.sh` ok.
+
+`-race` не гонялся.
+
+## Продолжение 2: оставшиеся вызовы Codex и Claude Code
+
+Интеграционная ветка влита (`19af6c8`). Точные адреса — по строкам бинарника Codex CLI на машине.
+
+| Адрес | Что | Решение |
+|---|---|---|
+| `https://chatgpt.com/backend-api/record` | фрагменты транскрипта realtime («realtime transcript chunk») | json |
+| `https://chatgpt.com/backend-api/runtime`, `runtime/*` | регистрация и авторизация runtime | json |
+| `https://chatgpt.com/backend-api/plugins/*`, `plugins/*/*` | маркетплейс и экспорт плагинов (`plugins/export/curated`) | json |
+| `https://chatgpt.com/backend-api/wham/remote/control/environments` | удалённое управление | json |
+| `https://api.chatgpt.com/v1/analytics/codex/turn-costs` | стоимость ходов | json; `api.chatgpt.com` стал хостом провайдера |
+| `https://ab.chatgpt.com/otlp/v1/metrics` (и `traces`, `logs`) | встроенный экспорт OTLP Codex | json при `application/json`; protobuf — отказ `unsupported_media_type` общим правилом `jsonMedia`, без частного случая |
+| `https://gov.chatgpt.com/backend-api/runtime` | Codex для ChatGPT Gov | json. Хост стал хостом провайдера, поэтому объявлены и его `codex/responses` (с WS) и `compact`, иначе Codex Gov получил бы отказ |
+
+Claude Code: вызовы с телом в обычной работе по строкам его бинарника — `api/oauth/claude_cli/create_api_key`, `oauth/account/settings`, `oauth/local_pairing`, `organizations/*/claude_code/onboarding` и `/*`, `oauth/organizations/*/overage_credit_grant`, `referral/redemptions`, `admin_requests`, `plugin_ratings`, `v1/privacy-consents`. Все с форматом json. `GET`-вызовы (`hello`, `claude_code/settings`, `policy_limits`, `oauth/usage`, `profile`, …) проходят без тела, как и прежде. Обмен OAuth-токенов идёт на `console.anthropic.com` и `claude.ai`; это не хосты провайдера, прокси их не меняет.
+
+Телеметрию Codex можно выключить: `[analytics] enabled = false` в `~/.codex/config.toml` (строка из справки бинарника). Описано в `configuration.md` («Телеметрия Codex (OTLP)»).
+
+Тесты:
+- `TestCodexRecordAndOTLP` (настоящий прокси): транскрипт `record` и OTLP в JSON уходят без канарейки, OTLP в protobuf с канарейкой — 422 `unsupported_media_type`, 0 запросов у провайдера;
+- матрица — все 103 записи каталога, 24 новые фикстуры, локально и через TLS.
+
+Проверки (`checks.sh`, `-p 1`, `internal/guard` с `-timeout 40m`):
+- `gofmt` пуст, `go vet` чисто;
+- `go test ./...` ok в engine (12), console (11), корне (6), plugins/cliproxy (4);
+- acceptance ok, `scripts/check-engine-module.sh` ok.

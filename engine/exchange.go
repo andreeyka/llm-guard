@@ -28,16 +28,21 @@ const (
 	OpenAIResponses Format = "openai-responses"
 	Claude          Format = "claude"
 	Gemini          Format = "gemini"
+	// JSON is a JSON object without a model protocol (telemetry, cloud
+	// tasks): every string value is read by the rules. Its operations are
+	// never restored, so it carries no Generate or Complete.
+	JSON Format = "json"
 )
 
 func (f Format) valid() bool {
-	return f == OpenAIChat || f == OpenAIResponses || f == Claude || f == Gemini
+	return f == OpenAIChat || f == OpenAIResponses || f == Claude || f == Gemini || f == JSON
 }
 
 // Operation identifies a protocol operation independently of URL routing.
 // Every operation masks its request the same way, by the format registry;
-// only Generate restores its response, the others carry no marker this
-// exchange issued back to the client: their responses are delivered as sent.
+// Generate and Complete restore their responses, the others carry no marker
+// this exchange issued back to the client: their responses are delivered as
+// sent.
 type Operation string
 
 const (
@@ -46,8 +51,9 @@ const (
 	// CountTokens counts the tokens of a request (Claude count_tokens,
 	// Responses input_tokens, Gemini countTokens).
 	CountTokens Operation = "count_tokens"
-	// Complete is a legacy text completion (prompt, suffix): masked, its
-	// text answer is not restored.
+	// Complete is a legacy text completion or fill-in-the-middle (prompt,
+	// suffix): masked, and its answer (choices[].text) restored like a
+	// generation's.
 	Complete Operation = "complete"
 	// Embed turns input into vectors (embeddings, embedContent).
 	Embed Operation = "embed"
@@ -55,6 +61,10 @@ const (
 	// Responses conversation.
 	Store Operation = "store"
 )
+
+// restored reports whether the answer to the operation carries text the
+// model wrote from masked input: Generate and Complete.
+func (op Operation) restored() bool { return op == Generate || op == Complete }
 
 // Valid reports whether the engine knows the operation.
 func (op Operation) Valid() bool {
@@ -154,6 +164,8 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown format"})
 	case !r.Operation.Valid():
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown operation"})
+	case r.Format == JSON && r.Operation.restored():
+		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "a json document has no answer to restore"})
 	case !validEndpointID(r.EndpointID):
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "invalid endpoint id"})
 	}
@@ -404,8 +416,8 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	meta.parent = cmp.Or(meta.parent, x.continues)
 	x.meta = meta
 	wf := domain.WireFormat(x.format)
-	// Only a generation is restored; another operation's stream passes as is.
-	if (x.streaming || meta.stream) && p.mode == MaskMode && x.op == Generate {
+	// Only a restored operation checks its stream; another one passes as is.
+	if (x.streaming || meta.stream) && p.mode == MaskMode && x.op.restored() {
 		doc, err := protocol.PrepareRequestDocument(body)
 		if err != nil {
 			return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_document"}
@@ -692,7 +704,7 @@ func (x *Exchange) respond(ctx context.Context, info ResponseInfo, stage string)
 
 // restores reports whether a response is restored at all: masked generation
 // in mask mode. Other responses carry no markers this exchange issued.
-func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op == Generate }
+func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op.restored() }
 
 // Restore processes one buffered response after a successful Mask, exclusively
 // of StartStream. Non-2xx or non-JSON media types pass upstream unchanged without
@@ -701,7 +713,7 @@ func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op == Gene
 // failures Abort without bytes. Invalid/missing status or framing
 // refuses; the host must supply actual response metadata, never infer another body.
 // A buffered RawSSE body (or an SSE media type under Auto) is restored as a
-// complete stream. Responses of count_tokens, redact and observe exchanges
+// complete stream. Responses of count_tokens, embed and store, redact and observe exchanges
 // carry nothing to restore and are delivered unchanged.
 func (x *Exchange) Restore(ctx context.Context, info ResponseInfo, body []byte) ResponseResult {
 	if !x.usable() {

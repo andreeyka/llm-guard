@@ -36,6 +36,10 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			if e = s.add(k+"text", f, delta.field("content"), false); e != nil {
 				return e
 			}
+			// A legacy completion or FIM chunk carries its text in the choice.
+			if e = s.add(k+"completion", f, c.field("text"), false); e != nil {
+				return e
+			}
 			for _, v := range items(delta.field("tool_calls")) {
 				call := object(v)
 				n, e := idx(call, "index")

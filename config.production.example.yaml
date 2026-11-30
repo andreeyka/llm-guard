@@ -1,0 +1,44 @@
+# Production profile: public mode with persistent continuation history.
+# It is config.public.example.yaml plus state.store: sqlite. The default of
+# every other config stays state.store: memory: sqlite needs keys, backups and
+# a retention decision, so it is never switched on silently.
+#
+# The proxy refuses to start with this profile unless the environment holds
+# every key, each different from the others (cmd/llm-guard
+# TestProductionProfileRequiresKeys checks this):
+#
+#   LLM_GUARD_PROJECT_KEY        marker key, 32 bytes Base64   (openssl rand -base64 32)
+#   LLM_GUARD_HISTORY_KEY        history encryption, 32 bytes Base64; rotate with
+#                                LLM_GUARD_HISTORY_KEY_PREVIOUS
+#   LLM_GUARD_HISTORY_INDEX_KEY  history index key, 32 bytes Base64; never rotates
+#   LLM_GUARD_PROXY_KEY          proxy access                  (openssl rand -hex 32)
+#   LLM_GUARD_ADMIN_KEY          console access                (openssl rand -hex 32)
+#
+# Back the history keys up apart from history.sqlite: the file is useless
+# without them and dangerous with them. Losing LLM_GUARD_HISTORY_INDEX_KEY
+# loses the history. A restart, an expired session_ttl or another provider
+# credential still ends a conversation's continuity (missing_parent).
+#
+# Client:  HTTPS_PROXY=https://guard:$LLM_GUARD_PROXY_KEY@203.0.113.10:8080
+# Console: https://203.0.113.10/  (sign in with LLM_GUARD_ADMIN_KEY)
+listen: 0.0.0.0:8080
+admin: {listen: '0.0.0.0:443'}
+tls:
+  acme_ip:
+    ip: 203.0.113.10            # public IP for the certificate
+mode: mask
+mask_style: classic
+on_unsupported: block
+provider_credentials: block     # no credential the provider uses itself (MCP tokens) leaves in a body
+ca_dir: /var/lib/llm-guard/ca
+# One owner per proxy: every request through it continues the history of
+# this client name. Run a proxy per person; never share one trusted_client.
+trusted_client: owner
+state:
+  session_ttl: 24h
+  tenant: production
+  store: sqlite
+  path: /var/lib/llm-guard/history/history.sqlite
+# Journal keys are independent of history/marker keys; back them up separately
+# from the journal directory. Directory/file permissions must be 0700/0600.
+journal: {key_dir: /var/lib/llm-guard/keys/journal, enabled: true, dir: /var/lib/llm-guard/journal, ttl: 30d, store_originals: true, store_bodies: true}

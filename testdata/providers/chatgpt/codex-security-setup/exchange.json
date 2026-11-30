@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-security-setup",
+  "url": "https://chatgpt.com/backend-api/wham/security-setup",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "contact": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

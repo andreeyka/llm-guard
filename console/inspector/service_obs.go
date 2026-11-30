@@ -272,7 +272,7 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 		return console.HealthStatus{}, err
 	}
 	st := s.status()
-	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), Healthy: true,
+	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), PolicyRevision: st.PolicyRevision, Healthy: true,
 		Capture: console.CapturePolicy{StoreOriginals: st.StoreOriginals, StoreBodies: st.StoreBodies, BodyLimitBytes: int64(st.BodyLimitBytes),
 			HitLimit: journal.HitLimit, HitDetailLimitBytes: journal.BodyLimit, RetentionSeconds: st.RetentionSeconds},
 		Dropped: st.Dropped, DiskBytes: st.DiskBytes, Problems: []console.Problem{}}

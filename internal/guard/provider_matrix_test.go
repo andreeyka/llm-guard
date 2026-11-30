@@ -55,7 +55,9 @@ func (op providerOperation) refusal() string {
 }
 
 // restored reports whether the operation's answer is restored.
-func (op providerOperation) restored() bool { return op.Operation == "" || op.Operation == "generate" }
+func (op providerOperation) restored() bool {
+	return op.Operation == "" || op.Operation == "generate" || op.Operation == "complete"
+}
 
 func matrixFixtures(t *testing.T) []providerOperation {
 	t.Helper()

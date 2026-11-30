@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-api-key",
+  "url": "https://api.anthropic.com/api/oauth/claude_cli/create_api_key",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "name": "claude-code ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

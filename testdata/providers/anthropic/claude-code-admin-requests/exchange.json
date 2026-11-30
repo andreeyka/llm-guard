@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-admin-requests",
+  "url": "https://api.anthropic.com/api/oauth/organizations/org_fixture/admin_requests",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "message": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

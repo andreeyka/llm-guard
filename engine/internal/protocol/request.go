@@ -2,6 +2,8 @@ package protocol
 
 import (
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"maps"
+	"slices"
 
 	"fmt"
 	"math"
@@ -89,6 +91,9 @@ func stringValue(v any) (string, bool) {
 }
 
 func (r *redaction) payload(m map[string]any, path string) bool {
+	if r.format == domain.WireFormatJSON {
+		return r.document(m)
+	}
 	changed := r.members(m, path)
 	return r.modelPayload(m, path) || changed
 }
@@ -297,4 +302,19 @@ func (r *redaction) argumentValues(v any, path string) bool {
 	before := len(r.edits)
 	r.err = fieldWalker{text: r.field, structure: r.structure}.walk(v, path, "")
 	return len(r.edits) > before
+}
+
+// document reads a JSON object without a model protocol: every string value
+// is user data, read in key order. Keys are names, not data.
+func (r *redaction) document(m map[string]any) bool {
+	changed := false
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		if err := visitStrings(m[key], func(n *jsonString) error {
+			changed = r.text(n, n.location.pointer()) || changed
+			return r.err
+		}); err != nil && r.err == nil {
+			r.err = err
+		}
+	}
+	return changed
 }
