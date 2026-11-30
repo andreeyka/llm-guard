@@ -24,21 +24,28 @@ const (
 // block answers locally; pass forwards the original request, unprotected.
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	fl := a.flow(f)
-	if fl == nil {
+	if fl == nil || a.refuse(fl, reason) {
 		return
 	}
-	fl.reason, fl.forwarded = reason, false
-	if a.cfg.Unsupported == config.UnsupportedPass {
-		fl.status, fl.partial = statusPassed, true
-		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
-		return
-	}
-	fl.status = statusBlocked
 	code := http.StatusUnprocessableEntity
 	if reason == "body_limit" {
 		code = http.StatusRequestEntityTooLarge
 	}
 	f.Response = refusal(code, reason)
+}
+
+// refuse applies on_unsupported to a request that cannot be masked and
+// reports whether it passes: pass forwards the original, unprotected and
+// journaled as passed; block refuses it.
+func (a *Addon) refuse(fl *flow, reason string) bool {
+	fl.reason, fl.forwarded = reason, false
+	if a.cfg.Unsupported == config.UnsupportedPass {
+		fl.status, fl.partial = statusPassed, true
+		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
+		return true
+	}
+	fl.status = statusBlocked
+	return false
 }
 
 // abort replaces a response the engine refused to deliver: nothing of it

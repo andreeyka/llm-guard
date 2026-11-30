@@ -1,17 +1,17 @@
 endpoints:
   - {id: openai-chat, url: 'https://api.openai.com/v1/chat/completions', format: openai-chat}
-  - {id: openai-responses, url: 'https://api.openai.com/v1/responses', format: openai-responses}
+  - {id: openai-responses, url: 'https://api.openai.com/v1/responses', format: openai-responses, websocket: openai-responses}
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
   - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
   - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}
   - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
-  - {id: azure-responses, url: 'https://*.openai.azure.com/openai/v1/responses', format: openai-responses}
+  - {id: azure-responses, url: 'https://*.openai.azure.com/openai/v1/responses', format: openai-responses, websocket: openai-responses}
   - {id: vertex-generate, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
   - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
   - {id: mistral-chat, url: 'https://api.mistral.ai/v1/chat/completions', format: openai-chat}
-  - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses}
-  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses}
+  - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
   - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
   - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
   - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}
@@ -23,8 +23,8 @@ compatible:
   - {id: compatible-openai-chat, path: '/v1/chat/completions', format: openai-chat}
   - {id: compatible-openai-chat-prefixed, path: '/openai/v1/chat/completions', format: openai-chat}
   - {id: compatible-azure-chat, path: '/openai/deployments/*/chat/completions', format: openai-chat}
-  - {id: compatible-openai-responses, path: '/v1/responses', format: openai-responses}
-  - {id: compatible-openai-responses-prefixed, path: '/openai/v1/responses', format: openai-responses}
+  - {id: compatible-openai-responses, path: '/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: compatible-openai-responses-prefixed, path: '/openai/v1/responses', format: openai-responses, websocket: openai-responses}
   - {id: compatible-anthropic-messages, path: '/v1/messages', format: claude}
   - {id: compatible-gemini-generate, path: '/v1/models/*:generateContent', format: gemini}
   - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini}
@@ -32,6 +32,30 @@ compatible:
   - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
   - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+# WebSocket protocols. An endpoint or compatible path that names one with
+# `websocket:` has its WebSocket sessions masked message by message; an
+# upgrade to any other protected operation is refused (websocket_unsupported)
+# under on_unsupported. Within a session, a client message whose type the
+# protocol does not list, a binary or unreadable message, closes the session
+# under block: nothing of it reaches the provider.
+websocket:
+  # OpenAI Responses over WebSocket (Codex): every response.create is one
+  # Responses request, masked as a streaming generation; the events up to
+  # the end of its response are restored as one stream. The provider keeps
+  # the responses of the connection, so previous_response_id continues them
+  # even with store: false. A gateway (CLIProxyAPI) also takes
+  # response.append, an incremental turn that continues the session's last
+  # response without naming it, and response.interrupt, which stops the
+  # current response and carries no model text.
+  - id: openai-responses
+    format: openai-responses
+    type_field: type
+    client:
+      response.create: mask
+      response.append: continue
+      response.interrupt: forward
+    end: [response.completed, response.failed, response.incomplete, error]
+    retains_responses: true
 # Before it is compared with any route above, registered or compatible, a
 # request path is normalized by these steps, in this order, so that spelling
 # variants a lenient server accepts stay protected: /V1//chat/./completions/

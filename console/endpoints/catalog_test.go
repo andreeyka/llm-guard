@@ -174,3 +174,47 @@ func TestInspectedMethods(t *testing.T) {
 		t.Error("accepted an invalid method")
 	}
 }
+
+// The websocket section names the protocols an endpoint's sessions speak;
+// an entry without one has none, and every reference is checked.
+func TestWebSocketProtocols(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
+	e, _ := c.Match(codex)
+	w, ok := c.WebSocket(e)
+	if !ok || w.Format != "openai-responses" || w.Client["response.create"] != WebSocketMask || w.Client["response.append"] != WebSocketContinue ||
+		w.Client["response.interrupt"] != WebSocketForward || !w.Ends("response.completed") || !w.RetainsResponses {
+		t.Fatalf("codex websocket: %+v %v", w, ok)
+	}
+	compatible, _ := url.Parse("https://gateway.test/v1/responses")
+	if e, _ := c.Compatible(compatible); e.WebSocket != "openai-responses" {
+		t.Fatalf("compatible responses: %+v", e)
+	}
+	chat, _ := url.Parse("https://api.openai.com/v1/chat/completions")
+	if e, _ := c.Match(chat); func() bool { _, ok := c.WebSocket(e); return ok }() {
+		t.Fatal("chat completions has a websocket protocol")
+	}
+
+	proto := "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {response.create: mask}, end: [done]}\n"
+	if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte("endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: p}\n")},
+		"b.yaml": {Data: []byte(proto)}}); err != nil {
+		t.Fatalf("protocol from a later file: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"unknown protocol": "endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: q}\n" + proto,
+		"format mismatch":  "endpoints:\n  - {id: x, url: 'https://x.test/r', format: claude, websocket: p}\n" + proto,
+		"unknown action":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: open}, end: [done]}\n",
+		"no end":           "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: mask}}\n",
+		"no type field":    "websocket:\n  - {id: p, format: openai-responses, client: {a: mask}, end: [done]}\n",
+		"no messages":      "websocket:\n  - {id: p, format: openai-responses, type_field: type, end: [done]}\n",
+		"unknown format":   "websocket:\n  - {id: p, format: soap, type_field: type, client: {a: mask}, end: [done]}\n",
+		"duplicate":        proto + "  - {id: p, format: openai-responses, type_field: type, client: {a: forward}}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte(doc)}}); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+}
