@@ -28,6 +28,9 @@
 #   RULES_CONSOLE read — правила в консоли только для просмотра (по умолчанию);
 #                 write — их можно включать, выключать и редактировать в консоли.
 #                 Выбор запоминается: следующие start и restart без переменной его сохраняют.
+#   TRUSTED_CLIENT  стабильное имя владельца прокси (по умолчанию owner): к нему привязана
+#                 история продолжений (previous_response_id, в том числе внутри
+#                 WebSocket-сессии). Один прокси — один владелец; имя сохраняется при перезапуске
 # Ключи лежат в $RUN_DIR/env: LLM_GUARD_PROXY_KEY (клиенты прокси) и
 # LLM_GUARD_ADMIN_KEY (вход в консоль журнала).
 set -euo pipefail
@@ -130,6 +133,15 @@ prepare() {
     [[ $mask_style == classic || $mask_style == enhanced ]] || fail "MASK_STYLE должен быть classic или enhanced."
     [[ ${#mask_domain} -le 200 && $mask_domain =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]] || fail "Укажите DNS-зону в MASK_DOMAIN."
 
+    # Один владелец на прокси со стабильным именем, как в профиле продакшна:
+    # без trusted_client продолжения получают missing_parent (HTTP 422, WebSocket 1008).
+    local trusted_client=${TRUSTED_CLIENT:-}
+    if [[ -z $trusted_client && -f $run_dir/config.yaml ]]; then
+        trusted_client=$(conf trusted_client)
+    fi
+    trusted_client=${trusted_client:-owner}
+    [[ $trusted_client =~ ^[A-Za-z0-9._-]{1,64}$ ]] || fail "TRUSTED_CLIENT — имя из латиницы, цифр, '.', '_' и '-', до 64 символов."
+
     local directory=https://acme-v02.api.letsencrypt.org/directory
     [[ ${STAGING:-} == 1 ]] && directory=https://acme-staging-v02.api.letsencrypt.org/directory
     cat >"$run_dir/config.yaml" <<EOF
@@ -145,6 +157,7 @@ mode: mask
 mask_style: $mask_style
 mask_domain: '$mask_domain'
 ca_dir: .llm-guard-ca
+trusted_client: '$trusted_client'
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
 rules:
   console: $rules_console
@@ -192,6 +205,7 @@ banner() {
     row "MITM CA" "https://$ip/ca.pem"
     row "Слушает" "прокси $proxy_listen, консоль $admin_listen"
     row "Режим"   "$mode"
+    row "Владелец" "$(conf trusted_client) ${D}(trusted_client: история продолжений; сменить — TRUSTED_CLIENT=… $self restart)${N}"
     rules_console=$(conf console)
     if [[ $rules_console == write ]]; then
         row "Правила" "${G}write${N}: включение, выключение и редактор в консоли"

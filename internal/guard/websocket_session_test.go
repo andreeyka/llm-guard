@@ -130,6 +130,13 @@ func socketGuardWith(t *testing.T, source string, provider *httptest.Server, ext
 		t.Fatal(err)
 	}
 	cfg.TrustedClient = "tester"
+	return socketGuardConfig(t, cfg, provider, extra, s)
+}
+
+// socketGuardConfig serves the guard of a ready configuration, its trusted
+// client as it is, with the provider's socket registered.
+func socketGuardConfig(t *testing.T, cfg config.Config, provider *httptest.Server, extra string, s Services) (string, *x509.CertPool) {
+	t.Helper()
 	dir := t.TempDir()
 	entry := fmt.Sprintf("endpoints:\n  - {id: local-responses, url: '%s/v1/responses', format: openai-responses, websocket: openai-responses}\n", provider.URL)
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entry), 0o600); err != nil {
