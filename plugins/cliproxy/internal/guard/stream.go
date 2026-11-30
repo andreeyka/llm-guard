@@ -37,7 +37,7 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 	}
 	host := p.transport()
 	f := &forwarder{p: p, e: e, host: host, outID: r.StreamID}
-	f.ctx, f.cancel = context.WithCancelCause(context.Background())
+	f.ctx, f.cancel = context.WithCancelCause(e.ctx(context.Background()))
 	e.setCancel(f.cancel)
 	fail := func(perr *pluginabi.Error) (executorStreamHeaders, *pluginabi.Error) {
 		f.cancel(nil)

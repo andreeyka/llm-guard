@@ -96,7 +96,7 @@ func deliver[T any](v T, panicked bool) (T, boundedOutcome) {
 // bounded by the admission slots.
 func entryOp[T any](ctx context.Context, t *table, e *entry, name string, d time.Duration, fn func(context.Context) T) (T, boundedOutcome) {
 	e.hold()
-	return bounded(ctx, d, func(ctx context.Context) T {
+	return bounded(e.ctx(ctx), d, func(ctx context.Context) T {
 		start := time.Now()
 		defer func() {
 			t.timings.observe(name, time.Since(start))

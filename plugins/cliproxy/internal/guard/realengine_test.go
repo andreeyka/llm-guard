@@ -199,18 +199,32 @@ func TestRealEngineCountTokensMasked(t *testing.T) {
 	}
 }
 
-// S9 behavior change 3: an unknown content part type is refused instead of
-// forwarded unread. Claude "document" with a text source is such a part.
-func TestRealEngineRefusesUnknownContentPart(t *testing.T) {
+// After the S9 review fixes, a Claude document with a text source and the
+// nested text of a tool_result are masked (S12 saw 422 before them). A part
+// type the walker does not know is still refused, never forwarded unread.
+func TestRealEngineClaudeDocumentAndToolResult(t *testing.T) {
 	h := newRealHarness(t, "")
-	body := []byte(`{"model":"echo","max_tokens":10,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"token ` + secret + `"}}]}]}`)
+	masked := map[string]string{
+		"document": `{"model":"echo","max_tokens":10,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"token ` + secret + `"}}]}]}`,
+		"tool_result": `{"model":"echo","max_tokens":10,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{}}]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"token ` + secret + `"}]}]}]}`,
+	}
+	for name, body := range masked {
+		var out pluginapi.RequestInterceptResponse
+		h.call(pluginabi.MethodRequestInterceptBefore, interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID: name, SourceFormat: "claude", Body: []byte(body), CallerScope: "scope-1", Metadata: meta(name)}}, &out)
+		if out.Terminate || contains(out.Body, secret) || !markerRE.Match(out.Body) {
+			t.Fatalf("%s not masked: %+v %s", name, out, out.ResponseBody)
+		}
+	}
+	unknown := `{"model":"echo","max_tokens":10,"messages":[{"role":"user","content":[{"type":"future_part","text":"token ` + secret + `"}]}]}`
 	var out pluginapi.RequestInterceptResponse
 	h.call(pluginabi.MethodRequestInterceptBefore, interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
-		RequestID: "d1", SourceFormat: "claude", Body: body, CallerScope: "scope-1", Metadata: meta("d1")}}, &out)
+		RequestID: "u1", SourceFormat: "claude", Body: []byte(unknown), CallerScope: "scope-1", Metadata: meta("u1")}}, &out)
 	if !out.Terminate || contains(out.ResponseBody, secret) {
-		t.Fatalf("unknown part forwarded: %+v %s", out, out.ResponseBody)
+		t.Fatalf("unknown part forwarded: %+v", out)
 	}
-	t.Logf("refusal %d %s", out.StatusCode, out.ResponseBody)
+	t.Logf("unknown part refusal %d %s", out.StatusCode, out.ResponseBody)
 }
 
 func TestRealEngineInvalidLayerRefusesInClientFormat(t *testing.T) {

@@ -39,8 +39,9 @@ type Stream interface {
 // Resources are the plugin-owned services an engine is built with. They
 // outlive a single engine: reconfiguration builds a new engine over them.
 type Resources struct {
-	Events engine.EventSink
-	Report func(code string) // secret-free problem counter
+	Events        engine.EventSink
+	Fingerprinter engine.Fingerprinter // journal value fingerprints (may be nil)
+	Report        func(code string)    // secret-free problem counter
 }
 
 // Factory builds an engine from a validated configuration. A failure leaves
@@ -142,7 +143,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		Builtins: cfg.builtins(),
 		Mode:     cfg.Mode,
 		Style:    engine.Style{Aliases: cfg.Style.Aliases, AliasDomain: cfg.Style.AliasDomain},
-		Failure:  engine.FailurePolicy{ObserveBestEffort: cfg.Failure.ObserveBestEffort, AuditRequired: cfg.Failure.AuditRequired},
+		Failure:  engine.FailurePolicy{ObserveStrict: cfg.Failure.ObserveStrict, AuditRequired: cfg.Failure.AuditRequired},
 		Budget:   cfg.budget(),
 		Capture:  cfg.capture(),
 	})
@@ -153,7 +154,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	deps := engine.Dependencies{Keys: keys, Events: res.Events}
+	deps := engine.Dependencies{Keys: keys, Events: res.Events, Fingerprinter: res.Fingerprinter}
 	if store != nil {
 		deps.State = store
 	}

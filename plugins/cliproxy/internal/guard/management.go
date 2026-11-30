@@ -94,6 +94,7 @@ type Status struct {
 	Counters        map[string]uint64      `json:"counters"`
 	Timings         map[string]TimingStats `json:"timings"`
 	Events          EventStats             `json:"events"`
+	Journal         JournalStatus          `json:"journal"`
 }
 
 // HistoryStatus says whether continuity can work (secret-free).
@@ -115,7 +116,7 @@ func (p *Plugin) Status() Status {
 		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
 		History: HistoryStatus{Store: rt.cfg.History.Store, BackendBound: rt.cfg.History.Backend != "" && rt.cfg.History.Store != historyOff,
 			TTLSeconds: int64(rt.cfg.History.TTL.Seconds())},
-		Timings: p.table.timings.snapshot(), Events: p.events.stats(),
+		Timings: p.table.timings.snapshot(), Events: p.events.stats(), Journal: p.journalStatus(rt.cfg),
 	}
 	if es.Fault != nil && s.Fault == "" {
 		s.Fault = es.Fault.Code

@@ -204,3 +204,27 @@ $ scripts/e2e.sh bench                # таблица выше
 2. **Неизвестные части содержимого.** Claude `document` с текстовым источником сейчас отклоняется (см. выше). Учить ли walker читать `document.source.data`?
 3. **Причина конца в `EndOfStream`** (патч (в)) — по-прежнему консервативно `UpstreamFailure` (рецензия S7 V6).
 4. **Две копии llm-guard на стоковом CPA** рекурсивно вызывают друг друга до исчерпания слотов (503 через 12–18 с). Нужно ли плагину распознавать вложенный вызов своей же копии? Сигнала для этого у хоста нет, решение — патч (г).
+
+## Дополнение: слияние с исправлениями S9 и модулем консоли S8
+
+Влита интеграционная ветка `9630c2b`: исправления рецензии S9 (`58fcc72`) и модуль консоли S8.
+
+| Изменение | Решение в плагине | Проверка |
+|---|---|---|
+| `engine.FailurePolicy.ObserveBestEffort` удалён, вместо него `ObserveStrict`: observe по умолчанию best-effort (решение координатора) | Ключ `failure.observe_strict` (по умолчанию false = best-effort). Старый `failure.observe_best_effort` отклоняется ошибкой конфигурации, чтобы инверсия смысла не прошла незаметно. Миграционная заметка — в docs/plugins/cliproxy.md, раздел «Миграция» | `TestObserveStrictConfig` |
+| Claude `document` с текстовым источником и вложенный текст `tool_result` теперь читаются walker'ом | Случай, дававший 422, перепроверен: оба маскируются. Неизвестный тип части по-прежнему отклоняется (422) | `TestRealEngineClaudeDocumentAndToolResult`; стенд `claude-document`, `claude-tool_result` (сток и патч): 200, провайдер видит маркеры, утечек 0 |
+| S8: приёмник журнала консоли `console/journal.Sink` | Пакет `internal/journal` регистрирует `journal.store: console` (по умолчанию `off`): Store, Writer, Sink и Fingerprinter журнала. Подключается к разветвителю событий как приёмник `journal` с ограниченной очередью. Поля хоста (время, путь, эндпоинт, формат) передаются через `guard.Options.Annotate` → `journal.WithExchange` в контексте всех вызовов движка одного обмена. Очередь событий теперь хранит контекст без отмены. Журнал открывается один раз на процесс и закрывается после движка при shutdown. Без журнала трафик идёт, кроме `audit_required` | `TestConsoleJournalRecordsExchanges` (запись с endpoint/format/findings; при `capture: metadata` секрета в базе нет), `TestJournalUnavailableKeepsTrafficUnlessAudit` |
+
+Портал на listener'е, читающий журнал, — S13. Точки для него: `journal.Store()` пакета плагина и `AddManagement`.
+
+Проверки после слияния (из `plugins/cliproxy`):
+
+```
+$ gofmt -l .                     # пусто
+$ go vet ./...                   # без замечаний (кроме C-предупреждений go-sqlite3)
+$ go test ./...                  # ok abi, guard, history, journal
+$ go test -race -count=2 ./...   # ok abi, guard (37 s), history, journal
+$ scripts/e2e.sh                 # EXPECT=mask, сток dbe641f и патч a7e56f67: все сценарии,
+                                 # плюс claude-document и claude-tool_result на обоих CPA;
+                                 # 55 запросов, утечек 0, == e2e: all checks passed
+```

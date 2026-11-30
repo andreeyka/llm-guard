@@ -41,6 +41,9 @@ type Options struct {
 	Clock func() time.Time
 	// SweepInterval controls expiry of exchanges without completion; zero means one minute.
 	SweepInterval time.Duration
+	// Annotate decorates the context of every engine call of an exchange
+	// with host fields (the console journal reads them in EventSink.Emit).
+	Annotate func(context.Context, ExchangeInfo) context.Context
 }
 
 // Plugin is one loaded plugin instance. All methods are safe for concurrent use.
@@ -63,12 +66,18 @@ type Plugin struct {
 	draining bool
 	retired  map[*runtime]struct{} // replaced runtimes still holding slots
 
-	table     *table
-	counters  *counters
-	events    *eventHub
-	attested  atomic.Bool
-	endpoints []ManagementEndpoint
-	dispatch  *abi.Dispatcher
+	table    *table
+	counters *counters
+	events   *eventHub
+	annotate func(context.Context, ExchangeInfo) context.Context
+
+	journalMu    sync.Mutex
+	journal      Journal
+	journalKey   string
+	journalFault string
+	attested     atomic.Bool
+	endpoints    []ManagementEndpoint
+	dispatch     *abi.Dispatcher
 }
 
 type hostBox struct{ t abi.Transport }
@@ -76,7 +85,7 @@ type hostBox struct{ t abi.Transport }
 // New returns an unregistered plugin. Until plugin.register succeeds the
 // plugin has a non-ready runtime and refuses all traffic.
 func New(o Options) *Plugin {
-	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), events: &eventHub{}, retired: map[*runtime]struct{}{}}
+	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), events: &eventHub{}, retired: map[*runtime]struct{}{}, annotate: o.Annotate}
 	if p.factory == nil {
 		p.factory = NewEngine
 	}
@@ -217,7 +226,11 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 			}
 		}()
 		p.events.sync.Store(cfg.Failure.AuditRequired)
-		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Report: p.counters.inc})
+		fp, ok := p.openJournal(ctx, cfg)
+		if !ok {
+			return &engine.Fault{Code: "journal_unavailable"}
+		}
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: fp, Report: p.counters.inc})
 		return err
 	}()
 	if guardErr != nil || eng == nil {
@@ -382,6 +395,7 @@ func (p *Plugin) Shutdown() (drained bool) {
 	p.rt.Store(newRuntime(rt.cfg, nil, "shut_down"))
 	p.gate.Unlock()
 	rt.close(limits.CleanupTimeout)
+	p.closeJournal()
 	return true
 }
 

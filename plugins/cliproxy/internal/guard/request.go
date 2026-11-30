@@ -96,6 +96,11 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeStrictCountToken, "count_tokens needs the conservative scheme"), nil
 	}
 
+	annotate := p.annotator(ExchangeInfo{Started: p.clock(), Method: http.MethodPost, Path: mdString(r.Metadata, mdRequestPath),
+		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream})
+	if annotate != nil {
+		ctx = annotate(ctx)
+	}
 	ex, refusal := p.begin(ctx, rt, wf, engine.BeginRequest{
 		Scope:       engine.Scope{Tenant: cfg.Tenant, Client: clientOf(key)},
 		Correlation: engine.Correlation{ExchangeID: newExchangeID(), HostRequestID: key.requestID, TraceID: r.TraceID, AttemptID: attemptOf(r.Metadata)},
@@ -109,7 +114,7 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	}
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
-	e.strict, e.routeID = strict, att.routeID
+	e.strict, e.routeID, e.annotate = strict, att.routeID, annotate
 	defer p.table.release(e)
 	if b := backendOf(cfg, wf); b != "" {
 		bound, _ := entryOp(ctx, p.table, e, "bind_backend", cfg.Limits.MaskTimeout, func(ctx context.Context) engine.BindingResult {
@@ -319,4 +324,12 @@ func attemptOf(md map[string]any) string {
 		return strconv.FormatInt(int64(v), 10)
 	}
 	return ""
+}
+
+// annotator binds the host annotation hook to one exchange.
+func (p *Plugin) annotator(info ExchangeInfo) func(context.Context) context.Context {
+	if p.annotate == nil {
+		return nil
+	}
+	return func(ctx context.Context) context.Context { return p.annotate(ctx, info) }
 }

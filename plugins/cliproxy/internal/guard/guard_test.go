@@ -634,3 +634,17 @@ func TestMarkerKeyFile(t *testing.T) {
 		t.Fatal("short key accepted")
 	}
 }
+
+func TestObserveStrictConfig(t *testing.T) {
+	dir := t.TempDir()
+	c, err := ParseConfig([]byte("data_dir: " + dir))
+	if err != nil || c.Failure.ObserveStrict {
+		t.Fatalf("default must be best-effort: %+v %v", c.Failure, err)
+	}
+	if c, err := ParseConfig([]byte("data_dir: " + dir + "\nfailure: {observe_strict: true}\n")); err != nil || !c.Failure.ObserveStrict {
+		t.Fatalf("%+v %v", c.Failure, err)
+	}
+	if _, err := ParseConfig([]byte("data_dir: " + dir + "\nfailure: {observe_best_effort: false}\n")); err == nil {
+		t.Fatal("removed observe_best_effort accepted silently")
+	}
+}

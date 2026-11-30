@@ -30,9 +30,17 @@ type eventHub struct {
 type queuedSink struct {
 	name    string
 	sink    engine.EventSink
-	queue   chan engine.Event
+	queue   chan queued
+	done    chan struct{}
 	dropped atomic.Uint64
 	failed  atomic.Uint64
+}
+
+// queued keeps the emitting context's values (host fields for the journal)
+// without its cancellation: delivery happens after the call returned.
+type queued struct {
+	ctx context.Context
+	ev  engine.Event
 }
 
 var errNoAuditSink = errors.New("audit required but no event sink is attached")
@@ -56,9 +64,10 @@ func (h *eventHub) Emit(ctx context.Context, ev engine.Event) error {
 		}
 		return nil
 	}
+	detached := context.WithoutCancel(ctx)
 	for _, s := range h.sinks {
 		select {
-		case s.queue <- ev:
+		case s.queue <- queued{detached, ev}:
 		default:
 			s.dropped.Add(1)
 		}
@@ -80,15 +89,36 @@ func safeEmit(ctx context.Context, s *queuedSink, ev engine.Event) (err error) {
 
 // add attaches a sink with its own bounded queue and delivery goroutine.
 func (h *eventHub) add(name string, sink engine.EventSink, queue int) {
-	s := &queuedSink{name: name, sink: sink, queue: make(chan engine.Event, max(queue, 1))}
+	s := &queuedSink{name: name, sink: sink, queue: make(chan queued, max(queue, 1)), done: make(chan struct{})}
 	h.mu.Lock()
 	h.sinks = append(h.sinks, s)
 	h.mu.Unlock()
 	go func() {
-		for ev := range s.queue {
-			_ = safeEmit(context.Background(), s, ev)
+		defer close(s.done)
+		for q := range s.queue {
+			_ = safeEmit(q.ctx, s, q.ev)
 		}
 	}()
+}
+
+// remove detaches a sink and waits until its queue is delivered.
+func (h *eventHub) remove(name string) {
+	h.mu.Lock()
+	var gone *queuedSink
+	kept := h.sinks[:0]
+	for _, s := range h.sinks {
+		if s.name == name && gone == nil {
+			gone = s
+			continue
+		}
+		kept = append(kept, s)
+	}
+	h.sinks = kept
+	h.mu.Unlock()
+	if gone != nil {
+		close(gone.queue)
+		<-gone.done
+	}
 }
 
 // EventStats is the secret-free event summary of the status page.

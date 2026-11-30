@@ -177,7 +177,7 @@ counter() {
 }
 
 # case_one NAME KIND PATH BODY [want_status]
-#   KIND: gen:<proto> | count | cut:<proto>
+#   KIND: gen:<proto> | count | cut:<proto> | upstream
 #   With want_status the case is a refusal check in both EXPECT modes.
 case_one() {
 	local name=$1 kind=$2 path=$3 body=$4 want=${5:-}
@@ -211,6 +211,12 @@ case_one() {
 		[ $((after - before)) -ge 1 ] || fail "$name: generation did not reach the upstream"
 		upstream_masked || fail "$name: the provider did not see markers"
 		[ "$got" = "$(text_of "$body")" ] || fail "$name: client text [$got] != sent text"
+		;;
+	upstream)
+		# The host translates the part in its own way: only the provider side
+		# is checked (masked, reached the upstream).
+		[ $((after - before)) -ge 1 ] || fail "$name: did not reach the upstream"
+		upstream_masked || fail "$name: the provider did not see markers"
 		;;
 	count)
 		# Token counts are numbers, never restored text; the request must
@@ -287,6 +293,9 @@ scenario_stock() {
 	start "$STAND/bin/cpa-stock" "$RUN/stock.yaml"
 	matrix
 	# Gemini countTokens is indistinguishable in model.route on stock CPA (09 G7).
+	# Claude document with a text source and nested tool_result text (S9 review fixes).
+	case_one claude-document upstream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\",\"data\":\"$TEXT\"}},{\"type\":\"text\",\"text\":\"summarize\"}]}]}"
+	case_one claude-tool_result upstream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"$TEXT\"}]}]}]}"
 	case_one gemini-countTokens count "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}" "$([ "$EXPECT" = refuse ] && echo 503 || echo 501)"
 	attestation false
 	alive
@@ -309,6 +318,9 @@ scenario_patched() {
 	start "$STAND/bin/cpa-patched" "$RUN/patched.yaml"
 	matrix
 	# With route_operation the patched host lets the plugin mask Gemini countTokens in before.
+	# Claude document with a text source and nested tool_result text (S9 review fixes).
+	case_one claude-document upstream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\",\"data\":\"$TEXT\"}},{\"type\":\"text\",\"text\":\"summarize\"}]}]}"
+	case_one claude-tool_result upstream /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"$TEXT\"}]}]}]}"
 	case_one gemini-countTokens count "/v1beta/models/echo:countTokens" "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"$TEXT\"}]}]}"
 	attestation true
 	alive

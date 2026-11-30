@@ -55,8 +55,14 @@ type Config struct {
 
 // FailureConfig maps to engine.FailurePolicy.
 type FailureConfig struct {
-	ObserveBestEffort bool `yaml:"observe_best_effort"`
-	AuditRequired     bool `yaml:"audit_required"`
+	// ObserveStrict rejects a request whose observe-only rules fail. By
+	// default observe work is best-effort: the failure is recorded in
+	// Coverage and never undoes completed masking.
+	ObserveStrict bool `yaml:"observe_strict"`
+	AuditRequired bool `yaml:"audit_required"`
+	// RemovedObserveBestEffort catches the pre-S9-review key, whose meaning
+	// and default are inverted by observe_strict: it is refused, not ignored.
+	RemovedObserveBestEffort *bool `yaml:"observe_best_effort"`
 }
 
 // CacheConfig maps to engine.CacheOptions; zero disables the cache.
@@ -95,11 +101,16 @@ type HistoryConfig struct {
 
 // JournalConfig maps to engine.CapturePolicy and the event fan-out.
 type JournalConfig struct {
-	Capture              string `yaml:"capture"` // metadata (default), redacted, originals
-	MaxBodyBytes         uint64 `yaml:"max_body_bytes"`
-	MaxFindings          uint64 `yaml:"max_findings"`
-	IncludeFindingValues bool   `yaml:"include_finding_values"`
-	Queue                int    `yaml:"queue"` // bounded event queue per sink
+	// Store selects the durable journal: "off" (default) or a registered
+	// journal ("console": the S8 console journal in Dir, kept TTL).
+	Store                string        `yaml:"store"`
+	Dir                  string        `yaml:"dir"`
+	TTL                  time.Duration `yaml:"ttl"`
+	Capture              string        `yaml:"capture"` // metadata (default), redacted, originals
+	MaxBodyBytes         uint64        `yaml:"max_body_bytes"`
+	MaxFindings          uint64        `yaml:"max_findings"`
+	IncludeFindingValues bool          `yaml:"include_finding_values"`
+	Queue                int           `yaml:"queue"` // bounded event queue per sink
 }
 
 // RulesConfig lists ordered YAML overlays over the built-in catalog; later
@@ -215,6 +226,9 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.History.Store, historyMemory)
 	setDefault(&c.History.TTL, defaultHistoryTTL)
 	setDefault(&c.Journal.Capture, "metadata")
+	setDefault(&c.Journal.Store, journalOff)
+	setDefault(&c.Journal.Dir, "journal")
+	setDefault(&c.Journal.TTL, defaultJournalTT)
 	setDefault(&c.Journal.Queue, defaultEventQueue)
 	l := &c.Limits
 	setDefault(&l.MaxExchanges, defaultMaxExchanges)
@@ -250,6 +264,9 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("config: data_dir is required"))
 	} else if !filepath.IsAbs(c.DataDir) || filepath.Clean(c.DataDir) != c.DataDir {
 		errs = append(errs, fmt.Errorf("config: data_dir %q must be a clean absolute path", c.DataDir))
+	}
+	if c.Failure.RemovedObserveBestEffort != nil {
+		errs = append(errs, errors.New("config: failure.observe_best_effort was removed; use failure.observe_strict (default false = best-effort)"))
 	}
 	if _, ok := captureModes[c.Journal.Capture]; !ok {
 		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
