@@ -2,7 +2,6 @@ package inspector
 
 import (
 	"context"
-	"github.com/andreeyka/llm-guard/engine"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,19 +23,6 @@ func recordBody(r journal.Record, kind console.BodyKind) journal.Body {
 	return bodies(r)[string(kind)]
 }
 
-// maskedView reports whether the sent request is safe to show without reveal:
-// only a completely scanned request the engine protected is a masked view.
-func maskedView(r journal.Record) bool {
-	observed := r.ObservedFindings != nil && *r.ObservedFindings > 0
-	incomplete := r.Coverage != nil && !r.Coverage.Complete
-	return !r.Partial && !r.ObserveSkipped && !observed && !incomplete && r.RequestFindings != nil && (r.Status == "masked" || r.Status == "redacted" || r.Status == "clean")
-}
-
-// needsReveal reports whether a body may contain originals.
-func needsReveal(r journal.Record, kind console.BodyKind) bool {
-	return kind != console.SentRequest || !maskedView(r)
-}
-
 func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool) console.Capture {
 	b := recordBody(r, kind)
 	c := console.Capture{Kind: kind, Stage: captureStages[kind], Format: r.Format, Available: b.Available, Truncated: b.Truncated, Complete: b.Available && !b.Truncated}
@@ -56,7 +42,7 @@ func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool
 		c.OmissionReason = "originals_not_stored"
 	case !b.Available:
 		c.OmissionReason = "not_captured"
-	case needsReveal(r, kind) && !revealed:
+	case !revealed:
 		c.Available, c.Complete, c.Truncated, c.OmissionReason = false, false, false, "reveal_required"
 	case text:
 		c.Text = b.Text
@@ -64,32 +50,10 @@ func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool
 	return c
 }
 
-// capture applies the privacy policy to a body. Without reveal only a sent
-// request may be shown, and only when it is a complete masked view that also
-// passes the engine's all-member privateCopy check under the catalog in
-// service: observe rules do not replace their values, so a masked status does
-// not prove that nothing sensitive remained. Any doubt hides the body.
+// capture never decrypts originals: the reader receives a metadata-only context
+// unless the service has authorized reveal. All body stages require reveal.
 func (s *Services) capture(ctx context.Context, r journal.Record, kind console.BodyKind, text, revealed bool) console.Capture {
-	c := captureOf(r, kind, true, revealed)
-	if c.Available && kind == console.SentRequest && !revealed && !s.privateCopyClean(ctx, r, c.Text) {
-		c.Available, c.Complete, c.Truncated, c.Text, c.OmissionReason = false, false, false, "", "reveal_required"
-	}
-	if !text {
-		c.Text = ""
-	}
-	return c
-}
-
-func (s *Services) privateCopyClean(ctx context.Context, r journal.Record, body string) bool {
-	policy, err := s.policy(ctx)
-	if err != nil {
-		return false
-	}
-	doc, endpoint := requestDocument(r)
-	doc.Body = []byte(body)
-	res, err := s.h.eval.Evaluate(ctx, policy, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy,
-		PrivateCopy: &engine.PrivateCopyRequest{Document: doc, EndpointID: endpoint, ContainsOnly: true}})
-	return err == nil && res.PrivateCopy != nil && !res.PrivateCopy.Contains
+	return captureOf(r, kind, text, revealed)
 }
 
 func spanOf(start, end int, present bool) *console.Span {
@@ -204,6 +168,9 @@ func (s *Services) flowRecord(ctx context.Context, meta console.Meta, op console
 	}
 	if flow == "" {
 		return journal.Record{}, p, console.Fail(console.ErrInvalid, "flow is required")
+	}
+	if !reveal {
+		ctx = journal.WithoutOriginals(ctx)
 	}
 	r, err := s.h.reader.Flow(ctx, flow)
 	return r, p, mapped(err)
@@ -334,6 +301,9 @@ func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.P
 	if err != nil {
 		return console.Page[console.Hit]{}, err
 	}
+	if !req.Reveal {
+		ctx = journal.WithoutOriginals(ctx)
+	}
 	rows, err := s.h.reader.Hits(ctx, req.Rule, limit, inner)
 	if err != nil {
 		return console.Page[console.Hit]{}, mapped(err)
@@ -345,10 +315,10 @@ func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.P
 	return out, nil
 }
 
-// RuleVersion returns the immutable source a hit was found with. Without the
-// reveal scope the rule's examples, which may be real values, are removed.
+// RuleVersion decrypts an immutable source only with reveal permission: its
+// examples may contain originals.
 func (s *Services) RuleVersion(ctx context.Context, req console.RuleVersionRequest) (console.RuleSource, error) {
-	p, err := s.authorize(ctx, req.Meta, console.OpJournalRuleVersion)
+	_, err := s.authorize(ctx, req.Meta, console.OpJournalRuleVersion)
 	if err != nil {
 		return console.RuleSource{}, err
 	}
@@ -357,9 +327,6 @@ func (s *Services) RuleVersion(ctx context.Context, req console.RuleVersionReque
 		return console.RuleSource{}, mapped(err)
 	}
 	out := console.RuleSource{Meta: s.meta(), Rule: req.Rule, Revision: req.Revision, YAML: src, Source: "journal"}
-	if !has(p, console.ScopeReveal) {
-		out.YAML = withoutExamples(src)
-	}
 	out.Model = modelJSON(out.YAML)
 	return out, nil
 }

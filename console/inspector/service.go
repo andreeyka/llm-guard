@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"strings"
 
 	"github.com/andreeyka/llm-guard/console"
@@ -152,6 +153,12 @@ func mapped(err error) error {
 		if errors.Is(err, known) {
 			return err
 		}
+	}
+	if errors.Is(err, journal.ErrKeyUnavailable) {
+		return console.Fail(console.ErrUnavailable, "journal encryption key unavailable")
+	}
+	if errors.Is(err, journal.ErrCorrupt) {
+		return console.Fail(console.ErrUnavailable, "journal encrypted data authentication failed")
 	}
 	if journalMissing(err) {
 		return console.Fail(console.ErrNotFound, "record missing")

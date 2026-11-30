@@ -134,8 +134,8 @@ func TestServicesJournalPrivacy(t *testing.T) {
 		if c.Kind == console.OriginalRequest && (c.Available || c.OmissionReason != "reveal_required" || c.Stage != "engine_input") {
 			t.Fatalf("original without reveal: %+v", c)
 		}
-		if c.Kind == console.SentRequest && !c.Available {
-			t.Fatalf("masked sent request hidden: %+v", c)
+		if c.Kind == console.SentRequest && (c.Available || c.OmissionReason != "reveal_required") {
+			t.Fatalf("sent request exposed without reveal: %+v", c)
 		}
 	}
 	b, err := f.svc.Body(read, console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "masked"}, Kind: console.OriginalRequest})
@@ -150,7 +150,7 @@ func TestServicesJournalPrivacy(t *testing.T) {
 		t.Fatal("engine output promoted to provider wire:", err)
 	}
 	conv, err := f.svc.Conversation(read, console.ConversationRequest{BodyRequest: console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "masked"}, Kind: console.SentRequest}})
-	if err != nil || conv.Total != 1 || conv.Items[0].Text != "mail <EMAIL_1>" {
+	if err != nil || conv.Available || len(conv.Items) != 0 {
 		t.Fatalf("conversation %+v %v", conv, err)
 	}
 	if _, err := f.svc.Conversation(read, console.ConversationRequest{BodyRequest: console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "masked"}, Kind: console.SentRequest},
@@ -349,9 +349,8 @@ func TestServicesBacktestSkipsUnknownParts(t *testing.T) {
 	}
 }
 
-// A sent request is shown without reveal only when the engine's privateCopy
-// finds nothing sensitive in all its members, whatever the recorded status.
-func TestServicesSentRequestNeedsPrivateCopy(t *testing.T) {
+// Every persisted body requires reveal, including previously masked output.
+func TestServicesSentRequestNeedsReveal(t *testing.T) {
 	f := newServiceFixture(t)
 	now := time.Now()
 	if err := f.store.Put(context.Background(), journal.Record{ID: "leaky", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
@@ -364,8 +363,8 @@ func TestServicesSentRequestNeedsPrivateCopy(t *testing.T) {
 		t.Fatalf("sensitive sent request without reveal: %+v %v", b, err)
 	}
 	b, err = f.svc.Body(read, console.BodyRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "masked"}, Kind: console.SentRequest})
-	if err != nil || !strings.Contains(b.Body.Text, "<EMAIL_1>") {
-		t.Fatalf("clean masked view hidden: %+v %v", b, err)
+	if err != nil || b.Body.Available || b.Body.Text != "" {
+		t.Fatalf("masked view exposed without reveal: %+v %v", b, err)
 	}
 }
 

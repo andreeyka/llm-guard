@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/rules"
@@ -23,6 +24,11 @@ type activeCatalog struct {
 }
 
 func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
+	// Historical source YAML can contain originals in examples. Read-only
+	// principals may list removed rules, but cannot decrypt their old source.
+	if p, e := console.PrincipalFromContext(ctx); e == nil && p.Allows(console.ScopeReveal) != nil {
+		ctx = journal.WithoutOriginals(ctx)
+	}
 	rows, err := c.Reader.Rules(ctx)
 	if err != nil {
 		return nil, err
@@ -111,7 +117,7 @@ func (v PrivateView) Flows(ctx context.Context, q journal.FlowQuery) (journal.Fl
 	return p, e
 }
 func (v PrivateView) Flow(ctx context.Context, id string) (journal.Record, error) {
-	r, e := v.Reader.Flow(ctx, id)
+	r, e := v.Reader.Flow(journal.WithoutOriginals(ctx), id)
 	r.Hits = slices.Clone(r.Hits)
 	r.Path = ""
 	r.OriginalRequest, r.ReceivedResponse, r.ClientResponse = journal.Body{}, journal.Body{}, journal.Body{}
@@ -125,7 +131,7 @@ func (v PrivateView) Flow(ctx context.Context, id string) (journal.Record, error
 	return r, e
 }
 func (v PrivateView) Hits(ctx context.Context, id string, l int, cursor string) (journal.HitPage, error) {
-	p, e := v.Reader.Hits(ctx, id, l, cursor)
+	p, e := v.Reader.Hits(journal.WithoutOriginals(ctx), id, l, cursor)
 	p.Items = slices.Clone(p.Items)
 	for i := range p.Items {
 		p.Items[i].Original = ""
@@ -139,7 +145,7 @@ func (v PrivateView) Hits(ctx context.Context, id string, l int, cursor string) 
 type MetadataView struct{ Reader }
 
 func (v MetadataView) Flow(ctx context.Context, id string) (journal.Record, error) {
-	r, e := v.Reader.Flow(ctx, id)
+	r, e := v.Reader.Flow(journal.WithoutOriginals(ctx), id)
 	r.BodiesOmitted = true
 	r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = journal.Body{}, journal.Body{}, journal.Body{}, journal.Body{}
 	r.Hits = slices.Clone(r.Hits)
@@ -149,7 +155,7 @@ func (v MetadataView) Flow(ctx context.Context, id string) (journal.Record, erro
 	return r, e
 }
 func (v MetadataView) Hits(ctx context.Context, id string, l int, cursor string) (journal.HitPage, error) {
-	p, e := v.Reader.Hits(ctx, id, l, cursor)
+	p, e := v.Reader.Hits(journal.WithoutOriginals(ctx), id, l, cursor)
 	p.Items = slices.Clone(p.Items)
 	for i := range p.Items {
 		p.Items[i].Original = ""

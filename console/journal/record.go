@@ -37,6 +37,7 @@ type WorkCounters struct {
 }
 
 type Hit struct {
+	HasOriginal  bool   `json:"has_original,omitempty"`
 	ID           string `json:"id"`
 	FlowID       string `json:"flow_id"`
 	Direction    string `json:"direction"`

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -187,8 +188,8 @@ type RuleAnalytics struct {
 const ruleHits = `WITH x AS (SELECT h.rule_id rule, h.id hit, f.id flow, f.finished finished, f.endpoint endpoint,
   json_extract(h.data,'$.direction') dir, COALESCE(json_extract(h.data,'$.observed'),0) obs,
   COALESCE(json_extract(h.data,'$.covered_by'),'') cov, COALESCE(json_extract(h.data,'$.value'),'') val,
-  COALESCE(json_extract(h.data,'$.type'),'') typ, COALESCE(json_extract(h.data,'$.path'),'') path,
-  COALESCE(json_extract(h.data,'$.original'),'') orig
+  COALESCE(json_extract(h.data,'$.type'),'') typ,
+  CASE WHEN json_extract(h.data,'$.has_original') THEN '1' ELSE '' END orig
   FROM hits h JOIN flows f ON f.id=h.flow_id WHERE f.finished>? %s)`
 
 // Older flow summaries have no shadowed array and contribute no rows.
@@ -247,10 +248,15 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 	}{
 		{&a.Endpoints, "SELECT endpoint, COUNT(*) FROM x WHERE dir='request' GROUP BY endpoint ORDER BY 2 DESC, 1 LIMIT 15"},
 		{&a.Types, "SELECT typ, COUNT(*) FROM x WHERE dir='request' GROUP BY typ ORDER BY 2 DESC, 1 LIMIT 15"},
-		{&a.Paths, "SELECT path, COUNT(*) FROM x WHERE dir='request' AND path<>'' GROUP BY path ORDER BY 2 DESC, 1 LIMIT 15"},
 		{&a.CoveredBy, "SELECT cov, COUNT(*) FROM x WHERE obs<>0 AND cov<>'' GROUP BY cov ORDER BY 2 DESC, 1 LIMIT 15"},
 	} {
 		if *b.out, err = s.counts(ctx, with+b.query, args...); err != nil {
+			return a, err
+		}
+	}
+	if disclose(ctx) {
+		a.Paths, err = s.pathCounts(ctx, rule)
+		if err != nil {
 			return a, err
 		}
 	}
@@ -287,6 +293,17 @@ func (s *Store) RuleAnalytics(ctx context.Context, rule string, top int) (RuleAn
 		a.Top = append(a.Top, v)
 	}
 	vals.Close()
+	if err = vals.Err(); err != nil {
+		return a, err
+	}
+	for i := range a.Top {
+		v := &a.Top[i]
+		if v.ExampleFlow != "" {
+			if v.Example, err = s.secret(ctx, s.db, v.ExampleFlow, hitKind(v.ExampleHit, "original")); err != nil {
+				return a, err
+			}
+		}
+	}
 	err = s.db.QueryRowContext(ctx, with+`SELECT
   (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='false_positive'),
   (SELECT COUNT(*) FROM verdicts WHERE rule_id=? AND verdict='confirmed'),
@@ -356,3 +373,46 @@ func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
 }
 
 func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }
+
+// pathCounts decrypts paths only for an authorized reader. Paths may contain
+// user-defined JSON keys, so they cannot be SQL grouping keys on disk.
+func (s *Store) pathCounts(ctx context.Context, rule string) ([]Count, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT h.flow_id,h.id,z.epoch,z.data FROM hits h JOIN flows f ON f.id=h.flow_id JOIN secrets z ON z.owner=h.flow_id AND CASE WHEN json_valid(z.kind) THEN json_extract(z.kind,'$[0]')='hit' AND json_extract(z.kind,'$[1]')=h.id AND json_extract(z.kind,'$[2]')='path' ELSE 0 END WHERE h.rule_id=? AND f.finished>? AND json_extract(h.data,'$.direction')='request'`, rule, s.cutoff())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var id, hit, epoch string
+		var data []byte
+		if err = rows.Scan(&id, &hit, &epoch, &data); err != nil {
+			return nil, err
+		}
+		k, e := s.keys.Lookup(ctx, epoch)
+		if e != nil || k.ID != epoch {
+			return nil, ErrKeyUnavailable
+		}
+		p, e := unseal(k, id, hitKind(hit, "path"), data)
+		if e != nil {
+			return nil, e
+		}
+		if len(p) > 0 {
+			counts[string(p)]++
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []Count{}
+	for p, n := range counts {
+		out = append(out, Count{p, n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count == out[j].Count {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].Count > out[j].Count
+	})
+	return out[:min(15, len(out))], nil
+}
