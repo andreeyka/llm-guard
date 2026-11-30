@@ -173,7 +173,7 @@ type ScalingConfig struct {
 }
 
 // BudgetConfig overrides engine.DefaultBudget field by field: a zero field
-// keeps the engine default (the single calibrated source, contract "Пробел 1").
+// keeps the engine default (the single calibrated source, contract section "Бюджет").
 type BudgetConfig struct {
 	Candidates            ScalingConfig `yaml:"candidates"`
 	ScanBytes             ScalingConfig `yaml:"scan_bytes"`

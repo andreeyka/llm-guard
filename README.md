@@ -46,7 +46,8 @@
  плагин CPA ───────┘   журнал, портал)      └─ engine/rules (модель правил)
 ```
 
-`go.work` в корне связывает модули для разработки. Тесты запускаются в каждом
+`go.work` в корне связывает модули для разработки; выпуск модулей —
+[docs/release.md](docs/release.md). Тесты запускаются в каждом
 модуле отдельно (`go test ./...` в `engine/`, `console/`, `plugins/cliproxy/` и
 в корне). Контракты: [движок](docs/engine/contract.md),
 [консоль](docs/console/contract.md). Ломающие изменения относительно прежней
@@ -96,9 +97,14 @@ go run ./cmd/llm-guard -config config.example.yaml
 
 Прокси будет на `http://127.0.0.1:8080`, консоль на `http://127.0.0.1:9081`.
 Консоль всегда закрыта ключом, в том числе на loopback. Если
-`LLM_GUARD_ADMIN_KEY` не задан, ключ выводится из ключа проекта и печатается
-при старте строкой `console key (LLM_GUARD_ADMIN_KEY overrides): …`; его
-вводят на экране входа.
+`LLM_GUARD_ADMIN_KEY` не задан, ключ выводится из ключа проекта и хранится в
+`ca_dir/console.key` (права 0600). Строка
+`console key (LLM_GUARD_ADMIN_KEY overrides): …` печатается только при
+создании или смене этого файла; после перезапуска ключ берут из файла:
+`cat <ca_dir>/console.key`. Ключ вводят на экране входа. По HTTP на loopback
+вход держится только в памяти вкладки (bearer) и после перезагрузки страницы
+запрашивается снова; по HTTPS браузер получает cookie на 30 дней. Подробнее —
+[configuration, «Журнал и консоль»](docs/configuration.md#журнал-и-консоль).
 
 ## Подключение агента
 
@@ -131,7 +137,8 @@ NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
 | [Подключение клиентов](docs/clients.md) | Codex, Claude Code, постоянная настройка, проверка, частые ошибки |
 | [Сертификаты](docs/certificates.md) | MITM CA и сертификат сервера: что это, где берутся, как обновляются |
 | [Конфигурация](docs/configuration.md) | все параметры, режимы маскирования, ключи, правила, журнал |
-| [Миграция](MIGRATION.md) | ломающие изменения и конфигурация «было → стало» |
+| [Миграция](MIGRATION.md) | ломающие изменения, конфигурация «было → стало», решения владельца |
 | [Движок](docs/engine/contract.md) | публичный API `engine` и `engine/rules`, гарантии и коды отказа |
 | [Консоль](docs/console/contract.md) | API консоли, входы L/M/S, [постоянная история](docs/console/state.md) |
-| [Плагин CPA](docs/plugins/cliproxy.md) | установка, конфигурация, портал, стенд |
+| [Плагин CPA](docs/plugins/cliproxy.md) | развёртывание с чистого checkout, конфигурация, портал, стенд |
+| [Выпуск](docs/release.md) | теги `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`, `require` на опубликованные версии |

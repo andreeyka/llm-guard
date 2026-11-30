@@ -253,7 +253,7 @@ func (p *Plugin) refuse(render func(int, string, string) []byte, status int, cod
 // (patch S4c) of the latest attempt becomes the exchange's history Backend,
 // and a continuation selected onto another credential than its parent is
 // terminated for this credential only, so CPA tries the next one. It also
-// binds the execution attempt (patch (б), contract "Пробел 2"); a later
+// binds the execution attempt (patch (б), contract section "Backend, история, ключи"); a later
 // attempt keeps the first binding and counts attempt_mismatch.
 func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
 	key := keyOf(r.Metadata, r.CallerScope)

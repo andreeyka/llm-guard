@@ -63,6 +63,9 @@ func (a *Addon) current() *generation {
 	return a.gen
 }
 
+// PolicyRevision is the revision of the engine policy new exchanges use.
+func (a *Addon) PolicyRevision() string { return string(a.current().policy.Revision()) }
+
 // RuleCosts is the sampled scanning cost of each rule of the running policy
 // since it was compiled, for the console.
 func (a *Addon) RuleCosts() rulesmgr.Costs {

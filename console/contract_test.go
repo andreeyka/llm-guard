@@ -69,7 +69,6 @@ func TestStubsFailClosed(t *testing.T) {
 	for _, implementation := range []any{
 		console.UnimplementedServices{}, console.UnimplementedTransport{},
 		console.UnimplementedTicketBroker{},
-		console.ManagementIdentity{}, console.ScopedIdentity{},
 	} {
 		value := reflect.ValueOf(implementation)
 		for i := 0; i < value.NumMethod(); i++ {
