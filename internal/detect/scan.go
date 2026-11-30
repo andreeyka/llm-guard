@@ -34,18 +34,14 @@ func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit i
 		}
 	}
 	// Windows an incomplete anchor plan already examined stay charged; the
-	// retry pays for the bytes it reads itself.
+	// retry pays for the bytes it reads itself, as it reads them.
 	if opaque {
 		if err := budget.ChargeVerification(len(text), 1); err != nil {
 			return nil, err
 		}
 		return pattern.FindAllStringSubmatchIndex(text, limit), nil
 	}
-	matches := r.matcher.find(text, s, limit)
-	if err := budget.ChargeVerification(s.examined, 1); err != nil {
-		return nil, err
-	}
-	return matches, nil
+	return r.matcher.find(text, s, limit, budget)
 }
 
 func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch, exceptions *exceptions) ([]candidate, error) {

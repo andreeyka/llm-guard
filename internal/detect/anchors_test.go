@@ -245,24 +245,28 @@ func TestAnchorFallbackChargesWork(t *testing.T) {
 	rule := compiledRule{pattern: pattern, matcher: matcher, anchorPlan: &anchorPlan{id: 0, pattern: pattern}}
 	text := "a xx b ::xx::"
 	// The first window contains a complete match. The second touches an
-	// artificial boundary, so the fast matcher retries the original field
-	// and pays for the bytes it examines there.
+	// artificial boundary, so the fast matcher retries the original field.
 	const firstEnd, secondStart, secondEnd = 5, 9, 12
 	windowCost := firstEnd + 1 + secondEnd - secondStart + 1
-	probe := &scratch{validUTF8: true}
-	want := rule.matcher.find(text, probe, 100)
-	retryCost := probe.examined + 1
-	if !reflect.DeepEqual(want, pattern.FindAllStringSubmatchIndex(text, -1)) || probe.examined == 0 || probe.examined > len(text) {
-		t.Fatalf("fixture matcher: %v, examined %d", want, probe.examined)
+	probe := measuredBudget(t, 1<<20)
+	s := &scratch{validUTF8: true, anchored: []anchorHits{{windows: []searchWindow{{0, firstEnd}, {secondStart, secondEnd}}}}}
+	want, err := rule.findMatches(text, false, s, 100, probe)
+	if err != nil || !reflect.DeepEqual(want, pattern.FindAllStringSubmatchIndex(text, -1)) {
+		t.Fatalf("fixture: %v %v", want, err)
 	}
-	needed := windowCost + retryCost
+	// The retry looks at every byte at least once and, with a two-byte
+	// pattern, at most a few times.
+	retry := probe.Used().ScanBytes - windowCost
+	if retry < len(text) || retry > 3*len(text) {
+		t.Fatalf("retry charged %d bytes for a %d-byte field", retry, len(text))
+	}
+	needed := windowCost + retry
 	for _, limit := range []int{needed - 1, needed} {
 		b := measuredBudget(t, limit)
 		s := &scratch{validUTF8: true, anchored: []anchorHits{{windows: []searchWindow{{0, firstEnd}, {secondStart, secondEnd}}}}}
 		got, err := rule.findMatches(text, false, s, 100, b)
 		if limit < needed {
-			f := b.Failure()
-			if err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used != windowCost || f.Requested != retryCost {
+			if f := b.Failure(); err == nil || got != nil || f.Counter != "max_scan_bytes" || f.Used+f.Requested <= limit {
 				t.Fatalf("fallback at limit %d: %+v, err %v, got %v", limit, f, err, got)
 			}
 		} else if err != nil || !reflect.DeepEqual(got, want) || b.Used().ScanBytes != needed {

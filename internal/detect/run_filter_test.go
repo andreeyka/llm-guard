@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"llm-guard/internal/domain"
 	"reflect"
 	"regexp"
 	"regexp/syntax"
@@ -41,7 +42,10 @@ func TestRunFilterMatchesFullSearch(t *testing.T) {
 			for _, text := range texts {
 				for _, limit := range []int{-1, 1, 3} {
 					s := scratch{validUTF8: true}
-					got := m.find(text, &s, limit)
+					got, err := m.find(text, &s, limit, &domain.WorkBudget{})
+					if err != nil {
+						t.Fatal(err)
+					}
 					want := m.full.FindAllStringSubmatchIndex(text, limit)
 					if !reflect.DeepEqual(got, want) {
 						t.Errorf("%s limit %d on %q:\n got %v\nwant %v", rule.rule.ID, limit, text, got, want)
@@ -69,7 +73,7 @@ func TestRunFilterSkipsOrdinaryText(t *testing.T) {
 		}
 		text := strings.Repeat("\tif err := json.Unmarshal(resp.Body, &cfg.Items); err != nil { return fmt.Errorf(\"decode: %w\", err) }\n", 100)
 		s := scratch{validUTF8: true}
-		if got := m.find(text, &s, -1); got != nil || s.examined > len(text)/10 {
+		if got, err := m.find(text, &s, -1, &domain.WorkBudget{}); err != nil || got != nil || s.examined > len(text)/10 {
 			t.Fatalf("%s searched %d of %d bytes: %v", id, s.examined, len(text), got)
 		}
 	}
