@@ -150,23 +150,23 @@ type TLSStatus struct {
 }
 type HealthStatus struct {
 	Meta
-	HostKind      string        `json:"host_kind"`
-	EngineVersion string        `json:"engine_version"`
-	APIVersion    string        `json:"api_version"`
-	UIVersion     string        `json:"ui_version"`
+	HostKind      string `json:"host_kind"`
+	EngineVersion string `json:"engine_version"`
+	APIVersion    string `json:"api_version"`
+	UIVersion     string `json:"ui_version"`
 	// Revision is the source revision of the published rules (rules.Set):
 	// the one mutations compare as expected_revision. PolicyRevision is the
 	// engine policy compiled from it with the host settings, the revision
 	// journal flows record. The two are different strings by design.
-	Revision       string `json:"revision"`
-	PolicyRevision string `json:"policy_revision,omitempty"`
-	Healthy       bool          `json:"healthy"`
-	Capture       CapturePolicy `json:"capture"`
-	Dropped       uint64        `json:"dropped"`
-	QueueLagMS    int64         `json:"queue_lag_ms"`
-	DiskBytes     int64         `json:"disk_bytes"`
-	TLS           TLSStatus     `json:"tls"`
-	Problems      []Problem     `json:"problems"`
+	Revision       string        `json:"revision"`
+	PolicyRevision string        `json:"policy_revision,omitempty"`
+	Healthy        bool          `json:"healthy"`
+	Capture        CapturePolicy `json:"capture"`
+	Dropped        uint64        `json:"dropped"`
+	QueueLagMS     int64         `json:"queue_lag_ms"`
+	DiskBytes      int64         `json:"disk_bytes"`
+	TLS            TLSStatus     `json:"tls"`
+	Problems       []Problem     `json:"problems"`
 }
 
 // Operations is the intersection of installed services, deployment policy and
