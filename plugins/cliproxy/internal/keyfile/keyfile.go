@@ -90,6 +90,10 @@ func LoadOrCreate(dir, name, tmpPattern string, size int, create bool) ([]byte, 
 		return nil, fmt.Errorf("key file %s: invalid name or size", name)
 	}
 	b, err := readKey(dir, name, size)
+	if err == nil && create {
+		// A previous creator may have exited after Link but before directory Sync.
+		return b, syncDir(dir)
+	}
 	if err == nil || !errors.Is(err, fs.ErrNotExist) || !create {
 		return b, err
 	}
@@ -128,7 +132,12 @@ func createKey(dir, name, tmpPattern string, size int) ([]byte, error) {
 	// A concurrent creator's key must pass exactly the same checks.
 	if err := os.Link(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return readKey(dir, name, size)
+			b, err := readKey(dir, name, size)
+			if err != nil {
+				return nil, err
+			}
+			// The winner may not have synced its new directory entry yet.
+			return b, syncDir(dir)
 		}
 		return nil, err
 	}
@@ -136,7 +145,7 @@ func createKey(dir, name, tmpPattern string, size int) ([]byte, error) {
 }
 
 // syncDir makes a new key's directory entry durable across a power failure.
-func syncDir(dir string) error {
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

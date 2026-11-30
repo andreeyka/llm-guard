@@ -188,3 +188,58 @@ func TestReadFilePolicy(t *testing.T) {
 		}
 	}
 }
+
+// These tests replace syncDir and must remain sequential.
+func TestExistingKeySyncsDirectory(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		for _, syncFails := range []bool{false, true} {
+			name := "reload"
+			if race {
+				name = "link_exists"
+			}
+			if syncFails {
+				name += "_sync_error"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				if err := os.Chmod(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				writeKey(t, filepath.Join(dir, "marker.key"), 32, 0600)
+				original := syncDir
+				t.Cleanup(func() { syncDir = original })
+				calls := 0
+				syncErr := errors.New("directory sync failed")
+				syncDir = func(got string) error {
+					calls++
+					if got != dir {
+						t.Fatalf("synced %q, want %q", got, dir)
+					}
+					if syncFails {
+						return syncErr
+					}
+					return original(got)
+				}
+				var b []byte
+				var err error
+				if race {
+					// The winning creator linked its file but has not synced the directory.
+					b, err = createKey(dir, "marker.key", ".marker-*.key", 32)
+				} else {
+					// A previous process exited between Link and directory Sync.
+					b, err = LoadOrCreate(dir, "marker.key", ".marker-*.key", 32, true)
+				}
+				if calls != 1 {
+					t.Fatalf("directory synced %d times, want 1", calls)
+				}
+				if syncFails {
+					if !errors.Is(err, syncErr) {
+						t.Fatalf("lost sync error: %v", err)
+					}
+				} else if err != nil || !bytes.Equal(b, bytes.Repeat([]byte{42}, 32)) {
+					t.Fatalf("winner key not loaded: %v", err)
+				}
+			})
+		}
+	}
+}
