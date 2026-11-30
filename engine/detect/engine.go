@@ -31,7 +31,7 @@ type Engine struct {
 	exceptions  *exceptions
 	anchorCount int
 	// sideExpressions shares compiled anchor side expressions while building.
-	sideExpressions map[string]*sideExpr
+	sideExpressions map[string]sideEntry
 	tokenPlans      [2][]anchorDispatch
 	rules           []compiledRule
 	disabled        int

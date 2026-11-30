@@ -129,7 +129,11 @@ type sideState struct {
 
 // sideKey names a side by the identity of its nodes. Witnesses of one
 // concatenation or alternation share their side nodes, so a dictionary of
-// hundreds of words compiles its side once.
+// hundreds of words compiles its side once. An address names a node only
+// while the node is alive: the expression tree of one rule is garbage once
+// its anchor plan is built, and the next rule's tree can reuse its memory.
+// Each cache entry therefore keeps its nodes alive, and a hit must name
+// the same nodes.
 func sideKey(nodes []*syntax.Regexp, left bool) string {
 	var b strings.Builder
 	if left {
@@ -141,18 +145,25 @@ func sideKey(nodes []*syntax.Regexp, left bool) string {
 	return b.String()
 }
 
+// sideEntry is a cached side and the nodes its key names.
+type sideEntry struct {
+	nodes []*syntax.Regexp
+	left  bool
+	expr  *sideExpr
+}
+
 // compileSide builds the matcher of one unbounded side; nil when the side
 // is bounded or cannot be expressed.
 func (e *Engine) compileSide(nodes []*syntax.Regexp, left bool) *sideExpr {
 	key := sideKey(nodes, left)
-	if x, ok := e.sideExpressions[key]; ok {
-		return x
+	if c, ok := e.sideExpressions[key]; ok && c.left == left && slices.Equal(c.nodes, nodes) {
+		return c.expr
 	}
 	x := buildSide(nodes, left)
 	if e.sideExpressions == nil {
-		e.sideExpressions = make(map[string]*sideExpr)
+		e.sideExpressions = make(map[string]sideEntry)
 	}
-	e.sideExpressions[key] = x
+	e.sideExpressions[key] = sideEntry{nodes: slices.Clone(nodes), left: left, expr: x}
 	return x
 }
 
