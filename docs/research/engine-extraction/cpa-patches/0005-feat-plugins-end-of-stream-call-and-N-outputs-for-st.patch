@@ -1,7 +1,7 @@
 From 0912d69e60914d328b760a0d524739266393334d Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:43:45 +0400
-Subject: [PATCH 5/6] feat(plugins): end-of-stream call and N outputs for
+Subject: [PATCH 5/7] feat(plugins): end-of-stream call and N outputs for
  stream interceptors
 
 A stream interceptor that holds output (for example a marker split across

@@ -1,7 +1,7 @@
 From e47e1c0a7ed89ddcdedcc6ee23227e1d61c4d509 Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:17:52 +0400
-Subject: [PATCH 2/6] feat(plugins): attest the selected executor to request
+Subject: [PATCH 2/7] feat(plugins): attest the selected executor to request
  hooks
 
 After the final route resolution the host stamps request metadata with

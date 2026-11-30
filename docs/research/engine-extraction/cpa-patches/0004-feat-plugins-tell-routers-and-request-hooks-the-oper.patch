@@ -1,7 +1,7 @@
 From 0616b9e83f7454f60c3c8d90cf9bb8e21e0c0794 Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:35:03 +0400
-Subject: [PATCH 4/6] feat(plugins): tell routers and request hooks the
+Subject: [PATCH 4/7] feat(plugins): tell routers and request hooks the
  operation
 
 route_operation (execute, stream or count) is now set on the model route

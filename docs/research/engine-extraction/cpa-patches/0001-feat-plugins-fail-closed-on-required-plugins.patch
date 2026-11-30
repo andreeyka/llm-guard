@@ -1,7 +1,7 @@
 From fdc4eabae6221a220a165f7670f91618ee420c02 Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:17:52 +0400
-Subject: [PATCH 1/6] feat(plugins): fail closed on required plugins
+Subject: [PATCH 1/7] feat(plugins): fail closed on required plugins
 
 plugins.configs.<id>.required: true makes model execution reject the
 request with 503 before routing when the plugin is disabled, not loaded,
