@@ -408,3 +408,41 @@ func TestIdentityMembersMaskedAndStable(t *testing.T) {
 		}
 	})
 }
+
+// The identity strings of Claude (metadata.user_id) and Gemini (labels) are
+// read like those of OpenAI: masked at the provider, with the same marker in
+// every request, so per-user accounting and caching stay stable.
+func TestClaudeAndGeminiIdentityMembersStable(t *testing.T) {
+	provider := newRecordingProvider(t)
+	a := guardWithEndpoint(t, "{}", provider)
+	addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
+	claude := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"%s"}],"metadata":{"user_id":"` + canaryEmail + `"}}`
+	gemini := `{"contents":[{"role":"user","parts":[{"text":"%s"}]}],"labels":{"owner":"` + canaryEmail + `"}}`
+	for _, tc := range []struct{ path, body, member string }{
+		{"/v1/messages", claude, "user_id"},
+		{"/v1beta/models/gemini:generateContent", gemini, "owner"},
+	} {
+		var markers []string
+		for _, text := range []string{"hi", "again"} {
+			before, _ := provider.received()
+			postThroughProxy(t, addr, provider.URL+tc.path, fmt.Appendf(nil, tc.body, text))
+			n, bodies := provider.received()
+			if n != before+1 {
+				t.Fatalf("%s: provider read %d requests", tc.path, n-before)
+			}
+			sent := string(bodies[n-1])
+			if strings.Contains(sent, canaryEmail) {
+				t.Fatalf("%s: canary in clear: %s", tc.path, sent)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(bodies[n-1], &doc); err != nil {
+				t.Fatal(err)
+			}
+			group := map[string]string{"user_id": "metadata", "owner": "labels"}[tc.member]
+			markers = append(markers, doc[group].(map[string]any)[tc.member].(string))
+		}
+		if markers[0] != markers[1] || markers[0] == "" {
+			t.Fatalf("%s: markers %q", tc.path, markers)
+		}
+	}
+}

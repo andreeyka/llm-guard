@@ -164,10 +164,10 @@ Cache hit списывает фактические hash/output и replayable lo
 
 Coverage.Complete относится к полям, определённым format walker registry.
 Неизвестный item type внутри model-visible content/parts/input контейнеров —
-непокрытый input, отказ. Члены верхнего уровня OpenAI Responses и Chat
+непокрытый input, отказ. Члены верхнего уровня всех четырёх форматов
 описывает реестр `requestMembers` (см. «Запрос»): текст читается, идентификаторы
 проверяются по форме, опции не читаются, а член вне реестра читается целиком.
-У Claude и Gemini верхнеуровневого реестра пока нет. Проверка — реальные
+Проверка — реальные
 provider fixtures плюс unknown item mutations. PrivateCopy намеренно строже:
 он сканирует все JSON names/values.
 
@@ -507,22 +507,32 @@ Reason — безопасная деталь (имя счётчика бюдже
   каждый ответ), берёт его как следующий `Continues`: продолжение ответа без
   истории тогда отклоняется (`backend_required`/`missing_parent`), а не
   начинает новый разговор.
-- Верхний уровень OpenAI Responses и Chat описывает реестр `requestMembers`
+- Верхний уровень всех четырёх форматов описывает реестр `requestMembers`
   (`engine/protocol/registry.go`), общий для HTTP и WebSocket. Каждый член —
   одно из четырёх:
-  - разговор (`input`, `instructions`, `tools`, `text` / `messages`,
-    `tools`) — обходится как текст модели;
-  - текст — правила читают его как поле документа: `metadata` (ключи и
-    строковые значения), `user`, `safety_identifier`, `prompt_cache_key`, в
-    Responses `client_metadata` и переменные `prompt`, в Chat `stop`,
-    `prediction`, `web_search_options`, описания в `response_format` и
-    `functions`;
-  - идентификатор — `previous_response_id`, `conversation`, `prompt.id` /
-    `version`: токен из букв, цифр и `._:-` до 256 байт, иначе отказ; не
-    переписывается;
+  - разговор — обходится как текст модели. Responses: `input`,
+    `instructions`, `tools`, `text`. Chat: `messages`, `tools`. Claude:
+    `messages`, `system`, `tools`. Gemini: `contents`, `systemInstruction`,
+    `tools`;
+  - текст — правила читают его как поле документа:
+    - `metadata` (ключи и строковые значения), `user`, `safety_identifier`,
+      `prompt_cache_key`;
+    - в Responses — `client_metadata` и переменные `prompt`;
+    - в Chat — `stop`, `prediction`, `web_search_options`, описания в
+      `response_format` и `functions`;
+    - в Claude — `metadata.user_id`, `stop_sequences`, `mcp_servers`
+      (в том числе `authorization_token`, если правила его узнают), описания
+      в `output_format` / `output_config`;
+    - в Gemini — `labels` (ключи и значения), а в `generationConfig`
+      `stopSequences` и описания `responseSchema` / `responseJsonSchema`;
+  - идентификатор — токен из букв, цифр и `._:-/` до 256 байт, иначе отказ;
+    не переписывается. Это `previous_response_id`, `conversation`,
+    `prompt.id` / `version`, Claude `container` и `thread`, Gemini
+    `cachedContent` и `modelArmorConfig`;
   - опция — числа, флаги, перечисления, имя модели; не читается.
 
-  Член вне реестра читается целиком, ключи и значения. Неверная форма
+  Члены Gemini объявлены в обоих написаниях, camelCase и snake_case. Член вне
+  реестра читается целиком, ключи и значения. Неверная форма
   текстового члена — отказ `unsupported_input`. Маркеры детерминированы в
   scope, поэтому `prompt_cache_key` с найденным значением остаётся
   стабильным, и кеш промптов провайдера продолжает работать.
