@@ -83,10 +83,11 @@ type table struct {
 	m  map[exchangeKey]*entry
 	// cleanup bounds Exchange.Finish and fallback Stream.Finish during finalization.
 	cleanup func() (context.Context, context.CancelFunc)
+	timings *timings
 }
 
 func newTable(cleanup func() (context.Context, context.CancelFunc)) *table {
-	return &table{m: map[exchangeKey]*entry{}, cleanup: cleanup}
+	return &table{m: map[exchangeKey]*entry{}, cleanup: cleanup, timings: newTimings()}
 }
 
 func (t *table) len() int {

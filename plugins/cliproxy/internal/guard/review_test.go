@@ -298,7 +298,7 @@ func TestRetiredRuntimeClosesAfterPinnedWork(t *testing.T) {
 	h := newHarness(t, "")
 	old := h.eng
 	h.before("r1", "openai", nil)
-	h.p.factory = func(context.Context, Config) (Engine, error) { return &fakeEngine{}, nil }
+	h.p.factory = func(context.Context, Config, Resources) (Engine, error) { return &fakeEngine{}, nil }
 	h.register("limits: {drain_timeout: 30ms}\n")
 	time.Sleep(80 * time.Millisecond)
 	if old.closed.Load() {

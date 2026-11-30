@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -100,7 +101,7 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		Correlation: engine.Correlation{ExchangeID: newExchangeID(), HostRequestID: key.requestID, TraceID: r.TraceID, AttemptID: attemptOf(r.Metadata)},
 		Format:      wf.Engine,
 		Operation:   op,
-		EndpointID:  endpointID(wf, r.Metadata),
+		EndpointID:  engine.DefaultEndpoint(wf.Engine, op, r.Stream),
 		Streaming:   r.Stream,
 	})
 	if refusal != nil {
@@ -110,6 +111,15 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID = strict, att.routeID
 	defer p.table.release(e)
+	if b := backendOf(cfg, wf); b != "" {
+		bound, _ := entryOp(ctx, p.table, e, "bind_backend", cfg.Limits.MaskTimeout, func(ctx context.Context) engine.BindingResult {
+			return e.ex.BindBackend(ctx, b)
+		})
+		if !bound.Bound || bound.Fault != nil {
+			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
+			return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, engineCode(bound.Fault, "backend_unbound"), "llm-guard could not bind the history namespace"), nil
+		}
+	}
 
 	var out pluginapi.RequestInterceptResponse
 	if !strict {
@@ -139,6 +149,8 @@ type begun struct {
 // here or, after a deadline, by the worker when Begin finally returns.
 func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, req engine.BeginRequest) (Exchange, *pluginapi.RequestInterceptResponse) {
 	res, outcome := bounded(ctx, rt.cfg.Limits.MaskTimeout, func(ctx context.Context) begun {
+		start := time.Now()
+		defer func() { p.table.timings.observe("begin", time.Since(start)) }()
 		ex, f := rt.eng.Begin(ctx, req)
 		return begun{ex, f}
 	}, func(b begun, _ bool) {
@@ -171,7 +183,7 @@ func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, req engi
 // lets Exchange.Finish run concurrently with it.
 func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *pluginapi.RequestInterceptResponse) {
 	render := e.format.refusalBody
-	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.RequestResult {
+	res, outcome := entryOp(ctx, p.table, e, "mask", e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.RequestResult {
 		return e.ex.Mask(ctx, engine.Document{Format: e.format.Engine, Operation: e.op, Body: body})
 	})
 	var r pluginapi.RequestInterceptResponse
@@ -216,9 +228,42 @@ func (p *Plugin) refuse(render func(int, string, string) []byte, status int, cod
 }
 
 // interceptAfter never needs the body (omit_body_after): foreign body edits
-// are caught by the executor's digest check (07 §1в D).
-func (p *Plugin) interceptAfter(context.Context, interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
+// are caught by the executor's digest check (07 §1в D). It binds the host
+// execution attempt (patch (б) stamps execution_attempt on after-hooks only,
+// contract "Пробел 2"). A later attempt of the same request keeps the first
+// binding: the exchange was masked once, and attempt_mismatch is counted.
+func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
+	attempt := attemptOf(r.Metadata)
+	if attempt == "" {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	key := keyOf(r.Metadata, r.CallerScope)
+	if r.RequestID != "" {
+		key.requestID = r.RequestID
+	}
+	e := p.table.get(key)
+	if e == nil {
+		return pluginapi.RequestInterceptResponse{}, nil
+	}
+	res, outcome := entryOp(ctx, p.table, e, "bind_attempt", e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.BindingResult {
+		return e.ex.BindAttempt(ctx, attempt)
+	})
+	switch {
+	case outcome == boundedDone && res.Bound && res.Fault == nil:
+		p.counters.inc("attempt_bound")
+	default:
+		p.counters.inc("attempt_unbound:" + engineCode(res.Fault, "deadline"))
+	}
 	return pluginapi.RequestInterceptResponse{}, nil
+}
+
+// backendOf is the configured, operator-attested history namespace with
+// the protocol, or "" when continuity cannot be bound (see HistoryConfig).
+func backendOf(cfg Config, wf wireFormat) string {
+	if cfg.History.Backend == "" || cfg.History.Store == historyOff {
+		return ""
+	}
+	return cfg.History.Backend + "/" + string(wf.Engine)
 }
 
 type completionRequest struct {
@@ -255,15 +300,6 @@ func clientOf(k exchangeKey) string {
 		return "unauthenticated"
 	}
 	return k.scope
-}
-
-// endpointID names the host route for rule selectors: the route template of
-// the request, or the protocol when the host gave no path.
-func endpointID(wf wireFormat, md map[string]any) string {
-	if path := mdString(md, mdRequestPath); path != "" {
-		return path
-	}
-	return wf.SDK
 }
 
 func newExchangeID() string {

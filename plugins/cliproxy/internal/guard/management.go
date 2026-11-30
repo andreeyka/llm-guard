@@ -76,20 +76,31 @@ func (p *Plugin) managementHandle(ctx context.Context, r managementRequest) (plu
 
 // Status is the secret-free status document.
 type Status struct {
-	Plugin          string            `json:"plugin"`
-	Version         string            `json:"version"`
-	Ready           bool              `json:"ready"`
-	Fault           string            `json:"fault,omitempty"`
-	Revision        string            `json:"revision,omitempty"`
-	Mode            string            `json:"mode"`
-	Strict          string            `json:"strict"`
-	Fallback        bool              `json:"fallback"`
-	HostAttestation bool              `json:"host_attestation_seen"`
-	SchemaVersion   uint32            `json:"schema_version"`
-	Draining        bool              `json:"draining"`
-	ActiveExchanges int               `json:"active_exchanges"`
-	MaxExchanges    int               `json:"max_exchanges"`
-	Counters        map[string]uint64 `json:"counters"`
+	Plugin          string                 `json:"plugin"`
+	Version         string                 `json:"version"`
+	Ready           bool                   `json:"ready"`
+	Fault           string                 `json:"fault,omitempty"`
+	Revision        string                 `json:"revision,omitempty"`
+	Mode            string                 `json:"mode"`
+	Strict          string                 `json:"strict"`
+	Fallback        bool                   `json:"fallback"`
+	HostAttestation bool                   `json:"host_attestation_seen"`
+	SchemaVersion   uint32                 `json:"schema_version"`
+	Draining        bool                   `json:"draining"`
+	ActiveExchanges int                    `json:"active_exchanges"`
+	EngineActive    uint64                 `json:"engine_active_exchanges"`
+	MaxExchanges    int                    `json:"max_exchanges"`
+	History         HistoryStatus          `json:"history"`
+	Counters        map[string]uint64      `json:"counters"`
+	Timings         map[string]TimingStats `json:"timings"`
+	Events          EventStats             `json:"events"`
+}
+
+// HistoryStatus says whether continuity can work (secret-free).
+type HistoryStatus struct {
+	Store        string `json:"store"`
+	BackendBound bool   `json:"backend_bound"`
+	TTLSeconds   int64  `json:"ttl_seconds"`
 }
 
 // Status returns the current status snapshot.
@@ -101,7 +112,10 @@ func (p *Plugin) Status() Status {
 		Revision: string(es.Revision), Mode: string(rt.cfg.Mode), Strict: string(rt.cfg.Strict),
 		Fallback: rt.cfg.FallbackEnabled(), HostAttestation: p.attested.Load(), SchemaVersion: p.schema.Load(),
 		Draining: p.isDraining(), ActiveExchanges: p.busy(), MaxExchanges: cap(rt.slots),
-		Counters: p.counters.snapshot(),
+		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
+		History: HistoryStatus{Store: rt.cfg.History.Store, BackendBound: rt.cfg.History.Backend != "" && rt.cfg.History.Store != historyOff,
+			TTLSeconds: int64(rt.cfg.History.TTL.Seconds())},
+		Timings: p.table.timings.snapshot(), Events: p.events.stats(),
 	}
 	if es.Fault != nil && s.Fault == "" {
 		s.Fault = es.Fault.Code

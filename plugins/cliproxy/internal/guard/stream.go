@@ -64,7 +64,7 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		s Stream
 		f *engine.Fault
 	}
-	st, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) started {
+	st, outcome := entryOp(ctx, p.table, e, "start_stream", e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) started {
 		s, fault := e.ex.StartStream(ctx, info)
 		return started{s, fault}
 	})
@@ -104,6 +104,8 @@ type forwarder struct {
 }
 
 func (f *forwarder) run() {
+	start := time.Now()
+	defer func() { f.p.table.timings.observe("stream", time.Since(start)) }()
 	defer f.p.table.release(f.e)
 	defer f.cancel(nil)
 	defer f.closeNested()
@@ -173,12 +175,12 @@ func (f *forwarder) deliver(res engine.StreamResult) bool {
 		f.abort(res.Fault)
 		return false
 	}
+	f.p.counters.peak("stream_pending_bytes_max", res.PendingBytes)
 	if res.Action == engine.Hold {
+		f.p.counters.inc("stream_hold")
 		return true
 	}
-	if res.Action == engine.PassUpstream || res.Partial {
-		f.p.markPartial(f.e)
-	}
+	f.p.notePassUpstream(f.e, res)
 	if !f.emit(res.Output) {
 		f.end(engine.ClientCanceled, "")
 		return false
@@ -255,9 +257,7 @@ func (f *forwarder) finishStream(end engine.StreamEnd, emit bool) bool {
 	case !validFinish(res):
 		return stopped
 	}
-	if res.Action == engine.PassUpstream || res.Partial {
-		f.p.markPartial(f.e)
-	}
+	f.p.notePassUpstream(f.e, res)
 	if emit && !stopped {
 		f.emit(res.Output)
 	}
@@ -276,4 +276,19 @@ func (f *forwarder) closeOut(detail *pluginabi.Error) {
 		f.p.counters.inc("stream_error:" + detail.Code)
 	}
 	guarded(func() { _, _ = abi.HostCall[struct{}](f.host, pluginabi.MethodHostStreamClose, u) })
+}
+
+// notePassUpstream marks a degraded exchange and counts pass-through bytes.
+func (p *Plugin) notePassUpstream(e *entry, res engine.StreamResult) {
+	if res.Action != engine.PassUpstream && !res.Partial {
+		return
+	}
+	p.markPartial(e)
+	if res.Action == engine.PassUpstream {
+		var n uint64
+		for _, f := range res.Output {
+			n += uint64(len(f))
+		}
+		p.counters.add("pass_upstream_bytes", n)
+	}
 }

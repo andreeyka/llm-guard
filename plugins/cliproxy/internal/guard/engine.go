@@ -3,6 +3,9 @@ package guard
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
+	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
 )
@@ -18,6 +21,8 @@ type Engine interface {
 
 // Exchange is the plugin-side view of *engine.Exchange.
 type Exchange interface {
+	BindBackend(context.Context, string) engine.BindingResult
+	BindAttempt(context.Context, string) engine.BindingResult
 	Mask(context.Context, engine.Document) engine.RequestResult
 	Verify(context.Context, engine.Document) engine.VerificationResult
 	Restore(context.Context, engine.ResponseInfo, []byte) engine.ResponseResult
@@ -31,18 +36,88 @@ type Stream interface {
 	Finish(context.Context, engine.StreamEnd) engine.StreamResult
 }
 
+// Resources are the plugin-owned services an engine is built with. They
+// outlive a single engine: reconfiguration builds a new engine over them.
+type Resources struct {
+	Events engine.EventSink
+}
+
 // Factory builds an engine from a validated configuration. A failure leaves
 // the plugin registered but refusing all traffic (fail closed): a failed
 // registration would unload the plugin and let CPA forward unmasked traffic.
-type Factory func(context.Context, Config) (Engine, error)
+type Factory func(context.Context, Config, Resources) (Engine, error)
 
-// NewEngine is the production Factory: it loads rule layers and the marker
-// key from data_dir, compiles an immutable policy and constructs the engine.
-//
-// Continuity is disabled (nil StateStore): CPA selects the credential inside
-// the nested host.model.execute call and does not attest it to the plugin, so
-// the engine Backend cannot be bound (docs/engine/contract.md, "Backend").
-func NewEngine(ctx context.Context, cfg Config) (Engine, error) {
+// StoreConfig is what a continuity store is built from.
+type StoreConfig struct {
+	DataDir string
+	TTL     time.Duration
+	Clock   func() time.Time
+}
+
+// StateStoreFactory builds a continuity store. close releases it after the
+// engine using it has been closed.
+type StateStoreFactory func(context.Context, StoreConfig) (store engine.StateStore, close func() error, err error)
+
+var (
+	storesMu sync.RWMutex
+	stores   = map[string]StateStoreFactory{historyMemory: newMemoryStore}
+)
+
+// RegisterStateStore makes a continuity store selectable as history.store.
+// It is the connection point of the durable S10 store; "memory" and "off"
+// are reserved.
+func RegisterStateStore(name string, f StateStoreFactory) error {
+	if name == "" || name == historyMemory || name == historyOff || f == nil {
+		return fmt.Errorf("state store %q cannot be registered", name)
+	}
+	storesMu.Lock()
+	defer storesMu.Unlock()
+	stores[name] = f
+	return nil
+}
+
+func stateStore(ctx context.Context, cfg Config) (engine.StateStore, func() error, error) {
+	if cfg.History.Store == historyOff {
+		return nil, func() error { return nil }, nil
+	}
+	storesMu.RLock()
+	f, ok := stores[cfg.History.Store]
+	storesMu.RUnlock()
+	if !ok {
+		return nil, nil, fmt.Errorf("history.store %q is not registered", cfg.History.Store)
+	}
+	return f(ctx, StoreConfig{DataDir: cfg.DataDir, TTL: cfg.History.TTL, Clock: time.Now})
+}
+
+// newMemoryStore is the default continuity store with periodic Prune
+// (contract "История": the host prunes every min(TTL, 1 min)).
+func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func() error, error) {
+	s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: c.TTL, Clock: c.Clock})
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := make(chan struct{})
+	go func() {
+		defer func() { _ = recover() }()
+		t := time.NewTicker(min(c.TTL, time.Minute))
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				s.Prune()
+			}
+		}
+	}()
+	return s, sync.OnceValue(func() error { close(stop); return nil }), nil
+}
+
+// NewEngine is the production Factory: it compiles the built-in catalog with
+// the configured rule layers, budget (engine.DefaultBudget plus overrides),
+// capture and failure policy, and builds the engine with the marker key from
+// data_dir, the configured continuity store and the plugin event fan-out.
+func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	layers, err := cfg.loadLayers()
 	if err != nil {
 		return nil, err
@@ -52,25 +127,42 @@ func NewEngine(ctx context.Context, cfg Config) (Engine, error) {
 		return nil, err
 	}
 	policy, err := engine.Compile(ctx, engine.PolicySpec{
-		Layers: layers,
-		Mode:   cfg.Mode,
-		Style:  engine.Style{Aliases: cfg.Style.Aliases, AliasDomain: cfg.Style.AliasDomain},
-		Budget: cfg.budget(),
+		Layers:   layers,
+		Builtins: cfg.builtins(),
+		Mode:     cfg.Mode,
+		Style:    engine.Style{Aliases: cfg.Style.Aliases, AliasDomain: cfg.Style.AliasDomain},
+		Failure:  engine.FailurePolicy{ObserveBestEffort: cfg.Failure.ObserveBestEffort, AuditRequired: cfg.Failure.AuditRequired},
+		Budget:   cfg.budget(),
+		Capture:  cfg.capture(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	e, err := engine.New(policy, engine.Options{}, engine.Dependencies{Keys: keys})
+	store, closeStore, err := stateStore(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if e == nil {
-		return nil, errors.New("engine: New returned no engine")
+	deps := engine.Dependencies{Keys: keys, Events: res.Events}
+	if store != nil {
+		deps.State = store
 	}
-	return realEngine{e}, nil
+	e, err := engine.New(policy, engine.Options{Cache: engine.CacheOptions{
+		MaxBytes: cfg.Cache.MaxBytes, MaxEntries: cfg.Cache.MaxEntries, TTL: cfg.Cache.TTL,
+	}}, deps)
+	if err != nil || e == nil {
+		_ = closeStore()
+		if err == nil {
+			err = errors.New("engine: New returned no engine")
+		}
+		return nil, err
+	}
+	return realEngine{e: e, closeStore: closeStore}, nil
 }
 
-type realEngine struct{ e *engine.Engine }
+type realEngine struct {
+	e          *engine.Engine
+	closeStore func() error
+}
 
 func (r realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	res := r.e.Begin(ctx, req)
@@ -80,10 +172,25 @@ func (r realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchang
 	return realExchange{res.Exchange}, nil
 }
 
-func (r realEngine) Status() engine.Status           { return r.e.Status() }
-func (r realEngine) Close(ctx context.Context) error { return r.e.Close(ctx) }
+func (r realEngine) Status() engine.Status { return r.e.Status() }
+
+func (r realEngine) Close(ctx context.Context) error {
+	err := r.e.Close(ctx)
+	if cerr := r.closeStore(); err == nil {
+		err = cerr
+	}
+	return err
+}
 
 type realExchange struct{ x *engine.Exchange }
+
+func (r realExchange) BindBackend(ctx context.Context, b string) engine.BindingResult {
+	return r.x.BindBackend(ctx, b)
+}
+
+func (r realExchange) BindAttempt(ctx context.Context, a string) engine.BindingResult {
+	return r.x.BindAttempt(ctx, a)
+}
 
 func (r realExchange) Mask(ctx context.Context, d engine.Document) engine.RequestResult {
 	return r.x.Mask(ctx, d)

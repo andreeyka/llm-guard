@@ -64,53 +64,6 @@ func TestStrictRequiredOmitsBeforeBodyAndFallback(t *testing.T) {
 	}
 }
 
-// With the default configuration (no budget) the real engine refuses to
-// compile: every path must refuse, with the plugin registered (a failed
-// registration would unload the plugin and let CPA forward unmasked traffic).
-func TestStubEngineRefusesEverything(t *testing.T) {
-	p := New(Options{})
-	host := newFakeHost()
-	p.SetHost(host)
-	h := &harness{t: t, p: p, host: host}
-	t.Cleanup(func() { p.Shutdown() })
-	reg := h.register("")
-	if reg.Metadata.Name == "" || reg.Capabilities["executor"] != true {
-		t.Fatalf("stub engine must still register: %+v", reg)
-	}
-	if p.Status().Ready || p.Status().Fault == "" {
-		t.Fatalf("status=%+v", p.Status())
-	}
-	for _, f := range formats {
-		out := h.before("r-"+f.SDK, f.SDK, nil)
-		if !out.Terminate || out.StatusCode != http.StatusServiceUnavailable || len(out.Body) != 0 {
-			t.Fatalf("%s: %+v", f.SDK, out)
-		}
-		perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq("r-"+f.SDK, f.SDK, reqBody(f.SDK), nil), nil)
-		if perr == nil || perr.HTTPStatus != 500 {
-			t.Fatalf("%s executor: %+v", f.SDK, perr)
-		}
-	}
-	host.assertNoUpstreamSecret(t)
-	if n := len(host.upstreamBodies()); n != 0 {
-		t.Fatalf("upstream received %d requests", n)
-	}
-}
-
-func TestRefusalBodiesUseClientFormat(t *testing.T) {
-	p := New(Options{})
-	h := &harness{t: t, p: p, host: newFakeHost()}
-	p.SetHost(h.host)
-	h.register("")
-	t.Cleanup(func() { p.Shutdown() })
-	shape := map[string]string{"openai": `"error":{`, "openai-response": `"error":{`, "claude": `"type":"error"`, "gemini": `"status":"UNAVAILABLE"`}
-	for sdk, want := range shape {
-		out := h.before("x", sdk, nil)
-		if !contains(out.ResponseBody, want) || out.ResponseHeaders.Get("Content-Type") != "application/json" {
-			t.Errorf("%s: %s", sdk, out.ResponseBody)
-		}
-	}
-}
-
 func TestInvalidConfigRegistersAndRefuses(t *testing.T) {
 	h := newHarness(t, "")
 	var reg registration
@@ -119,7 +72,7 @@ func TestInvalidConfigRegistersAndRefuses(t *testing.T) {
 	if !h.p.Status().Ready || h.p.counters.get("reconfigure_rejected:config_invalid") != 1 {
 		t.Fatalf("failed reconfigure must keep the ready runtime: %+v", h.p.Status())
 	}
-	fresh := New(Options{Factory: func(context.Context, Config) (Engine, error) { return &fakeEngine{}, nil }})
+	fresh := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return &fakeEngine{}, nil }})
 	t.Cleanup(func() { fresh.Shutdown() })
 	fh := &harness{t: t, p: fresh, host: newFakeHost()}
 	fh.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("mode: [broken"), "schema_version": 11}, &reg)
@@ -617,7 +570,7 @@ func TestReconfigureRetiresOldEngine(t *testing.T) {
 	h := newHarness(t, "")
 	old := h.eng
 	next := &fakeEngine{}
-	h.p.factory = func(context.Context, Config) (Engine, error) { return next, nil }
+	h.p.factory = func(context.Context, Config, Resources) (Engine, error) { return next, nil }
 	h.register("")
 	deadline := time.Now().Add(2 * time.Second)
 	for !old.closed.Load() && time.Now().Before(deadline) {

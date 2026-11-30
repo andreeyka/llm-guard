@@ -94,10 +94,14 @@ func deliver[T any](v T, panicked bool) (T, boundedOutcome) {
 // after the host was already answered with a deadline refusal (review B1).
 // Each exchange runs its operations sequentially, so background work is
 // bounded by the admission slots.
-func entryOp[T any](ctx context.Context, t *table, e *entry, d time.Duration, fn func(context.Context) T) (T, boundedOutcome) {
+func entryOp[T any](ctx context.Context, t *table, e *entry, name string, d time.Duration, fn func(context.Context) T) (T, boundedOutcome) {
 	e.hold()
 	return bounded(ctx, d, func(ctx context.Context) T {
-		defer t.release(e)
+		start := time.Now()
+		defer func() {
+			t.timings.observe(name, time.Since(start))
+			t.release(e)
+		}()
 		return fn(ctx)
 	}, nil)
 }

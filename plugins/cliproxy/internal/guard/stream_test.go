@@ -25,6 +25,15 @@ func (h *harness) startStream(id, format string) {
 	}
 }
 
+// startStreamBody runs execute_stream with an already admitted body.
+func (h *harness) startStreamBody(id, format string, body []byte) {
+	h.t.Helper()
+	var hdr executorStreamHeaders
+	if perr := h.call(pluginabi.MethodExecutorExecuteStream, h.executorReq(id, format, body, nil), &hdr); perr != nil {
+		h.t.Fatalf("execute_stream: %+v", perr)
+	}
+}
+
 func reads(parts ...string) []pluginapi.HostModelStreamReadResponse {
 	out := make([]pluginapi.HostModelStreamReadResponse, len(parts))
 	for i, p := range parts {

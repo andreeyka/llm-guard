@@ -65,6 +65,7 @@ type Plugin struct {
 
 	table     *table
 	counters  *counters
+	events    *eventHub
 	attested  atomic.Bool
 	endpoints []ManagementEndpoint
 	dispatch  *abi.Dispatcher
@@ -75,7 +76,7 @@ type hostBox struct{ t abi.Transport }
 // New returns an unregistered plugin. Until plugin.register succeeds the
 // plugin has a non-ready runtime and refuses all traffic.
 func New(o Options) *Plugin {
-	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), retired: map[*runtime]struct{}{}}
+	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), events: &eventHub{}, retired: map[*runtime]struct{}{}}
 	if p.factory == nil {
 		p.factory = NewEngine
 	}
@@ -93,6 +94,14 @@ func New(o Options) *Plugin {
 	p.endpoints = p.builtinEndpoints()
 	p.dispatch = p.buildDispatcher()
 	return p
+}
+
+// AddEventSink attaches an engine event consumer (the console journal of
+// S8/S13). Ordinary sinks receive events through a bounded queue of
+// journal.queue events; a full queue drops with a counter. With
+// failure.audit_required delivery is synchronous.
+func (p *Plugin) AddEventSink(name string, sink engine.EventSink) {
+	p.events.add(name, sink, p.runtime().cfg.Journal.Queue)
 }
 
 // SetHost installs the host callback transport (from cliproxy_plugin_init).
@@ -207,7 +216,8 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 				err = &engine.Fault{Code: "engine_panic"}
 			}
 		}()
-		eng, err = p.factory(ctx, cfg)
+		p.events.sync.Store(cfg.Failure.AuditRequired)
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events})
 		return err
 	}()
 	if guardErr != nil || eng == nil {
