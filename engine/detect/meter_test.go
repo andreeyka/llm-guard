@@ -102,3 +102,26 @@ func TestEngineChargesRejectedRuns(t *testing.T) {
 		t.Fatalf("findings %v, used %d, err %v", got.Findings, b.Used().ScanBytes, err)
 	}
 }
+
+// Near-miss markers make the marker scan read a whole window at each start
+// byte. The same field without the start byte costs that much less.
+func TestEngineChargesMarkerScan(t *testing.T) {
+	e := fixtureEngine(t, "")
+	used := func(text string) int {
+		b := scanBudget(t, 1<<30)
+		if _, err := e.DetectWithBudget(t.Context(), text, b); err != nil {
+			t.Fatal(err)
+		}
+		return b.Used().ScanBytes
+	}
+	const unit = "<GODLP_EMAIL_AAAAAAA! "
+	n := 1 << 20 / len(unit)
+	markers := used(strings.Repeat(unit, n))
+	plain := used(strings.Repeat("x"+unit[1:], n))
+	// A window of up to 64 bytes at each '<', one per 22 bytes of text,
+	// is about three times the field; the rules read the two texts alike
+	// only roughly, so the test asks for one field length.
+	if read := n * len(unit); markers-plain < read {
+		t.Fatalf("near-miss markers cost %d more scan bytes than plain text, the scan read about %d", markers-plain, read)
+	}
+}

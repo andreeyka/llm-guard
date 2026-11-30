@@ -155,14 +155,13 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 	if err := budget.ChargeNewText(len(text)); err != nil {
 		return domain.ScanResult{}, err
 	}
-	if err := budget.ChargeVerification(len(text), 1); err != nil {
-		return domain.ScanResult{}, err
-	}
 	remaining, err := budget.RemainingTokens()
 	if err != nil {
 		return domain.ScanResult{}, err
 	}
-	protected, err := placeholder.ScanBounded(text, remaining)
+	// The marker scan charges what it reads. Reject keeps a failure the scan
+	// already recorded and otherwise reports one marker too many.
+	protected, err := placeholder.ScanMetered(text, remaining, budget)
 	if err != nil {
 		return domain.ScanResult{}, budget.Reject()
 	}

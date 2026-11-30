@@ -156,7 +156,7 @@ func TestFindEnvelopesEqualsFindAll(t *testing.T) {
 	check := func(text string) {
 		for _, limit := range []int{-1, 0, 1, 2} {
 			want := envelope.FindAllStringSubmatchIndex(text, limit)
-			if got := findEnvelopes(text, limit); !slices.EqualFunc(got, want, slices.Equal[[]int]) {
+			if got := findEnvelopes(text, limit, func(int) bool { return true }); !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 				t.Fatalf("%q limit %d: got %v, want %v", text, limit, got, want)
 			}
 		}
@@ -176,8 +176,53 @@ func FuzzFindEnvelopes(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		want := envelope.FindAllStringSubmatchIndex(text, -1)
-		if got := findEnvelopes(text, -1); !slices.EqualFunc(got, want, slices.Equal[[]int]) {
+		if got := findEnvelopes(text, -1, func(int) bool { return true }); !slices.EqualFunc(got, want, slices.Equal[[]int]) {
 			t.Fatalf("%q: got %v, want %v", text, got, want)
 		}
 	})
+}
+
+// ScanMetered charges every byte it reads: the start-byte search and each
+// window the grammar is tried on. Near-miss envelopes make the windows
+// overlap, so the charge exceeds the text length.
+func TestScanMeteredChargesEveryRead(t *testing.T) {
+	text := strings.Repeat("<GODLP_EMAIL_AAAAAAA! ~gZ1234567 [dlp:x ", 1<<20/40)
+	windows := 0
+	for i := 0; i < len(text); i++ {
+		if strings.IndexByte(envelopeStarts, text[i]) >= 0 {
+			windows += min(len(text)-i, maxTokenBytes)
+		}
+	}
+	limits := domain.DefaultWorkLimits()
+	limits.ScanBytes = 1 << 30
+	budget, err := domain.NewWorkBudget(limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := ScanMetered(text, 10, budget)
+	if err != nil || len(tokens) != 0 {
+		t.Fatalf("tokens %v, err %v", tokens, err)
+	}
+	if used := budget.Used().ScanBytes; used < windows || used < len(text) {
+		t.Fatalf("charged %d bytes, the scan read at least %d", used, max(windows, len(text)))
+	}
+	for _, limit := range []int{1, 64 << 10} {
+		limits.ScanBytes = limit
+		budget, _ := domain.NewWorkBudget(limits)
+		tokens, err := ScanMetered(text+"~gZ12345678~", 10, budget)
+		if err == nil || len(tokens) != 0 {
+			t.Fatalf("limit %d: tokens %v, err %v", limit, tokens, err)
+		}
+		if used := budget.Used().ScanBytes; used > limit {
+			t.Fatalf("limit %d: used %d", limit, used)
+		}
+	}
+	limits.ScanBytes = 1 << 30
+	budget, _ = domain.NewWorkBudget(limits)
+	sample := strings.Join(envelopeSamples, " ")
+	metered, err := ScanMetered(sample, 64, budget)
+	bounded, err2 := ScanBounded(sample, 64)
+	if err != nil || err2 != nil || !slices.Equal(metered, bounded) || len(bounded) == 0 {
+		t.Fatalf("metered %v %v, bounded %v %v", metered, err, bounded, err2)
+	}
 }
