@@ -124,11 +124,7 @@ func unsealWith(a cipher.AEAD, id, kind, epoch string, b []byte) ([]byte, error)
 	return p, nil
 }
 func (s *Store) putSecret(ctx context.Context, tx *sql.Tx, k Key, id, kind, value string) error {
-	return s.putSecretBytes(ctx, tx, k, id, kind, []byte(value))
-}
-
-func (s *Store) putSecretBytes(ctx context.Context, tx *sql.Tx, k Key, id, kind string, value []byte) error {
-	b, err := seal(k, id, kind, value)
+	b, err := seal(k, id, kind, []byte(value))
 	if err != nil {
 		return err
 	}

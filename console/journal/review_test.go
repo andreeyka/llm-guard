@@ -245,6 +245,11 @@ func TestLegacySchema3ForcesFreshEpoch(t *testing.T) {
 	// Rewrap without old cells is a no-op, even for an exhausted epoch.
 	// The first new write must rotate before using the unknown lifetime key.
 	must(t, s.Put(ctx, Record{ID: "new"}))
+	var cells, oldEpochCells int
+	must(t, s.db.QueryRow("SELECT count(*),COALESCE(SUM(epoch='1'),0) FROM secrets WHERE owner='new'").Scan(&cells, &oldEpochCells))
+	if cells != 5 || oldEpochCells != 0 {
+		t.Fatalf("new record has %d cells, %d encrypted with the exhausted epoch", cells, oldEpochCells)
+	}
 	must(t, s.Rewrap(ctx))
 	var layout int
 	must(t, s.db.QueryRow("PRAGMA user_version").Scan(&layout))
