@@ -39,14 +39,15 @@ func (s byteSet) intersects(other byteSet) bool {
 var allBytes = byteSet{math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64}
 
 type analysis struct {
-	literals    []string
-	literalDist int // Upper bound on bytes before an anchor. -1 means unbounded.
-	firstBytes  byteSet
-	firstRun    int
-	leftContext bool
-	beginText   bool
-	minLen      int
-	maxLen      int // -1 means unbounded.
+	literals     []string
+	literalDist  int // Upper bound on bytes before an anchor. -1 means unbounded.
+	literalScore int // Runes in the shortest anchor literal.
+	firstBytes   byteSet
+	firstRun     int
+	leftContext  bool
+	beginText    bool
+	minLen       int
+	maxLen       int // -1 means unbounded.
 }
 
 // analyze uses the unexpanded syntax tree to keep repetition bounds intact.
@@ -56,7 +57,7 @@ func analyze(re *syntax.Regexp) analysis {
 	anchor := requiredLiteral(re)
 	slices.Sort(anchor.literals)
 	return analysis{
-		literals: slices.Compact(anchor.literals), literalDist: anchor.distance,
+		literals: slices.Compact(anchor.literals), literalDist: anchor.distance, literalScore: anchor.score,
 		firstBytes: first, firstRun: run, leftContext: left, beginText: begin,
 		minLen: minimumMatchWidth(re), maxLen: maxMatchWidth(re),
 	}
@@ -184,6 +185,11 @@ type literalAnchor struct {
 
 func requiredLiteral(re *syntax.Regexp) literalAnchor {
 	none := literalAnchor{distance: -1}
+	if set, ok := exactStrings(re); ok {
+		if anchor := literalSet(set); anchor.score > 0 {
+			return anchor
+		}
+	}
 	switch re.Op {
 	case syntax.OpLiteral:
 		return literalRun(re)
@@ -195,11 +201,27 @@ func requiredLiteral(re *syntax.Regexp) literalAnchor {
 		}
 	case syntax.OpConcat:
 		best, prefix := none, 0
-		for _, sub := range re.Sub {
+		for i, sub := range re.Sub {
 			candidate := requiredLiteral(sub)
 			candidate.distance = addWidth(prefix, candidate.distance)
 			if betterAnchor(candidate, best) {
 				best = candidate
+			}
+			// Adjacent parts with few spellings join into longer literals.
+			set := []string{""}
+			for _, next := range re.Sub[i:] {
+				spellings, ok := exactStrings(next)
+				if ok {
+					set, ok = literalProduct(set, spellings)
+				}
+				if !ok {
+					break
+				}
+				joined := literalSet(set)
+				joined.distance = prefix
+				if betterAnchor(joined, best) {
+					best = joined
+				}
 			}
 			prefix = addWidth(prefix, maxMatchWidth(sub))
 		}
@@ -224,11 +246,143 @@ func requiredLiteral(re *syntax.Regexp) literalAnchor {
 	return none
 }
 
+// A bounded anchor wins over any unbounded one: only a bounded distance
+// limits the search to windows, an unbounded literal merely shows presence.
 func betterAnchor(a, b literalAnchor) bool {
+	if a.score == 0 {
+		return false
+	}
+	if b.score != 0 && (a.distance >= 0) != (b.distance >= 0) {
+		return a.distance >= 0
+	}
 	if a.score != b.score {
 		return a.score > b.score
 	}
-	return a.score != 0 && a.distance >= 0 && (b.distance < 0 || a.distance < b.distance)
+	return a.distance >= 0 && (b.distance < 0 || a.distance < b.distance)
+}
+
+// Literal sets stay small: every member becomes a prefilter pattern.
+const (
+	maxLiteralSet   = 64
+	maxClassLiteral = 4
+)
+
+// exactStrings returns the folded spellings of an expression that matches
+// few, finite strings. syntax.Parse factors common prefixes out of
+// alternations, so time|tz arrives as t(?:ime|z); the spellings restore the
+// whole words an anchor needs.
+func exactStrings(re *syntax.Regexp) ([]string, bool) {
+	switch re.Op {
+	case syntax.OpEmptyMatch:
+		return []string{""}, true
+	case syntax.OpLiteral:
+		if len(re.Rune) > 0 {
+			return literalRun(re).literals, true
+		}
+		return []string{""}, true
+	case syntax.OpCharClass:
+		var set []string
+		for i := 0; i < len(re.Rune); i += 2 {
+			if re.Rune[i+1]-re.Rune[i] >= maxClassLiteral {
+				return nil, false
+			}
+			for r := re.Rune[i]; r <= re.Rune[i+1]; r++ {
+				set = literalUnion(set, []string{string(foldRune(r))})
+			}
+			if len(set) > maxClassLiteral {
+				return nil, false
+			}
+		}
+		return set, len(set) > 0
+	case syntax.OpCapture:
+		return exactStrings(re.Sub[0])
+	case syntax.OpQuest:
+		set, ok := exactStrings(re.Sub[0])
+		return literalUnion(set, []string{""}), ok
+	case syntax.OpRepeat:
+		if re.Max < 0 || re.Max > maxClassLiteral {
+			return nil, false
+		}
+		sub, ok := exactStrings(re.Sub[0])
+		if !ok {
+			return nil, false
+		}
+		var set []string
+		power := []string{""}
+		for n := 0; n <= re.Max; n++ {
+			if n >= re.Min {
+				if set = literalUnion(set, power); len(set) > maxLiteralSet {
+					return nil, false
+				}
+			}
+			if n < re.Max {
+				if power, ok = literalProduct(power, sub); !ok {
+					return nil, false
+				}
+			}
+		}
+		return set, true
+	case syntax.OpConcat:
+		set := []string{""}
+		for _, sub := range re.Sub {
+			spellings, ok := exactStrings(sub)
+			if ok {
+				set, ok = literalProduct(set, spellings)
+			}
+			if !ok {
+				return nil, false
+			}
+		}
+		return set, true
+	case syntax.OpAlternate:
+		var set []string
+		for _, sub := range re.Sub {
+			spellings, ok := exactStrings(sub)
+			if !ok {
+				return nil, false
+			}
+			if set = literalUnion(set, spellings); len(set) > maxLiteralSet {
+				return nil, false
+			}
+		}
+		return set, true
+	}
+	return nil, false
+}
+
+func literalUnion(set, more []string) []string {
+	for _, s := range more {
+		if !slices.Contains(set, s) {
+			set = append(set, s)
+		}
+	}
+	return set
+}
+
+func literalProduct(prefixes, suffixes []string) ([]string, bool) {
+	if len(prefixes)*len(suffixes) > maxLiteralSet {
+		return nil, false
+	}
+	product := make([]string, 0, len(prefixes)*len(suffixes))
+	for _, prefix := range prefixes {
+		for _, suffix := range suffixes {
+			product = literalUnion(product, []string{prefix + suffix})
+		}
+	}
+	return product, true
+}
+
+// literalSet anchors on a set of spellings. Its score is the shortest one
+// in runes, and zero when the set holds the empty string.
+func literalSet(set []string) literalAnchor {
+	anchor := literalAnchor{literals: set, score: math.MaxInt}
+	for _, s := range set {
+		anchor.score = min(anchor.score, utf8.RuneCountInString(s))
+	}
+	if anchor.score == 0 || len(set) == 0 {
+		return literalAnchor{distance: -1}
+	}
+	return anchor
 }
 
 func literalRun(re *syntax.Regexp) literalAnchor {

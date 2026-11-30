@@ -2,21 +2,34 @@ package guard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 )
 
 // Engine is the plugin-side view of engine.Engine. It is deliberately narrow:
-// the plugin needs admission, status and close. Tests substitute doubles; the
-// production implementation is a thin adapter over the public engine API.
+// the plugin needs admission, status, close and reconfiguration. Tests
+// substitute doubles; the production implementation is realEngine.
 type Engine interface {
 	Begin(context.Context, engine.BeginRequest) (Exchange, *engine.Fault)
 	Status() engine.Status
 	Close(context.Context) error
+	// Reconfigure applies cfg to the running engine when its process-local
+	// resources are unchanged (policy published with Reload). reused=false
+	// asks the caller to build a new engine.
+	Reconfigure(context.Context, Config) (reused bool, err error)
+}
+
+// controlled is implemented by engines with a rules manager (realEngine).
+type controlled interface {
+	Rules() *rulesmgr.Manager
+	ControlStatus() (engine.Revision, string)
 }
 
 // Exchange is the plugin-side view of *engine.Exchange.
@@ -125,32 +138,31 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 	return s, sync.OnceValue(func() error { close(stop); return nil }), nil
 }
 
-// NewEngine is the production Factory: it compiles the built-in catalog with
-// the configured rule layers, budget (engine.DefaultBudget plus overrides),
-// capture and failure policy, and builds the engine with the marker key from
-// data_dir, the configured continuity store and the plugin event fan-out.
+// NewEngine is the production Factory. It builds the process-local
+// resources of an engine — marker key, continuity store, cache and the
+// rules manager of data_dir/rules — and the first policy. Later
+// configuration and rule changes are published with engine.Reload
+// (Reconfigure, the control loop), so these resources survive them.
 func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
-	layers, err := cfg.loadLayers()
-	if err != nil {
-		return nil, err
-	}
 	keys, err := loadKeyFile(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	policy, err := engine.Compile(ctx, engine.PolicySpec{
-		Layers:   layers,
-		Builtins: cfg.builtins(),
-		Mode:     cfg.Mode,
-		Style:    engine.Style{Aliases: cfg.Style.Aliases, AliasDomain: cfg.Style.AliasDomain},
-		Failure:  engine.FailurePolicy{ObserveStrict: cfg.Failure.ObserveStrict, AuditRequired: cfg.Failure.AuditRequired},
-		Budget:   cfg.budget(),
-		Capture:  cfg.capture(),
-	})
+	report := res.Report
+	if report == nil {
+		report = func(string) {}
+	}
+	r := &realEngine{key: resourceKey(cfg), cfg: cfg, report: report}
+	r.rules, err = rulesmgr.NewWithSources(filepath.Join(cfg.DataDir, rulesDir), true,
+		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.onRules)
+	if err != nil {
+		return nil, fmt.Errorf("rules: %w", err)
+	}
+	policy, err := compilePolicy(ctx, cfg, r.rules.Snapshot())
 	if err != nil {
 		return nil, err
 	}
-	store, closeStore, err := stateStore(ctx, cfg, res.Report)
+	store, closeStore, err := stateStore(ctx, cfg, report)
 	if err != nil {
 		return nil, err
 	}
@@ -173,15 +185,165 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		}
 		return nil, err
 	}
-	return realEngine{e: e, closeStore: closeStore}, nil
+	r.e, r.closeStore = e, closeStore
+	r.runRules()
+	return r, nil
 }
 
+// Rule directories under data_dir: project layers and the console layer of
+// the portal live in rules/, an optional endpoint table in endpoints.d/.
+const (
+	rulesDir     = "rules"
+	endpointsDir = "endpoints.d"
+)
+
+// compilePolicy builds the engine policy from the rules manager snapshot
+// (built-in catalog, packs, data_dir/rules layers, console layer) plus the
+// configured inline/file layers (before the console layer, which the
+// portal owns and which therefore applies last) and the plugin settings.
+func compilePolicy(ctx context.Context, cfg Config, snap *rulesmgr.Snapshot) (*engine.Policy, error) {
+	extra, err := cfg.loadLayers()
+	if err != nil {
+		return nil, err
+	}
+	spec := snap.Spec()
+	layers := spec.Layers
+	console := len(layers) > 0 && layers[len(layers)-1].Name == rulesmgr.RulesFile
+	if console {
+		last := layers[len(layers)-1]
+		layers = append(append(layers[:len(layers)-1:len(layers)-1], extra...), last)
+	} else {
+		layers = append(layers, extra...)
+	}
+	spec.Layers = layers
+	if b := cfg.builtins(); b != nil {
+		spec.Builtins = b
+	}
+	spec.Mode = cfg.Mode
+	spec.Style = engine.Style{Aliases: cfg.Style.Aliases, AliasDomain: cfg.Style.AliasDomain}
+	spec.Failure = engine.FailurePolicy{ObserveStrict: cfg.Failure.ObserveStrict, AuditRequired: cfg.Failure.AuditRequired}
+	spec.Budget = cfg.budget()
+	spec.Capture = cfg.capture()
+	return engine.Compile(ctx, spec)
+}
+
+// resourceKey names the process-local resources of an engine. Settings
+// outside it (mode, style, budget, capture, failure policy, rule layers)
+// are policy and change with Reload; a different key builds a new engine.
+func resourceKey(cfg Config) string {
+	b, _ := json.Marshal(struct {
+		DataDir string
+		History HistoryConfig
+		Cache   CacheConfig
+		Journal [2]string
+		Packs   any
+		Remote  any
+	}{cfg.DataDir, cfg.History, cfg.Cache, [2]string{cfg.Journal.Store, cfg.Journal.Dir}, cfg.Rules.Packs, cfg.Rules.Remote})
+	return string(b)
+}
+
+// realEngine is an engine with its process-local resources and the
+// control loop: every rules manager change and every reconfiguration
+// compiles a policy and publishes it with engine.Reload. Exchanges keep the
+// revision they began with (Begin pins it).
 type realEngine struct {
 	e          *engine.Engine
 	closeStore func() error
+	rules      *rulesmgr.Manager
+	key        string
+	report     func(string)
+	stop       context.CancelFunc
+	done       chan struct{}
+
+	mu       sync.Mutex // serializes publications
+	cfg      Config
+	problem  string
+	revision engine.Revision
 }
 
-func (r realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
+// runRules starts the rules manager's background work: expiry of timed
+// rule actions and pack/remote updates.
+func (r *realEngine) runRules() {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.stop, r.done = cancel, make(chan struct{})
+	go func() {
+		defer close(r.done)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer func() { _ = recover() }()
+			r.rules.RunExpiry(ctx.Done())
+		}()
+		go func() {
+			defer wg.Done()
+			defer func() { _ = recover() }()
+			r.rules.RunSources(ctx)
+		}()
+		wg.Wait()
+	}()
+}
+
+// onRules publishes a rules manager change (portal edit, pack update,
+// expiry, promote) to the running engine.
+func (r *realEngine) onRules(c rulesmgr.Change) {
+	defer func() { _ = recover() }()
+	if r.e == nil || c.Next == nil {
+		return // initial load: NewEngine compiles the first policy itself
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.publish(context.Background(), r.cfg, c.Next)
+}
+
+// publish must be called with r.mu held.
+func (r *realEngine) publish(ctx context.Context, cfg Config, snap *rulesmgr.Snapshot) error {
+	policy, err := compilePolicy(ctx, cfg, snap)
+	if err == nil {
+		err = r.e.Reload(ctx, policy)
+	}
+	if err != nil {
+		r.problem = faultCode(err)
+		r.report("policy_not_applied:" + r.problem)
+		return err
+	}
+	r.problem, r.revision = "", policy.Revision()
+	r.report("policy_published")
+	return nil
+}
+
+// Reconfigure applies a new plugin configuration to the running engine when
+// its resources are unchanged: hand edits in data_dir/rules are re-read and
+// the policy is published with Reload. The history store, cache and keys
+// survive (CPA sends plugin.reconfigure on every ApplyConfig).
+func (r *realEngine) Reconfigure(ctx context.Context, cfg Config) (bool, error) {
+	if resourceKey(cfg) != r.key {
+		return false, nil
+	}
+	if err := r.rules.Reload(); err != nil {
+		r.report("rules_reload_failed")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.publish(ctx, cfg, r.rules.Snapshot()); err != nil {
+		return true, err
+	}
+	r.cfg = cfg
+	return true, nil
+}
+
+// Rules is the control handle of the portal (S13): edits through it are
+// published to this engine by the control loop.
+func (r *realEngine) Rules() *rulesmgr.Manager { return r.rules }
+
+// ControlStatus reports the last publication.
+func (r *realEngine) ControlStatus() (engine.Revision, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.revision, r.problem
+}
+
+func (r *realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	res := r.e.Begin(ctx, req)
 	if res.Fault != nil || res.Exchange == nil {
 		return nil, faultOr(res.Fault, "begin_refused")
@@ -189,9 +351,11 @@ func (r realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchang
 	return realExchange{res.Exchange}, nil
 }
 
-func (r realEngine) Status() engine.Status { return r.e.Status() }
+func (r *realEngine) Status() engine.Status { return r.e.Status() }
 
-func (r realEngine) Close(ctx context.Context) error {
+func (r *realEngine) Close(ctx context.Context) error {
+	r.stop()
+	<-r.done
 	err := r.e.Close(ctx)
 	if cerr := r.closeStore(); err == nil {
 		err = cerr

@@ -386,3 +386,48 @@ func TestRealEngineContinuity(t *testing.T) {
 		t.Logf("refusal %d %s", out.StatusCode, out.ResponseBody)
 	})
 }
+
+// Callers without an API key have no trusted scope: no shared anonymous
+// history, and a continuation is refused.
+func TestAnonymousCallersHaveNoHistory(t *testing.T) {
+	h := newRealHarness(t, "history: {backend: acct-1}\n")
+	turn := func(id string, req map[string]any) pluginapi.RequestInterceptResponse {
+		md := meta(id)
+		delete(md, pluginapi.CallerScopeMetadataKey)
+		var out pluginapi.RequestInterceptResponse
+		h.call(pluginabi.MethodRequestInterceptBefore, interceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID: id, SourceFormat: "openai-response", Body: mustJSON(req), Metadata: md}}, &out)
+		return out
+	}
+	if out := turn("a1", map[string]any{"model": "echo", "input": "token " + secret}); out.Terminate {
+		t.Fatalf("anonymous request refused: %s", out.ResponseBody)
+	}
+	out := turn("a2", map[string]any{"model": "echo", "input": "again", "previous_response_id": "resp_1"})
+	if !out.Terminate || !contains(out.ResponseBody, "backend_required") {
+		t.Fatalf("anonymous continuation not refused: %+v %s", out, out.ResponseBody)
+	}
+	if h.p.counters.get("history_anonymous") != 2 {
+		t.Fatalf("%v", h.p.counters.snapshot())
+	}
+}
+
+// CPA sends plugin.reconfigure on every ApplyConfig: the engine is
+// reloaded in place, so history (memory store) and the cache survive.
+func TestReconfigureKeepsHistory(t *testing.T) {
+	h := newRealHarness(t, "history: {backend: acct-1}\n")
+	out, payload, _ := h.responsesTurn("r1", "token "+secret+" please", "", "resp_1")
+	if !contains(payload, secret) {
+		t.Fatal("turn 1")
+	}
+	previousMarker = markerRE.FindString(string(out.Body))
+	defer func() { previousMarker = "" }()
+	before := h.p.runtime().eng
+	h.register("history: {backend: acct-1}\nmode: mask\nstyle: {aliases: false}\n") // same resources, policy settings re-applied
+	if h.p.runtime().eng != before || h.p.counters.get("engine_reloaded") == 0 {
+		t.Fatalf("engine rebuilt on reconfigure: %v", h.p.counters.snapshot())
+	}
+	_, payload, perr := h.responsesTurn("r2", "again", "resp_1", "resp_2")
+	if perr != nil || !contains(payload, secret) {
+		t.Fatalf("continuation lost after reconfigure: %v %s", perr, payload)
+	}
+}

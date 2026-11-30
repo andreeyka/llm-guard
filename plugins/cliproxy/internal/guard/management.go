@@ -118,6 +118,7 @@ type Status struct {
 	PortalRegistration string                 `json:"portal_registration,omitempty"`
 	PortalGeneration   uint64                 `json:"portal_generation,omitempty"`
 	PortalRoutes       map[string]string      `json:"portal_routes,omitempty"`
+	Warnings           []string               `json:"warnings,omitempty"`
 }
 
 // HistoryStatus says whether continuity can work (secret-free).
@@ -177,6 +178,12 @@ func (p *Plugin) Status() Status {
 		if s.PortalFault == "" {
 			s.PortalFault = fault
 		}
+	}
+	if id, _ := p.hostPluginID.Load().(string); id != "" && id != rt.cfg.ID {
+		s.Warnings = append(s.Warnings, "config id "+rt.cfg.ID+" differs from the CPA plugin id "+id+": strict routes and executor attestation fail; set id or rename the .so")
+	}
+	if len(rt.cfg.Unknown) > 0 {
+		s.Warnings = append(s.Warnings, "unknown configuration keys (ignored): "+strings.Join(rt.cfg.Unknown, ", "))
 	}
 	if es.Fault != nil && s.Fault == "" {
 		s.Fault = es.Fault.Code

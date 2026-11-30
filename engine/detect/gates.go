@@ -17,6 +17,9 @@ import (
 
 // pythonLower uses Unicode default full lowercase for source-policy comparisons.
 func pythonLower(text string) string {
+	if lower, ok := asciiLower(text); ok {
+		return lower
+	}
 	caser := cases.Lower(language.Und)
 	src := []byte(text)
 	dst := make([]byte, len(src))
@@ -35,6 +38,29 @@ func pythonLower(text string) string {
 		}
 		return string(dst[:nDst])
 	}
+}
+
+// asciiLower lowers ASCII text as Python does, allocating only when an
+// upper-case letter is present. It reports false for any other text.
+func asciiLower(text string) (string, bool) {
+	upper := false
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b >= utf8.RuneSelf {
+			return "", false
+		}
+		upper = upper || 'A' <= b && b <= 'Z'
+	}
+	if !upper {
+		return text, true
+	}
+	lower := []byte(text)
+	for i, b := range lower {
+		if 'A' <= b && b <= 'Z' {
+			lower[i] = b + 'a' - 'A'
+		}
+	}
+	return string(lower), true
 }
 
 func keywordMatches(text string, k catalog.Keyword) bool {
@@ -248,13 +274,13 @@ func banlistKeys(value string) (string, string) {
 	return lower, normalized
 }
 
+// banned compares the value with a banlist lowered at compile time.
 func banned(value string, banlist []string) bool {
 	if len(banlist) == 0 {
 		return false
 	}
 	lower, normalized := banlistKeys(value)
 	for _, entry := range banlist {
-		entry = pythonLower(entry)
 		if lower == entry || normalized != lower && normalized == entry {
 			return true
 		}

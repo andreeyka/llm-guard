@@ -68,6 +68,9 @@ func (f *fakeEngine) Status() engine.Status {
 }
 func (f *fakeEngine) Close(context.Context) error { f.closed.Store(true); return nil }
 
+// Reconfigure never reuses: tests rebuild through their factory.
+func (f *fakeEngine) Reconfigure(context.Context, Config) (bool, error) { return false, nil }
+
 func (f *fakeEngine) all() []*fakeExchange {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -382,10 +385,11 @@ func (h *fakeHost) assertNoUpstreamSecret(t *testing.T) {
 
 // harness wires a Plugin with a fake engine and host.
 type harness struct {
-	t    *testing.T
-	p    *Plugin
-	eng  *fakeEngine
-	host *fakeHost
+	t       *testing.T
+	dataDir string // one data_dir per harness, like a real deployment
+	p       *Plugin
+	eng     *fakeEngine
+	host    *fakeHost
 }
 
 func newHarness(t *testing.T, yaml string) *harness {
@@ -404,7 +408,10 @@ func newHarness(t *testing.T, yaml string) *harness {
 
 func (h *harness) register(yaml string) registration {
 	h.t.Helper()
-	cfg := "data_dir: " + h.t.TempDir() + "\n" + yaml
+	if h.dataDir == "" {
+		h.dataDir = h.t.TempDir()
+	}
+	cfg := "data_dir: " + h.dataDir + "\n" + yaml
 	var reg registration
 	h.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, &reg)
 	return reg

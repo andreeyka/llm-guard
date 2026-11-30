@@ -6,6 +6,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/payload"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -249,5 +250,102 @@ func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
 	}
 	if after, _ := engine.Costs(); after != before+1 {
 		t.Fatal("the detector rescanned the same field")
+	}
+}
+
+// The observe-mode pass reads through the cache too, under its own key: a
+// repeated body is not rescanned by either engine, and neither engine ever
+// receives the other one's findings.
+func TestObserveRulesUsesFieldCache(t *testing.T) {
+	engine := rulesFrom(t, nil, func(r *catalog.Rule) bool { return r.ID == "email" || r.ID == "bare_domain" })
+	observer := engine.Observer()
+	if observer == nil || !observer.Observing() || engine.Observing() {
+		t.Fatal("bare_domain is expected to be an observe-mode rule")
+	}
+	cache := cacheForFragments(t)
+	const body = `{"input":"write to ada@lab.test, docs at example.org"}`
+	enforced, _ := engine.Costs()
+	observed, _ := observer.Costs()
+	for run := range 3 {
+		tr := Turn{Cache: cache, Budget: &domain.WorkBudget{}}
+		if _, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		tr.PublishCache()
+		hits, err := tr.ObserveRules(t.Context(), observer, domain.WireFormatOpenAIResponses, []byte(body), domain.DefaultWorkLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tr.Occurrences) != 2 || tr.Occurrences[0].RuleID != "email" {
+			t.Fatalf("run %d: masked %+v", run, tr.Occurrences)
+		}
+		var domains []string
+		for _, h := range hits {
+			if h.RuleID != "bare_domain" {
+				t.Fatalf("run %d: observed %+v", run, h)
+			}
+			domains = append(domains, body[h.Source.Start:h.Source.End])
+		}
+		if !slices.Equal(domains, []string{"example.org"}) {
+			t.Fatalf("run %d: observed %q", run, domains)
+		}
+	}
+	if calls, _ := engine.Costs(); calls != enforced+1 {
+		t.Fatalf("enforced rules scanned the field %d times", calls-enforced)
+	}
+	if calls, _ := observer.Costs(); calls != observed+1 {
+		t.Fatalf("observed rules scanned the field %d times", calls-observed)
+	}
+}
+
+// Observe-mode records follow the same keys as the enforced ones: the
+// rule revision, the project key, the endpoint of a scoped observer and
+// the expiry each make the next pass scan again, and a scoped rule never
+// replays findings into an endpoint outside its scope.
+func TestObserveCacheKeys(t *testing.T) {
+	engine := rulesFrom(t, nil, func(r *catalog.Rule) bool {
+		if r.ID == "bare_domain" {
+			r.Scope = catalog.Scope{Endpoints: []string{"claude"}}
+		}
+		return r.ID == "email" || r.ID == "bare_domain"
+	})
+	observer := engine.Observer()
+	now := time.Unix(1000, 0)
+	cache := NewCache(CacheLimits{MaxBytes: 4 << 20, MaxEntries: 256, TTL: time.Minute}, func() time.Time { return now })
+	t.Cleanup(cache.Close)
+	const body = `{"input":"docs at example.org"}`
+	observe := func(revision string, project byte, endpoint string) (scans int64, domains int) {
+		t.Helper()
+		before, _ := observer.Costs()
+		tr := Turn{Key: domain.NewSessionKey([32]byte{project}), Cache: cache, Revision: revision, Endpoint: endpoint, Budget: &domain.WorkBudget{}}
+		hits, err := tr.ObserveRules(t.Context(), observer, domain.WireFormatOpenAIResponses, []byte(body), domain.DefaultWorkLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _ := observer.Costs()
+		return after - before, len(hits)
+	}
+	for _, step := range []struct {
+		name     string
+		revision string
+		project  byte
+		endpoint string
+		advance  time.Duration
+		scans    int64
+		observed int
+	}{
+		{"first pass", "r1", 1, "claude", 0, 1, 1},
+		{"repeat", "r1", 1, "claude", 0, 0, 1},
+		{"new revision", "r2", 1, "claude", 0, 1, 1},
+		{"other project", "r1", 2, "claude", 0, 1, 1},
+		{"outside the scope", "r1", 1, "compatible", 0, 1, 0},
+		{"outside the scope, repeat", "r1", 1, "compatible", 0, 0, 0},
+		{"after expiry", "r1", 1, "claude", 2 * time.Minute, 1, 1},
+	} {
+		now = now.Add(step.advance)
+		scans, observed := observe(step.revision, step.project, step.endpoint)
+		if scans != step.scans || observed != step.observed {
+			t.Fatalf("%s: %d scans and %d observed, want %d and %d", step.name, scans, observed, step.scans, step.observed)
+		}
 	}
 }

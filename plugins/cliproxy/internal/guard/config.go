@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine"
 	"gopkg.in/yaml.v3"
 )
@@ -52,6 +53,9 @@ type Config struct {
 	Journal  JournalConfig `yaml:"journal"`
 	Limits   Limits        `yaml:"limits"`
 	Portal   PortalConfig  `yaml:"portal"`
+
+	// Unknown lists keys the plugin does not know (status warning).
+	Unknown []string `yaml:"-"`
 }
 
 // FailureConfig maps to engine.FailurePolicy.
@@ -112,6 +116,10 @@ type JournalConfig struct {
 	MaxFindings          uint64        `yaml:"max_findings"`
 	IncludeFindingValues bool          `yaml:"include_finding_values"`
 	Queue                int           `yaml:"queue"` // bounded event queue per sink
+	// Audit (failure.audit_required): durable synchronous writes, at most
+	// AuditConcurrency at once, each within AuditTimeout; otherwise refused.
+	AuditTimeout     time.Duration `yaml:"audit_timeout"`
+	AuditConcurrency int           `yaml:"audit_concurrency"`
 }
 
 // RulesConfig lists ordered YAML overlays over the built-in catalog; later
@@ -119,6 +127,10 @@ type JournalConfig struct {
 type RulesConfig struct {
 	Builtin *bool         `yaml:"builtin"`
 	Layers  []LayerConfig `yaml:"layers"`
+	// Packs and Remote are rule pack sources of the rules manager (same
+	// format as the proxy rules.packs / rules.remote).
+	Packs  []rulebundle.Pack  `yaml:"packs"`
+	Remote *rulebundle.Remote `yaml:"remote"`
 }
 
 // LayerConfig is one overlay given either inline or as a file. Relative paths
@@ -200,6 +212,7 @@ func ParseConfig(raw []byte) (Config, error) {
 		}
 	}
 	c.applyDefaults()
+	c.Unknown = unknownKeys(raw)
 	return c, c.validate()
 }
 
@@ -230,6 +243,8 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Journal.Store, journalOff)
 	setDefault(&c.Journal.Dir, "journal")
 	setDefault(&c.Journal.TTL, defaultJournalTT)
+	setDefault(&c.Journal.AuditTimeout, 5*time.Second)
+	setDefault(&c.Journal.AuditConcurrency, 4)
 	setDefault(&c.Journal.Queue, defaultEventQueue)
 	l := &c.Limits
 	setDefault(&l.MaxExchanges, defaultMaxExchanges)
@@ -265,6 +280,12 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("config: data_dir is required"))
 	} else if !filepath.IsAbs(c.DataDir) || filepath.Clean(c.DataDir) != c.DataDir {
 		errs = append(errs, fmt.Errorf("config: data_dir %q must be a clean absolute path", c.DataDir))
+	}
+	if c.Failure.AuditRequired && c.Journal.Store == journalOff {
+		errs = append(errs, errors.New("config: failure.audit_required needs a durable journal (journal.store: console)"))
+	}
+	if c.Journal.AuditConcurrency < 0 || c.Journal.AuditTimeout < 0 {
+		errs = append(errs, errors.New("config: journal.audit_timeout and journal.audit_concurrency must be positive"))
 	}
 	if c.Failure.RemovedObserveBestEffort != nil {
 		errs = append(errs, errors.New("config: failure.observe_best_effort was removed; use failure.observe_strict (default false = best-effort)"))

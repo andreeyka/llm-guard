@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
@@ -166,7 +168,7 @@ func (p *Plugin) execute(ctx context.Context, r executorRequest) (executorRespon
 		// Non-2xx bodies are never restored (contract "PassUpstream"); they
 		// carry markers at most and surface as the upstream error status.
 		p.markPartial(e)
-		return executorResponse{}, &pluginabi.Error{Code: codeUpstreamStatus, Message: string(truncate(reply.Body, maxErrorBody)), HTTPStatus: reply.StatusCode}
+		return executorResponse{}, upstreamError(reply.StatusCode, reply.Headers, reply.Body)
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: reply.StatusCode, Framing: engine.JSONDocument, MediaType: mediaType(reply.Headers)}
 	res, outcome := entryOp(ctx, p.table, e, "restore", e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
@@ -196,6 +198,20 @@ func (p *Plugin) markPartial(e *entry) {
 }
 
 const maxErrorBody = 64 << 10
+
+// upstreamError surfaces a non-2xx upstream answer. 429 keeps the
+// provider's Retry-After and the transient rate-limit code, which clients
+// (Codex, Claude Code) use to back off.
+func upstreamError(status int, h http.Header, body []byte) *pluginabi.Error {
+	e := &pluginabi.Error{Code: codeUpstreamStatus, Message: string(truncate(body, maxErrorBody)), HTTPStatus: status}
+	if status == http.StatusTooManyRequests {
+		e.Code = pluginabi.ErrorCodeTransientRateLimit
+		if s, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && s > 0 {
+			e.RetryAfterSeconds = s
+		}
+	}
+	return e
+}
 
 func truncate(b []byte, n int) []byte {
 	if len(b) > n {
