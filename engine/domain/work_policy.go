@@ -53,7 +53,9 @@ type WorkPolicy struct {
 // tool logs, with a wide margin, and stops pathological input at the caps.
 // Generated corpora (internal/guard/corpus_test.go) use about 12 KiB of scan
 // and 9 candidates per KiB of code, and 24 KiB and 90 candidates per KiB of
-// logs with addresses, host:port pairs, e-mail and key=value fields.
+// logs with addresses, host:port pairs, e-mail and key=value fields. Russian
+// text with names, addresses and document numbers (engine/corpus_ru_test.go)
+// uses about 19 KiB and 21 candidates per KiB.
 func DefaultWorkPolicy() WorkPolicy {
 	return WorkPolicy{
 		ScanBytes:      ScalingLimit{Base: 4 << 20, PerKiB: 64 << 10, HardCap: 256 << 20},
