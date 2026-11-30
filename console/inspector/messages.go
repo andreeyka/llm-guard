@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	maxPartsDepth        = 8
-	maxConversationBytes = 4 * journal.BodyLimit
+	// Account for fixed part metadata as well as text, including empty media parts.
+	conversationPartBytes = 32
+	maxPartsDepth         = 8
+	maxConversationBytes  = 4 * journal.BodyLimit
 )
 
 // Message is one conversation turn extracted from a stored request body.
@@ -65,11 +67,12 @@ func (p *conversationParser) add(role string, parts []Part) {
 	}
 	kept := 0
 	for _, part := range parts {
-		if len(part.Text) > maxConversationBytes-p.bytes {
+		cost := len(part.Text) + conversationPartBytes
+		if cost > maxConversationBytes-p.bytes {
 			p.truncated = true
 			break
 		}
-		p.bytes += len(part.Text)
+		p.bytes += cost
 		kept++
 	}
 	parts = parts[:kept]

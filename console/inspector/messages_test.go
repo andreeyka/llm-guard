@@ -1,6 +1,7 @@
 package inspector
 
 import (
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -122,4 +123,33 @@ func TestParseConversationCompactJSON(t *testing.T) {
 	if got := c.Messages[0].Parts[0].Text; got != `{"type":"custom","x":"<>&"}` {
 		t.Fatalf("unexpected JSON: %q", got)
 	}
+}
+
+func TestParseConversationWidePartsBudget(t *testing.T) {
+	const prefix, suffix = `{"messages":[[`, `]]}`
+	count := (journal.BodyLimit - len(prefix) - len(suffix) + 1) / 2
+	body := prefix + strings.Repeat("0,", count-1) + "0" + suffix
+	if len(body) > journal.BodyLimit {
+		t.Fatal("fixture exceeds journal body limit")
+	}
+	c, found := ParseConversation(body)
+	if !found || c.Complete {
+		t.Errorf("found=%t complete=%t", found, c.Complete)
+	}
+	if len(c.Messages) != 1 || len(c.Messages[0].Parts) == 0 {
+		t.Fatal("preceding parts were lost")
+	}
+	for _, part := range c.Messages[0].Parts {
+		if part.Kind != "other" || part.Text != "0" {
+			t.Fatalf("unexpected part: %+v", part)
+		}
+	}
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > 4*journal.BodyLimit {
+		t.Errorf("conversation JSON=%d bytes exceeds display budget", len(encoded))
+	}
+	t.Logf("input=%d parts=%d JSON=%d", len(body), len(c.Messages[0].Parts), len(encoded))
 }
