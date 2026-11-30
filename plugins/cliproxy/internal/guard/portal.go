@@ -359,27 +359,26 @@ func (m *portalMount) handle(ctx context.Context, r pluginapi.ManagementRequest)
 		return jsonResponse(503, map[string]string{"error": "portal draining"}), true
 	}
 	defer m.leave()
-	if !resource && r.Headers.Get("X-LLMGuard-Route-Probe") == m.probe {
+	isProbe := subtle.ConstantTimeCompare([]byte(r.Headers.Get("X-LLMGuard-Route-Probe")), []byte(m.probe)) == 1
+	if isProbe && !resource {
 		return pluginapi.ManagementResponse{StatusCode: 204, Headers: http.Header{"X-LLMGuard-Route-Probe": {m.probe}, "Cache-Control": {"no-store"}}}, true
 	}
-	confirmed := false
-	rejected := false
-	if r.Headers.Get("X-LLMGuard-Route-Probe") != m.probe {
+	// Resource probes must also bypass checkMu: checkRoutes holds it while probing.
+	if !isProbe {
 		m.checkMu.Lock()
-		confirmed = m.confirmed
-		if confirmed {
-			for _, v := range m.checks {
-				rejected = rejected || v != "accepted"
-			}
-		}
+		verdict := m.verdictLocked()
 		m.checkMu.Unlock()
-	}
-	if rejected {
-		return jsonResponse(503, map[string]string{"error": "portal route registration rejected"}), true
-	}
-	if !resource && !confirmed && r.Headers.Get("Authorization") != "" {
-		if err := m.checkRoutes(ctx, r.Headers.Get("Authorization")); err != nil {
-			return jsonResponse(503, map[string]string{"error": "portal route verification failed"}), true
+		if verdict == routesRejected {
+			return jsonResponse(503, map[string]string{"error": "portal route registration rejected"}), true
+		}
+		if verdict == routesPending && !resource {
+			cred, ok := probeCredentialFrom(r.Headers)
+			if !ok {
+				return jsonResponse(503, map[string]string{"error": "portal route verification pending"}), true
+			}
+			if err := m.checkRoutes(ctx, cred); err != nil {
+				return jsonResponse(503, map[string]string{"error": "portal route verification failed"}), true
+			}
 		}
 	}
 	u := &url.URL{Scheme: "https", Host: "cpa.invalid", Path: r.Path, RawQuery: r.Query.Encode()}

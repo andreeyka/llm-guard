@@ -164,19 +164,12 @@ func (p *Plugin) Status() Status {
 	s.PortalFault = p.portalFault
 	p.portalMu.RUnlock()
 	if m := p.currentPortal(); m != nil && m.adapter != nil {
-		fault, routes := m.routeStatus()
-		m.checkMu.Lock()
-		s.PortalRegistration = "unconfirmed"
-		if m.confirmed {
-			s.PortalRegistration = "host_confirmed"
-		} else if m.checked && fault == "" {
-			s.PortalRegistration = "self_checked"
-		}
-		s.PortalGeneration = m.generation
-		m.checkMu.Unlock()
-		s.PortalRoutes = routes
+		status := m.routeStatus()
+		s.PortalRegistration = status.registration
+		s.PortalGeneration = status.generation
+		s.PortalRoutes = status.routes
 		if s.PortalFault == "" {
-			s.PortalFault = fault
+			s.PortalFault = status.fault
 		}
 	}
 	if id, _ := p.hostPluginID.Load().(string); id != "" && id != rt.cfg.ID {

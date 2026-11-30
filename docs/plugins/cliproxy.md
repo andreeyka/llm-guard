@@ -408,6 +408,10 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ## Миграция
 
+### Аудит v0.1.0
+
+- Самопроверка на stock CPA проверяет все зарегистрированные маршруты; один конфликт закрывает management- и resource-маршруты M/S с `503`, включая запросы с `X-Management-Key`.
+
 **Рецензия S12 и контур правил**
 - `failure.audit_required` теперь означает долговечную синхронную запись и требует `journal.store: console`; прежде он лишь ставил событие в очередь. Новые ключи `journal.audit_timeout`, `journal.audit_concurrency`.
 - Правила в `data_dir/rules` и слой портала ведёт менеджер правил консоли; `rules.layers` из конфига остаются и встают перед слоем портала. Новые `rules.packs`, `rules.remote`.
@@ -485,12 +489,19 @@ portal_generation, portal_routes, portal_fault. Отказ, отсутствие
 причина и конфликтующий plugin ID видны в статусе, ошибка записывается в журнал.
 
 На stock CPA сначала unconfirmed / route_check_pending / health 503. Первый
-запрос с проверенным CPA Authorization запускает самопроверку точных маршрутов
-и содержимого ассетов через management_origin с общим timeout 5 секунд.
-Ключ используется только в этом запросе; redirect запрещён, proxy environment
+management-запрос, аутентифицированный CPA через `Authorization` или
+`X-Management-Key`, запускает самопроверку всех зарегистрированных management-
+и resource-маршрутов, включая содержимое ассетов и `portal-s`, через
+management_origin с общим timeout 15 секунд. Ключ передаётся management-пробам
+в том же заголовке (при наличии обоих приоритет у `Authorization`) и не хранится;
+redirect запрещён, proxy environment
 не используется, TLS проверяется обычным trust store. Probe не выполняет
 пользовательских операций. Успех — self_checked, а не подтверждение хоста;
-ошибка — route_conflict до reconfigure. Будущие изменения таблиц stock CPA эта
+конфликт — route_conflict до reconfigure: все management- и resource-маршруты
+M/S отвечают `503` независимо от способа аутентификации, брокер S выключен.
+До первой проверки ресурсы M доступны для ввода ключа, а брокер S выключен;
+management-запрос без обоих заголовков получает `503`. Временные ошибки проб
+допускают повторную проверку с backoff. Будущие изменения таблиц stock CPA эта
 проверка не доказывает, для этого нужен S4d. Management origin должен быть
 доверенным и достижимым из плагина. Для M/S требуется JSON bridge schema >=6;
 при старом ABI доступен L и статус incompatible_plugin_schema.
