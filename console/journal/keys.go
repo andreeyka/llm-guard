@@ -49,6 +49,9 @@ func (k FileKeys) create() (bool, error) {
 		return false, errors.New("invalid journal key epoch")
 	}
 
+	if err := os.MkdirAll(k.Dir, 0700); err != nil {
+		return false, err
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return false, err
@@ -96,9 +99,6 @@ func (k FileKeys) createFingerprintKey(b []byte) error {
 
 // writeKeyFile atomically publishes a durable key without replacing existing files.
 func writeKeyFile(dir, name string, b []byte) (bool, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return false, err
-	}
 	if err := checkKeyDirectory(dir); err != nil {
 		return false, err
 	}

@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,20 +59,8 @@ func TestFingerprintKeyNotInDatabaseFiles(t *testing.T) {
 	assertNoFingerprintOnDisk(t, dir, key)
 }
 func TestFingerprintMigrationFromSchema4(t *testing.T) {
-	s, k, dir := fingerprintFixture(t)
-	salt := bytes.Repeat([]byte{0xa7}, 32)
-	m := hmac.New(sha256.New, salt)
-	m.Write([]byte("ada"))
-	fp := hex.EncodeToString(m.Sum(nil)[:8])
-	must(t, s.SetVerdict(context.Background(), Verdict{Rule: "r", Value: fp, Verdict: VerdictConfirmed}))
-	_, err := s.db.Exec("INSERT OR REPLACE INTO meta VALUES('value_salt',?); DELETE FROM meta WHERE key='fingerprint_key_check'; PRAGMA user_version=4", salt)
-	must(t, err)
-	must(t, s.Close())
-	err = os.Remove(filepath.Join(k.Dir, "fingerprint.key"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	s, err = Open(dir, time.Hour, time.Now, k)
+	dir, k, salt, fp := legacyFingerprintFixture(t)
+	s, err := Open(dir, time.Hour, time.Now, k)
 	must(t, err)
 	defer s.Close()
 	if s.Fingerprint("ada") != fp {
@@ -165,5 +156,82 @@ func TestOpenDoesNotPrune(t *testing.T) {
 	must(t, s.db.QueryRow("SELECT count(*) FROM flows").Scan(&n))
 	if n != 0 {
 		t.Fatal("explicit Prune did not remove old record")
+	}
+}
+
+// legacyFingerprintFixture builds the v0.1.0 SQL layout directly, without Open
+// or any schema-5 metadata. Ciphertext and table layouts are unchanged in v5.
+func legacyFingerprintFixture(t *testing.T) (string, FileKeys, []byte, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "journal")
+	must(t, os.Mkdir(dir, 0700))
+	k := FileKeys{Dir: filepath.Join(root, "keys"), Epoch: "1"}
+	must(t, k.Create())
+	uri := url.URL{Scheme: "file", Path: filepath.Join(dir, "journal.db"), RawQuery: "_journal_mode=WAL&_secure_delete=on&_synchronous=FULL"}
+	db, err := sql.Open(journalDriver, uri.String())
+	must(t, err)
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(schema + analysisSchema + rotationSchema + "PRAGMA user_version=4; INSERT INTO epoch_usage VALUES('1',0);")
+	must(t, err)
+	salt := bytes.Repeat([]byte{0xa7}, 32)
+	_, err = db.Exec("INSERT INTO meta VALUES('value_salt',?)", salt)
+	must(t, err)
+	legacy := &Store{db: db, keys: k, salt: salt, now: time.Now, ttl: time.Hour}
+	must(t, legacy.Put(context.Background(), Record{ID: "legacy", Hits: []Hit{{ID: "h", RuleID: "r", Original: "ada"}}}))
+	m := hmac.New(sha256.New, salt)
+	m.Write([]byte("ada"))
+	fp := hex.EncodeToString(m.Sum(nil)[:8])
+	must(t, legacy.SetVerdict(context.Background(), Verdict{Rule: "r", Value: fp, Verdict: VerdictConfirmed}))
+	must(t, db.Close())
+	return dir, k, salt, fp
+}
+
+func TestFingerprintMigrationRejectsWrongKeyDirectory(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprint(exists), func(t *testing.T) {
+			dir, k, salt, _ := legacyFingerprintFixture(t)
+			path := filepath.Join(dir, "journal.db")
+			before, err := os.ReadFile(path)
+			must(t, err)
+			wrong := FileKeys{Dir: filepath.Join(filepath.Dir(dir), "wrong-keys"), Epoch: "1"}
+			if exists {
+				must(t, os.Mkdir(wrong.Dir, 0700))
+			}
+			s, err := Open(dir, time.Hour, time.Now, wrong)
+			if s != nil {
+				s.Close()
+			}
+			if !errors.Is(err, ErrKeyUnavailable) {
+				t.Fatalf("Open error=%v", err)
+			}
+			after, err := os.ReadFile(path)
+			must(t, err)
+			if !bytes.Equal(before, after) {
+				t.Error("failed Open changed journal.db")
+			}
+			files, err := os.ReadDir(wrong.Dir)
+			if exists {
+				must(t, err)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Error("created wrong key directory")
+			}
+			if len(files) != 0 {
+				t.Errorf("created files in wrong directory: %v", files)
+			}
+			db, err := sql.Open(journalDriver, path)
+			must(t, err)
+			var version int
+			var retained []byte
+			must(t, db.QueryRow("PRAGMA user_version").Scan(&version))
+			err = db.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&retained)
+			if err != nil || version != 4 || !bytes.Equal(retained, salt) {
+				t.Errorf("migration committed: version=%d err=%v", version, err)
+			}
+			must(t, db.Close())
+			s, err = Open(dir, time.Hour, time.Now, k)
+			must(t, err)
+			must(t, s.Close())
+		})
 	}
 }

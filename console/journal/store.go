@@ -122,6 +122,18 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	}
 	err = s.migrate()
 	if err == nil {
+		var version int
+		err = s.db.QueryRow("PRAGMA user_version").Scan(&version)
+		if err == nil && version == 4 {
+			// Validate existing encryption keys before publishing the fingerprint key
+			// or changing schema 4. A mistyped key directory must remain untouched.
+			err = s.checkEncryptionKey(context.Background())
+			if err == nil {
+				err = s.migrateFingerprintKey()
+			}
+		}
+	}
+	if err == nil {
 		err = s.initRotation(context.Background())
 	}
 	if err == nil {
@@ -150,16 +162,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		}
 	}
 	if err == nil {
-		var k Key
-		active, e := s.ActiveEpoch(context.Background())
-		if e != nil {
-			db.Close()
-			return nil, e
-		}
-		k, err = s.keys.Lookup(context.Background(), active)
-		if err == nil {
-			_, err = aead(k)
-		}
+		err = s.checkEncryptionKey(context.Background())
 	}
 	if err == nil {
 		err = s.initFingerprintKey(context.Background())
@@ -169,6 +172,19 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Store) checkEncryptionKey(ctx context.Context) error {
+	active, err := s.ActiveEpoch(ctx)
+	if err != nil {
+		return err
+	}
+	k, err := s.keys.Lookup(ctx, active)
+	if err != nil {
+		return err
+	}
+	_, err = aead(k)
+	return err
 }
 
 func (s *Store) migrate() error {
@@ -202,7 +218,7 @@ func (s *Store) migrate() error {
 		version = 4
 	}
 	if version == 4 {
-		return s.migrateFingerprintKey()
+		return nil
 	}
 	var tables int
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables); err != nil {
