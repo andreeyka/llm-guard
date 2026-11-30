@@ -42,6 +42,7 @@ func TestConformance(t *testing.T) {
 		{"publish_identical", "Identical mappings are no-op without TTL renewal; conflicts fail atomically", publishIdentical},
 		{"snapshot_ownership", "Load/Publish detach mutable slices; preserve alias groups and first provenance", snapshotOwnership},
 		{"renew_unstored_child", "Renew only original parent after expiry; no child secrets; duplicate child ID is no-op", renewUnstoredChild},
+		{"provider_retains", "ProviderRetains publishes a store:false response, without it nothing is published", providerRetains},
 		{"policy_pinning", "Reload affects later Begin only, including mode/style/budget/capture", policyPinning},
 		{"coverage_unknown_fields", "Unknown potentially model-visible fields never get false Complete", coverageUnknownFields},
 		{"observe_best_effort", "Observe exhaustion is counted without discarding completed masking", observeBestEffort},
@@ -81,8 +82,8 @@ func TestConformance(t *testing.T) {
 		{"typed_diagnostics", "Editor and compile faults carry sanitized Code/Field/Rule/File/Detail/Message; absent locators stay absent", typedDiagnostics},
 		{"control_policy_revision", "Control exposes only the source snapshot bound to the successfully compiled policy revision, never a failed reload candidate", controlPolicyRevision},
 	}
-	if len(cases) != 60 {
-		t.Fatalf("conformance table has %d scenarios, want 60", len(cases))
+	if len(cases) != 61 {
+		t.Fatalf("conformance table has %d scenarios, want 61", len(cases))
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -658,6 +659,24 @@ func renewUnstoredChild(t *testing.T) {
 	}
 	if _, ok, _ := w.store.Load(bg, scope, "resp_c"); ok {
 		t.Fatal("unstored child published")
+	}
+}
+
+func providerRetains(t *testing.T) {
+	for _, retains := range []bool{false, true} {
+		w := newWorld(t)
+		x := w.beginWith(engine.BeginRequest{Format: engine.OpenAIResponses, Streaming: true, ProviderRetains: retains})
+		r := w.mask(x, engine.OpenAIResponses, `{"model":"m","store":false,"input":"##`+email+`##"}`)
+		tok := tokens(t, r.Body, email)
+		s := w.stream(x, jsonInfo(engine.OpenAIResponses))
+		done := `{"type":"response.completed","response":{"id":"resp_w","status":"completed","output":[]}}`
+		if out, res := run(t, s, `{"type":"response.output_text.delta","item_id":"i","output_index":0,"content_index":0,"delta":`+quote(tok[0])+`}`, done); res.Action != engine.Deliver || !strings.Contains(out, email) {
+			t.Fatalf("stream: %+v %s", res, out)
+		}
+		x.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded})
+		if _, ok, _ := w.store.Load(bg, scope, "resp_w"); ok != retains {
+			t.Fatalf("retains %v: published %v", retains, ok)
+		}
 	}
 }
 

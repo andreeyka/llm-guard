@@ -97,12 +97,15 @@ func (a *Addon) Close() {
 
 // flow is the host state of one admitted HTTP exchange.
 type flow struct {
-	gen       *generation // the snapshot whose endpoints admitted the flow
-	pinned    *generation // the generation the exchange runs (Begin)
-	endpoint  endpoints.Entry
-	ctx       context.Context // outlives the client request until release
-	cancel    context.CancelFunc
-	websocket bool
+	gen      *generation // the snapshot whose endpoints admitted the flow
+	pinned   *generation // the generation the exchange runs (Begin)
+	endpoint endpoints.Entry
+	ctx      context.Context // outlives the client request until release
+	cancel   context.CancelFunc
+	corr     engine.Correlation
+	// socket is the protocol of an admitted WebSocket session: the relay
+	// (WebSocketRelay) takes the flow over and masks its messages.
+	socket *endpoints.WebSocket
 
 	exchange   *engine.Exchange
 	format     engine.Format
@@ -158,7 +161,10 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	fl := &flow{gen: gen, endpoint: endpoint, ctx: ctx, cancel: cancel, websocket: upgrade}
+	fl := &flow{gen: gen, endpoint: endpoint, ctx: ctx, cancel: cancel}
+	if f.Id.ID() != 0 || f.Id.Version() != 0 {
+		fl.corr.ExchangeID = f.Id.String()
+	}
 	fl.record = journal.Exchange{Started: f.StartTime, Method: r.Method, Path: r.URL.EscapedPath(), Endpoint: endpointID(endpoint)}
 	if a.cfg.Mode == string(engine.MaskMode) {
 		fl.record.MaskStyle = a.cfg.MaskStyle
@@ -173,13 +179,19 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 			}
 		}()
 	}
-	if upgrade {
-		// Messages of a WebSocket session are not masked. The upgrade to a
-		// registered endpoint is an unsupported request like any other, and
-		// no request or delivery callback follows it.
-		a.unsupported(f, "websocket_unsupported")
-		a.finish(f, engine.Delivery{Outcome: engine.DeliveryRejected})
+	if !upgrade {
+		return
 	}
+	// A WebSocket session to an operation whose registry entry names a
+	// protocol is relayed message by message (WebSocketRelay). Any other
+	// upgrade is an unsupported request like any other, and no request or
+	// delivery callback follows it.
+	if proto, ok := catalog.WebSocket(endpoint); ok && endpoint.Support != "unsupported" {
+		fl.socket = &proto
+		return
+	}
+	a.unsupported(f, "websocket_unsupported")
+	a.finish(f, engine.Delivery{Outcome: engine.DeliveryRejected})
 }
 
 // endpointID is the engine endpoint: the catalog ID, or the compatible
@@ -216,6 +228,12 @@ func (a *Addon) Request(f *proxy.Flow) {
 	start := time.Now()
 	defer func() { fl.processing = new(time.Since(start)) }()
 	req := f.Request
+	if fl.socket != nil {
+		// An upgrade the transport did not hand to the relay is never
+		// forwarded as plain HTTP.
+		a.unsupported(f, "websocket_unsupported")
+		return
+	}
 	if fl.endpoint.Support == "unsupported" {
 		a.unsupported(f, "unsupported_operation")
 		return
@@ -263,26 +281,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	// The exchange captures the request from now on.
 	fl.original = nil
 	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: engine.Generate, Body: body})
-	switch res.Action {
-	case engine.ForwardProtected:
-		fl.status = statusClean
-		if res.Changed {
-			fl.status = statusMasked
-			if a.cfg.Mode == string(engine.RedactMode) {
-				fl.status = statusRedacted
-			}
-		}
-	case engine.ForwardObserved:
-		// Clean when the event reports no findings (hostEvents).
-		fl.status = statusObserved
-	default:
-		reason := "unsupported_or_mask_failed"
-		if res.Fault != nil {
-			reason = res.Fault.Code
-			if reason == engine.CodeWorkBudget {
-				slog.Info("masking work limit reached", "counter", res.Fault.Reason)
-			}
-		}
+	if reason, ok := a.masked(fl, res); !ok {
 		a.unsupported(f, reason)
 		return
 	}
@@ -302,16 +301,46 @@ func (a *Addon) Request(f *proxy.Flow) {
 	fl.forwarded = true
 }
 
+// masked records the journal status of a Mask result, or names the reason
+// a refused request cannot be forwarded.
+func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
+	switch res.Action {
+	case engine.ForwardProtected:
+		fl.status = statusClean
+		if res.Changed {
+			fl.status = statusMasked
+			if a.cfg.Mode == string(engine.RedactMode) {
+				fl.status = statusRedacted
+			}
+		}
+		return "", true
+	case engine.ForwardObserved:
+		// Clean when the event reports no findings (hostEvents).
+		fl.status = statusObserved
+		return "", true
+	}
+	reason := "unsupported_or_mask_failed"
+	if res.Fault != nil {
+		reason = res.Fault.Code
+		if reason == engine.CodeWorkBudget {
+			slog.Info("masking work limit reached", "counter", res.Fault.Reason)
+		}
+	}
+	return reason, false
+}
+
 // begin opens the exchange on the current generation: scope, endpoint and
 // declared streaming come from HTTP, never from the body.
 func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
-	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format), Format: fl.format, Operation: engine.Generate,
+	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: streaming}
-	if f.Id.ID() != 0 || f.Id.Version() != 0 {
-		r.Correlation.ExchangeID = f.Id.String()
-	}
+	return a.beginWith(flowContext(f), fl, r)
+}
+
+// beginWith opens the exchange of a flow on the current generation.
+func (a *Addon) beginWith(ctx context.Context, fl *flow, r engine.BeginRequest) *engine.Fault {
 	a.mu.RLock()
-	res := a.engine.Begin(flowContext(f), r)
+	res := a.engine.Begin(ctx, r)
 	fl.pinned = a.gen
 	a.mu.RUnlock()
 	if res.Fault != nil {
@@ -419,13 +448,20 @@ func (a *Addon) finish(f *proxy.Flow, d engine.Delivery) {
 	}
 	fl := v.(*flow)
 	defer fl.cancel()
+	a.complete(fl, d)
+}
+
+// complete reports the end of a flow: the exchange publishes history for a
+// delivered response and emits its final event; a flow the engine never saw
+// is reported by the host.
+func (a *Addon) complete(fl *flow, d engine.Delivery) {
 	ctx, cancel := context.WithTimeout(fl.ctx, finishTimeout)
 	defer cancel()
 	if fl.status == "" {
 		fl.status, fl.reason, fl.partial = statusPassed, "request_interrupted", true
 	}
 	if fl.exchange == nil {
-		a.refusal(ctx, f, fl, d)
+		a.refusal(ctx, fl, d)
 		return
 	}
 	if c := fl.exchange.Finish(withFlow(ctx, fl), d); c.Fault != nil {

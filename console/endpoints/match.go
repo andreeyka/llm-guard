@@ -193,7 +193,7 @@ func (c *Catalog) Compatible(u *url.URL) (Entry, bool) {
 	segments, match := c.requestPath(u)
 	for _, r := range c.compatible {
 		if compareParts(r.path, segments, match) {
-			return Entry{Format: r.entry.Format, Support: r.entry.Support}, true
+			return Entry{Format: r.entry.Format, Support: r.entry.Support, WebSocket: r.entry.WebSocket}, true
 		}
 	}
 	return Entry{}, false

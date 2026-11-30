@@ -3,10 +3,12 @@ package proxy
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
@@ -149,96 +151,135 @@ func (h *webSocketHandler) handle(serverConn, clientConn net.Conn, f *Flow) erro
 	}
 
 	// 步骤 4: 双向转发消息
-	return h.forwardMessages(clientWS, serverWS, f)
+	return h.forwardMessages(clientWS, serverWS, f, nil)
 }
 
-// forwardMessages 双向转发 WebSocket 消息
-func (h *webSocketHandler) forwardMessages(clientWS, serverWS *websocket.Conn, f *Flow) error {
+// forwardMessages 双向转发 WebSocket 消息. With a relay, every data message
+// goes through it instead. It returns once both directions have stopped,
+// with the error that ended the session.
+func (h *webSocketHandler) forwardMessages(clientWS, serverWS *websocket.Conn, f *Flow, relay WebSocketRelay) error {
 	defer func() {
 		for _, addon := range h.proxy.Addons {
 			addon.WebSocketEnd(f)
 		}
 	}()
+	if relay != nil {
+		limit := relay.MaxMessageBytes()
+		clientWS.SetReadLimit(limit)
+		serverWS.SetReadLimit(limit)
+	}
 
 	errChan := make(chan error, 2)
+	go func() { errChan <- h.pump(clientWS, serverWS, clientWS, true, f, relay) }()
+	go func() { errChan <- h.pump(serverWS, clientWS, clientWS, false, f, relay) }()
 
-	// 客户端 -> 服务器
-	go func() {
-		defer func() {
-			// 优雅关闭服务器连接
-			serverWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-			serverWS.Close()
-		}()
-
-		for {
-			msgType, msg, err := clientWS.ReadMessage()
-			if err != nil {
-				// 判断是否是正常的关闭
-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					errChan <- nil // 正常关闭，不返回错误
-					return
-				}
-				errChan <- err
-				return
-			}
-
-			f.WebSocket.addMessage(msgType, msg, true)
-			for _, addon := range h.proxy.Addons {
-				addon.WebSocketMessage(f)
-			}
-
-			if err := serverWS.WriteMessage(msgType, msg); err != nil {
-				log.Errorf("Client -> Server: Write error: %v", err)
-				errChan <- err
-				return
-			}
-		}
-	}()
-
-	// 服务器 -> 客户端
-	go func() {
-		defer func() {
-			// 优雅关闭客户端连接
-			clientWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-			clientWS.Close()
-		}()
-
-		for {
-			msgType, msg, err := serverWS.ReadMessage()
-			if err != nil {
-				// 判断是否是正常的关闭
-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					errChan <- nil // 正常关闭，不返回错误
-					return
-				}
-				errChan <- err
-				return
-			}
-
-			f.WebSocket.addMessage(msgType, msg, false)
-			for _, addon := range h.proxy.Addons {
-				addon.WebSocketMessage(f)
-			}
-
-			if err := clientWS.WriteMessage(msgType, msg); err != nil {
-				log.Errorf("Server -> Client: Write error: %v", err)
-				errChan <- err
-				return
-			}
-		}
-	}()
-
-	// 等待任一方向出错或关闭
+	// The first direction to stop ends the session; closing both connections
+	// stops the other one, even inside a blocked write.
 	err := <-errChan
-	// 如果是正常关闭（nil），返回 nil
+	clientWS.Close()
+	serverWS.Close()
+	if second := <-errChan; err == nil {
+		err = second
+	}
 	return err
 }
 
-func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request) error {
+// pump copies the messages of one direction. On return it closes the
+// destination with a normal close frame; a relay refusal or an oversized
+// message first sends its own close status to the client.
+func (h *webSocketHandler) pump(from, to, client *websocket.Conn, fromClient bool, f *Flow, relay WebSocketRelay) (err error) {
+	defer func() {
+		var refusal *WebSocketClose
+		if errors.As(err, &refusal) {
+			_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(refusal.Code, refusal.Reason), time.Now().Add(time.Second))
+		}
+		if refusal == nil || to != client {
+			_ = to.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		}
+		to.Close()
+	}()
+	send := func(kind int, data []byte) error { return to.WriteMessage(kind, data) }
+	for {
+		kind, msg, err := from.ReadMessage()
+		if err != nil {
+			switch {
+			case websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway):
+				return nil
+			case errors.Is(err, websocket.ErrReadLimit):
+				return &WebSocketClose{Code: websocket.CloseMessageTooBig, Reason: "message_too_big"}
+			}
+			return err
+		}
+		if relay != nil {
+			if fromClient {
+				err = relay.Client(kind, msg, send)
+			} else {
+				err = relay.Server(kind, msg, send)
+			}
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		f.WebSocket.addMessage(kind, msg, fromClient)
+		for _, addon := range h.proxy.Addons {
+			addon.WebSocketMessage(f)
+		}
+		if err := to.WriteMessage(kind, msg); err != nil {
+			log.Errorf("WebSocket write error (from client %v): %v", fromClient, err)
+			return err
+		}
+	}
+}
+
+// serve answers a WebSocket upgrade, in a tunnel or in absolute form. Addons
+// judge the handshake in Requestheaders and may answer it themselves; then an
+// addon may take over the messages with a relay (WebSocketRelayer). The flow
+// lives until the session ends.
+func (h *webSocketHandler) serve(res http.ResponseWriter, req *http.Request) {
+	f := newFlow()
+	f.Request = newRequest(req)
+	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
+	f.ConnContext.FlowCount.Add(1)
+	defer f.finish()
+
+	for _, addon := range h.proxy.Addons {
+		addon.Requestheaders(f)
+		if f.Response != nil {
+			for key, vals := range f.Response.Header {
+				for _, v := range vals {
+					res.Header().Add(key, v)
+				}
+			}
+			res.WriteHeader(f.Response.StatusCode)
+			if len(f.Response.Body) > 0 {
+				_, _ = res.Write(f.Response.Body)
+			}
+			return
+		}
+	}
+	var relay WebSocketRelay
+	for _, addon := range h.proxy.Addons {
+		if r, ok := addon.(WebSocketRelayer); ok {
+			if relay = r.WebSocketRelay(f); relay != nil {
+				break
+			}
+		}
+	}
+	err := h.handleWSS(res, req, f, relay)
+	if err != nil {
+		log.Errorf("handleWSS error: %v", err)
+	}
+	if relay != nil {
+		relay.End(err)
+	}
+}
+
+func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request, f *Flow, relay WebSocketRelay) error {
 	// 修复 WebSocket URL，确保包含完整的 scheme 和 host
 	// A plain tunnel carries ws; the attacker marks it with an http URL.
 	scheme := "wss://"
-	if req.URL.Scheme == "http" {
+	if req.URL.Scheme == "http" || req.URL.Scheme == "ws" {
 		scheme = "ws://"
 	}
 	serverURL := scheme + req.Host + req.URL.RequestURI()
@@ -289,9 +330,14 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request)
 	}
 	defer serverWS.Close()
 
+	// No extension is negotiated on either side: the upstream handshake
+	// drops Sec-WebSocket-Extensions and the client upgrade refuses
+	// compression, so a compressed (RSV1) frame is a protocol error that
+	// closes the session instead of reaching a relay unread.
 	upgrader := &websocket.Upgrader{
-		ReadBufferSize:  1024,
-		WriteBufferSize: 1024,
+		ReadBufferSize:    1024,
+		WriteBufferSize:   1024,
+		EnableCompression: false,
 		CheckOrigin: func(r *http.Request) bool {
 			return true // 代理模式下总是允许
 		},
@@ -306,17 +352,11 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request)
 
 	log.Debugf("Client WSS upgraded successfully")
 
-	wsData := newWebSocketData()
-	f := newFlow()
-	f.Request = newRequest(req)
-	f.ConnContext = connCtx
-	f.WebSocket = wsData
-	defer f.finish()
-
+	f.WebSocket = newWebSocketData()
 	for _, addon := range h.proxy.Addons {
 		addon.WebSocketStart(f)
 	}
 
 	// 双向转发消息
-	return h.forwardMessages(clientWS, serverWS, f)
+	return h.forwardMessages(clientWS, serverWS, f, relay)
 }

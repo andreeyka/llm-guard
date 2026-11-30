@@ -161,35 +161,8 @@ func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if strings.EqualFold(req.Header.Get("Connection"), "Upgrade") && strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
-		f := newFlow()
-		f.Request = newRequest(req)
-		f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
-		f.ConnContext.FlowCount.Add(1)
-
-		for _, addon := range a.proxy.Addons {
-			addon.Requestheaders(f)
-			if f.Response != nil {
-				if f.Response.Header != nil {
-					for key, vals := range f.Response.Header {
-						for _, v := range vals {
-							res.Header().Add(key, v)
-						}
-					}
-				}
-				res.WriteHeader(f.Response.StatusCode)
-				if len(f.Response.Body) > 0 {
-					_, _ = res.Write(f.Response.Body)
-				}
-				f.finish()
-				return
-			}
-		}
-		f.finish()
-
-		if err := a.proxy.webSocketHandler.handleWSS(res, req); err != nil {
-			log.Errorf("handleWSS error: %v", err)
-		}
+	if isWebSocketUpgrade(req) {
+		a.proxy.webSocketHandler.serve(res, req)
 		return
 	}
 

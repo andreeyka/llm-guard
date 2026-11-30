@@ -95,6 +95,11 @@ type BeginRequest struct {
 	Operation   Operation
 	EndpointID  string
 	Streaming   bool
+	// ProviderRetains states that the transport keeps every response for a
+	// continuation whatever the request's own continuity members say, as the
+	// Responses WebSocket mode keeps the responses of its connection with
+	// store: false. A completed response then publishes history as a stored one.
+	ProviderRetains bool
 }
 
 // BeginResult refuses admission when Exchange is nil or Fault is non-nil.
@@ -124,7 +129,8 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "invalid endpoint id"})
 	}
 	p := e.policy.Load()
-	x := &Exchange{e: e, p: p, scope: r.Scope, corr: r.Correlation, format: r.Format, op: r.Operation, endpoint: r.EndpointID, streaming: r.Streaming}
+	x := &Exchange{e: e, p: p, scope: r.Scope, corr: r.Correlation, format: r.Format, op: r.Operation, endpoint: r.EndpointID,
+		streaming: r.Streaming, retains: r.ProviderRetains}
 	if x.corr.ExchangeID == "" {
 		x.corr.ExchangeID = rand.Text()
 	}
@@ -156,6 +162,7 @@ type Exchange struct {
 	op        Operation
 	endpoint  string
 	streaming bool
+	retains   bool // the provider keeps the response whatever the request says
 	key       domain.SessionKey
 	keyID     string
 
@@ -358,6 +365,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	if err != nil {
 		return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}
 	}
+	meta.keep = meta.keep || x.retains
 	x.meta = meta
 	wf := domain.WireFormat(x.format)
 	if (x.streaming || meta.stream) && p.mode == MaskMode {
