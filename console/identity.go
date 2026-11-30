@@ -1,0 +1,181 @@
+package console
+
+import (
+	"context"
+	"time"
+)
+
+type Scope string
+
+const (
+	ScopeRead    Scope = "read"
+	ScopeReveal  Scope = "reveal"
+	ScopeEdit    Scope = "edit"
+	ScopePromote Scope = "promote"
+)
+
+type AccessModel string
+
+const (
+	ModelL AccessModel = "L"
+	ModelM AccessModel = "M"
+	ModelS AccessModel = "S"
+)
+
+// IdentityProvider verifies credentials and authorizes against trusted identity.
+// Authenticate inputs come from the adapter, not from a JSON principal claim.
+// Implementations install the verified Principal in an unexported context key.
+type IdentityProvider interface {
+	Authenticate(context.Context, Credentials) (Principal, error)
+	Authorize(context.Context, Principal, Authorization) error
+}
+type Credentials struct {
+	Model      AccessModel `json:"-"`
+	Credential string      `json:"-"`
+	Session    string      `json:"-"`
+	Origin     string      `json:"-"`
+	InstanceID string      `json:"-"`
+}
+type Principal struct {
+	Subject    string      `json:"subject"`
+	Model      AccessModel `json:"model"`
+	InstanceID string      `json:"instance_id"`
+	SessionID  string      `json:"session_id,omitempty"`
+	Scopes     []Scope     `json:"scopes"`
+	ExpiresAt  time.Time   `json:"expires_at"`
+}
+type Authorization struct {
+	Operation  Operation
+	InstanceID string
+	Scopes     []Scope
+}
+
+// LocalIdentity uses a dedicated console credential even for loopback clients.
+type LocalIdentity struct{}
+
+// ManagementIdentity accepts a CPA management key. Neither adapter nor UI may
+// persist it; there is no localStorage, cookie, URL or file credential option.
+type ManagementIdentity struct{}
+
+// ScopedIdentity accepts only a limited session issued by the ticket gateway.
+type ScopedIdentity struct{}
+
+func (LocalIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
+	return Principal{}, ErrNotImplemented
+}
+func (LocalIdentity) Authorize(context.Context, Principal, Authorization) error {
+	return ErrNotImplemented
+}
+func (ManagementIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
+	return Principal{}, ErrNotImplemented
+}
+func (ManagementIdentity) Authorize(context.Context, Principal, Authorization) error {
+	return ErrNotImplemented
+}
+func (ScopedIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
+	return Principal{}, ErrNotImplemented
+}
+func (ScopedIdentity) Authorize(context.Context, Principal, Authorization) error {
+	return ErrNotImplemented
+}
+
+type Sessions interface {
+	Login(context.Context, LoginRequest) (Session, error)
+	Logout(context.Context, LogoutRequest) (SessionClosed, error)
+}
+
+// LoginRequest is an in-process input. Transport adapters decode the credential
+// from a bounded POST body and never serialize it in logs or diagnostics.
+type LoginRequest struct {
+	Meta
+	Model      AccessModel `json:"model"`
+	Credential string      `json:"-"`
+	Origin     string      `json:"origin"`
+}
+type LogoutRequest struct {
+	Meta
+	SessionID string `json:"session_id"`
+}
+type SessionClosed struct {
+	Meta
+	Revoked bool `json:"revoked"`
+}
+type Session struct {
+	Meta
+	Principal Principal `json:"principal"`
+	// Bearer is sensitive, passed only over the protected exchange response.
+	// json:"-" requires an explicit transport encoder, never generic logging.
+	Bearer    string    `json:"-"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+const (
+	TicketTTL        = 60 * time.Second
+	ScopedSessionTTL = 15 * time.Minute
+	TicketAudience   = "llm-guard-console"
+)
+
+// TicketBroker is implemented by the trusted CPA gateway, not by public assets.
+// Issue needs authenticated management authority; Exchange consumes atomically.
+type TicketBroker interface {
+	Issue(context.Context, TicketIssueRequest) (Ticket, error)
+	Exchange(context.Context, TicketExchangeRequest) (Session, error)
+	Revoke(context.Context, RevokeRequest) (SessionClosed, error)
+}
+type TicketBinding struct {
+	Audience   string `json:"audience"`
+	InstanceID string `json:"instance_id"`
+	Origin     string `json:"origin"`
+	Nonce      string `json:"nonce"`
+}
+type TicketIssueRequest struct {
+	Meta
+	Binding TicketBinding `json:"binding"`
+	Scopes  []Scope       `json:"scopes"`
+}
+type Ticket struct {
+	Meta
+	ID        string        `json:"id"`
+	Token     string        `json:"-"`
+	Binding   TicketBinding `json:"binding"`
+	ExpiresAt time.Time     `json:"expires_at"`
+}
+type TicketExchangeRequest struct {
+	Meta
+	Ticket  string        `json:"-"`
+	Binding TicketBinding `json:"binding"`
+}
+
+// Revoke affects this ticket or session only; AllForSubject is restricted to
+// the trusted administrator. Subject and ownership are never caller assertions.
+type RevokeRequest struct {
+	Meta
+	TicketID      string `json:"ticket_id,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	AllForSubject string `json:"all_for_subject,omitempty"`
+}
+type UnimplementedTicketBroker struct{}
+
+func (UnimplementedTicketBroker) Issue(context.Context, TicketIssueRequest) (Ticket, error) {
+	return Ticket{}, ErrNotImplemented
+}
+func (UnimplementedTicketBroker) Exchange(context.Context, TicketExchangeRequest) (Session, error) {
+	return Session{}, ErrNotImplemented
+}
+func (UnimplementedTicketBroker) Revoke(context.Context, RevokeRequest) (SessionClosed, error) {
+	return SessionClosed{}, ErrNotImplemented
+}
+
+var (
+	_ IdentityProvider = LocalIdentity{}
+	_ IdentityProvider = ManagementIdentity{}
+	_ IdentityProvider = ScopedIdentity{}
+	_ TicketBroker     = UnimplementedTicketBroker{}
+)
+
+// WithPrincipal is for trusted authentication middleware only. Calling it with
+// an unverified browser claim is forbidden; it does not itself verify identity.
+func WithPrincipal(context.Context, Principal) (context.Context, error) {
+	return nil, ErrNotImplemented
+}
+func PrincipalFromContext(context.Context) (Principal, error) { return Principal{}, ErrNotImplemented }
