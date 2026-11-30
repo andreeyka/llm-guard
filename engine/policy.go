@@ -38,7 +38,7 @@ type Style struct {
 }
 
 // Layer supplies an ordered YAML overlay; later layers override earlier layers.
-// Name is the logical file name diagnostics report; "rules.yaml" is the console
+// Name is the logical file name diagnostics report; "console-rules.yaml" is the console
 // layer and must come last.
 type Layer struct {
 	Name string
@@ -211,6 +211,10 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	}
 	files := make([]catalog.LayerFile, len(spec.Layers))
 	for i, l := range spec.Layers {
+		if l.Name == catalog.ConsoleFile && i != len(spec.Layers)-1 {
+			return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: []Diagnostic{{
+				Code: "invalid_layer", Field: "layers[" + strconv.Itoa(i) + "].name", Message: "console layer must come last"}}}
+		}
 		if l.Name == "" {
 			return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: []Diagnostic{{
 				Code: "invalid_layer", Field: "layers[" + strconv.Itoa(i) + "].name", Message: "every layer needs a name"}}}
@@ -222,12 +226,12 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 		builtins = builtin.FS
 	}
 	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
-	set, err := ruleset.Compile(ruleset.Input{Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
-	if err != nil {
-		return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: diagnostics(err)}
-	}
+	set, err := ruleset.Compile(ruleset.Input{Context: ctx, Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
 	if err := ctx.Err(); err != nil {
 		return nil, contextFault(StageCompile, err)
+	}
+	if err != nil {
+		return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: diagnostics(err)}
 	}
 	p.set, p.revision = set, Revision(set.Revision)
 	return p, nil
