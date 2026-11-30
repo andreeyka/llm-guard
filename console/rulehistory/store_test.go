@@ -190,3 +190,31 @@ func TestExceptionHistorySharesTransactionWithoutRuleCollision(t *testing.T) {
 		t.Fatal(page, err)
 	}
 }
+
+func TestFailedPublicationDoesNotAdvanceBaseline(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	now := time.Now()
+	before := map[string]string{"a": "id: a\naction: enforce\n"}
+	after := map[string]string{"a": "id: a\naction: disabled\n"}
+	if _, err = s.Record(ctx, now, "startup", before); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Record(ctx, now, "console", after, Attribution{Failed: true, AuditID: "failed-1", Principal: "M:admin"}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if n, err := s.Record(ctx, now, "console", after, Attribution{AuditID: "applied-2"}); err != nil || n != 1 {
+		t.Fatal("failure advanced baseline", n, err)
+	}
+	page, err := s.List(ctx, "a", 10, 0)
+	if err != nil || len(page.Items) != 2 {
+		t.Fatal(page, err)
+	}
+	if page.Items[0].Change != "changed" || page.Items[1].Change != "failed" || page.Items[0].Before != before["a"] {
+		t.Fatal(page)
+	}
+}

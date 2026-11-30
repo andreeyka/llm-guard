@@ -170,10 +170,14 @@ func (m *Manager) commitInstallation(s *managedSource, next installation, a *rul
 		return err
 	}
 	before := s.Current
+	previousInstallation, previousActive := s.installation, s.active
 	s.installation = next
 	if candidate != nil {
 		s.active = a
-		m.publish(Change{Previous: m.Snapshot(), Next: candidate, Trigger: s.trigger(), Audit: audit, BundleBefore: before.label(a.Bundle.Name), BundleAfter: next.Current.label(a.Bundle.Name)})
+		if err := m.publish(Change{Previous: m.Snapshot(), Next: candidate, Trigger: s.trigger(), Audit: audit, BundleBefore: before.label(a.Bundle.Name), BundleAfter: next.Current.label(a.Bundle.Name)}); err != nil {
+			s.installation, s.active = previousInstallation, previousActive
+			return errors.Join(err, m.saveManifest(s, previousInstallation))
+		}
 		slog.Info("rule bundle applied", "trigger", s.trigger(), "name", a.Bundle.Name, "version", a.Bundle.Version, "actor", audit.Actor)
 	}
 	return nil

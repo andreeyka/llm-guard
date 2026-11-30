@@ -35,6 +35,17 @@ try {
   assert.equal(active.status(), 200)
   await page.screenshot({ path: process.env.PORTAL_BROWSER_DIR + '/cpa-s.png', fullPage: true })
   console.log('Actual MC S5 menu, TLS iframe, exchange and scoped API PASS')
+  const debug = await context.request.get(cpa + '/v0/management/debug', { headers: { Authorization: 'Bearer ' + key } })
+  assert.equal(debug.status(), 200)
+  const previous = (await debug.json()).debug
+  for (const value of [!previous, previous]) {
+    const changed = await context.request.put(cpa + '/v0/management/debug', { headers: { Authorization: 'Bearer ' + key }, data: { value } })
+    assert.equal(changed.status(), 200)
+    await page.waitForTimeout(1000)
+    const stillActive = await context.request.get(listener + '/api/v1/status?schema=1&instance_id=stand', { headers: { Authorization: 'Bearer ' + session } })
+    assert.equal(stillActive.status(), 200, 'reconfigure revoked scoped session')
+  }
+  console.log('Actual CPA reconfigure preserves listener and S bearer PASS')
   const revokeResponse = page.waitForResponse(r => r.url().endsWith('/ticket/revoke') && r.status() === 200)
   await page.getByText('LLM Guard', { exact: true }).click()
   const frame = page.frameLocator('iframe[title="LLM Guard"]')
@@ -52,5 +63,18 @@ try {
   await page.getByPlaceholder('Enter the management key').waitFor()
   assert.equal(await page.getByPlaceholder('Enter the management key').inputValue(), '')
   console.log('S5 removes previously remembered key; reload requires login PASS')
+  if (process.env.S13_CONSOLE_KEY) {
+    const local = await context.newPage()
+    await local.goto(listener + '/console/')
+    await local.locator('#console-key').fill(process.env.S13_CONSOLE_KEY)
+    await local.getByRole('button', { name: 'Войти', exact: true }).click()
+    await local.locator('.brand').waitFor()
+    await local.reload()
+    await local.locator('.brand').waitFor()
+    assert.equal(await local.locator('#console-key').count(), 0)
+    assert((await context.cookies(listener)).some(c => c.name === '__Host-llmguard' && c.httpOnly && c.secure))
+    await local.close()
+    console.log('Actual plugin L uses cookie and survives reload PASS')
+  }
   assert.deepEqual(errors, [])
 } finally { await browser.close() }

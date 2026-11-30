@@ -95,3 +95,45 @@ func TestListenerTLS(t *testing.T) {
 		t.Fatal(r.StatusCode)
 	}
 }
+
+func TestListenerRejectsPlaintextPublicBind(t *testing.T) {
+	for _, addr := range []string{":9081", "0.0.0.0:9081", "192.0.2.1:9081", "[::]:9081", "localhost:9081"} {
+		if _, err := NewListener(ListenerConfig{Address: addr, Handler: http.NotFoundHandler()}); err == nil {
+			t.Fatal(addr)
+		}
+	}
+}
+func TestListenerForceCloseReleasesPort(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	l, err := NewListener(ListenerConfig{Address: "127.0.0.1:0", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(entered); <-release })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer close(release)
+	if err = l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r, e := http.Get("http://" + l.Addr().String())
+		if e == nil {
+			r.Body.Close()
+		}
+	}()
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if l.Quiesce(ctx) == nil {
+		t.Fatal("drain did not time out")
+	}
+	if err = l.ForceClose(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	ln, err := net.Listen("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+}

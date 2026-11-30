@@ -56,6 +56,9 @@ func (s *Services) historyFind(ctx context.Context, f rulehistory.Filter, q cons
 func auditOf(e rulehistory.Event) console.Audit {
 	a := console.Audit{ID: e.AuditID, At: e.At.UTC(), Note: console.ChangeNote{Reason: e.Reason, Label: e.Actor},
 		Operation: console.Operation(e.Operation), Remote: e.Remote, Outcome: "applied"}
+	if e.Change == "failed" {
+		a.Outcome = "failed"
+	}
 	if a.ID == "" {
 		a.ID = "seq-" + strconv.FormatInt(e.Seq, 10)
 	}

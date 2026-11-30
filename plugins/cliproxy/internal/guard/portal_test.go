@@ -32,10 +32,16 @@ func TestPortalRegistrationAndLifecycle(t *testing.T) {
 		return portalJournal{store}, e
 	})
 	t.Setenv("S13_TEST_KEY", strings.Repeat("k", 32))
-	h := newHarness(t, "journal:\n  store: portal-test\nportal:\n  enabled: true\n  instance_id: test\n  listen: 127.0.0.1:0\n  listener_url: http://127.0.0.1:19081/console/\n  management_origin: https://cpa.test\n  mc_origins: [https://mc.test]\n  key_env: S13_TEST_KEY\n")
+	cfg := "journal:\n  store: portal-test\nportal:\n  enabled: true\n  instance_id: test\n  listen: 127.0.0.1:0\n  listener_url: http://127.0.0.1:19081/console/\n  management_origin: https://cpa.test\n  mc_origins: [https://mc.test]\n  key_env: S13_TEST_KEY\n"
+	h := newHarness(t, cfg)
 	m := h.p.currentPortal()
 	if m == nil {
 		t.Fatal("portal not started", h.p.Status(), h.p.configurePortal(context.Background(), h.p.runtime().cfg))
+	}
+	originalAddr := m.listener.Addr().String()
+	h.register(cfg)
+	if h.p.currentPortal() != m || m.listener.Addr().String() != originalAddr {
+		t.Fatal("unchanged configuration replaced listener")
 	}
 	reg, _ := h.p.managementRegister(context.Background(), pluginapi.ManagementRegistrationRequest{})
 	paths := map[string]bool{}
@@ -160,7 +166,9 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			if m == nil {
 				t.Fatal(h.p.Status())
 			}
+			requests := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
 				if strings.HasPrefix(r.URL.Path, "/v0/management/") && r.Header.Get("Authorization") != "Bearer admin" {
 					t.Error("probe missing transient authentication")
 				}
@@ -196,6 +204,9 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			err := m.checkRoutes(context.Background(), "Bearer admin")
 			if (err != nil) != conflict {
 				t.Fatal(err)
+			}
+			if requests != 2 {
+				t.Fatal("expected one probe per group", requests)
 			}
 			s := h.p.Status()
 			if conflict && s.PortalFault != "route_conflict" {
@@ -255,6 +266,94 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	if !strings.Contains(string(out.Body), `"subject":"cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {
 		t.Fatal("missing verified audit", string(out.Body))
 	}
+	before = h.p.Rules().Snapshot().Revision
+	re := h.p.runtime().eng.(*realEngine)
+	if err := re.e.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	body = mustJSON(map[string]any{"schema": 1, "instance_id": "test", "expected_revision": before, "rules": []string{"github_token"}, "action": "enforce", "note": map[string]string{"reason": "rejected publication"}})
+	failed, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "PUT", Path: "/v0/management/llm-guard/rule-actions", Headers: http.Header{"Content-Type": {"application/json"}}, Body: body})
+	if !ok || failed.StatusCode < 400 || h.p.Rules().Snapshot().Revision != before {
+		t.Fatal("failed publication acknowledged", failed)
+	}
+	out = call("GET", "rule-history", nil)
+	if !strings.Contains(string(out.Body), `"outcome":"failed"`) || !strings.Contains(string(out.Body), "rejected publication") {
+		t.Fatal("failure missing from audit", string(out.Body))
+	}
+
 }
 
 func (j portalJournal) EmitDurable(context.Context, engine.Event) error { return nil }
+
+func TestSafeProbeOrigin(t *testing.T) {
+	for _, origin := range []string{"http://cpa.test", "http://192.0.2.1", "http://localhost", "https://cpa.test/path", "https://u:p@cpa.test"} {
+		if safeProbeOrigin(origin) == nil {
+			t.Fatal("unsafe origin", origin)
+		}
+	}
+	for _, origin := range []string{"https://cpa.test", "http://127.0.0.1:9000", "http://[::1]:9000"} {
+		if err := safeProbeOrigin(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func TestPortalProbeTransientRetry(t *testing.T) {
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		if n == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		w.Header().Set("X-LLMGuard-Route-Probe", "proof")
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+	m := &portalMount{checkOrigin: srv.URL, probe: "proof", checks: map[string]string{}, management: []portal.Registration{{Method: "GET", Path: "/probe"}}}
+	if m.checkRoutes(context.Background(), "Bearer admin") == nil || m.checked {
+		t.Fatal("transient became final")
+	}
+	if m.checkRoutes(context.Background(), "Bearer admin") == nil || n != 1 {
+		t.Fatal("backoff skipped")
+	}
+	m.retryAt = time.Time{}
+	if err := m.checkRoutes(context.Background(), "Bearer admin"); err != nil || !m.checked || n != 2 {
+		t.Fatal("retry failed", err, n)
+	}
+}
+
+func TestPortalReplacementAfterDrainTimeout(t *testing.T) {
+	_ = RegisterJournal("portal-timeout", func(_ context.Context, s JournalSpec) (Journal, error) {
+		store, e := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+		return portalJournal{store}, e
+	})
+	t.Setenv("S13_KEY_A", strings.Repeat("a", 32))
+	t.Setenv("S13_KEY_B", strings.Repeat("b", 32))
+	h := newHarness(t, "journal: {store: portal-timeout}\nportal: {enabled: true, instance_id: test, listen: '127.0.0.1:0', listener_url: 'http://127.0.0.1:19081/console/', management_origin: 'https://cpa.test', key_env: S13_KEY_A}\n")
+	old := h.p.currentPortal()
+	if old == nil || !old.enter() {
+		t.Fatal("missing portal")
+	}
+	defer old.leave()
+	cfg := h.p.runtime().cfg
+	cfg.Portal.KeyEnv = "S13_KEY_B"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := h.p.configurePortal(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	next := h.p.currentPortal()
+	if next == nil || next == old || next.isDraining() {
+		t.Fatal("replacement stayed unavailable")
+	}
+	req, _ := http.NewRequest("GET", "http://"+next.listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("b", 32))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+}

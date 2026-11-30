@@ -53,6 +53,7 @@ CREATE INDEX IF NOT EXISTS events_principal ON events(principal, seq DESC);`
 
 // Attribution describes the source of a catalog change.
 type Attribution struct {
+	Failed                    bool // rejection does not change the effective baseline
 	BundleBefore, BundleAfter string
 	// Actor is a caller-supplied label and never an authenticated identity.
 	Actor string
@@ -228,6 +229,14 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 		// Releases are events only. The state table tracks effective rule YAML.
 		events = append(events, change{kind: "bundle", before: ruleState{yaml: source.BundleBefore}, after: ruleState{yaml: source.BundleAfter}})
 	}
+	if source.Failed {
+		if len(events) == 0 {
+			events = append(events, change{})
+		}
+		for i := range events {
+			events[i].kind = "failed"
+		}
+	}
 	if started > 0 {
 		for _, c := range events {
 			if _, err = tx.ExecContext(ctx, `INSERT INTO events
@@ -242,6 +251,9 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 		}
 	} else if _, err = tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('baseline',?)", at.UTC().Format(time.RFC3339Nano)); err != nil {
 		return 0, err
+	}
+	if source.Failed {
+		changes = nil
 	}
 	for _, c := range changes {
 		if c.kind == "removed" {

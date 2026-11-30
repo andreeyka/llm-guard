@@ -1,6 +1,7 @@
 package rulesmgr
 
 import (
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -106,7 +107,10 @@ func (m *Manager) expire() error {
 		err = m.writeConsole(after)
 	}
 	if err == nil && before != after {
-		m.publish(expiryChange(before, after))
+		err = m.publish(expiryChange(before, after))
+		if err != nil && !m.readOnly {
+			err = errors.Join(err, m.restoreConsole(before, after))
+		}
 	}
 	if m.retryExpiryReload != "" {
 		// Retry the disk candidate independently: it must not hold running rules

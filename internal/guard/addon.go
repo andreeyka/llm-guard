@@ -82,7 +82,7 @@ func New(cfg config.Config, rules *rulesmgr.Manager, key []byte, s Services) (*A
 		return nil, err
 	}
 	a.gen = gen
-	rules.OnChange(a.reload)
+	rules.SetPublisher(a.reload)
 	if cfg.Unsupported == config.UnsupportedPass {
 		slog.Warn("on_unsupported: pass forwards every request that cannot be masked to the provider unmasked")
 	}

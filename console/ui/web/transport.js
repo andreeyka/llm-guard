@@ -6,15 +6,16 @@ export const LOCKED = 'llm-guard:locked'
 export const UNLOCKED = 'llm-guard:unlocked'
 export const transport = JSON.parse(document.querySelector('meta[name="llm-guard-transport"]').content)
 const meta = { schema: 1, instance_id: transport.instance_id }
-let token = '', capabilities = null, sessionID = '', revision = '', authRevision = 0
+let csrf = '', token = '', capabilities = null, sessionID = '', revision = '', authRevision = 0
 const sources = new Map(), revisions = new Map()
 export const model = transport.model === 'S' && parent === window ? 'L' : transport.model
+const cookieLogin = model === 'L' && new URL(location.origin).protocol === 'https:'
 export const scopes = () => capabilities?.scopes || []
 export const can = op => capabilities?.operations?.includes(op) || false
-export const isAuthenticated = () => !!token && !!capabilities
+export const isAuthenticated = () => !!capabilities && (model === 'L' || !!token)
 export let reveal = false
 export function setReveal(value) { reveal = value && scopes().includes('reveal'); dispatchEvent(new Event(UNLOCKED)) }
-export function forget() { token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }
+export function forget() { csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }
 export class HTTPError extends Error {
   constructor(status, data) { super(data?.error?.message || (status === 401 ? 'Нужен ключ консоли.' : 'Запрос отклонён.')); this.status = status; this.data = data }
 }
@@ -25,6 +26,7 @@ async function wire(path, method = 'GET', query = {}, body, signal, credential =
   for (const [k, values] of Object.entries(query)) for (const v of Array.isArray(values) ? values : [values]) if (v !== undefined && v !== '') url.searchParams.append(k, String(v))
   if (method === 'GET') for (const [k, v] of Object.entries(meta)) url.searchParams.set(k, String(v))
   const headers = { Accept: 'application/json' }
+  if (model === 'L' && csrf && method !== 'GET') headers['X-CSRF-Token'] = csrf
   if (credential) headers.Authorization = 'Bearer ' + credential
   const init = { method, headers, signal, cache: 'no-store', credentials: model === 'L' ? 'same-origin' : 'omit' }
   if (method !== 'GET') { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify({ ...body, ...meta }) }
@@ -37,6 +39,12 @@ async function wire(path, method = 'GET', query = {}, body, signal, credential =
 }
 
 export async function login(credential, principal) {
+  if (cookieLogin) {
+    const res = await fetch(transport.base_path + 'session', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: credential }) })
+    if (!res.ok) throw new HTTPError(res.status)
+    csrf = res.headers.get('X-CSRF-Token') || ''
+    credential = ''
+  }
   const caps = await wire('capabilities', 'GET', {}, undefined, undefined, credential)
   token = credential; capabilities = caps; sessionID = principal?.session_id || ''; authRevision++
   dispatchEvent(new Event(UNLOCKED))
@@ -46,6 +54,17 @@ export async function logout() {
     if (sessionID) await wire('ticket/revoke', 'POST', {}, { session_id: sessionID })
     else if (model === 'L') await fetch(transport.base_path + 'session', { method: 'DELETE', credentials: 'same-origin' })
   } finally { forget() }
+}
+if (cookieLogin) {
+  const epoch = authRevision
+  fetch(transport.base_path + 'session', { credentials: 'same-origin', cache: 'no-store' }).then(async res => {
+    if (!res.ok || epoch !== authRevision) return
+    const proof = res.headers.get('X-CSRF-Token') || ''
+    const caps = await wire('capabilities')
+    if (epoch !== authRevision) return
+    csrf = proof; capabilities = caps
+    dispatchEvent(new Event(UNLOCKED))
+  }).catch(() => {})
 }
 if (model === 'S') {
   const stop = scopedSession(transport, login, () => dispatchEvent(new Event(LOCKED)))

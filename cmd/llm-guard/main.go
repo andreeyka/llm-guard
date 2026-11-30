@@ -125,7 +125,7 @@ func run(file string) (result error) {
 		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
-		adminKey, err := consoleKey(pub, key, os.Stderr)
+		adminKey, err := consoleKey(pub, key, filepath.Join(cfg.CADir, "console.key"), os.Stderr)
 		if err != nil {
 			return err
 		}
@@ -205,7 +205,7 @@ func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
 		for id, deadline := range c.Next.Expires {
 			deadlines[string(id)] = deadline
 		}
-		details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
+		details := rulehistory.Attribution{Failed: c.Failure != nil, BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 			slog.Warn("rule history not recorded", "error", err)
 		} else if n > 0 {

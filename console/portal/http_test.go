@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console"
 	"net/http"
@@ -38,7 +39,8 @@ func portalFixture(t *testing.T) (*Portal, *Broker, console.TicketIssueRequest, 
 
 type testKey string
 
-func (k testKey) Match(v string) bool { return v == string(k) }
+func (k testKey) Derive(s string) []byte { h := sha256.Sum256([]byte(string(k) + s)); return h[:] }
+func (k testKey) Match(v string) bool    { return v == string(k) }
 func request(h http.Handler, method, path, token, origin string, body any) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
 	if body != nil {
@@ -175,5 +177,24 @@ func TestHTTPSessionExpiryAndCascade(t *testing.T) {
 	now = now.Add(console.ScopedSessionTTL)
 	if w = request(p, "GET", "/api/status?schema=1&instance_id=one", session.Session, "", nil); w.Code != 401 {
 		t.Fatal("expired session", w.Code)
+	}
+}
+
+func TestScopedLogoutNotInterceptedByLocalCookie(t *testing.T) {
+	p, b, q, ctx := portalFixture(t)
+	ticket, err := b.Issue(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.Exchange(ctx, console.TicketExchangeRequest{Meta: q.Meta, Ticket: ticket.Token, Binding: q.Binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(p, "DELETE", "/api/session", session.Bearer, q.Binding.Origin, q.Meta)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = request(p, "GET", "/api/status?schema=1&instance_id=one", session.Bearer, "", nil); w.Code != 401 {
+		t.Fatal("S logout kept bearer", w.Code)
 	}
 }

@@ -21,13 +21,14 @@ HTTP-обработчики удалены. Их прежние тесты ис�
 ### L
 
 - `console/portal.Listener`: отдельный bind, TLS по конфигурации, запрет нового
-  bind после незавершённого drain, освобождение порта, rebind и terminal close.
+  bind после незавершённого drain до ForceClose, освобождение порта, rebind и terminal close.
 - В плагине обязательный отдельный ключ из environment, минимум 32 байта,
   constant-time сравнение SHA-256. Loopback не освобождает от авторизации.
 - Публичны только точные пути shell/ассетов; API требует credential.
 - Прежний cookie-вход прокси сохранён. Cookie-мутации требуют HMAC-привязанный
-  `X-CSRF-Token`, возвращаемый при входе, и same-origin проверку. Bearer UI
-  хранится только в памяти, reload требует входа заново.
+  `X-CSRF-Token`, возвращаемый при входе/GET session, и same-origin проверку.
+  После рецензии HTTPS UI L использует общую 30-дневную cookie и переживает reload;
+  M/S и HTTP loopback L используют bearer в памяти.
 
 ### M
 
@@ -59,8 +60,10 @@ HTTP-обработчики удалены. Их прежние тесты ис�
   listener L. Токены не попадают в URL, iframe src или Web Storage.
 - Реализованы ready/ticket/status postMessage и renewal S5 с проверками
   source/origin/schema/instance/nonce; `frame-ancestors` задаётся allowlist MC.
-- Quiesce, reconfigure и disable прекращают приём, отзывают выдачи и дожидаются
-  запросов перед закрытием общих engine/journal. Ошибка drain запрещает замену.
+- Quiesce и disable прекращают приём и отзывают выдачи. Обычный reconfigure
+  сохраняет mount и S-сессии; реальная замена listener использует drain, а после
+  таймаута — ForceClose с warning. Активные операции удерживают прежний runtime.
+  Quiesce/unload .so по-прежнему запрещает выгрузку при незавершённой работе.
 
 ### Подключение S12
 
@@ -177,8 +180,8 @@ CPA не прогонялись. Renewal/source/origin/nonce проверены 
 
 - `/api/v1` прокси теперь S3: точные paths + query, Meta, новые DTO/errors и CAS.
   Старые динамические HTTP paths больше не доступны.
-- UI credential только в памяти: reload требует нового входа. Для внешних
-  cookie-клиентов L мутации требуют `X-CSRF-Token` из ответа login.
+- HTTPS L использует cookie и восстанавливает вход после reload; M/S credentials
+  остаются в памяти. Cookie-мутации L требуют `X-CSRF-Token` из login/GET session.
 - При включённом портале `/llm-guard/status` — S3 status, статус плагина находится
   в `/llm-guard/plugin-status`; `/health` учитывает ошибки портала.
 - M требует ABI schema >=6, S — HTTPS с отдельным origin и разрешённым MC origin.
@@ -189,8 +192,112 @@ CPA не прогонялись. Renewal/source/origin/nonce проверены 
 
 Блокеров реализации нет. Независимую рецензию и интеграцию проводит координатор.
 Stock CPA не даёт надёжного уведомления о будущих изменениях таблицы routes:
-самопроверка относится к текущему mount и повторяется после reconfigure;
+самопроверка относится к текущему mount; обычный reconfigure теперь сохраняет
+его подтверждение, замена транспорта запускает новую проверку;
 S4d устраняет эту неопределённость. В M полномочия полного CPA key вне портала
 не ограничиваются scopes UI. Общий CPA management subject не является
 персональным пользователем. Ограничения S5 Bun lockfile/verify остаются в отчёте
 S5; этот поток не менял MC package manager или патч.
+
+## Исправления по рецензии Claude — 30 ноября 2026
+
+Перед правками влита интеграция `c129cb3` (fast-forward). Рецензия сохранена
+в `S13-review-claude.md` вместе с таблицей «находка → решение → тест».
+Все шесть важных решений координатора реализованы. Помимо зоны console/
+и плагина, по пункту 6 изменён `cmd/llm-guard`; по пункту 4 минимально
+изменён `internal/guard` прокси: прежний callback тоже отбрасывал Reload error,
+поэтому теперь оба хоста используют `rulesmgr.SetPublisher`. Регрессионный
+`TestProxyRuleEditWaitsForEnginePublication` закрывает это поведение.
+
+Основные результаты:
+
+- Стабильный listener/broker/S при reconfigure; переключение сервисов на новый
+  runtime без отзыва. Старые операции удерживают runtime до возврата, включая
+  обработчики, которые ещё читают HTTP body. При замене таймаут drain приводит
+  к warning/ForceClose и работающему новому listener, а не постоянному 503.
+- Stock CPA: безопасный origin, два probe вместо 69, transient backoff.
+  Полное подтверждение точных маршрутов остаётся преимуществом S4d.
+- Публичный plaintext bind запрещён. Явный listener_url обязателен для listen.
+- Правка подтверждается только после Reload; отказ виден в HTTP/UI и истории
+  как outcome=failed. Snapshot/baseline не продвигаются; console edit, expiry,
+  promote и pack installation откатывают собственные записи с CAS-защитой.
+- Общая L-cookie в console/localauth, восстановление CSRF через GET session,
+  30 дней. Bearer S logout отдельно проверен, чтобы cookie-обработчик не
+  перехватил отзыв scoped-сессии.
+- Автоключ прокси в ca_dir/console.key (0600), однократное раскрытие при создании;
+  случайный ключ без project key теперь тоже переживает рестарт. Переменная
+  LLM_GUARD_ADMIN_KEY сохраняет приоритет.
+
+### Проверки этой правки
+
+Все Go-процессы запускались последовательно, с окружением:
+
+```sh
+export GOCACHE=/home/user/llmguard-research/gocache-shared
+export GOTMPDIR=/home/user/llmguard-research/gotmp-s13
+export GOMAXPROCS=2
+```
+
+В каждом из `.`, `console` и `plugins/cliproxy` выполнены:
+
+```sh
+go test -p 1 ./...
+go vet -p 1 ./...
+```
+
+Результат: PASS во всех пакетах; vet без вывода. Финальные журналы:
+`/home/user/llmguard-research/s13-{root,console,plugin}-final.log`.
+Новые регрессии проверяют отказ Reload и аудит, rollback и повтор expiry,
+восстановление cookie/CSRF/expiry, сохранение S при повторном enable,
+небезопасный bind/origin, backoff, ровно два probe и принудительную замену.
+`gofmt -l` всех Go-файлов затронутых модулей — пусто; `git diff --check` — пусто.
+`node --test console/ui/transport.test.mjs` — 5/5 PASS.
+
+Изолированный браузерный стенд собран командой:
+
+```sh
+go build -p 1 -o /home/user/llmguard-research/s13-browser/fixture ./console/portal/testdata/browser.go
+node console/ui/browser.mjs
+```
+
+Стенд запускался с `PORTAL_BROWSER_DIR=/home/user/llmguard-research/s13-browser-review`.
+Playwright: `/home/user/llmguard-research/npm-cache-s13/_npx/d537ee5ee2a13f03/node_modules/playwright/index.mjs`,
+Chromium: `/home/user/llmguard-research/s13-chromium/chrome-linux/headless_shell`,
+`LD_LIBRARY_PATH=/home/user/llmguard-research/s13-browser-libs/root/usr/lib/x86_64-linux-gnu`,
+`FONTCONFIG_FILE=/home/user/llmguard-research/s13-browser-libs/fonts.conf`.
+L reveal, cookie reload, сохранение существующего правила после reload,
+M memory-only/reload, S cascade — PASS, ошибок JS нет; `deep.png` в каталоге стенда.
+
+Последняя версия .so собрана и проверена на стендах строго по одному CPA:
+
+```sh
+GOFLAGS='-p=1' plugins/cliproxy/scripts/build.sh /home/user/llmguard-research/s13-stand/plugins/llm-guard.so
+python3 /home/user/llmguard-research/s13-stand/check-stock.py
+python3 /home/user/llmguard-research/s13-stand/run-browser.py
+```
+
+Build: экспорт только `cliproxy_plugin_init`, экспортов `sqlite3_*` — 0.
+Stock: `unconfirmed -> self_checked; ... accepted: 2`.
+Настоящие patched CPA + MC S5: меню/iframe/exchange/API PASS; два изменения
+debug с сохранением S bearer PASS; M resources/editor PASS; navigation revoke
+с HTTP 401 старого bearer PASS; MC reload без remembered key PASS; прямой
+L-cookie вход в плагин и reload PASS. После сценариев процессы завершены.
+
+### Миграция и остаточные ограничения
+
+Конфигурации HTTP non-loopback listener и management_origin теперь ошибочны;
+для listener требуется listener_url. M/S секреты по-прежнему memory-only,
+на HTTPS L больше не нужно вводить ключ после каждого reload. Новая API
+`GET session` возвращает CSRF только same-origin и только с действующей cookie.
+Случайный локальный console key стал устойчивым между перезапусками.
+`Change.Failure` обозначает отказ publisher: подписчик истории не должен
+считать такую запись применённой политикой.
+
+Мелкие замечания оставлены явно: L-cookie пока не имеет сохраняемого серверного
+реестра отзыва (DELETE удаляет cookie браузера, украденная копия живёт до TTL
+или смены ключа); S-аудит использует общий CPA subject без дополнительных
+ticket/session ID. S5 уже отзывает предыдущий ticket после renewal ACK и
+tickets текущей вкладки при уходе; дополнительный all_for_subject не добавлен.
+Полный 15-минутный renewal в браузере и выгрузка/подмена .so с зависшим
+обработчиком в реальном CPA не запускались: HTTP/Go тесты проверяют expiry,
+отзыв, drain и ForceClose, настоящий CPA — обычный reconfigure.

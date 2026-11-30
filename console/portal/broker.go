@@ -243,11 +243,14 @@ func (b *Broker) prune(now time.Time) {
 	}
 }
 
-// SetEnabled revokes all outstanding credentials, including on re-enable.
+// SetEnabled revokes outstanding credentials when the enabled state changes.
 // Call on disable, quiesce, restart or a change to management grants.
 func (b *Broker) SetEnabled(enabled bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.enabled == enabled {
+		return
+	}
 	clear(b.grants)
 	clear(b.sessions)
 	b.enabled = enabled

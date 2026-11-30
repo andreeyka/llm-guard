@@ -165,7 +165,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		}
 	}()
 	r.rules, err = rulesmgr.NewWithSources(filepath.Join(cfg.DataDir, rulesDir), true,
-		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.onRules, r.recordRules)
+		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.recordRules)
 	if err != nil {
 		return nil, fmt.Errorf("rules: %w", err)
 	}
@@ -197,6 +197,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		return nil, err
 	}
 	r.e, r.closeStore = e, closeStore
+	r.rules.SetPublisher(r.onRules)
 	r.runRules()
 	complete = true
 	return r, nil
@@ -299,14 +300,13 @@ func (r *realEngine) runRules() {
 
 // onRules publishes a rules manager change (portal edit, pack update,
 // expiry, promote) to the running engine.
-func (r *realEngine) onRules(c rulesmgr.Change) {
-	defer func() { _ = recover() }()
+func (r *realEngine) onRules(c rulesmgr.Change) error {
 	if r.e == nil || c.Next == nil {
-		return // initial load: NewEngine compiles the first policy itself
+		return nil // initial load: NewEngine compiles the first policy itself
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.publish(context.Background(), r.cfg, c.Next)
+	return r.publish(context.Background(), r.cfg, c.Next)
 }
 
 // publish must be called with r.mu held.

@@ -137,7 +137,7 @@ func TestConsoleSessionRejectsCrossSiteAndMalformedRequests(t *testing.T) {
 		{http.MethodPost, map[string]string{"Content-Type": "text/plain", "Sec-Fetch-Site": "same-origin"}, body, 415},
 		{http.MethodPost, map[string]string{"Content-Type": "application/json"}, `{"key":` + strings.Repeat(" ", 5000) + `"x"}`, 400},
 		{http.MethodDelete, map[string]string{"Sec-Fetch-Site": "cross-site"}, "", 403},
-		{http.MethodGet, nil, "", 405},
+		{http.MethodGet, nil, "", 401},
 	}
 	for _, c := range cases {
 		w := f.do(c.method, sessionPath, c.body, c.header)

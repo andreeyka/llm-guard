@@ -95,8 +95,9 @@ func (a Audit) expect(snap *Snapshot) error {
 	return nil
 }
 
-// Change is passed to listeners after a new snapshot is published.
+// Change is passed to listeners after publication, or with Failure on rejection.
 type Change struct {
+	Failure error // publisher rejected candidate; running snapshot is unchanged
 	Audit
 	// Release transitions are audited even if higher layers hide every rule change.
 	BundleBefore, BundleAfter string
@@ -116,6 +117,7 @@ type Manager struct {
 	mu                               sync.Mutex
 	current                          atomic.Pointer[Snapshot]
 	listeners                        []func(Change)
+	publisher                        func(Change) error
 	problemListeners                 []func(*Problem)
 	now                              func() time.Time
 	// readOnly keeps every change in memory, for checks.
@@ -189,7 +191,8 @@ func (m *Manager) Engine() *detect.Engine { return m.Snapshot().Engine }
 func (m *Manager) Dir() string { return m.ruleDir }
 
 // OnChange registers a listener called, in order, after every published
-// change. It runs under the manager lock and must not call back into it.
+// change and rejected publication (Change.Failure != nil). It runs under the
+// manager lock and must not call back into it.
 func (m *Manager) OnChange(f func(Change)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -458,8 +461,13 @@ func (m *Manager) reloadLocked(trigger Trigger, audit Audit) error {
 	previous := m.Snapshot()
 	change := Change{Trigger: trigger, Previous: previous, Next: loaded, Audit: audit}
 	if next == loaded {
-		m.publish(change)
+		if err := m.publish(change); err != nil {
+			return err
+		}
 	} else {
+		if err := m.accept(Change{Trigger: trigger, Previous: previous, Next: next, Audit: audit}); err != nil {
+			return err
+		}
 		if audit.Applied != nil {
 			*audit.Applied = next.Revision
 		}
@@ -502,12 +510,38 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 	return m.rebuild(next, console)
 }
 
-func (m *Manager) publish(c Change) {
+// SetPublisher installs the synchronous production policy commit. It runs under
+// the manager lock before the snapshot and success notifications are published.
+func (m *Manager) SetPublisher(f func(Change) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.publisher = f
+}
+func (m *Manager) accept(c Change) error {
+	if m.publisher == nil {
+		return nil
+	}
+	if err := m.publisher(c); err != nil {
+		c.Failure = err
+		m.failed(c.Trigger, c.Next.in.files, err)
+		m.reportProblem(Describe(err))
+		for _, f := range m.listeners {
+			f(c)
+		}
+		return err
+	}
+	return nil
+}
+func (m *Manager) publish(c Change) error {
+	if err := m.accept(c); err != nil {
+		return err
+	}
 	m.current.Store(c.Next)
 	if c.Audit.Applied != nil {
 		*c.Audit.Applied = c.Next.Revision
 	}
 	m.recordChange(c)
+	return nil
 }
 
 func (m *Manager) recordChange(c Change) {
