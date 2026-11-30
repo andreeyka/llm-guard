@@ -158,9 +158,6 @@ func (a *Audited) Request(f *proxy.Flow) {
 	start := time.Now()
 	a.Addon.Request(f)
 	elapsed := time.Since(start).Nanoseconds()
-	if !c.x.known && c.x.format == "" {
-		return
-	}
 	c.record.RequestProcessingNS = &elapsed
 	// Unsupported operations can be decided before the decoder is called.
 	if c.record.RequestBodyBytes == nil && (enc == "" || enc == "identity") {
@@ -179,7 +176,7 @@ func (a *Audited) Request(f *proxy.Flow) {
 func (a *Audited) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	r = a.Addon.StreamRequestModifier(f, r)
 	c := a.capture(f)
-	if c == nil || !f.Stream || r == nil || !c.x.known || c.x.status == "blocked" {
+	if c == nil || !f.Stream || r == nil || c.x.status == "blocked" {
 		return r
 	}
 	enc := f.Request.Header.Get("Content-Encoding")
@@ -201,7 +198,7 @@ func (a *Audited) Responseheaders(f *proxy.Flow) {
 }
 func (a *Audited) Response(f *proxy.Flow) {
 	c := a.capture(f)
-	if c == nil || (!c.x.known && c.x.format == "") {
+	if c == nil {
 		a.Addon.Response(f)
 		return
 	}
@@ -217,7 +214,7 @@ func (a *Audited) Response(f *proxy.Flow) {
 }
 func (a *Audited) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	c := a.capture(f)
-	if c == nil || (!c.x.known && c.x.format == "") || !f.Stream {
+	if c == nil || !f.Stream {
 		return a.Addon.StreamResponseModifier(f, r)
 	}
 	restoring := c.x.streamType != ""
@@ -285,9 +282,6 @@ func (a *Audited) FlowFinished(f *proxy.Flow, written int64, complete bool) {
 	}
 	c := v.(*capturedFlow)
 	x := c.x
-	if !x.known && x.format == "" {
-		return
-	}
 	r := c.record
 	r.Finished = time.Now()
 	r.Format = string(x.format)
