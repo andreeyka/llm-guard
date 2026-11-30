@@ -60,3 +60,61 @@ GOTMPDIR=/home/user/llmguard-research/gotmp-review-s1
 ## Что осталось
 
 Исправить блокер R1 и учёт/предварительное ограничение работы R2–R3 поверх интеграционной ветки, добавить регрессии на найденные случаи; желательно дополнить WS-тесты по R4. Изменений реализации и коммитов рецензент не делал.
+
+## Повторная проверка (Claude)
+
+Дата: 2026-11-30. Проверены коммиты `a8dd5be`, `6369a22` и `466f1bd` ветки `andreeyka/s1-hotfix`. Рабочая копия не менялась; мои воспроизводители лежат вне репозитория (`/home/user/llmguard-research/s1-review-claude/`) и подключаются через Go overlay.
+
+Во всех командах:
+
+```sh
+GOCACHE=/home/user/llmguard-research/gocache-review-s1-claude
+GOTMPDIR=/home/user/llmguard-research/gotmp-review-s1-claude
+```
+
+**Вердикт: R1, R2 и R3 закрыты, R4 закрыт для проверенных вариантов. Найден новый блокер N1.** Это унаследованный путь вендорного прокси. Автор сам указал на него как на открытый вопрос (`GetTunnelType` при неполном заголовке). Обычный HTTP внутри CONNECT, если первое чтение не содержит весь заголовок запроса, идёт сырым TCP-туннелем мимо всех аддонов. При заводском `block` оригинал доходит до зарегистрированного endpoint.
+
+### Запуски
+
+| Команда | Результат |
+|---|---|
+| `go test ./internal/detect ./internal/endpoints ./internal/domain ./internal/config ./internal/guard -count=1` | все `ok` (guard 19.7 s) |
+| `go test -overlay /home/user/llmguard-research/s1-review-overlay.json ./internal/detect ./internal/guard -run TestReview -v -count=1` | Воспроизводители Codex. **detect: 3 FAIL** — это ожидаемо, потому что они утверждают наличие дефекта. Теперь `[0-9]{2,}` на `"11"+1 MiB`: `examined=0 charged=0 err=budget exceeded` при лимите 3. Лимит 1: `Used:0 Requested:1048576` — поиск не начался. 100 правил на 1 MiB: отказ при `scan_used=3141642` из 3 145 728. **guard: PASS** — 16 случаев admission: маленький запрос — 200, маскирован, канарейки нет; остальные 15 — 413/422 и `provider_requests=0` |
+| `go test -overlay /home/user/llmguard-research/s1-review-claude/overlay.json ./internal/guard -run TestClaudeReviewTunnelPartialHeader -v -count=1` | Мой воспроизводитель N1, лог `/home/user/llmguard-research/s1-review-claude/tunnel.log`, вывод ниже |
+
+```
+RESULT control: one write           status=200 provider_requests=1 canary_in_clear=false
+RESULT header > 4096 bytes          status=200 provider_requests=1 canary_in_clear=true
+RESULT header split in two writes   status=200 provider_requests=1 canary_in_clear=true
+RESULT ws control                   status=422 provider_requests=0
+RESULT ws header > 4096             status=200 provider_requests=1 ws_upgrades=1
+RESULT ws split in two writes       status=200 provider_requests=1 ws_upgrades=2
+RESULT ws two Connection lines      status=422 provider_requests=0
+RESULT ws Upgrade token list        status=422 provider_requests=0
+```
+
+Условия эксперимента:
+- конфигурация `{}`, то есть `block` по умолчанию;
+- endpoint `provider/v1/responses` зарегистрирован;
+- клиент шлёт `CONNECT host:port`, затем внутри туннеля открытым текстом `POST /v1/responses` с JSON-телом, содержащим канарейку.
+
+### Находки
+
+| ID | Важность | file:line | Суть | Предложение |
+|---|---|---|---|---|
+| N1 | **блокер** | `third_party/go-mitmproxy/proxy/entry.go:56` (`bufio.NewReader`, 4096 B), `:356-367`, `:405`, `:436-446`, `:491`; `third_party/go-mitmproxy/internal/helper/helper.go:82-97` | Внутри CONNECT без TLS тип туннеля выбирается по `PeekBuffered()` — это только то, что пришло первым чтением, не больше 4096 байт. Если там нет полного заголовка (заголовок больше 4 KiB или клиент отправил его двумя записями), `GetTunnelType` получает ошибку разбора и возвращает `TunnelTypeOther`. Тогда `transfer()` гонит сырой TCP: `Requestheaders`/`Request` не вызываются, и тело с канарейкой уходит провайдеру зарегистрированного адреса при `block` (см. вывод выше). То же для WebSocket: upgrade доходит до провайдера, `answeredTunnelUpgrade` не вызывается. Дефект унаследован от upstream, его не внёс S1, но он опровергает обещание «при block нет пути отправки оригинала» и как раз отвечает на открытый вопрос автора про `GetTunnelType`. Затронуты клиенты, которые используют CONNECT и для `http://` (например, туннелирующие proxy agent'ы), и запросы с большими заголовками | Не классифицировать по неполному буферу. Вариант А (минимальный): если первые байты — токен HTTP-метода (`[A-Z]+ `), то это HTTP; дочитать заголовок до `\r\n\r\n` с лимитом (например, 64 KiB) и дедлайном `ReadHeaderTimeout`; если не дочитан — закрыть соединение, а не уходить в `transfer`. Вариант Б: весь не-TLS трафик внутри CONNECT отдавать `attacker.listener` (`http.Server` сам разберёт заголовок любой длины и WS-upgrade через `ServeHTTP`, где аддоны уже вызываются), а сырой `transfer` оставить только для `ShouldIntercept=false`. Регрессия — сценарии моего воспроизводителя: заголовок больше 4 KiB и разрез в первой записи, для POST и WS; провайдер получает 0 байт |
+| N2 | важно | `internal/endpoints/match.go` (`splitURL`, `compareParts`, `Compatible`) | Совместимые пути сравниваются посегментно точно. `/v1/chat/completions/` (хвостовой слэш даёт лишний пустой сегмент), `/v1//chat/completions`, `/V1/chat/completions` не считаются защищаемыми. Многие шлюзы (Express по умолчанию — регистронезависимый и нестрогий к слэшу; редиректы Starlette) такие пути принимают, и оригинал уходит, пусть и при опечатке клиента. Путей с префиксом (`/api/v1/chat/completions` у OpenRouter-подобных шлюзов) нет; это граница реестра, она задокументирована | Для `compatible:` нормализовать путь в сторону защиты: схлопывать `//`, игнорировать хвостовой `/`, сравнивать без учёта регистра. Ошибиться здесь можно только в безопасную сторону — лишним отказом. Рассмотреть суффиксное сопоставление (`*/v1/chat/completions`) как отдельный явный тип записи реестра |
+| N3 | мелочь | `internal/guard/admission.go` (`route`, `consistent`) | Для совместимых путей теперь действует `format_conflict`. Легитимные запросы без основного поля уходят в 422: Responses только с `previous_response_id` без `input`, Gemini только с `cachedContent`. Раньше так было лишь для зарегистрированных endpoint; это функциональная регрессия, не утечка | Проверить на фикстурах `testdata/providers`. Если такие формы реальны, считать отсутствие текстовых полей допустимым — маскировать нечего — вместо конфликта |
+| N4 | мелочь | `internal/detect/meter.go:1-53`; `internal/detect/matcher.go` (`attempt`, `findInRuns`) | Единица бюджета — прочитанные байты, а не CPU. Стоимость NFA на байт зависит от размера правила, поэтому тяжёлый regexp может стоить в разы больше при той же оплате. Это ограничено компиляцией правил, а не бюджетом | Достаточно записать в документацию. Если понадобится, умножать списание на вес программы правила (`len(prog.Inst)`) |
+| N5 | мелочь | `internal/guard/websocket_transport_test.go` (`TestWebSocketHeaderVariants`) | Варианты заголовков проверены только в absolute-form, не внутри CONNECT. Я проверил вручную: внутри CONNECT две строки `Connection` и `Upgrade: h2c, websocket` дают 422 и 0 upgrade, потому что `GetTunnelType` видит их как HTTP, а дальше срабатывает `websocketUpgrade` аддона. Регрессии на это нет. HTTP/2 extended CONNECT (RFC 8441) внутри TLS-туннеля не проверялся | Добавить случаи CONNECT в `TestWebSocketHeaderVariants` вместе с регрессией N1 |
+
+### Ответы на пункты задания
+
+| # | Пункт | Вывод |
+|---|---|---|
+| 1 | R1 | **Закрыт** для admission в аддоне. Раздел `compatible:` есть в реестре, решение о защите принимается в `Requestheaders` до чтения тела (`internal/guard/addon.go:87-120`), ветка тихого release удалена. Воспроизводитель Codex и `TestCompatibleGatewayFailsClosed` проходят через настоящий прокси: большой, chunked, gzip сверх распакованного лимита, битый gzip, неизвестная кодировка, битый JSON, `format_conflict` и не-JSON дают 413/422 и 0 запросов; маленький запрос маскируется. Транспортный обход — N1, нормализация пути — N2 |
+| 2 | R2/R3 | **Закрыты.** `scanMeter` оплачивает выделение серий, включая отвергнутые байты (порциями до 4 KiB, до чтения следующей порции), индексацию начал рун (резерв всей длины до прохода), `prefixSkip` (прочитанное или `firstRun`), окна regexp (`matchReader` ограничен `allowance()`) и полный повтор (резерв до запуска). Способа заставить поиск работать без оплаты я не нашёл. `possible()` использует уже оплаченные данные prepass, опасный путь `opaque` списывает поле до `FindAll`, постобработка совпадений ограничена их длиной. Перерасход — не больше одной порции 4 KiB на вызов правила. `per_kib` = 64 KiB подтверждён в `builtin`-умолчаниях и в отчёте. Тест `TestMatcherChargesEveryByte` использует независимую нижнюю границу (`≥ len(field)`), `TestEngineChargesRejectedRuns` — `≥ 100 × len`, то есть они ловят R2, а не сверяют счётчик сам с собой |
+| 3 | R4 и патч | Патч `answeredTunnelUpgrade` минимален и корректен в том, что делает: парсит уже прочитанный handshake, вызывает `Requestheaders` всех аддонов, при ответе пишет его и закрывает туннель, при ошибке разбора возвращает false. Но это не закрывает путь целиком: при неполном заголовке до него не доходит вообще — N1. Другие пути: absolute-form и TLS внутри CONNECT идут через `attacker.ServeHTTP` (`http.Server`), где аддоны вызываются; `directTransfer` (`entry.go:293-318`) — только для `ShouldIntercept=false`, то есть для осознанного bypass |
+| 4 | Регрессии | По R1–R3 тесты проверяют отсутствие дефекта: независимые границы, 0 запросов к провайдеру, отсутствие канарейки. Не хватает регрессий N1 и N5 (CONNECT с неполным или большим заголовком, варианты заголовков внутри CONNECT) |
+
+**Что сделать перед слиянием:** исправить N1 в `third_party/go-mitmproxy` по варианту А или Б, добавить мой сценарий как регрессию и дописать раздел в `GUARD-PATCH.md`. N2 желательно сделать в том же потоке, потому что это тоже путь отправки оригинала, хотя и при нестандартном пути.
