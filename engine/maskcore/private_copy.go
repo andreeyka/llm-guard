@@ -45,7 +45,7 @@ func Reveals(ctx context.Context, engine *detect.Engine, body []byte, turn *Turn
 			if e == nil {
 				continue
 			}
-			scan, err := reader.read(ctx, e, domain.Redact, f, &budget)
+			scan, err := reader.read(ctx, e, f, &budget)
 			if err != nil {
 				return err
 			}

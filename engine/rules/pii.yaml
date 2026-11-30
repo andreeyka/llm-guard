@@ -1385,11 +1385,16 @@ rules:
       category: PII
       action: enforce
       # Unit/hemisphere markers distinguish angular notation from arbitrary numbers.
+      # Case sensitive on purpose: hemispheres are capital N, S, E, W and the
+      # degree unit is a sign or "deg". Lower-case letters and a bare "d"
+      # would make every hexadecimal string in code and logs a candidate.
       pattern: '{{angular_coordinates}}'
-      flags: [IGNORECASE]
       boundary: coordinate
       checks: [coordinates]
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55°45′21″N 37°37′03″E', 'N55.75 E37.61', '55°45′21″ с. ш., 37°37′03″ в. д.', '55 deg 45'' N, 37 deg 37'' E']
+        skip: ['55.75°n 37.6°e', 'n55 e37', '55d 45m 21s N 37d 37m 03s E', 'id d192e95e 5d3e']
     - id: coordinates_labeled
       category: PII
       action: enforce
@@ -1458,11 +1463,15 @@ rules:
     - id: coordinates_grid
       category: PII
       action: enforce
+      # UTM, MGRS and Plus Codes are written in capitals. Without case folding
+      # hexadecimal strings stop being candidates.
       pattern: '{{grid_coordinates}}'
-      flags: [IGNORECASE]
       boundary: identifier
       checks: [grid_coordinates]
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['33U 448251 5411932', '31UDQ4825111932', '849VCWC8+R9', '33U 448251mE 5411932mN']
+        skip: ['33u 448251 5411932', '31udq4825111932', '849vcwc8+r9', '5c86526639ad192e95ec51483361268dd7a9343a']
     - id: coordinates_short_plus
       category: PII
       action: enforce

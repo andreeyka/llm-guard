@@ -14,27 +14,26 @@ import (
 )
 
 const (
-	hspace  = `[\t\p{Zs}]`
-	ws      = hspace + `*`
-	hem     = `(?:[NSEW]|[СЮ]\.?\s*Ш\.?|[ВЗ]\.?\s*Д\.?)`
+	hspace = `[\t\p{Zs}]`
+	ws     = hspace + `*`
+	// Latin hemispheres are capital letters; the Russian designators are
+	// abbreviated words and match in either case.
+	hem     = `(?:[NSEW]|(?i:[СЮ]\.?\s*Ш\.?|[ВЗ]\.?\s*Д\.?))`
 	sign    = `[+−-]?`
 	frac    = `(?:[.,][0-9]{1,15})?`
 	deg     = sign + `[0-9]{1,3}`
 	minsec  = `[0-9]{1,2}`
 	degUnit = `(?:[°º˚]|deg|d)`
-	minUnit = `[′’'m]`
-	secUnit = `(?:['′]{2}|[″”"s])`
-	// Longest alternatives go first; the regex scanner is leftmost-first.
-	marked       = deg + `(?:` + ws + degUnit + ws + minsec + ws + minUnit + ws + minsec + frac + ws + secUnit + `|` + ws + degUnit + ws + minsec + frac + ws + minUnit + `|` + frac + ws + degUnit + `)`
-	componentSep = `(?:` + ws + `:` + ws + `|` + hspace + `+)`
-	spaced       = deg + componentSep + minsec + `(?:` + componentSep + minsec + `)?` + frac
-	angle        = `(?:` + marked + `|` + spaced + `|` + deg + frac + `)`
-	pairSep      = `(?:` + ws + `[,;]` + ws + `|` + hspace + `+)`
-	optionalSep  = `(?:` + pairSep + `)?`
-	// AngularPattern requires explicit hemispheres or units. The catalog
-	// supplies case folding. A form with a hemisphere on one axis only is
-	// deliberately excluded because the unmarked axis order is ambiguous.
-	AngularPattern = `(?:` + hem + ws + angle + optionalSep + hem + ws + angle + `|` + angle + ws + hem + optionalSep + angle + ws + hem + `|` + marked + pairSep + marked + `)`
+	// searchDegUnit is the degree unit a search accepts. A bare "d" (55d45m)
+	// turns every hexadecimal string of code and logs into a candidate, so
+	// only the parser reads it.
+	searchDegUnit = `(?:[°º˚]|deg)`
+	minUnit       = `[′’'m]`
+	secUnit       = `(?:['′]{2}|[″”"s])`
+	componentSep  = `(?:` + ws + `:` + ws + `|` + hspace + `+)`
+	spaced        = deg + componentSep + minsec + `(?:` + componentSep + minsec + `)?` + frac
+	pairSep       = `(?:` + ws + `[,;]` + ws + `|` + hspace + `+)`
+	optionalSep   = `(?:` + pairSep + `)?`
 	// PlainPattern is intended for labeled values such as "GPS: 55, 37".
 	PlainPattern = deg + frac + pairSep + deg + frac
 	isoFrac      = `(?:\.[0-9]{1,15})?`
@@ -46,11 +45,32 @@ const (
 	ISOPattern = isoLatitude + isoLongitude + isoAltitude + `/`
 )
 
+// markedAngle is an angle with explicit units. Longest alternatives go
+// first; the regex scanner is leftmost-first.
+func markedAngle(unit string) string {
+	return deg + `(?:` + ws + unit + ws + minsec + ws + minUnit + ws + minsec + frac + ws + secUnit + `|` + ws + unit + ws + minsec + frac + ws + minUnit + `|` + frac + ws + unit + `)`
+}
+
+func anyAngle(unit string) string {
+	return `(?:` + markedAngle(unit) + `|` + spaced + `|` + deg + frac + `)`
+}
+
+func angularPair(unit string) string {
+	angle, marked := anyAngle(unit), markedAngle(unit)
+	return `(?:` + hem + ws + angle + optionalSep + hem + ws + angle + `|` + angle + ws + hem + optionalSep + angle + ws + hem + `|` + marked + pairSep + marked + `)`
+}
+
 var (
-	directionRE = regexp.MustCompile(`(?i)(?:^` + hem + `|` + hem + `$)`)
-	numberRE    = regexp.MustCompile(sign + `[0-9]+(?:[.,][0-9]+)?`)
-	axisRE      = regexp.MustCompile(`(?i)^(?:` + angle + `)$`)
-	isoRE       = regexp.MustCompile(`^(` + isoLatitude + `)(` + isoLongitude + `)` + isoAltitude + `/$`)
+	// AngularPattern requires explicit hemispheres or units. It is case
+	// sensitive by itself: N, S, E, W and the units deg, m, s are matched as
+	// written, the Russian designators in any case. A form with a hemisphere
+	// on one axis only is deliberately excluded because the unmarked axis
+	// order is ambiguous.
+	AngularPattern = angularPair(searchDegUnit)
+	directionRE    = regexp.MustCompile(`(?i)(?:^` + hem + `|` + hem + `$)`)
+	numberRE       = regexp.MustCompile(sign + `[0-9]+(?:[.,][0-9]+)?`)
+	axisRE         = regexp.MustCompile(`(?i)^(?:` + anyAngle(degUnit) + `)$`)
+	isoRE          = regexp.MustCompile(`^(` + isoLatitude + `)(` + isoLongitude + `)` + isoAltitude + `/$`)
 )
 
 type interval struct{ start, end int }

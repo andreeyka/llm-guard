@@ -17,10 +17,11 @@ type fieldRecord struct {
 
 // detect runs the engine over one field, through the turn's cache when it has
 // one. The key and structure select field rules, so they are part of the
-// cache key; the path is too when a rule has a scope.
-func (t *Turn) detect(ctx context.Context, engine *detect.Engine, mode domain.Mode, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
+// cache key; the path is too when a rule has a scope. Findings do not depend
+// on the mode, but they do on the engine: the observer keeps its own records.
+func (t *Turn) detect(ctx context.Context, engine *detect.Engine, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
 	var id [32]byte
-	useCache := t.Cache != nil && mode == domain.Mask
+	useCache := t.Cache != nil
 	if useCache {
 		scoped := engine.HasScope()
 		selectors := []string{f.Key, string(f.Structure)}
@@ -39,6 +40,9 @@ func (t *Turn) detect(ctx context.Context, engine *detect.Engine, mode domain.Mo
 			selector := "field"
 			if scoped {
 				selector = "scoped-field:" + t.Endpoint
+			}
+			if engine.Observing() {
+				selector = "observe-" + selector
 			}
 			batch.fieldHasher = t.Cache.hasher(t.Key, t.Revision, t.cacheFormat, selector)
 		}
