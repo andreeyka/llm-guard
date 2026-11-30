@@ -222,8 +222,13 @@ ID реестра совпадают со встроенной таблицей 
 Необъявленный член формы читается целиком: ключи, строки и структуры
 `GeoPoint`/`GeoBox`, на любой глубине. Например, читаются Chat `messages[].name`,
 Claude `citations[].cited_text`, Responses `results[].name` и Gemini
-`toolConfig.retrievalConfig.latLng`. Имена `encrypted_content` и `signature`
-в этом обходе обозначают непрозрачные значения на любой глубине.
+`toolConfig.retrievalConfig.latLng`. Непрозрачность действует только в явно объявленной позицией формы строке:
+например, подпись Claude thinking, Gemini thoughtSignature, encrypted_content
+в Responses reasoning/compaction и в результатах веб-поиска Claude. Такие же
+имена в необъявленных членах читаются обычным образом. Медиа-контейнеры имеют
+вложенные формы: filename читается, бинарные data/file_data и data:-URL
+непрозрачны, прочие URL читаются без возможности переписывания — находка
+приводит к отказу.
 Инструменты и JSON Schema пока читаются прежним обходчиком описаний;
 переход этих членов на формы выполняется отдельно.
 

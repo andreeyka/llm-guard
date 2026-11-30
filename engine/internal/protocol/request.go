@@ -185,7 +185,7 @@ func (r *redaction) parts(parts []any, path string) bool {
 func (r *redaction) part(o *jsonObject, path string) bool {
 	m := o.fields
 	before := len(r.edits)
-	signed := m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true || m["signature"] != nil
+	signed := r.format == domain.WireFormatGemini && (m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true) || r.format == domain.WireFormatClaude && str(m["type"]) == "thinking" && m["signature"] != nil
 	defer func() {
 		if signed && len(r.edits) > before {
 			r.err = &domain.Error{Code: domain.ErrorCodeInvalidOpaqueComponent}

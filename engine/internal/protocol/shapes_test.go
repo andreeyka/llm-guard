@@ -123,7 +123,7 @@ func TestShapesFunctionSyntax(t *testing.T) {
 	}
 }
 
-func TestShapesOpaqueTokensAtEveryDepth(t *testing.T) {
+func TestShapesUnlistedOpaqueNamesAreRead(t *testing.T) {
 	for _, format := range []domain.WireFormat{domain.WireFormatOpenAIChat, domain.WireFormatClaude, domain.WireFormatGemini, domain.WireFormatOpenAIResponses} {
 		body := `{"extra":{"encrypted_content":{"value":"@@","point":{"latitude":12,"longitude":34}},"nested":[{"signature":"@@"}]}}`
 		body = strings.ReplaceAll(body, "@@", secret)
@@ -131,14 +131,18 @@ func TestShapesOpaqueTokensAtEveryDepth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		seen := 0
 		_, err = doc.RedactFields(format, func(f Field) ([]domain.BodyEdit, error) {
 			if f.Text == secret || f.Structure != "" {
-				t.Errorf("opaque payload read: %+v", f)
+				seen++
 			}
 			return nil, nil
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if seen != 3 {
+			t.Fatalf("unlisted names bypassed rules: %d", seen)
 		}
 	}
 }
@@ -289,7 +293,7 @@ func checkAuxiliaryShapeFixtures(t *testing.T) {
 // can silently escape the coverage check: it needs either a request value or
 // an explicit syntax value here.
 var shapeSyntaxFixtures = map[string]string{
-	"type": `"text"`, "cache_control": `{"type":"ephemeral"}`, "signature": `"signed"`,
+	"citations": `[]`, "type": `"text"`, "cache_control": `{"type":"ephemeral"}`, "signature": `"signed"`,
 	"id": `"id1"`, "call_id": `"call1"`, "status": `"completed"`, "server_label": `"server"`, "name": `"tool"`,
 	"container_id": `"container1"`, "approval_request_id": `"approval1"`, "encrypted_content": `"opaque"`,
 	"file_id": `"file1"`, "detail": `"auto"`, "file_data": `"AAAA"`, "file_url": `"https://example.test/file"`, "filename": `"file.txt"`,

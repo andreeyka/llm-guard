@@ -60,8 +60,68 @@ func encodedArgumentsOf(key string) partHandler {
 	}
 }
 
-// media declares a type without model-readable text.
-func media(*redaction, map[string]any, string) bool { return false }
+// opaque is allowed only at positions explicitly declared by a shape.
+func opaque(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		switch m[key].(type) {
+		case nil, jsonNull, *jsonString:
+		default:
+			r.invalid()
+		}
+		return false
+	}
+}
+
+// immutableText reads a value that cannot be rewritten without losing meaning.
+func (r *redaction) immutableText(text, path string) {
+	if r.err != nil || r.visit == nil {
+		return
+	}
+	edits, err := r.visit(Field{Path: path, Text: text})
+	if err != nil {
+		r.err = err
+	} else if len(edits) > 0 {
+		r.invalid()
+	}
+}
+func optionString(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+		case *jsonString:
+			r.immutableText(v.value, joinPath(path, key))
+		default:
+			r.invalid()
+		}
+		return false
+	}
+}
+func mediaURL(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		if v, ok := m[key].(*jsonString); ok && len(v.value) >= 5 && strings.EqualFold(v.value[:5], "data:") {
+			return false
+		}
+		return optionString(key)(r, m, path)
+	}
+}
+
+var imageURLShape = shape{"url": mediaURL("url"), "detail": token("detail")}
+var audioDataShape = shape{"data": opaque("data"), "format": token("format")}
+var fileShape = shape{"file_id": identifierOf("file_id"), "file_data": opaque("file_data"), "filename": stringOf("filename")}
+var inlineDataShape = shape{"data": opaque("data"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
+var fileDataShape = shape{"fileUri": mediaURL("fileUri"), "file_uri": mediaURL("file_uri"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
+var screenshotShape = shape{"type": token("type"), "image_url": mediaURL("image_url"), "file_id": identifierOf("file_id")}
+var citationShape = shape{"type": token("type"), "cited_text": stringOf("cited_text"), "document_title": stringOf("document_title"), "title": stringOf("title"), "url": mediaURL("url"), "encrypted_index": opaque("encrypted_index"), "document_index": scalar("document_index"), "start_char_index": scalar("start_char_index"), "end_char_index": scalar("end_char_index"), "start_page_number": scalar("start_page_number"), "end_page_number": scalar("end_page_number"), "start_block_index": scalar("start_block_index"), "end_block_index": scalar("end_block_index"), "search_result_index": scalar("search_result_index")}
+var searchResultShape = shape{"type": token("type"), "url": mediaURL("url"), "title": stringOf("title"), "page_age": optionString("page_age"), "encrypted_content": opaque("encrypted_content")}
+
+func searchResultsOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		if _, ok := m[key].(*jsonArray); ok {
+			return listOf(key, searchResultShape)(r, m, path)
+		}
+		return objectOf(key, shape{"type": token("type"), "error_code": token("error_code")})(r, m, path)
+	}
+}
 
 // partRegistry holds the closed shapes selected by each format's type.
 var partRegistry map[domain.WireFormat]map[string]shape
@@ -74,31 +134,31 @@ func init() {
 }
 
 func formatParts() map[domain.WireFormat]map[string]shape {
-	base := shape{"type": token("type"), "cache_control": token("cache_control"), "signature": media}
+	base := shape{"type": token("type"), "cache_control": token("cache_control")}
 	part := func(s shape) shape { return extended(base, s) }
 	tool := part(shape{"id": identifierOf("id"), "name": token("name"), "input": requiredArguments("input")})
 	result := part(shape{"tool_use_id": identifierOf("tool_use_id"), "is_error": scalar("is_error"), "content": contentOf("content")})
 	return map[domain.WireFormat]map[string]shape{
 		domain.WireFormatOpenAIChat: {
 			"text": part(shape{"text": stringOf("text")}), "refusal": part(shape{"refusal": stringOf("refusal")}),
-			"image_url": part(shape{"image_url": media}), "input_audio": part(shape{"input_audio": media}), "file": part(shape{"file": media}),
+			"image_url": part(shape{"image_url": objectOf("image_url", imageURLShape)}), "input_audio": part(shape{"input_audio": objectOf("input_audio", audioDataShape)}), "file": part(shape{"file": objectOf("file", fileShape)}),
 		},
 		domain.WireFormatOpenAIResponses: {
 			"input_text": part(shape{"text": stringOf("text")}), "output_text": part(shape{"text": stringOf("text")}),
 			"summary_text": part(shape{"text": stringOf("text")}), "reasoning_text": part(shape{"text": stringOf("text")}), "refusal": part(shape{"refusal": stringOf("refusal")}),
-			"input_image": part(shape{"image_url": media, "file_id": identifierOf("file_id"), "detail": token("detail")}),
-			"input_file":  part(shape{"file_id": identifierOf("file_id"), "file_data": media, "file_url": media, "filename": stringOf("filename")}),
-			"input_audio": part(shape{"input_audio": media, "data": media, "format": token("format")}),
+			"input_image": part(shape{"image_url": mediaURL("image_url"), "file_id": identifierOf("file_id"), "detail": token("detail")}),
+			"input_file":  part(shape{"file_id": identifierOf("file_id"), "file_data": opaque("file_data"), "file_url": mediaURL("file_url"), "filename": stringOf("filename")}),
+			"input_audio": part(shape{"input_audio": objectOf("input_audio", audioDataShape), "data": opaque("data"), "format": token("format")}),
 		},
 		domain.WireFormatClaude: {
-			"text": part(shape{"text": stringOf("text")}), "thinking": part(shape{"thinking": stringOf("thinking")}),
-			"redacted_thinking": part(shape{"data": media}), "image": part(shape{"source": media}),
+			"text": part(shape{"text": stringOf("text"), "citations": listOf("citations", citationShape)}), "thinking": part(shape{"thinking": stringOf("thinking"), "signature": opaque("signature")}),
+			"redacted_thinking": part(shape{"data": opaque("data")}), "image": part(shape{"source": objectHandler("source", (*redaction).documentSource)}),
 			"container_upload": part(shape{"file_id": identifierOf("file_id")}),
 			"tool_use":         tool, "server_tool_use": tool, "mcp_tool_use": extended(tool, shape{"server_name": token("server_name")}),
 			"tool_result": result, "mcp_tool_result": result,
 			"document":               part(shape{"title": stringOf("title"), "context": stringOf("context"), "source": objectHandler("source", (*redaction).documentSource)}),
 			"search_result":          part(shape{"title": stringOf("title"), "source": stringOf("source"), "content": contentOf("content")}),
-			"web_search_tool_result": part(shape{"tool_use_id": identifierOf("tool_use_id"), "url": media}),
+			"web_search_tool_result": part(shape{"tool_use_id": identifierOf("tool_use_id"), "url": mediaURL("url"), "content": searchResultsOf("content")}),
 		},
 	}
 }
@@ -117,8 +177,8 @@ func requiredArguments(key string) partHandler {
 var documentSources = map[string]shape{
 	"text":    {"type": token("type"), "media_type": token("media_type"), "data": stringOf("data")},
 	"content": {"type": token("type"), "content": contentOf("content")},
-	"base64":  {"type": token("type"), "media_type": token("media_type"), "data": media},
-	"url":     {"type": token("type"), "url": media},
+	"base64":  {"type": token("type"), "media_type": token("media_type"), "data": opaque("data")},
+	"url":     {"type": token("type"), "url": mediaURL("url")},
 	"file":    {"type": token("type"), "file_id": identifierOf("file_id")},
 }
 
@@ -146,9 +206,9 @@ var geminiMembers = geminiUnion()
 
 func geminiUnion() map[string]partHandler {
 	members := map[string]partHandler{
-		"text": stringOf("text"), "inlineData": media, "inline_data": media, "fileData": media, "file_data": media,
+		"text": stringOf("text"), "inlineData": objectOf("inlineData", inlineDataShape), "inline_data": objectOf("inline_data", inlineDataShape), "fileData": objectOf("fileData", fileDataShape), "file_data": objectOf("file_data", fileDataShape),
 		"videoMetadata": token("videoMetadata"), "video_metadata": token("video_metadata"), "thought": scalar("thought"),
-		"thoughtSignature": media, "thought_signature": media, "partMetadata": readWhole("partMetadata"), "part_metadata": readWhole("part_metadata"),
+		"thoughtSignature": opaque("thoughtSignature"), "thought_signature": opaque("thought_signature"), "partMetadata": readWhole("partMetadata"), "part_metadata": readWhole("part_metadata"),
 	}
 	for name, s := range geminiObjectShapes {
 		members[name] = objectOf(name, s)
@@ -342,7 +402,7 @@ func (r *redaction) members(o *jsonObject, path string) bool {
 		}
 		h, listed := registry[key]
 		if !listed {
-			if !opaqueTokens[key] {
+			{
 				for i, k := range o.keys {
 					if k == key {
 						changed = r.text(o.names[i], joinPath(path, key)) || changed
@@ -399,23 +459,11 @@ func exceptCredentials(h partHandler) partHandler {
 	}
 }
 
-// opaqueTokens are provider-owned envelopes at every depth.
-var opaqueTokens = map[string]bool{"encrypted_content": true, "signature": true}
-
-func opaquePath(path string) bool {
-	for key := range strings.SplitSeq(path, "/") {
-		if opaqueTokens[key] {
-			return true
-		}
-	}
-	return false
-}
-
 // readWhole reads keys, string values and coordinate structures. The key
 // index supplies original key nodes to fieldWalker without rewriting JSON.
 func readWhole(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
-		if r.err != nil || opaqueTokens[key] {
+		if r.err != nil {
 			return false
 		}
 		path = joinPath(path, key)
@@ -426,10 +474,8 @@ func readWhole(key string) partHandler {
 			case *jsonObject:
 				for i, k := range v.keys {
 					at := joinPath(p, k)
-					if !opaqueTokens[k] {
-						names[at] = v.names[i]
-						collect(v.fields[k], at)
-					}
+					names[at] = v.names[i]
+					collect(v.fields[k], at)
 				}
 			case *jsonArray:
 				for i, item := range v.items {
@@ -441,16 +487,13 @@ func readWhole(key string) partHandler {
 		before := len(r.edits)
 		r.err = (fieldWalker{
 			text: func(n *jsonString, f Field) error {
-				if !r.skip[n] && !opaquePath(f.Path) {
+				if !r.skip[n] {
 					return r.field(n, f)
 				}
 				return nil
 			},
 			structure: func(f Field) error {
-				if !opaquePath(f.Path) {
-					return r.structure(f)
-				}
-				return nil
+				return r.structure(f)
 			},
 			member: func(p, k string) error {
 				if n := names[p]; n != nil {
@@ -638,15 +681,15 @@ func init() {
 		"function_call_output":    extended(hostedCall, shape{"output": contentOf("output")}),
 		"custom_tool_call":        extended(hostedCall, shape{"input": stringOf("input")}),
 		"custom_tool_call_output": extended(hostedCall, shape{"output": contentOf("output")}),
-		"reasoning":               extended(hostedCall, shape{"summary": contentOf("summary"), "content": contentOf("content")}),
+		"reasoning":               extended(hostedCall, shape{"summary": contentOf("summary"), "content": contentOf("content"), "encrypted_content": opaque("encrypted_content")}),
 		"mcp_call":                extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
 		"mcp_approval_request":    extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
 		"mcp_approval_response":   extended(hostedCall, shape{"approve": scalar("approve"), "reason": stringOf("reason")}),
 		"mcp_list_tools":          extended(hostedCall, shape{"tools": descriptionsOf("tools"), "error": stringOf("error")}),
 		"additional_tools":        extended(hostedCall, shape{"role": token("role"), "tools": descriptionsOf("tools")}),
-		"image_generation_call":   extended(hostedCall, shape{"result": media}),
-		"computer_call_output":    extended(hostedCall, shape{"output": media}),
-		"item_reference":          hostedCall, "compaction": hostedCall,
+		"image_generation_call":   extended(hostedCall, shape{"result": opaque("result")}),
+		"computer_call_output":    extended(hostedCall, shape{"output": objectOf("output", screenshotShape)}),
+		"item_reference":          hostedCall, "compaction": extended(hostedCall, shape{"encrypted_content": opaque("encrypted_content")}),
 		"configuration_update": extended(hostedCall, shape{"reasoning": token("reasoning")}),
 	}
 	for _, typ := range []string{"web_search_call", "computer_call", "local_shell_call", "local_shell_call_output", "shell_call", "shell_call_output", "apply_patch_call", "apply_patch_call_output", "file_search_call", "code_interpreter_call"} {
@@ -671,9 +714,7 @@ func (r *redaction) object(s shape, o *jsonObject, path string) bool {
 	for i, key := range o.keys {
 		h, listed := s[key]
 		if !listed {
-			if !opaqueTokens[key] {
-				changed = r.text(o.names[i], joinPath(path, key)) || changed
-			}
+			changed = r.text(o.names[i], joinPath(path, key)) || changed
 			h = readWhole(key)
 		}
 		if h != nil {
@@ -811,7 +852,7 @@ func extended(base shape, extra shape) shape {
 var hostedCall = shape{
 	"id": identifierOf("id"), "type": token("type"), "call_id": identifierOf("call_id"), "status": token("status"),
 	"server_label": token("server_label"), "name": token("name"), "container_id": identifierOf("container_id"),
-	"approval_request_id": identifierOf("approval_request_id"), "encrypted_content": media,
+	"approval_request_id": identifierOf("approval_request_id"),
 }
 
 func (r *redaction) responsesItem(o *jsonObject, path string) bool {
