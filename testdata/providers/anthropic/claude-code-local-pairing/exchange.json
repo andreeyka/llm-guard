@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-local-pairing",
+  "url": "https://api.anthropic.com/api/oauth/local_pairing",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "device": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

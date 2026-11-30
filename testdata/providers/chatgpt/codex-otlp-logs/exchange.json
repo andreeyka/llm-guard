@@ -1,0 +1,31 @@
+{
+  "id": "chatgpt-codex-otlp-logs",
+  "url": "https://ab.chatgpt.com/otlp/v1/logs",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceLogs": [
+          {
+            "scopeLogs": [
+              {
+                "logRecords": [
+                  {
+                    "body": {
+                      "stringValue": "ada@lab.test"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

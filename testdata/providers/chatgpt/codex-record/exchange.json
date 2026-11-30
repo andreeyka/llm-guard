@@ -1,0 +1,20 @@
+{
+  "id": "chatgpt-codex-record",
+  "url": "https://chatgpt.com/backend-api/record",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "chunk": {
+          "text": "my mail is ada@lab.test",
+          "seq": 1
+        }
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

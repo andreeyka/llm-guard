@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-runtime-action",
+  "url": "https://chatgpt.com/backend-api/runtime/register",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "owner": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

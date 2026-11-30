@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-plugins-action",
+  "url": "https://chatgpt.com/backend-api/plugins/export/curated",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "filter": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}
