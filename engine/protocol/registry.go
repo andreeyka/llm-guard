@@ -255,14 +255,257 @@ func geminiMember(member, field string) partHandler {
 	}
 }
 
-// providerMembers is the registry of top-level request members a format
-// sends to the provider but not to the model. The provider stores them and
-// shows them to whoever reads its logs or dashboard, so their text is read
-// like model text: a value the rules match is masked, and a member of an
-// unexpected shape is refused.
-var providerMembers = map[domain.WireFormat]map[string]partHandler{
-	domain.WireFormatOpenAIResponses: {"metadata": stringMapOf("metadata")},
-	domain.WireFormatOpenAIChat:      {"metadata": stringMapOf("metadata")},
+// requestMembers is the registry of top-level request members of a format,
+// one entry per member the provider documents. Each member is one of:
+//
+//   - conversation (nil): the messages, instructions and tools that
+//     modelPayload walks as model text;
+//   - text: a value the provider keeps or acts on that a client may fill with
+//     user data (metadata, user, safety_identifier, prompt_cache_key, stop
+//     sequences, predicted output, prompt variables, search location). The
+//     rules read it like model text, so a match is masked with the same
+//     deterministic marker as anywhere else in the scope;
+//   - identifier: a reference the engine or the provider resolves
+//     (previous_response_id, conversation). It must be a short token; text
+//     there is refused, never read, since masking it would break the reference;
+//   - option: a number, boolean, enumeration or model name that carries no
+//     user data; it is not read.
+//
+// A member the registry does not list is read whole, keys and values, so a
+// new or misspelled member never carries text past the rules.
+var requestMembers = map[domain.WireFormat]map[string]partHandler{
+	domain.WireFormatOpenAIResponses: {
+		"input": nil, "instructions": nil, "tools": nil, "text": nil,
+
+		"metadata":          stringMapOf("metadata"),
+		"client_metadata":   everyString("client_metadata"),
+		"user":              stringOf("user"),
+		"safety_identifier": stringOf("safety_identifier"),
+		"prompt_cache_key":  stringOf("prompt_cache_key"),
+		"prompt":            promptOf("prompt"),
+
+		"previous_response_id": identifierOf("previous_response_id"),
+		"conversation":         conversationOf("conversation"),
+
+		"model": option, "stream": option, "store": option, "background": option, "include": option,
+		"max_output_tokens": option, "max_tool_calls": option, "parallel_tool_calls": option,
+		"prompt_cache_retention": option, "reasoning": option, "service_tier": option, "stream_options": option,
+		"temperature": option, "tool_choice": option, "top_logprobs": option, "top_p": option, "truncation": option,
+	},
+	domain.WireFormatOpenAIChat: {
+		"messages": nil, "tools": nil,
+
+		"metadata":           stringMapOf("metadata"),
+		"user":               stringOf("user"),
+		"safety_identifier":  stringOf("safety_identifier"),
+		"prompt_cache_key":   stringOf("prompt_cache_key"),
+		"stop":               stopOf("stop"),
+		"prediction":         predictionOf("prediction"),
+		"web_search_options": everyString("web_search_options"),
+		"response_format":    descriptionsOf("response_format"),
+		"functions":          descriptionsOf("functions"),
+
+		"model": option, "audio": option, "frequency_penalty": option, "function_call": option, "logit_bias": option,
+		"logprobs": option, "max_completion_tokens": option, "max_tokens": option, "modalities": option, "n": option,
+		"parallel_tool_calls": option, "presence_penalty": option, "prompt_cache_retention": option,
+		"reasoning_effort": option, "seed": option, "service_tier": option, "store": option, "stream": option,
+		"stream_options": option, "temperature": option, "tool_choice": option, "top_logprobs": option,
+		"top_p": option, "verbosity": option,
+	},
+}
+
+// members walks the top-level members of a format with a registry, except
+// the conversation, in key order.
+func (r *redaction) members(m map[string]any, path string) bool {
+	registry, ok := requestMembers[r.format]
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		handler, listed := registry[key]
+		if !listed {
+			handler = everyString(key)
+		}
+		if handler != nil {
+			changed = handler(r, m, path) || changed
+		}
+	}
+	return changed
+}
+
+// option declares a member without user data.
+func option(*redaction, map[string]any, string) bool { return false }
+
+// stringOf reads a member holding one string; null stands for none.
+func stringOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		if _, null := m[key].(jsonNull); null {
+			return false
+		}
+		return r.stringField(m, key, joinPath(path, key))
+	}
+}
+
+// everyString reads every string of a member, object keys included.
+func everyString(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		before := len(r.edits)
+		r.everyString(m[key], joinPath(path, key))
+		return len(r.edits) > before
+	}
+}
+
+func (r *redaction) everyString(v any, path string) {
+	switch v := v.(type) {
+	case *jsonString:
+		r.text(v, path)
+	case *jsonObject:
+		for i, name := range v.keys {
+			p := joinPath(path, name)
+			r.text(v.names[i], p)
+			r.everyString(v.fields[name], p)
+		}
+	case *jsonArray:
+		for i, item := range v.items {
+			r.everyString(item, indexPath(path, i))
+		}
+	}
+}
+
+// identifierOf checks a member holding a reference: a token of letters,
+// digits and . _ : - of at most 256 bytes. It is never rewritten.
+func identifierOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		if _, null := m[key].(jsonNull); !null && !identifier(m[key]) {
+			r.invalid()
+		}
+		return false
+	}
+}
+
+func identifier(v any) bool {
+	s, ok := stringValue(v)
+	return ok && s != "" && len(s) <= 256 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-") == ""
+}
+
+// conversationOf checks a Responses conversation: an identifier or an
+// object whose only member is its id.
+func conversationOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, _ string) bool {
+		switch v := m[key].(type) {
+		case jsonNull:
+		case *jsonObject:
+			if len(v.keys) != 1 || !identifier(v.field("id")) {
+				r.invalid()
+			}
+		default:
+			if !identifier(v) {
+				r.invalid()
+			}
+		}
+		return false
+	}
+}
+
+// promptOf walks a Responses prompt template reference: its id and version
+// are references, every variable is text or an input part.
+func promptOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		path = joinPath(path, key)
+		prompt, ok := m[key].(*jsonObject)
+		if !ok {
+			if _, null := m[key].(jsonNull); !null {
+				r.invalid()
+			}
+			return false
+		}
+		changed := false
+		for _, name := range prompt.keys {
+			switch value := prompt.fields[name]; name {
+			case "id":
+				if !identifier(value) {
+					r.invalid()
+				}
+			case "version":
+				if _, null := value.(jsonNull); !null && !identifier(value) {
+					r.invalid()
+				}
+			case "variables":
+				changed = r.promptVariables(value, joinPath(path, name)) || changed
+			default:
+				r.invalid()
+			}
+		}
+		return changed
+	}
+}
+
+func (r *redaction) promptVariables(v any, path string) bool {
+	vars, ok := v.(*jsonObject)
+	if !ok {
+		if _, null := v.(jsonNull); !null {
+			r.invalid()
+		}
+		return false
+	}
+	changed := false
+	for _, name := range vars.keys {
+		p := joinPath(path, name)
+		switch value := vars.fields[name].(type) {
+		case *jsonString:
+			changed = r.text(value, p) || changed
+		case *jsonObject:
+			changed = r.part(value.fields, p) || changed
+		default:
+			r.invalid()
+		}
+	}
+	return changed
+}
+
+// stopOf reads Chat stop sequences: one string or a list of strings.
+func stopOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		path = joinPath(path, key)
+		switch v := m[key].(type) {
+		case jsonNull:
+			return false
+		case *jsonString:
+			return r.text(v, path)
+		case *jsonArray:
+			changed := false
+			for i, item := range v.items {
+				s, ok := item.(*jsonString)
+				if !ok {
+					r.invalid()
+					return false
+				}
+				changed = r.text(s, indexPath(path, i)) || changed
+			}
+			return changed
+		}
+		r.invalid()
+		return false
+	}
+}
+
+// predictionOf reads Chat predicted output: text or a list of text parts.
+func predictionOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case jsonNull:
+			return false
+		case *jsonObject:
+			if typ, _ := stringValue(v.field("type")); typ != "content" || len(v.keys) != 2 {
+				r.invalid()
+				return false
+			}
+			return r.contentField(v.fields, "content", joinPath(path, key))
+		}
+		r.invalid()
+		return false
+	}
 }
 
 // stringMapOf walks a member holding an object of string values, such as

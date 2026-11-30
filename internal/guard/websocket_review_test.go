@@ -346,3 +346,65 @@ func TestWebSocketPassJournalsPassedTurns(t *testing.T) {
 		}
 	}
 }
+
+// Identity members the provider keeps (user, safety_identifier,
+// prompt_cache_key) are read like metadata in Responses and Chat, over HTTP
+// and WebSocket. Markers are deterministic: the same prompt_cache_key gives
+// the same marker in every request, so the provider's prompt cache keeps
+// hitting.
+func TestIdentityMembersMaskedAndStable(t *testing.T) {
+	members := `,"user":"` + canaryEmail + `","safety_identifier":"` + canaryEmail + `","prompt_cache_key":"team/` + canaryEmail + `"`
+	cacheKey := func(t *testing.T, body string) string {
+		t.Helper()
+		var doc struct {
+			Key  string `json:"prompt_cache_key"`
+			User string `json:"user"`
+		}
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatalf("%v: %s", err, body)
+		}
+		if strings.Contains(body, canaryEmail) || !strings.HasPrefix(doc.Key, "team/") || doc.User == "" {
+			t.Fatalf("provider read %s", body)
+		}
+		return doc.Key
+	}
+	t.Run("http", func(t *testing.T) {
+		provider := newRecordingProvider(t)
+		a := guardWithEndpoint(t, "{}", provider)
+		addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
+		for _, req := range []struct{ path, body string }{
+			{"/v1/responses", `{"model":"m","input":"hi"` + members + `}`},
+			{"/v1/responses", `{"model":"m","input":"again"` + members + `}`},
+			{"/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"hi"}]` + members + `}`},
+		} {
+			postThroughProxy(t, addr, provider.URL+req.path, []byte(req.body))
+		}
+		n, bodies := provider.received()
+		if n != 3 {
+			t.Fatalf("provider read %d requests", n)
+		}
+		first := cacheKey(t, string(bodies[0]))
+		for _, b := range bodies[1:] {
+			if got := cacheKey(t, string(b)); got != first {
+				t.Fatalf("prompt_cache_key changed: %q then %q", first, got)
+			}
+		}
+	})
+	t.Run("websocket", func(t *testing.T) {
+		provider := newResponsesSocket(t, false)
+		addr, roots, _ := socketGuard(t, "{}", provider.Server)
+		var keys []string
+		for range 2 {
+			conn, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
+			if err := conn.WriteMessage(websocket.TextMessage, create("hi", members)); err != nil {
+				t.Fatal(err)
+			}
+			readAnswer(t, conn)
+			got := provider.messages()
+			keys = append(keys, cacheKey(t, got[len(got)-1]))
+		}
+		if keys[0] != keys[1] {
+			t.Fatalf("prompt_cache_key changed between sessions: %q", keys)
+		}
+	})
+}

@@ -191,17 +191,7 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 		}
 		check(t, domain.WireFormatOpenAIResponses, name, f)
 	}
-	// Members sent to the provider but not to the model.
-	for format := range providerMembers {
-		messages := map[domain.WireFormat]string{domain.WireFormatOpenAIChat: "messages", domain.WireFormatOpenAIResponses: "input"}[format]
-		check(t, format, "metadata", fixture{body: `{"` + messages + `":[],"metadata":{"ticket":"@@","owner":"@@","a/b":"@@","@@":"x"}}`})
-		check(t, format, "null metadata", fixture{body: `{"` + messages + `":[],"metadata":null}`, media: true})
-		for _, body := range []string{`{"metadata":{"n":1}}`, `{"metadata":{"o":{"t":"@@"}}}`, `{"metadata":"@@"}`, `{"metadata":["@@"]}`} {
-			if _, _, err := walkMasked(t, format, strings.ReplaceAll(body, "@@", secret)); err == nil {
-				t.Errorf("%s accepted %s", format, body)
-			}
-		}
-	}
+	checkRequestMembers(t)
 	// Members of a message besides content.
 	check(t, domain.WireFormatOpenAIChat, "message members", fixture{body: `{"messages":[{"role":"assistant","content":null,"refusal":"@@",` +
 		`"function_call":{"name":"f","arguments":"{\"a\":\"@@\"}"},"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{\"b\":\"@@\"}"}}]}]}`})
@@ -214,6 +204,94 @@ func TestRegistryCoversEveryFormat(t *testing.T) {
 		domain.WireFormatClaude: {claudePart(`{"type":"future","text":"@@"}`), claudePart(`{"type":"document","source":{"type":"future","data":"@@"}}`),
 			claudePart(`{"type":"input_text","text":"@@"}`)},
 		domain.WireFormatGemini: {geminiPartBody(`{"futureText":"@@"}`), geminiPartBody(`{"executableCode":"@@"}`), geminiPartBody(`{"text":"@@","thought":true}`)},
+	}
+	for format, bodies := range refused {
+		for _, body := range bodies {
+			if _, _, err := walkMasked(t, format, strings.ReplaceAll(body, "@@", secret)); err == nil {
+				t.Errorf("%s accepted %s", format, body)
+			}
+		}
+	}
+}
+
+// memberFixtures holds, per format and top-level member, a body whose @@
+// texts the rules must read (text), or the member's value as a client sends
+// it: an identifier the walker checks but never rewrites, or an option it
+// does not read. Conversation members are covered by the fixtures above.
+var memberFixtures = map[domain.WireFormat]map[string]string{
+	domain.WireFormatOpenAIResponses: {
+		"metadata":          `{"metadata":{"ticket":"@@","owner":"@@","a/b":"@@","@@":"x"}}`,
+		"client_metadata":   `{"client_metadata":{"session":"@@","nested":{"@@":["@@"]},"n":1}}`,
+		"user":              `{"user":"@@"}`,
+		"safety_identifier": `{"safety_identifier":"@@"}`,
+		"prompt_cache_key":  `{"prompt_cache_key":"@@"}`,
+		"prompt":            `{"prompt":{"id":"pmpt_1","version":"2","variables":{"name":"@@","doc":{"type":"input_text","text":"@@"},"img":{"type":"input_image","image_url":"https://x.test/i.png"}}}}`,
+
+		"previous_response_id": `"resp_0a1B-2.c:3"`,
+		"conversation":         `{"id":"conv_1"}`,
+
+		"model": `"gpt-5.1-codex"`, "stream": `true`, "store": `false`, "background": `false`, "include": `["reasoning.encrypted_content"]`,
+		"max_output_tokens": `100`, "max_tool_calls": `3`, "parallel_tool_calls": `true`, "prompt_cache_retention": `"24h"`,
+		"reasoning": `{"effort":"high","summary":"auto"}`, "service_tier": `"auto"`, "stream_options": `{"include_obfuscation":false}`,
+		"temperature": `0.2`, "tool_choice": `"auto"`, "top_logprobs": `0`, "top_p": `1`, "truncation": `"auto"`,
+	},
+	domain.WireFormatOpenAIChat: {
+		"metadata":           `{"metadata":{"ticket":"@@","@@":"x"}}`,
+		"user":               `{"user":"@@"}`,
+		"safety_identifier":  `{"safety_identifier":"@@"}`,
+		"prompt_cache_key":   `{"prompt_cache_key":"@@"}`,
+		"stop":               `{"stop":["@@","END"]}`,
+		"prediction":         `{"prediction":{"type":"content","content":[{"type":"text","text":"@@"}]}}`,
+		"web_search_options": `{"web_search_options":{"search_context_size":"low","user_location":{"type":"approximate","approximate":{"city":"@@"}}}}`,
+		"response_format":    `{"response_format":{"type":"json_schema","json_schema":{"name":"r","schema":{"type":"object","description":"@@"}}}}`,
+		"functions":          `{"functions":[{"name":"f","description":"@@","parameters":{"type":"object"}}]}`,
+
+		"model": `"gpt-4o"`, "audio": `{"voice":"alloy","format":"wav"}`, "frequency_penalty": `0`, "function_call": `"auto"`,
+		"logit_bias": `{"50256":-100}`, "logprobs": `false`, "max_completion_tokens": `10`, "max_tokens": `10`,
+		"modalities": `["text"]`, "n": `1`, "parallel_tool_calls": `true`, "presence_penalty": `0`, "prompt_cache_retention": `"in_memory"`,
+		"reasoning_effort": `"low"`, "seed": `7`, "service_tier": `"auto"`, "store": `false`, "stream": `true`,
+		"stream_options": `{"include_usage":true}`, "temperature": `1`, "tool_choice": `"none"`, "top_logprobs": `2`,
+		"top_p": `1`, "verbosity": `"low"`,
+	},
+}
+
+// checkRequestMembers walks every registered top-level member: text is
+// read, identifiers and options are left as sent, and a member outside the
+// registry is read whole.
+func checkRequestMembers(t *testing.T) {
+	t.Helper()
+	for format, members := range requestMembers {
+		conversation := map[domain.WireFormat]string{domain.WireFormatOpenAIChat: `"messages":[]`, domain.WireFormatOpenAIResponses: `"input":[]`}[format]
+		for _, name := range slices.Sorted(maps.Keys(members)) {
+			handler := members[name]
+			if handler == nil {
+				continue
+			}
+			body, ok := memberFixtures[format][name]
+			if !ok {
+				t.Errorf("%s member %q has no fixture", format, name)
+				continue
+			}
+			if strings.HasPrefix(body, `{"`+name+`"`) {
+				check(t, format, name, fixture{body: `{` + conversation + `,` + body[1:]})
+				continue
+			}
+			out, edits, err := walkMasked(t, format, `{`+conversation+`,"`+name+`":`+body+`}`)
+			if err != nil || edits != 0 || !strings.Contains(out, body) {
+				t.Errorf("%s %s %s: %d edits, %v", format, name, body, edits, err)
+			}
+		}
+		// Outside the registry every string is read, keys included.
+		check(t, format, "unlisted member", fixture{body: `{` + conversation + `,"future_option":{"note":"@@","@@":[1,"@@"]}}`})
+		check(t, format, "null text members", fixture{body: `{` + conversation + `,"user":null,"metadata":null,"prompt_cache_key":null}`, media: true})
+	}
+	refused := map[domain.WireFormat][]string{
+		domain.WireFormatOpenAIResponses: {`{"metadata":{"n":1}}`, `{"metadata":{"o":{"t":"@@"}}}`, `{"metadata":"@@"}`, `{"metadata":["@@"]}`,
+			`{"user":["@@"]}`, `{"prompt_cache_key":{"k":"@@"}}`, `{"previous_response_id":"mail @@"}`, `{"previous_response_id":7}`,
+			`{"conversation":"conv @@"}`, `{"conversation":{"id":"c","note":"@@"}}`, `{"prompt":{"id":"p","note":"@@"}}`,
+			`{"prompt":{"id":"p @@"}}`, `{"prompt":{"id":"p","variables":{"x":1}}}`, `{"prompt":{"id":"p","variables":{"x":{"type":"future","text":"@@"}}}}`},
+		domain.WireFormatOpenAIChat: {`{"metadata":{"n":1}}`, `{"stop":[1]}`, `{"stop":{"s":"@@"}}`, `{"prediction":{"type":"other","content":"@@"}}`,
+			`{"prediction":{"type":"content","content":"@@","extra":"@@"}}`, `{"safety_identifier":1}`},
 	}
 	for format, bodies := range refused {
 		for _, body := range bodies {

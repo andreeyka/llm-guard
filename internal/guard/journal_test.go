@@ -228,7 +228,7 @@ func TestPrivateCopyChecksKeysAndMaskedMetadata(t *testing.T) {
 		`{"input":"ok","metadata":{"lat":55.7,"lon":37.61}}`:               false,
 		`{"input":"ok","metadata":{"leo\u0040other.test":true}}`:           false,
 		`{"input":"ok","metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`: false,
-		`{"input":"ok","tools_hint":{"leo\u0040other.test":1}}`:            false,
+		`{"input":"ok","tools_hint":{"leo\u0040other.test":1}}`:            true, // outside the registry: read whole, the key masked
 	}
 	for text := range kept {
 		f := startTurn(a, "/v1/responses", text)

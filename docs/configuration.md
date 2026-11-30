@@ -1242,11 +1242,17 @@ websocket:
 - События сервера вне ответа (до первого `response.create` или после
   события из `end`) уходят клиенту как есть, без восстановления. Утечки
   к провайдеру тут нет, но маркер в таком событии клиент увидит маркером.
-- `metadata` в `response.create`, как и в HTTP-запросе Responses и Chat
-  Completions, уходит провайдеру (он хранит её и показывает в журналах и
-  дашборде), поэтому её строковые значения правила читают как поля
-  документа: найденное маскируется. Metadata не из строковых значений —
-  отказ `unsupported_input`. Маркеры в `metadata` ответа не восстанавливаются.
+- Члены запроса, которые уходят провайдеру, но не модели, правила читают
+  как поля документа: в `response.create` так же, как в HTTP-запросе
+  Responses и Chat Completions. Это `metadata` (ключи и значения), `user`,
+  `safety_identifier`, `prompt_cache_key`, а также `client_metadata`, переменные
+  `prompt`, `stop`, `prediction`, `web_search_options`. Найденное
+  маскируется. Маркер детерминирован, поэтому один и тот же
+  `prompt_cache_key` даёт один и тот же маркер, и кеш промптов провайдера не
+  ломается. Идентификаторы (`previous_response_id`, `conversation`) должны
+  быть токенами без текста, иначе отказ. Член, которого нет в реестре
+  формата, читается целиком. Metadata не из строковых значений — отказ
+  `unsupported_input`. Маркеры в `metadata` ответа не восстанавливаются.
 - WebSocket поверх HTTP/2 (extended CONNECT, RFC 8441) не поддерживается.
   По умолчанию HTTP/2-сервер прокси не объявляет `ENABLE_CONNECT_PROTOCOL`,
   и клиент открывает WebSocket по HTTP/1.1. Такой поток сбрасывается
@@ -1579,9 +1585,15 @@ rules:
    `event_id` тоже закрывает сессию (`websocket_unexpected_member`).
    Действие сообщения задаётся объектом (`{action: mask}`), а не строкой:
    строковая форма `response.create: mask` не загружается.
-3. **`metadata` маскируется** в Responses и Chat Completions, по HTTP и по
-   WebSocket: найденные правилами значения уходят провайдеру маркерами.
-   Metadata, у которой значение не строка, отклоняется (`unsupported_input`).
+3. **Члены верхнего уровня маскируются по реестру** в Responses и Chat
+   Completions, по HTTP и по WebSocket. Это `metadata`, `user`,
+   `safety_identifier`, `prompt_cache_key`, `client_metadata`, переменные
+   `prompt`, `stop`, `prediction`, `web_search_options`, описания в
+   `response_format` и `functions`, а также любой член, которого нет в
+   реестре. Найденные правилами значения уходят провайдеру маркерами.
+   Отклоняются (`unsupported_input`): metadata, у которой значение не
+   строка; `previous_response_id`, `conversation` или `prompt.id`, которые
+   не являются токеном; член неожиданной формы.
 4. **Каталог.** Новые ключи `websocket:` у записей и раздел `websocket`.
    Ссылка на неизвестный протокол или протокол другого формата — ошибка
    загрузки.
