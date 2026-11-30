@@ -32,11 +32,16 @@ func compileMatcher(pattern *regexp.Regexp) (regexMatcher, error) {
 	a := m.analysis
 	boundedAnchor := len(a.literals) > 0 && a.literalDist >= 0
 	nonASCIIStart := a.firstBytes[0] == 0 && a.firstBytes[1] == 0
-	if a.minLen == 0 || !boundedAnchor && !nonASCIIStart && (a.maxLen < 0 || a.firstBytes == allBytes) {
-		if a.minLen > 0 {
-			m.alphabet = compileAlphabet(parsed)
-			m.digitGroups, _, _ = minDigitGroups(parsed)
+	m.digitGroups, _, _ = minDigitGroups(parsed)
+	// Runs of the alphabet beat trying the expression at every position, and
+	// at every occurrence of a one-byte anchor of a number.
+	weakAnchor := !boundedAnchor || a.literalScore < 2 && m.digitGroups > 0
+	if a.minLen > 0 && !nonASCIIStart && weakAnchor {
+		if m.alphabet = compileAlphabet(parsed); m.alphabet != nil {
+			return m, nil
 		}
+	}
+	if a.minLen == 0 || !boundedAnchor && !nonASCIIStart && (a.maxLen < 0 || a.firstBytes == allBytes) {
 		return m, nil
 	}
 	if nonASCIIStart {

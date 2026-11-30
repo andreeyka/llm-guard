@@ -40,6 +40,15 @@ type ownFormat struct {
 
 var envelope, ownFormats = compileEnvelope()
 
+// anchoredEnvelope matches the grammar at the start of its input only. The
+// captures keep their numbers: the wrapper group does not capture.
+var anchoredEnvelope = regexp.MustCompile(`\A(?:` + envelope.String() + `)`)
+
+// envelopeStarts are the bytes every envelope begins with. The grammar is an
+// alternation without a common literal prefix, so the regexp package cannot
+// skip ahead on its own and would run its slowest engine over every byte.
+const envelopeStarts = "<~["
+
 func wireLabel(entity domain.EntityType) string {
 	return strings.ToUpper(string(entity))
 }
@@ -134,7 +143,7 @@ func ParsePrefix(text string) (Token, bool) {
 // Scan returns only strict envelopes, preserving foreign identity and byte spans.
 // The RE2 matcher is linear in input size; each individual match is bounded.
 func Scan(text string) []Token {
-	matches := envelope.FindAllStringSubmatchIndex(text, -1)
+	matches := findEnvelopes(text, -1)
 	var tokens []Token
 	for _, match := range matches {
 		tokens = append(tokens, tokenAt(text, match))
@@ -149,7 +158,7 @@ func ScanBounded(text string, limit int) ([]Token, error) {
 	if limit < 0 || limit == math.MaxInt {
 		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
-	matches := envelope.FindAllStringSubmatchIndex(text, limit+1)
+	matches := findEnvelopes(text, limit+1)
 	if len(matches) > limit {
 		return nil, &domain.Error{Code: domain.ErrorCodeWorkBudgetExceeded}
 	}
@@ -158,6 +167,34 @@ func ScanBounded(text string, limit int) ([]Token, error) {
 		tokens = append(tokens, tokenAt(text, match))
 	}
 	return tokens, nil
+}
+
+// findEnvelopes returns what envelope.FindAllStringSubmatchIndex would. It
+// tries the grammar only where a start byte stands, on a window as long as
+// the longest token: a match is bounded, ASCII and has no context assertions,
+// so the leftmost window match is the leftmost match in the whole text.
+func findEnvelopes(text string, limit int) [][]int {
+	var matches [][]int
+	for pos := 0; pos < len(text) && len(matches) != limit; {
+		next := strings.IndexAny(text[pos:], envelopeStarts)
+		if next < 0 {
+			break
+		}
+		pos += next
+		match := anchoredEnvelope.FindStringSubmatchIndex(text[pos:min(len(text), pos+maxTokenBytes)])
+		if match == nil {
+			pos++
+			continue
+		}
+		for i, index := range match {
+			if index >= 0 {
+				match[i] = index + pos
+			}
+		}
+		matches = append(matches, match)
+		pos = match[1]
+	}
+	return matches
 }
 
 // IncompleteOwnSuffix returns the byte start of the only suffix that could
