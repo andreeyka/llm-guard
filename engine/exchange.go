@@ -320,6 +320,8 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 // mask runs the whole request transaction; nothing is kept unless it succeeds.
 func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	p := x.p
+	body := d.Body
+	x.capture[stageOriginalRequest].add(body)
 	switch {
 	case x.terminal != nil:
 		return x.terminal
@@ -338,8 +340,6 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	if err := ctx.Err(); err != nil {
 		return contextFault(StageMask, err)
 	}
-	body := d.Body
-	x.capture[stageOriginalRequest].add(body)
 	meta, err := readMeta(x.format, body)
 	if err != nil {
 		return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}

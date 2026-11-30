@@ -218,6 +218,10 @@ type capturedStage struct {
 	body    []byte
 	limit   uint64
 	keep    bool
+	// The private-copy verdict of the body as it was at checked bytes.
+	checked  uint64
+	verified bool
+	clean    bool
 }
 
 func newStage(p CapturePolicy) capturedStage {
@@ -242,6 +246,9 @@ type redactedCheck func(body []byte) bool
 // captured renders a stage under the policy. Originals keep a UTF-8 safe
 // prefix; redacted keeps only a complete body that passes the check.
 func (c *capturedStage) captured(p CapturePolicy, check redactedCheck) (CapturedBody, bool) {
+	if p.Mode == CaptureRedacted && c.keep && !c.truncated() && check != nil && (!c.verified || c.checked != c.total) {
+		c.verified, c.checked, c.clean = true, c.total, check(c.body)
+	}
 	out := CapturedBody{TotalBytes: c.total, TotalBytesKnown: c.visited}
 	if !c.visited || !c.keep {
 		return out, c.visited && c.total > 0
@@ -261,7 +268,7 @@ func (c *capturedStage) captured(p CapturePolicy, check redactedCheck) (Captured
 		out.Body, out.Available, out.Truncated = append([]byte(nil), b...), true, truncated
 		return out, false
 	case CaptureRedacted:
-		if c.truncated() || check == nil || !check(c.body) {
+		if c.truncated() || !c.verified || c.checked != c.total || !c.clean {
 			return out, true
 		}
 		out.Body, out.Available = append([]byte(nil), c.body...), true

@@ -113,7 +113,7 @@ func (c *countingStore) counts() (int, int, int) {
 }
 
 type world struct {
-	t     *testing.T
+	t     testing.TB
 	eng   *engine.Engine
 	pol   *engine.Policy
 	spec  engine.PolicySpec
@@ -140,7 +140,7 @@ func withCache() option {
 	}
 }
 
-func newWorld(t *testing.T, opts ...option) *world {
+func newWorld(t testing.TB, opts ...option) *world {
 	t.Helper()
 	w := &world{t: t, keys: &keys{}, sink: &sink{}, now: time.Unix(1_700_000_000, 0)}
 	mem, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: w.clock})
@@ -163,6 +163,11 @@ func newWorld(t *testing.T, opts ...option) *world {
 	return w
 }
 
+// on returns the world reporting failures to t, for fuzz targets.
+func (w *world) on(t testing.TB) *world {
+	return &world{t: t, eng: w.eng, pol: w.pol, spec: w.spec, keys: w.keys, sink: w.sink, store: w.store}
+}
+
 func (w *world) clock() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -175,7 +180,7 @@ func (w *world) advance(d time.Duration) {
 	w.now = w.now.Add(d)
 }
 
-func compile(t *testing.T, spec engine.PolicySpec) *engine.Policy {
+func compile(t testing.TB, spec engine.PolicySpec) *engine.Policy {
 	t.Helper()
 	p, err := engine.Compile(bg, spec)
 	if err != nil {
@@ -227,7 +232,7 @@ func (w *world) mask(x *engine.Exchange, format engine.Format, body string) engi
 var tokenRE = regexp.MustCompile(`##(.*?)##`)
 
 // tokens returns the replacements of the values written as ##value##.
-func tokens(t *testing.T, masked []byte, originals ...string) []string {
+func tokens(t testing.TB, masked []byte, originals ...string) []string {
 	t.Helper()
 	for _, o := range originals {
 		if bytes.Contains(masked, []byte(o)) {
@@ -321,7 +326,7 @@ func (w *world) stream(x *engine.Exchange, info engine.ResponseInfo) *engine.Str
 
 // run pushes chunks and a clean end, returning the concatenated output and
 // the last action seen.
-func run(t *testing.T, s *engine.Stream, chunks ...string) (string, engine.StreamResult) {
+func run(t testing.TB, s *engine.Stream, chunks ...string) (string, engine.StreamResult) {
 	t.Helper()
 	var out strings.Builder
 	var last engine.StreamResult
@@ -379,7 +384,7 @@ func fault(t *testing.T, f *engine.Fault, code string) {
 }
 
 // laneText joins the streamed chat content of each choice.
-func laneText(t *testing.T, sse string) map[int]string {
+func laneText(t testing.TB, sse string) map[int]string {
 	t.Helper()
 	out := map[int]string{}
 	for _, block := range strings.Split(sse, "\n\n") {

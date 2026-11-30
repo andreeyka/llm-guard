@@ -64,9 +64,9 @@ func TestStrictRequiredOmitsBeforeBodyAndFallback(t *testing.T) {
 	}
 }
 
-// The real engine is still the S2 stub: every path must refuse, with the
-// plugin registered (a failed registration would unload the plugin and let
-// CPA forward unmasked traffic).
+// With the default configuration (no budget) the real engine refuses to
+// compile: every path must refuse, with the plugin registered (a failed
+// registration would unload the plugin and let CPA forward unmasked traffic).
 func TestStubEngineRefusesEverything(t *testing.T) {
 	p := New(Options{})
 	host := newFakeHost()
@@ -77,7 +77,7 @@ func TestStubEngineRefusesEverything(t *testing.T) {
 	if reg.Metadata.Name == "" || reg.Capabilities["executor"] != true {
 		t.Fatalf("stub engine must still register: %+v", reg)
 	}
-	if p.Status().Ready || p.Status().Fault != "not_implemented" {
+	if p.Status().Ready || p.Status().Fault == "" {
 		t.Fatalf("status=%+v", p.Status())
 	}
 	for _, f := range formats {
