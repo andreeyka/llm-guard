@@ -351,3 +351,7 @@ func BenchmarkDurablePut128KiB(b *testing.B) {
 		must(b, w.RecordDurable(context.Background(), r))
 	}
 }
+
+func (k *testKeys) FingerprintKey(context.Context) ([]byte, error) {
+	return bytes.Repeat([]byte{93}, 32), nil
+}

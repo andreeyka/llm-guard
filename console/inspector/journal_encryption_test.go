@@ -78,3 +78,7 @@ func TestJournalMaintenanceInHealthStatus(t *testing.T) {
 		t.Fatalf("%+v %v", health, err)
 	}
 }
+
+func (k *revealKeys) FingerprintKey(context.Context) ([]byte, error) {
+	return bytes.Repeat([]byte{93}, 32), nil
+}

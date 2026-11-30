@@ -34,7 +34,7 @@ type Store struct {
 // schemaVersion identifies the table layout. Opening a journal written with
 // another layout fails instead of discarding its history: an older layout needs
 // an explicit migration, a newer one a newer build.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // The encrypted cell format has not changed: existing schema-3 ciphertext
 // remains readable without decrypting during the layout upgrade.
@@ -162,10 +162,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		}
 	}
 	if err == nil {
-		err = s.analysisTables()
-	}
-	if err == nil {
-		err = s.Prune(context.Background())
+		err = s.initFingerprintKey(context.Background())
 	}
 	if err != nil {
 		db.Close()
@@ -199,7 +196,13 @@ func (s *Store) migrate() error {
 		if _, err = tx.Exec("PRAGMA user_version = 4"); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		version = 4
+	}
+	if version == 4 {
+		return s.migrateFingerprintKey()
 	}
 	var tables int
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables); err != nil {
