@@ -36,9 +36,10 @@ func TestFinalizeRecoversAnnotatePanic(t *testing.T) {
 	}
 	e.ctx(context.Background())
 	h.complete("finalize", pluginapi.RequestCompletionSucceeded)
-	waitLifecycle(t, func() bool { return h.p.counters.get("panic:finalize") == 1 })
-	if e.rt.active() != 0 {
-		t.Fatal("slot leaked")
+	waitLifecycle(t, func() bool { return h.p.counters.get("panic:finalize") == 1 && e.rt.active() == 0 })
+	finished := h.eng.all()[0].finished()
+	if len(finished) != 1 || finished[0].Outcome != engine.DeliverySucceeded {
+		t.Fatalf("Finish after annotation panic = %+v, want one successful delivery", finished)
 	}
 	if _, err := h.p.quiesce(context.Background(), struct{}{}); err != nil {
 		t.Fatal(err)

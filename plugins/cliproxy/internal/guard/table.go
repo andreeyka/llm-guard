@@ -257,7 +257,16 @@ func (t *table) finalize(e *entry, d engine.Delivery) {
 		defer e.rt.release()
 		ctx, cancel := t.cleanup()
 		defer cancel()
-		ctx = e.ctx(ctx)
+		// Annotation is optional during cleanup: keep the original context if
+		// it panics so both stream and exchange finalization still run.
+		annotated := false
+		guarded(func() {
+			ctx = e.ctx(ctx)
+			annotated = true
+		})
+		if !annotated && t.onPanic != nil {
+			guarded(func() { t.onPanic("panic:finalize") })
+		}
 		// No other user exists any more: fbMu is uncontended.
 		if s := e.fb.stream; s != nil && e.fb.started {
 			e.fb.started = false
