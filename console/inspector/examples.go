@@ -5,11 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/andreeyka/llm-guard/console"
-	"net/http"
+	yaml "gopkg.in/yaml.v3"
+
 	"slices"
 	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
@@ -35,20 +34,6 @@ type snippetProblem struct {
 
 func snippetFailure(kind error, problem, message string) *snippetProblem {
 	return &snippetProblem{ServiceError: &console.ServiceError{Kind: kind, Message: message}, kind: problem}
-}
-
-func (h handlers) hitSnippet(w http.ResponseWriter, r *http.Request) {
-	res, p := h.snippet(r.Context(), r.PathValue("flow"), r.PathValue("hit"))
-	if p != nil {
-		if p.kind == "" {
-			send(w, nil, p.ServiceError)
-			return
-		}
-		_, status := console.ProblemFor(p.ServiceError)
-		writeProblem(w, status, ruleProblem{Kind: p.kind, Message: p.Message})
-		return
-	}
-	send(w, res, nil)
 }
 
 // snippet derives an editor example around a recorded request hit: the value

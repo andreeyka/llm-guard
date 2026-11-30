@@ -39,14 +39,25 @@ func (p *Plugin) builtinEndpoints() []ManagementEndpoint {
 }
 
 type managementRoutes struct {
-	Routes []pluginapi.ManagementRoute `json:"routes,omitempty"`
+	Routes    []pluginapi.ManagementRoute `json:"routes,omitempty"`
+	Resources []pluginapi.ResourceRoute   `json:"resources,omitempty"`
 }
 
 func (p *Plugin) managementRegister(context.Context, pluginapi.ManagementRegistrationRequest) (managementRoutes, *pluginabi.Error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := managementRoutes{}
+	m := p.currentPortal()
+	if m != nil {
+		out.Routes, out.Resources = m.registration()
+		if m.adapter != nil {
+			out.Routes = append(out.Routes, pluginapi.ManagementRoute{Method: "GET", Path: "/llm-guard/plugin-status", Description: "llm-guard plugin status"})
+		}
+	}
 	for _, ep := range p.endpoints {
+		if m != nil && m.adapter != nil && ep.Path == "/llm-guard/status" {
+			continue
+		}
 		out.Routes = append(out.Routes, pluginapi.ManagementRoute{Method: ep.Method, Path: ep.Path, Description: ep.Description})
 	}
 	return out, nil
@@ -58,6 +69,14 @@ type managementRequest struct {
 }
 
 func (p *Plugin) managementHandle(ctx context.Context, r managementRequest) (pluginapi.ManagementResponse, *pluginabi.Error) {
+	if m := p.currentPortal(); m != nil {
+		if r.Method == "GET" && r.Path == "/v0/management/llm-guard/plugin-status" {
+			return p.statusEndpoint(ctx, r.ManagementRequest), nil
+		}
+		if out, ok := m.handle(ctx, r.ManagementRequest); ok {
+			return out, nil
+		}
+	}
 	path := strings.TrimRight(strings.TrimPrefix(r.Path, managementPrefix), "/")
 	method := strings.ToUpper(r.Method)
 	if method == "" {
@@ -76,25 +95,29 @@ func (p *Plugin) managementHandle(ctx context.Context, r managementRequest) (plu
 
 // Status is the secret-free status document.
 type Status struct {
-	Plugin          string                 `json:"plugin"`
-	Version         string                 `json:"version"`
-	Ready           bool                   `json:"ready"`
-	Fault           string                 `json:"fault,omitempty"`
-	Revision        string                 `json:"revision,omitempty"`
-	Mode            string                 `json:"mode"`
-	Strict          string                 `json:"strict"`
-	Fallback        bool                   `json:"fallback"`
-	HostAttestation bool                   `json:"host_attestation_seen"`
-	SchemaVersion   uint32                 `json:"schema_version"`
-	Draining        bool                   `json:"draining"`
-	ActiveExchanges int                    `json:"active_exchanges"`
-	EngineActive    uint64                 `json:"engine_active_exchanges"`
-	MaxExchanges    int                    `json:"max_exchanges"`
-	History         HistoryStatus          `json:"history"`
-	Counters        map[string]uint64      `json:"counters"`
-	Timings         map[string]TimingStats `json:"timings"`
-	Events          EventStats             `json:"events"`
-	Journal         JournalStatus          `json:"journal"`
+	Plugin             string                 `json:"plugin"`
+	Version            string                 `json:"version"`
+	Ready              bool                   `json:"ready"`
+	Fault              string                 `json:"fault,omitempty"`
+	Revision           string                 `json:"revision,omitempty"`
+	Mode               string                 `json:"mode"`
+	Strict             string                 `json:"strict"`
+	Fallback           bool                   `json:"fallback"`
+	HostAttestation    bool                   `json:"host_attestation_seen"`
+	SchemaVersion      uint32                 `json:"schema_version"`
+	Draining           bool                   `json:"draining"`
+	ActiveExchanges    int                    `json:"active_exchanges"`
+	EngineActive       uint64                 `json:"engine_active_exchanges"`
+	MaxExchanges       int                    `json:"max_exchanges"`
+	History            HistoryStatus          `json:"history"`
+	Counters           map[string]uint64      `json:"counters"`
+	Timings            map[string]TimingStats `json:"timings"`
+	Events             EventStats             `json:"events"`
+	Journal            JournalStatus          `json:"journal"`
+	PortalFault        string                 `json:"portal_fault,omitempty"`
+	PortalRegistration string                 `json:"portal_registration,omitempty"`
+	PortalGeneration   uint64                 `json:"portal_generation,omitempty"`
+	PortalRoutes       map[string]string      `json:"portal_routes,omitempty"`
 }
 
 // HistoryStatus says whether continuity can work (secret-free).
@@ -136,6 +159,25 @@ func (p *Plugin) Status() Status {
 		History: p.historyStatus(rt.cfg),
 		Timings: p.table.timings.snapshot(), Events: p.events.stats(), Journal: p.journalStatus(rt.cfg),
 	}
+	p.portalMu.RLock()
+	s.PortalFault = p.portalFault
+	p.portalMu.RUnlock()
+	if m := p.currentPortal(); m != nil && m.adapter != nil {
+		fault, routes := m.routeStatus()
+		m.checkMu.Lock()
+		s.PortalRegistration = "unconfirmed"
+		if m.confirmed {
+			s.PortalRegistration = "host_confirmed"
+		} else if m.checked && fault == "" {
+			s.PortalRegistration = "self_checked"
+		}
+		s.PortalGeneration = m.generation
+		m.checkMu.Unlock()
+		s.PortalRoutes = routes
+		if s.PortalFault == "" {
+			s.PortalFault = fault
+		}
+	}
 	if es.Fault != nil && s.Fault == "" {
 		s.Fault = es.Fault.Code
 	}
@@ -149,10 +191,14 @@ func (p *Plugin) statusEndpoint(context.Context, pluginapi.ManagementRequest) pl
 func (p *Plugin) healthEndpoint(context.Context, pluginapi.ManagementRequest) pluginapi.ManagementResponse {
 	s := p.Status()
 	status := http.StatusOK
-	if !s.Ready {
+	if !s.Ready || s.PortalFault != "" {
 		status = http.StatusServiceUnavailable
 	}
-	return jsonResponse(status, map[string]any{"ready": s.Ready, "fault": s.Fault})
+	fault := s.Fault
+	if fault == "" {
+		fault = s.PortalFault
+	}
+	return jsonResponse(status, map[string]any{"ready": status == http.StatusOK, "fault": fault})
 }
 
 func jsonResponse(status int, v any) pluginapi.ManagementResponse {

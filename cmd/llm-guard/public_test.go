@@ -284,7 +284,7 @@ func TestPublicMode(t *testing.T) {
 		if code, _ := get("/api/v1/status", testProxyKey); code != 401 {
 			t.Fatalf("proxy key on the console: %d", code)
 		}
-		if code, body := get("/api/v1/status", testAdminKey); code != 200 || !strings.Contains(body, `"console_auth":true`) {
+		if code, body := get("/api/v1/status?schema=1&instance_id=local", testAdminKey); code != 200 || !strings.Contains(body, `"schema":1`) {
 			t.Fatalf("admin key: %d %s", code, body)
 		}
 		res, err := c.Post("https://"+adminAddr+"/api/v1/session", "application/json", strings.NewReader(`{"key":"`+testAdminKey+`"}`))

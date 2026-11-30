@@ -57,7 +57,7 @@ func TestInspectorReadOnly(t *testing.T) {
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses", Mode: "mask", MaskStyle: "enhanced",
 		OriginalRequest: journal.Body{Text: `{"messages":[{"role":"user","content":"synthetic-body"}]}`, Available: true},
 		Hits:            []journal.Hit{{ID: "hit2", FlowID: "flow1", RuleID: "email", Revision: "r1"}}}}
-	handler := NewHandler(store, func() Status { return Status{Dropped: 7, StoreOriginals: true} })
+	handler := legacyHandler(store, func() Status { return Status{Dropped: 7, StoreOriginals: true} })
 	for _, tc := range []struct {
 		path     string
 		code     int
@@ -114,7 +114,7 @@ func TestConversationPagesFromTheEnd(t *testing.T) {
 	}
 	body := `{"model":"x","messages":[` + strings.Join(msgs, ",") + `]}`
 	store := fixtureStore{journal.Record{ID: "f", SentRequest: journal.Body{Text: body, Available: true}}}
-	h := NewHandler(store, nil)
+	h := legacyHandler(store, nil)
 	read := func(query string) conversationPage {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -150,7 +150,7 @@ func TestMaskedJournalAPI(t *testing.T) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(store, nil)
+	handler := legacyHandler(store, nil)
 	for _, route := range []string{"/api/v1/flows", "/api/v1/flows/safe", "/api/v1/flows/safe/bodies/original_request", "/api/v1/flows/safe/bodies/sent_request", "/api/v1/rules", "/api/v1/rules/email/hits"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", route, nil))
@@ -180,7 +180,7 @@ func TestRequestSizesInPrivateJournalAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	handler := NewHandler(PrivateView{Reader: store}, nil)
+	handler := legacyHandler(PrivateView{Reader: store}, nil)
 	read := func(url string, target any) {
 		t.Helper()
 		w := httptest.NewRecorder()

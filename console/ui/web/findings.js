@@ -41,7 +41,7 @@ function Excerpt({ parts }) {
 
 function Side({ flow, kind, label, hit, output }) {
   const info = flow.bodies[kind]
-  const body = useFetch(info?.available ? api(`flows/${encodeURIComponent(flow.id)}/bodies/${kind}`) : null)
+  const body = useFetch(info?.available ? api(`flow-body?flow=${encodeURIComponent(flow.id)}&kind=${kind}`) : null)
   let content
   if (!info?.available) content = html`<${Notice}>Текст не сохранён.<//>`
   else if (body.error) content = html`<${Notice} tone="danger">${body.error}<//>`

@@ -30,13 +30,13 @@ func newAuthFixture(t *testing.T) *authFixture {
 	key := hexKey(consoleKey)
 	f := &authFixture{t: t, now: time.Unix(1_800_000_000, 0)}
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses"}}
-	inner := NewHandler(store, func() Status { return Status{ConsoleAuth: true} })
+	inner := legacyHandler(store, func() Status { return Status{ConsoleAuth: true} })
 	f.handler = RequireKey(inner, key, func() time.Time { return f.now }, console.SessionPolicy{})
 	return f
 }
 
 func (f *authFixture) do(method, target, body string, header map[string]string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	r := httptest.NewRequest(method, "https://console.example:9443"+target, strings.NewReader(body))
 	r.Host = "console.example:9443"
 	for k, v := range header {
 		r.Header.Set(k, v)

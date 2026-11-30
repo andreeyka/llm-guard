@@ -51,6 +51,7 @@ type Config struct {
 	History  HistoryConfig `yaml:"history"`
 	Journal  JournalConfig `yaml:"journal"`
 	Limits   Limits        `yaml:"limits"`
+	Portal   PortalConfig  `yaml:"portal"`
 }
 
 // FailureConfig maps to engine.FailurePolicy.

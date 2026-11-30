@@ -282,3 +282,65 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 - Бюджет — `engine.DefaultBudget()` плюс переопределения; EndpointID — реестр движка.
 - История продолжений требует `history.backend`; `history.store: sqlite` — постоянное хранилище.
 - Продовая `.so` собирается только `scripts/build.sh`.
+
+## Портал L, M и S (S13)
+
+Общий UI доступен через listener L, страницу M на resource routes CPA и iframe S
+с одноразовым билетом. Конфигурация в plugins.configs.llm-guard:
+
+```yaml
+journal:
+  store: console
+portal:
+  enabled: true
+  instance_id: production-a
+  management_origin: https://cpa.example.org
+  listen: 127.0.0.1:9082
+  listener_url: https://console.example.org/console/
+  key_env: LLM_GUARD_CONSOLE_KEY
+  tls_cert: /etc/llm-guard/console.crt
+  tls_key: /etc/llm-guard/console.key
+  scoped: true
+  scopes: [read]
+  mc_origins: [https://mc.example.org]
+```
+
+L требует отдельный ключ environment длиной не менее 32 байт даже на loopback.
+URL должен соответствовать TLS; S требует HTTPS и отдельный origin MC. Для M-only
+listen можно опустить. L UI: /console/, API: /api/v1/. M открывается через меню
+LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html; каждый
+ассет зарегистрирован отдельно. Данные идут через /v0/management/llm-guard/… .
+Ключ CPA вводится в M и остаётся в памяти страницы. Меню LLM Guard · Scoped
+использует marker llmguard.portal_s.v1 и мост S5; старый MC показывает инструкцию
+обновления. Ключ CPA не передаётся iframe. Subject общего администратора CPA —
+cpa-management; список scopes S ограничивает делегирование (по умолчанию read).
+
+Базовый plugin portal пока предоставляет чтение и аналитику: write-маршруты
+не регистрируются, capabilities не обещает edit/promote. guard.Options.Console
+позволяет подключить Services с общим production publisher. Независимый rulesmgr
+для UI не создаётся: его изменения не управляли бы production engine.
+
+При замене runtime портал прекращает приём, отзывает сессии, дожидается HTTP и
+management-операций, освобождает listener и только затем разрешает rebind. Timeout
+drain запрещает закрытие engine/journal. При включённом портале статус плагина
+переносится на /plugin-status; /status теперь S3 status. /health учитывает портал.
+
+### Подтверждение регистрации
+
+Патч CPA S4d вызывает management.registered по capability
+management_registration_results. Плагин хранит наибольшее generation и исход
+каждого маршрута. В /plugin-status доступны portal_registration=host_confirmed,
+portal_generation, portal_routes, portal_fault. Отказ, отсутствие результата
+или несовпадение полного пути закрывает M/S, отзывает S и даёт health 503;
+причина и конфликтующий plugin ID видны в статусе, ошибка записывается в журнал.
+
+На stock CPA сначала unconfirmed / route_check_pending / health 503. Первый
+запрос с проверенным CPA Authorization запускает самопроверку точных маршрутов
+и содержимого ассетов через management_origin с общим timeout 5 секунд.
+Ключ используется только в этом запросе; redirect запрещён, proxy environment
+не используется, TLS проверяется обычным trust store. Probe не выполняет
+пользовательских операций. Успех — self_checked, а не подтверждение хоста;
+ошибка — route_conflict до reconfigure. Будущие изменения таблиц stock CPA эта
+проверка не доказывает, для этого нужен S4d. Management origin должен быть
+доверенным и достижимым из плагина. Для M/S требуется JSON bridge schema >=6;
+при старом ABI доступен L и статус incompatible_plugin_schema.

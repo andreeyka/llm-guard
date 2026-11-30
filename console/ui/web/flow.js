@@ -18,14 +18,14 @@ function pretty(text) {
 function RawBody({ id, kind, info, hits }) {
   const [open, setOpen] = useState(true)
   const [formatted, setFormatted] = useState(true)
-  const body = useFetch(open && info?.available ? api(`flows/${encodeURIComponent(id)}/bodies/${kind}`) : null)
+  const body = useFetch(open && info?.available ? api(`flow-body?flow=${encodeURIComponent(id)}&kind=${kind}`) : null)
   const text = body.data?.text ?? ''
   const nice = formatted && body.data ? pretty(text) : null
   return html`<details class="body" open=${open} onToggle=${e => setOpen(e.currentTarget.open)}>
     <summary><span>${bodyLabels[kind]}</span>
-      <span class="muted small">${info?.available ? formatBytes(info.bytes) : 'не сохранён'}${info?.truncated ? ' · усечён' : ''}</span>
+      <span class="muted small">${info?.available ? formatBytes(info.bytes) : info?.omission_reason === 'reveal_required' ? 'скрыт' : 'не сохранён'}${info?.truncated ? ' · усечён' : ''}</span>
     </summary>
-    ${!info?.available ? html`<${Notice}>Текст не сохранён.<//>`
+    ${!info?.available ? html`<${Notice}>${info?.omission_reason === 'reveal_required' ? 'Раскрытие значений выключено.' : 'Текст не сохранён.'}<//>`
       : body.error ? html`<${Notice} tone="danger">${body.error}<//>`
       : !body.data ? html`<${Loading}/>`
       : html`
@@ -57,7 +57,7 @@ function Details({ flow }) {
 }
 
 export function FlowCard({ id, tab, detail, query }) {
-  const flow = useFetch(api('flows/') + encodeURIComponent(id))
+  const flow = useFetch(api('flow?flow=') + encodeURIComponent(id))
   const rule = query.get('rule')
   const close = href(['flows'], query)
   const f = flow.data

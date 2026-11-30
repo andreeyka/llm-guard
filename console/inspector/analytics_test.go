@@ -38,8 +38,8 @@ func TestRuleAnalyticsHonourJournalPrivacy(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
 	}
-	open := NewHandler(fixtureStore{}, nil, WithAnalytics(store, true, true), WithRuleControl(manager), WithRuleCosts(manager.Costs))
-	private := NewHandler(fixtureStore{}, nil, WithAnalytics(store, false, true))
+	open := legacyHandler(fixtureStore{}, nil, WithAnalytics(store, true, true), WithRuleControl(manager), WithRuleCosts(manager.Costs))
+	private := legacyHandler(fixtureStore{}, nil, WithAnalytics(store, false, true))
 	if code, body := call(open, "GET", "/api/v1/rules/email/analytics", ""); code != 200 || !strings.Contains(body, "ada@lab.test") || !strings.Contains(body, `"/input"`) {
 		t.Fatal(code, body)
 	}

@@ -148,3 +148,19 @@ expired записи лишь после истечения всех связа�
   Несовместимости baseline по этому признаку нет. Plugin-owned routes доступны
   только под v0 (pluginhost/management.go), поэтому bridge фиксирует v0 для
   своих маршрутов. Полный e2e всё ещё требует listener S13 и browser tests.
+
+## Реализация S13
+
+`console/portal.Broker` выпускает билет на 60 секунд и bearer-сессию на 15 минут.
+Хранятся SHA-256 токенов; таблица ограничена 1024 выдачами (настраивается Capacity).
+Обмен атомарен, повторный обмен — 401. Привязка включает instance, audience,
+HTTPS origin listener и случайный 256-битный nonce. Сервер проверяет сроки при
+обмене и каждом запросе. Отзыв по ticket_id удаляет созданную сессию даже после
+истечения билета. Quiesce, замена плагина и отключение broker отзывают все выдачи.
+
+Issuer и descriptor доступны только через проверенный management-dispatch CPA.
+На listener issuer отсутствует; exchange требует точный Origin, JSON и отсутствие
+query. Cookies не дают доступ к S. UI проверяет source, origin, schema, instance,
+binding и nonce postMessage; билет и bearer остаются в памяти, не попадают в URL,
+Web Storage и сообщения статуса. mc_origins задаёт allowlist postMessage и CSP
+frame-ancestors. Конфликт маршрутов CPA закрывает M/S; L остаётся независимым.

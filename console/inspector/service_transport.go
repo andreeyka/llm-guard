@@ -301,6 +301,7 @@ func (s *Services) serveOperation(op operation, authenticate Authenticator) http
 			fail(err)
 			return
 		}
+		ctx = console.WithRemoteAddress(ctx, r.RemoteAddr)
 		var body []byte
 		if r.Method != http.MethodGet {
 			if !sameOrigin(r) {

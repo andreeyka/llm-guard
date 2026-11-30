@@ -14,6 +14,7 @@ package guard
 
 import (
 	"context"
+	"github.com/andreeyka/llm-guard/console"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,10 @@ type Options struct {
 	// Annotate decorates the context of every engine call of an exchange
 	// with host fields (the console journal reads them in EventSink.Emit).
 	Annotate func(context.Context, ExchangeInfo) context.Context
+	// Console supplies services bound to the production engine/control publisher.
+	// It is called during registration, after old portal requests have drained.
+	// Nil exposes the installed read/analytics services over the journal.
+	Console func(Config, Engine, Journal) (console.UITransport, error)
 }
 
 // Plugin is one loaded plugin instance. All methods are safe for concurrent use.
@@ -80,6 +85,10 @@ type Plugin struct {
 	attestedCredential atomic.Bool
 	endpoints          []ManagementEndpoint
 	dispatch           *abi.Dispatcher
+	portalMu           sync.RWMutex
+	portal             *portalMount
+	portalFault        string
+	consoleServices    func(Config, Engine, Journal) (console.UITransport, error)
 }
 
 type hostBox struct{ t abi.Transport }
@@ -88,6 +97,7 @@ type hostBox struct{ t abi.Transport }
 // plugin has a non-ready runtime and refuses all traffic.
 func New(o Options) *Plugin {
 	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), events: &eventHub{}, retired: map[*runtime]struct{}{}, annotate: o.Annotate}
+	p.consoleServices = o.Console
 	if p.factory == nil {
 		p.factory = NewEngine
 	}
@@ -171,6 +181,7 @@ func (p *Plugin) buildDispatcher() *abi.Dispatcher {
 
 	abi.Handle(d, pluginabi.MethodManagementRegister, nil, p.managementRegister)
 	abi.Handle(d, pluginabi.MethodManagementHandle, nil, p.managementHandle)
+	abi.Handle(d, "management.registered", nil, p.managementRegistered)
 	return d
 }
 
@@ -192,6 +203,11 @@ type registration struct {
 func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registration, *pluginabi.Error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	drainctx, cancel := context.WithTimeout(ctx, p.runtime().cfg.Limits.DrainTimeout)
+	defer cancel()
+	if err := p.drainPortal(drainctx); err != nil {
+		return registration{}, pluginabi.NewError("portal_undrained", "console operations are still active", 503)
+	}
 	p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 
 	next := p.build(ctx, req.ConfigYAML)
@@ -208,6 +224,17 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	p.draining = false
 	p.gate.Unlock()
 	p.startReaper()
+	pctx, pcancel := context.WithTimeout(ctx, next.cfg.Limits.DrainTimeout)
+	err := p.configurePortal(pctx, next.cfg)
+	pcancel()
+	p.portalMu.Lock()
+	p.portalFault = ""
+	if err != nil {
+		p.portalFault = "portal_unavailable"
+	} else if next.cfg.Portal.Enabled && p.schema.Load() < console.MinCPAPluginSchema {
+		p.portalFault = "incompatible_plugin_schema"
+	}
+	p.portalMu.Unlock()
 	return registration{
 		SchemaVersion: p.schema.Load(),
 		Metadata:      metadata(),
@@ -282,6 +309,7 @@ func capabilities(cfg Config) map[string]any {
 		"response_stream_interceptor":          fallback,
 		"response_stream_interceptor_end":      fallback, // CPA patch (в); stock CPA ignores it
 		"management_api":                       true,
+		"management_registration_results":      true,
 	}
 }
 
@@ -346,9 +374,14 @@ func (p *Plugin) drain(ctx context.Context) bool {
 // replace" (internal/pluginhost/host.go callQuiesceWithOutcome), so an
 // unfinished drain is a structured error and the host does not proceed.
 func (p *Plugin) quiesce(ctx context.Context, _ struct{}) (struct{}, *pluginabi.Error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.stopAdmission()
 	dctx, cancel := context.WithTimeout(ctx, p.runtime().cfg.Limits.DrainTimeout)
 	defer cancel()
+	if err := p.drainPortal(dctx); err != nil {
+		return struct{}{}, pluginabi.NewError("portal_undrained", "console operations are still active", 503)
+	}
 	if !p.drain(dctx) {
 		p.counters.inc("quiesce_timeout")
 		return struct{}{}, pluginabi.NewError("quiesce_timeout", "llm-guard still has live exchanges after drain_timeout", 503)
@@ -379,6 +412,10 @@ func (p *Plugin) Shutdown() (drained bool) {
 	p.stopAdmission()
 	limits := p.runtime().cfg.Limits
 	ctx, cancel := context.WithTimeout(context.Background(), limits.DrainTimeout)
+	if err := p.drainPortal(ctx); err != nil {
+		cancel()
+		return false
+	}
 	drained = p.drain(ctx)
 	cancel()
 	if !drained {

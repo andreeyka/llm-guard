@@ -41,7 +41,7 @@ func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
 	const path = "/api/v1/flows/one/hits/o1/snippet"
 	check := func(reader Reader, originals, bodies bool, code int, want string) {
 		t.Helper()
-		h := NewHandler(reader, nil, WithAnalytics(store, originals, bodies), WithRuleControl(m), WithEvaluation(eval))
+		h := legacyHandler(reader, nil, WithAnalytics(store, originals, bodies), WithRuleControl(m), WithEvaluation(eval))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code || strings.Contains(w.Body.String(), "other.test") || strings.Contains(w.Body.String(), "unrelated secret") {
@@ -224,7 +224,7 @@ func TestMarkedValuesBeyondTopViaAPI(t *testing.T) {
 	if err != nil || len(a.Top) != 1 || a.Top[0].Value != v1 {
 		t.Fatal("unexpected visible top")
 	}
-	h := NewHandler(db, nil, WithAnalytics(db, true, true), WithRuleControl(m))
+	h := legacyHandler(db, nil, WithAnalytics(db, true, true), WithRuleControl(m))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/rules/email/verdicts", nil))
 	var rows []journal.Verdict

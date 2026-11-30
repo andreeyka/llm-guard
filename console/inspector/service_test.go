@@ -591,7 +591,7 @@ func TestServicesAuditIdentity(t *testing.T) {
 	f := newServiceFixture(t)
 	historyFixture(t, f)
 	// A legacy client sends a forged actor header through the L console.
-	legacy := NewHandler(WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
+	legacy := legacyHandler(WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
 	h := RequireKey(legacy, hexKey(consoleKey), time.Now, console.SessionPolicy{})
 	r := httptest.NewRequest("PUT", "/api/v1/rules/email/action", strings.NewReader(`{"action":"observe","reason":"legacy"}`))
 	r.Header.Set("Content-Type", "application/json")

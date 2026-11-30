@@ -149,11 +149,17 @@ func (a consoleAuth) session(w http.ResponseWriter, r *http.Request) {
 // send neither header, such as curl, cannot carry a victim's cookie anyway.
 func sameOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
-		return site == "same-origin"
+		if site != "same-origin" {
+			return false
+		}
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
 		u, err := url.Parse(origin)
-		return err == nil && u.Host == r.Host
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		return err == nil && u.Scheme == scheme && u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 	}
 	return true
 }

@@ -22,7 +22,7 @@ func editorHandler(t *testing.T, record journal.Record, opts ...Option) (func(me
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(WithCatalog(fixtureStore{record: record}, manager), nil, append([]Option{WithRuleControl(manager)}, opts...)...)
+	h := legacyHandler(WithCatalog(fixtureStore{record: record}, manager), nil, append([]Option{WithRuleControl(manager)}, opts...)...)
 	return func(method, path string, body any, header ...string) (int, map[string]any) {
 		var raw string
 		if body != nil {
@@ -125,7 +125,7 @@ func TestEditorBacktestReplaysJournal(t *testing.T) {
 	}
 	// Without originals the private view leaves nothing to replay.
 	manager, _ := rulesmgr.New(t.TempDir(), false)
-	h := NewHandler(PrivateView{WithCatalog(fixtureStore{record: record}, manager)}, nil, WithRuleControl(manager), WithEvaluation(evaluationtest.Service(t)))
+	h := legacyHandler(PrivateView{WithCatalog(fixtureStore{record: record}, manager)}, nil, WithRuleControl(manager), WithEvaluation(evaluationtest.Service(t)))
 	r := httptest.NewRequest("POST", "/api/v1/rule-drafts/backtest", strings.NewReader(`{"source":`+mustJSON(inventoryRule)+`}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

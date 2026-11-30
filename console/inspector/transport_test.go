@@ -21,7 +21,7 @@ func TestTransportMountsUnderConfiguredPaths(t *testing.T) {
 	cfg := DefaultTransport()
 	cfg.BasePath, cfg.AssetBasePath, cfg.InstanceID = "/guard/api/", "/guard/", "proxy-a"
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses"}}
-	h := NewHandler(store, func() Status { return Status{} }, WithTransport(cfg))
+	h := legacyHandler(store, func() Status { return Status{} }, WithTransport(cfg))
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -72,8 +72,8 @@ func TestTransportMountsUnderConfiguredPaths(t *testing.T) {
 // No viewer file may hardcode the API prefix or an absolute asset path:
 // the transport decides both.
 func TestViewerHasNoAbsoluteMountPaths(t *testing.T) {
-	err := fs.WalkDir(webFiles, "web", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || strings.HasPrefix(name, "web/vendor/") {
+	err := fs.WalkDir(webFiles, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasPrefix(name, "vendor/") {
 			return err
 		}
 		data, err := fs.ReadFile(webFiles, name)

@@ -53,7 +53,7 @@ function Event({ e, control, active }) {
   // Restoring writes the old version as the console layer, as a save in the editor does.
   const restore = () => {
     setState({ busy: true })
-    sendJSON('PUT', api(`rules/${encodeURIComponent(e.rule)}`), { source: e.before, create: !active, reason: reason.trim() || undefined }).then(
+    sendJSON('PUT', api(`rule?rule=${encodeURIComponent(e.rule)}`), { source: e.before, create: !active, reason: reason.trim() || undefined }).then(
       () => setState({ done: true }),
       err => setState({ error: err.data?.error ? `${err.data.error.message}${err.data.error.field ? ` (${err.data.error.field})` : ''}` : err.message }))
   }

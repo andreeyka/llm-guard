@@ -39,7 +39,7 @@ export function Conversation({ flow }) {
   const [source, setSource] = useState(sources[0])
   const [state, setState] = useState(null)
   const ctl = useRef(null)
-  const base = api(`flows/${encodeURIComponent(flow.id)}/conversation/${source}?limit=${batch}`)
+  const base = api(`flow-conversation?flow=${encodeURIComponent(flow.id)}&kind=${source}&limit=${batch}`)
   const load = (before) => {
     ctl.current?.abort()
     const c = ctl.current = new AbortController()

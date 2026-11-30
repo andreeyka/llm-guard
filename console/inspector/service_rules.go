@@ -125,7 +125,7 @@ func (s *Services) mutation(ctx context.Context, m console.Mutation, op console.
 	}
 	a := &applied{id: auditID()}
 	return rulesmgr.Audit{Principal: principalName(p), Actor: strings.TrimSpace(m.Note.Label), Reason: strings.TrimSpace(m.Note.Reason),
-		ID: a.id, Operation: string(op), ExpectedRevision: m.ExpectedRevision, Applied: &a.revision}, a, nil
+		Remote: console.RemoteAddress(ctx), ID: a.id, Operation: string(op), ExpectedRevision: m.ExpectedRevision, Applied: &a.revision}, a, nil
 }
 
 // principalName is how a verified identity is stored: "model:subject".
@@ -174,7 +174,7 @@ func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Ca
 func entries(opts []option) []console.RegistryEntry {
 	out := make([]console.RegistryEntry, 0, len(opts))
 	for _, o := range opts {
-		out = append(out, console.RegistryEntry{Name: o.ID, Description: o.Description, Examples: []string{}})
+		out = append(out, console.RegistryEntry{Name: o.ID, Group: o.Group, Category: o.Category, Description: o.Description, Examples: []string{}})
 	}
 	return out
 }
@@ -705,7 +705,9 @@ func exceptionYAML(e catalog.Exception, revealed bool) string {
 	if !revealed {
 		e.Value, e.Pattern = "", ""
 	}
-	b, err := yaml.Marshal(e)
+	// JSON is a YAML subset and gives the shared browser editor a lossless
+	// structured representation without maintaining another YAML parser.
+	b, err := json.Marshal(e)
 	if err != nil {
 		return ""
 	}
