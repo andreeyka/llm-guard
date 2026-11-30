@@ -1,0 +1,22 @@
+{
+  "id": "anthropic-feature-flags",
+  "url": "https://api.anthropic.com/api/eval/sdk-fixture",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "attributes": {
+          "id": "u1",
+          "email": "ada@lab.test",
+          "platform": "linux"
+        },
+        "forcedVariations": {}
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

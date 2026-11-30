@@ -1,0 +1,37 @@
+{
+  "id": "chatgpt-codex-otlp-traces",
+  "url": "https://ab.chatgpt.com/otlp/v1/traces",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceSpans": [
+          {
+            "scopeSpans": [
+              {
+                "spans": [
+                  {
+                    "name": "turn",
+                    "attributes": [
+                      {
+                        "key": "prompt",
+                        "value": {
+                          "stringValue": "ada@lab.test"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

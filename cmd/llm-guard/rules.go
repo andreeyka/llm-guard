@@ -12,12 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/gitleaks"
-	"llm-guard/internal/rulebundle"
-	"llm-guard/internal/rulesmgr"
 )
 
 const rulesUsage = `usage: llm-guard rules check [-config config.yaml | -dir rules.d] [-endpoints endpoints.d]
@@ -142,7 +141,7 @@ func importGitleaks(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 1 || domain.RuleAction(*action).Validate() != nil ||
+	if flags.NArg() != 1 || rules.RuleAction(*action).Validate() != nil ||
 		(*existing != "skip" && *existing != "override" && *existing != "all") {
 		fmt.Fprint(stderr, rulesUsage)
 		return 2
@@ -153,12 +152,12 @@ func importGitleaks(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	base, err := catalog.Load()
+	base, err := rules.Load()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	result, err := gitleaks.Convert(data, base, *prefix, domain.RuleAction(*action), *existing)
+	result, err := gitleaks.Convert(data, base, *prefix, rules.RuleAction(*action), *existing)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

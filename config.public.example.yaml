@@ -26,4 +26,10 @@ mode: mask
 mask_style: classic  # classic | enhanced
 on_unsupported: block  # default; pass forwards unmasked requests (unsafe)
 ca_dir: .llm-guard-ca
+# One owner per proxy with a stable name, as in config.production.example.yaml:
+# continuations (previous_response_id, also inside a WebSocket session) need
+# it, without it they get missing_parent (HTTP 422, WebSocket close 1008).
+# Different provider credentials keep separate histories under the same name.
+# Run a proxy per person; never share one trusted_client.
+trusted_client: owner
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}

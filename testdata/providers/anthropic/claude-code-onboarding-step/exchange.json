@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-onboarding-step",
+  "url": "https://api.anthropic.com/api/organizations/org_fixture/claude_code/onboarding/complete",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "contact": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

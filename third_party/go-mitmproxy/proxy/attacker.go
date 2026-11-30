@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
@@ -17,19 +19,36 @@ import (
 	"golang.org/x/net/http2"
 )
 
+// attackerListener hands intercepted connections to the attacker's HTTP
+// server. Close ends Accept (net.ErrClosed), so closing the proxy stops the
+// server goroutine and releases the proxy and its addons.
 type attackerListener struct {
 	connChan chan net.Conn
+	closed   chan struct{}
+	once     sync.Once
 }
 
 func (l *attackerListener) accept(conn net.Conn) {
-	l.connChan <- conn
+	select {
+	case l.connChan <- conn:
+	case <-l.closed:
+		conn.Close()
+	}
 }
 
 func (l *attackerListener) Accept() (net.Conn, error) {
-	c := <-l.connChan
-	return c, nil
+	select {
+	case c := <-l.connChan:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
 }
-func (l *attackerListener) Close() error   { return nil }
+
+func (l *attackerListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
 func (l *attackerListener) Addr() net.Addr { return nil }
 
 type attackerConn struct {
@@ -73,6 +92,7 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 		},
 		listener: &attackerListener{
 			connChan: make(chan net.Conn),
+			closed:   make(chan struct{}),
 		},
 	}
 
@@ -99,7 +119,10 @@ func newCa(opts *Options) (cert.CA, error) {
 }
 
 func (a *attacker) start() error {
-	return a.server.Serve(a.listener)
+	if err := a.server.Serve(a.listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
@@ -142,6 +165,17 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 }
 
 func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	// An HTTP/2 extended CONNECT (RFC 8441) opens a WebSocket inside a stream.
+	// The WebSocket handler serves only HTTP/1.1 upgrades, so such a request
+	// is refused before any addon or upstream write instead of reaching the
+	// HTTP path as an unknown CONNECT. The h2 server advertises the protocol
+	// only under GODEBUG=http2xconnect=1; without it the stream is reset.
+	if req.Method == http.MethodConnect && req.Header.Get(":protocol") != "" {
+		res.Header().Set("Content-Type", "application/json")
+		res.WriteHeader(http.StatusNotImplemented)
+		_, _ = res.Write([]byte(`{"reason":"extended_connect_unsupported"}`))
+		return
+	}
 	if req.URL.Scheme == "" {
 		connCtx := req.Context().Value(connContextKey).(*ConnContext)
 		req.URL.Scheme = "https"
@@ -161,35 +195,8 @@ func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if strings.EqualFold(req.Header.Get("Connection"), "Upgrade") && strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
-		f := newFlow()
-		f.Request = newRequest(req)
-		f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
-		f.ConnContext.FlowCount.Add(1)
-
-		for _, addon := range a.proxy.Addons {
-			addon.Requestheaders(f)
-			if f.Response != nil {
-				if f.Response.Header != nil {
-					for key, vals := range f.Response.Header {
-						for _, v := range vals {
-							res.Header().Add(key, v)
-						}
-					}
-				}
-				res.WriteHeader(f.Response.StatusCode)
-				if len(f.Response.Body) > 0 {
-					_, _ = res.Write(f.Response.Body)
-				}
-				f.finish()
-				return
-			}
-		}
-		f.finish()
-
-		if err := a.proxy.webSocketHandler.handleWSS(res, req); err != nil {
-			log.Errorf("handleWSS error: %v", err)
-		}
+	if isWebSocketUpgrade(req) {
+		a.proxy.webSocketHandler.serve(res, req)
 		return
 	}
 

@@ -17,13 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 )
 
 // recordingProvider stands for the model provider and keeps every byte and
@@ -76,7 +74,7 @@ func startGuardProxyCA(t *testing.T, addon proxy.Addon, maxBody int64, caDir str
 
 // guardWithEndpoint builds the factory configuration with an extra
 // registered endpoint for the local provider.
-func guardWithEndpoint(t *testing.T, source string, provider *recordingProvider) *Addon {
+func guardWithEndpoint(t *testing.T, source string, provider *recordingProvider, journals ...*journal.Writer) *Addon {
 	t.Helper()
 	cfg, err := config.Read(strings.NewReader(source))
 	if err != nil {
@@ -91,7 +89,11 @@ func guardWithEndpoint(t *testing.T, source string, provider *recordingProvider)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	s := Services{State: memoryStore(t, nil)}
+	for _, w := range journals {
+		s.Journal, s.Fingerprinter, s.Capture = journal.NewSink(w), w.Fingerprinter(), JournalCapture(true, true)
+	}
+	return newAddon(t, cfg, m, s)
 }
 
 func postThroughProxy(t *testing.T, proxyAddr, target string, body []byte) (int, []byte) {
@@ -199,13 +201,13 @@ func TestWebSocketUpgradeToEndpointRefused(t *testing.T) {
 // journal records it as passed with the reason.
 func TestWebSocketPassIsJournaled(t *testing.T) {
 	provider := newRecordingProvider(t)
-	a := guardWithEndpoint(t, "on_unsupported: pass", provider)
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	a := guardWithEndpoint(t, "on_unsupported: pass", provider, w)
+	audit := a
 	u, _ := url.Parse(provider.URL + "/v1/responses")
 	f := &proxy.Flow{Id: uuid.New(), StartTime: time.Now(), Request: &proxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"}}}}
 	audit.Requestheaders(f)
@@ -215,7 +217,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(context.Background(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil || rec.Status != "passed" || rec.Reason != "websocket_unsupported" || !rec.Partial {
 		t.Fatalf("record %+v err=%v", rec, err)
 	}

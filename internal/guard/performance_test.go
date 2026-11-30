@@ -8,13 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 )
 
 // Each history replays a finite set of previously seen JSON items plus a
@@ -36,8 +33,7 @@ cache: {max_bytes: 67108864, max_entries: 16384, ttl: 1h}`))
 			if err != nil {
 				b.Fatal(err)
 			}
-			a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.NewSessionKey([32]byte{}))
-			b.Cleanup(a.Close)
+			a := newAddon(b, cfg, m, Services{State: memoryStore(b, nil)})
 			u, err := url.Parse("https://api.openai.com/v1/responses")
 			if err != nil {
 				b.Fatal(err)
@@ -92,7 +88,7 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	a := newAddon(b, cfg, m, Services{State: memoryStore(b, nil)})
 	u, err := url.Parse("https://api.anthropic.com/v1/messages")
 	if err != nil {
 		b.Fatal(err)

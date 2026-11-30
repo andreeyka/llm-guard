@@ -1,0 +1,19 @@
+{
+  "id": "chatgpt-codex-connector-history",
+  "url": "https://chatgpt.com/backend-api/connector_openaisupplied_history",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "history": [
+          "ada@lab.test"
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

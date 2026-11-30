@@ -22,13 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/guard"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 )
 
 const acceptanceWorkProfile = `
@@ -67,9 +66,6 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 	must(t, os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(paths), 0600))
 	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
 	must(t, err)
-	var k [32]byte
-	a := guard.New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.NewSessionKey(k))
-	t.Cleanup(a.Close)
 	s, err := journal.Open(filepath.Join(t.TempDir(), "db"), time.Hour, time.Now)
 	must(t, err)
 	t.Cleanup(func() {
@@ -83,11 +79,17 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 			t.Error(err)
 		}
 	})
+	history, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour})
+	must(t, err)
+	a, err := guard.New(cfg, m, make([]byte, 32), guard.Services{State: history, Journal: journal.NewSink(w), Fingerprinter: w.Fingerprinter(),
+		Capture: guard.JournalCapture(originals, true)})
+	must(t, err)
+	t.Cleanup(a.Close)
 	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1})
 	must(t, err)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
-	p.AddAddon(guard.WithJournal(a, w, originals, true))
+	p.AddAddon(a)
 	done := make(chan error, 1)
 	go func() { done <- p.Start() }()
 	t.Cleanup(func() {
@@ -130,6 +132,10 @@ func (s *limitsTLS) post(path string, b []byte, headers http.Header) (int, []byt
 		req.Header = make(http.Header)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if req.Header.Get("Authorization") == "" {
+		// Continuations are bound to the provider credential.
+		req.Header.Set("Authorization", "Bearer acceptance")
+	}
 	res, err := s.client.Do(req)
 	if err != nil {
 		return 0, nil, err

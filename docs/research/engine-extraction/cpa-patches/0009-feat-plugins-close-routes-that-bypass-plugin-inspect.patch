@@ -1,0 +1,345 @@
+From 06d80c9073ef41fb2d7b5110a32e57889a746a00 Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 17:39:40 +0400
+Subject: [PATCH 9/9] feat(plugins): close routes that bypass plugin inspection
+ under required
+
+Some client routes send request content upstream without request
+interceptors or plugin executors: Codex Alpha Search (/v1/alpha/search,
+/backend-api/codex/alpha/search) selects a credential and posts directly,
+Codex live and realtime (/v1/live*, /v1/realtime*) are relayed by a
+dedicated client, /v1/tunnel relays opaque packets, and Muse Code
+/muse-code/search and /muse-code/browser_open are relayed to Meta.
+A required security plugin therefore could not protect them.
+
+While any plugin is configured with plugins.configs.<id>.required, these
+routes now answer 403 with error type uninspectable_route. The explicit
+list (UninspectableRoutes) is reviewed against v8.1.8;
+plugins.allow-uninspectable-routes keeps chosen routes open on purpose.
+Without required plugins nothing changes. A route inventory test fails
+when CPA registers a client route that is not classified as inspected,
+content-free or uninspectable, so upgrades cannot add a bypass silently.
+---
+ internal/api/server_routes.go             |  44 ++++----
+ internal/api/uninspectable_routes.go      |  92 +++++++++++++++++
+ internal/api/uninspectable_routes_test.go | 117 ++++++++++++++++++++++
+ internal/config/config_types.go           |   4 +
+ 4 files changed, 235 insertions(+), 22 deletions(-)
+ create mode 100644 internal/api/uninspectable_routes.go
+ create mode 100644 internal/api/uninspectable_routes_test.go
+
+diff --git a/internal/api/server_routes.go b/internal/api/server_routes.go
+index 57a8fd89..d33962e0 100644
+--- a/internal/api/server_routes.go
++++ b/internal/api/server_routes.go
+@@ -90,32 +90,32 @@ func (s *Server) setupRoutes() {
+ 		v1.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+ 		v1.POST("/responses", openaiResponsesHandlers.Responses)
+ 		v1.POST("/responses/compact", openaiResponsesHandlers.Compact)
+-		v1.POST("/alpha/search", s.codexAlphaSearch)
+-		v1.POST("/live", s.codexLiveHandler.Handle)
+-		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
++		v1.POST("/alpha/search", s.inspectionGate("/v1/alpha/search"), s.codexAlphaSearch)
++		v1.POST("/live", s.inspectionGate("/v1/live"), s.codexLiveHandler.Handle)
++		v1.GET("/live/:call_id", s.inspectionGate("/v1/live/:call_id"), s.codexLiveHandler.HandleSideband)
+ 	}
+ 
+-	s.engine.GET("/v1/tunnel", s.handleWebsocketTunnel)
++	s.engine.GET("/v1/tunnel", s.inspectionGate("/v1/tunnel"), s.handleWebsocketTunnel)
+ 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodTrace, http.MethodConnect} {
+-		s.engine.Handle(method, "/v1/tunnel", s.handleWebsocketTunnel)
++		s.engine.Handle(method, "/v1/tunnel", s.inspectionGate("/v1/tunnel"), s.handleWebsocketTunnel)
+ 	}
+ 
+ 	realtimeAuth := realtimeAuthMiddleware(s.accessManager, s.codexLiveHandler)
+ 	standardAuth := realtimeStandardAuthMiddleware(s.accessManager)
+-	s.engine.GET("/v1/realtime", realtimeAuth, s.codexLiveHandler.HandleRealtimeWebsocket)
+-	s.engine.POST("/v1/realtime", realtimeAuth, s.codexLiveHandler.Handle)
+-	s.engine.POST("/v1/realtime/calls", realtimeAuth, s.codexLiveHandler.Handle)
+-	s.engine.GET("/v1/realtime/calls/:call_id", realtimeAuth, s.codexLiveHandler.HandleSideband)
+-	s.engine.POST("/v1/realtime/client_secrets", standardAuth, s.codexLiveHandler.CreateClientSecret)
+-	s.engine.POST("/v1/realtime/sessions", standardAuth, s.codexLiveHandler.CreateLegacySession)
+-	s.engine.POST("/v1/realtime/transcription_sessions", standardAuth, s.codexLiveHandler.HandleTranscriptionSession)
+-	s.engine.GET("/v1/realtime/translations", realtimeAuth, s.codexLiveHandler.HandleTranslation)
+-	s.engine.POST("/v1/realtime/translations", realtimeAuth, s.codexLiveHandler.HandleTranslation)
+-	s.engine.POST("/v1/realtime/translations/client_secrets", standardAuth, s.codexLiveHandler.HandleTranslation)
+-	s.engine.POST("/v1/realtime/calls/:call_id/hangup", standardAuth, s.codexLiveHandler.HandleHangup)
+-	s.engine.POST("/v1/realtime/calls/:call_id/accept", standardAuth, s.codexLiveHandler.HandleSIPControl)
+-	s.engine.POST("/v1/realtime/calls/:call_id/reject", standardAuth, s.codexLiveHandler.HandleSIPControl)
+-	s.engine.POST("/v1/realtime/calls/:call_id/refer", standardAuth, s.codexLiveHandler.HandleSIPControl)
++	s.engine.GET("/v1/realtime", realtimeAuth, s.inspectionGate("/v1/realtime"), s.codexLiveHandler.HandleRealtimeWebsocket)
++	s.engine.POST("/v1/realtime", realtimeAuth, s.inspectionGate("/v1/realtime"), s.codexLiveHandler.Handle)
++	s.engine.POST("/v1/realtime/calls", realtimeAuth, s.inspectionGate("/v1/realtime/calls"), s.codexLiveHandler.Handle)
++	s.engine.GET("/v1/realtime/calls/:call_id", realtimeAuth, s.inspectionGate("/v1/realtime/calls/:call_id"), s.codexLiveHandler.HandleSideband)
++	s.engine.POST("/v1/realtime/client_secrets", standardAuth, s.inspectionGate("/v1/realtime/client_secrets"), s.codexLiveHandler.CreateClientSecret)
++	s.engine.POST("/v1/realtime/sessions", standardAuth, s.inspectionGate("/v1/realtime/sessions"), s.codexLiveHandler.CreateLegacySession)
++	s.engine.POST("/v1/realtime/transcription_sessions", standardAuth, s.inspectionGate("/v1/realtime/transcription_sessions"), s.codexLiveHandler.HandleTranscriptionSession)
++	s.engine.GET("/v1/realtime/translations", realtimeAuth, s.inspectionGate("/v1/realtime/translations"), s.codexLiveHandler.HandleTranslation)
++	s.engine.POST("/v1/realtime/translations", realtimeAuth, s.inspectionGate("/v1/realtime/translations"), s.codexLiveHandler.HandleTranslation)
++	s.engine.POST("/v1/realtime/translations/client_secrets", standardAuth, s.inspectionGate("/v1/realtime/translations/client_secrets"), s.codexLiveHandler.HandleTranslation)
++	s.engine.POST("/v1/realtime/calls/:call_id/hangup", standardAuth, s.inspectionGate("/v1/realtime/calls/:call_id/hangup"), s.codexLiveHandler.HandleHangup)
++	s.engine.POST("/v1/realtime/calls/:call_id/accept", standardAuth, s.inspectionGate("/v1/realtime/calls/:call_id/accept"), s.codexLiveHandler.HandleSIPControl)
++	s.engine.POST("/v1/realtime/calls/:call_id/reject", standardAuth, s.inspectionGate("/v1/realtime/calls/:call_id/reject"), s.codexLiveHandler.HandleSIPControl)
++	s.engine.POST("/v1/realtime/calls/:call_id/refer", standardAuth, s.inspectionGate("/v1/realtime/calls/:call_id/refer"), s.codexLiveHandler.HandleSIPControl)
+ 
+ 	openaiV1 := s.engine.Group("/openai/v1")
+ 	openaiV1.Use(AuthMiddleware(s.accessManager))
+@@ -132,7 +132,7 @@ func (s *Server) setupRoutes() {
+ 		codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+ 		codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
+ 		codexDirect.POST("/responses/compact", openaiResponsesHandlers.Compact)
+-		codexDirect.POST("/alpha/search", s.codexAlphaSearch)
++		codexDirect.POST("/alpha/search", s.inspectionGate("/backend-api/codex/alpha/search"), s.codexAlphaSearch)
+ 	}
+ 
+ 	// Muse Code CLI direct endpoints (beside /v1)
+@@ -141,8 +141,8 @@ func (s *Server) setupRoutes() {
+ 	{
+ 		museCode.GET("/models", s.museCodeHandler.HandleModels)
+ 		museCode.GET("/config", s.museCodeHandler.Handle)
+-		museCode.POST("/search", s.museCodeHandler.Handle)
+-		museCode.POST("/browser_open", s.museCodeHandler.Handle)
++		museCode.POST("/search", s.inspectionGate("/muse-code/search"), s.museCodeHandler.Handle)
++		museCode.POST("/browser_open", s.inspectionGate("/muse-code/browser_open"), s.museCodeHandler.Handle)
+ 	}
+ 
+ 	// Gemini compatible API routes
+diff --git a/internal/api/uninspectable_routes.go b/internal/api/uninspectable_routes.go
+new file mode 100644
+index 00000000..45aee3d4
+--- /dev/null
++++ b/internal/api/uninspectable_routes.go
+@@ -0,0 +1,92 @@
++package api
++
++import (
++	"fmt"
++	"net/http"
++	"sort"
++	"strings"
++
++	"github.com/gin-gonic/gin"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++)
++
++// UninspectableRouteError is the error type/code returned for client routes that bypass
++// plugin request interceptors and executors while a required plugin is configured.
++const UninspectableRouteError = "uninspectable_route"
++
++// UninspectableRoutes lists client routes whose request content reaches an upstream
++// without passing through plugin request interceptors or plugin executors (reviewed
++// against v8.1.8). While any plugin is configured with plugins.configs.<id>.required,
++// these routes are rejected with 403 uninspectable_route unless listed in
++// plugins.allow-uninspectable-routes.
++var UninspectableRoutes = []struct {
++	Pattern string // route pattern as registered (Gin syntax)
++	Why     string
++}{
++	{"/v1/alpha/search", "Codex Alpha Search selects a credential and posts the body to Codex directly"},
++	{"/backend-api/codex/alpha/search", "Codex Alpha Search selects a credential and posts the body to Codex directly"},
++	{"/v1/live", "Codex live (WebRTC) sessions are relayed by a dedicated client"},
++	{"/v1/live/:call_id", "Codex live (WebRTC) sessions are relayed by a dedicated client"},
++	{"/v1/realtime", "Realtime sessions (WebSocket/WebRTC) are relayed by a dedicated client"},
++	{"/v1/realtime/calls", "Realtime sessions are relayed by a dedicated client"},
++	{"/v1/realtime/calls/:call_id", "Realtime sessions are relayed by a dedicated client"},
++	{"/v1/realtime/calls/:call_id/hangup", "Realtime call control is relayed by a dedicated client"},
++	{"/v1/realtime/calls/:call_id/accept", "Realtime call control (session instructions) is relayed by a dedicated client"},
++	{"/v1/realtime/calls/:call_id/reject", "Realtime call control is relayed by a dedicated client"},
++	{"/v1/realtime/calls/:call_id/refer", "Realtime call control is relayed by a dedicated client"},
++	{"/v1/realtime/client_secrets", "Realtime session configuration (instructions) is relayed by a dedicated client"},
++	{"/v1/realtime/sessions", "Realtime session configuration (instructions) is relayed by a dedicated client"},
++	{"/v1/realtime/transcription_sessions", "Realtime transcription sessions are relayed by a dedicated client"},
++	{"/v1/realtime/translations", "Realtime translation sessions are relayed by a dedicated client"},
++	{"/v1/realtime/translations/client_secrets", "Realtime translation sessions are relayed by a dedicated client"},
++	{"/v1/tunnel", "The WebSocket tunnel relays opaque packets between tenant devices"},
++	{"/muse-code/search", "Muse Code search is relayed to the Meta upstream directly"},
++	{"/muse-code/browser_open", "Muse Code browser_open is relayed to the Meta upstream directly"},
++}
++
++// requiredPluginIDs lists plugins configured as required, enabled or not: an unavailable
++// required plugin must still close these routes.
++func requiredPluginIDs(cfg *config.Config) []string {
++	if cfg == nil {
++		return nil
++	}
++	var ids []string
++	for id, item := range cfg.Plugins.Configs {
++		if item.Required {
++			ids = append(ids, id)
++		}
++	}
++	sort.Strings(ids)
++	return ids
++}
++
++func uninspectableRouteAllowed(cfg *config.Config, pattern string) bool {
++	if cfg == nil {
++		return false
++	}
++	for _, allowed := range cfg.Plugins.AllowUninspectableRoutes {
++		if strings.TrimSpace(allowed) == pattern {
++			return true
++		}
++	}
++	return false
++}
++
++// inspectionGate rejects a route that bypasses plugin inspection while a required plugin
++// is configured. Without required plugins the route behaves exactly as before.
++func (s *Server) inspectionGate(pattern string) gin.HandlerFunc {
++	return func(c *gin.Context) {
++		cfg := s.getConfig()
++		ids := requiredPluginIDs(cfg)
++		if len(ids) == 0 || uninspectableRouteAllowed(cfg, pattern) {
++			c.Next()
++			return
++		}
++		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{
++			"type":    UninspectableRouteError,
++			"code":    UninspectableRouteError,
++			"route":   pattern,
++			"message": fmt.Sprintf("%s bypasses plugin request interceptors and executors, so it is disabled while a required plugin is configured (allow it with plugins.allow-uninspectable-routes)", pattern),
++		}})
++	}
++}
+diff --git a/internal/api/uninspectable_routes_test.go b/internal/api/uninspectable_routes_test.go
+new file mode 100644
+index 00000000..c37afa4e
+--- /dev/null
++++ b/internal/api/uninspectable_routes_test.go
+@@ -0,0 +1,117 @@
++package api
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
++)
++
++// inspectedClientRoutes reach handlers.BaseAPIHandler execution (required-plugin gate,
++// model routing, request interceptors, plugin executors).
++var inspectedClientRoutes = map[string]bool{
++	"/v1/chat/completions": true, "/v1/completions": true, "/v1/messages": true, "/v1/messages/count_tokens": true,
++	"/v1/responses": true, "/v1/responses/compact": true, "/backend-api/codex/responses": true, "/backend-api/codex/responses/compact": true,
++	"/v1/images/generations": true, "/v1/images/edits": true, "/v1/audio/speech": true, "/v1/tts": true,
++	"/v1/videos": true, "/v1/videos/generations": true, "/v1/videos/edits": true, "/v1/videos/extensions": true, "/v1/videos/:request_id": true,
++	"/openai/v1/videos": true, "/openai/v1/videos/:video_id": true, "/openai/v1/videos/:video_id/content": true,
++	"/v1beta/models/*action": true, "/v1beta/interactions": true,
++}
++
++// contentFreeRoutes carry no client prompt content to an upstream (catalogs, health,
++// OAuth callbacks, Muse Code config fetch) or are host-side transports.
++var contentFreeRoutes = map[string]bool{
++	"/": true, "/healthz": true, "/management.html": true, "/v1/models": true, "/v1/models/*model": true, "/v1beta/models": true,
++	"/anthropic/callback": true, "/antigravity/callback": true, "/codex/callback": true, "/callback": true, "/devin/callback": true,
++	"/muse-code/models": true, "/muse-code/config": true,
++}
++
++func uninspectablePatterns() map[string]bool {
++	out := make(map[string]bool, len(UninspectableRoutes))
++	for _, route := range UninspectableRoutes {
++		out[route.Pattern] = true
++	}
++	return out
++}
++
++// TestClientRouteInventory fails when CPA registers a route that is not classified, so an
++// upgrade cannot silently add a path around plugin inspection.
++func TestClientRouteInventory(t *testing.T) {
++	uninspectable := uninspectablePatterns()
++	s := newTestServer(t)
++	seen := map[string]bool{}
++	for _, route := range s.engine.Routes() {
++		path := route.Path
++		if strings.HasPrefix(path, "/v0/") || strings.HasPrefix(path, "/v8/") {
++			continue // management API and plugin resources: management key or plugin-owned
++		}
++		seen[path] = true
++		if !inspectedClientRoutes[path] && !contentFreeRoutes[path] && !uninspectable[path] {
++			t.Errorf("unclassified client route %s %s: decide whether it passes plugin inspection", route.Method, path)
++		}
++	}
++	for pattern := range uninspectable {
++		if !seen[pattern] {
++			t.Errorf("UninspectableRoutes lists %s, which is not registered", pattern)
++		}
++	}
++}
++
++func uninspectableTestServer(t *testing.T, required bool, allow ...string) *Server {
++	t.Helper()
++	enabled := true
++	cfg := &proxyconfig.Config{SDKConfig: sdkconfig.SDKConfig{APIKeys: []string{"test-key"}}}
++	cfg.Plugins.Configs = map[string]proxyconfig.PluginInstanceConfig{"llm-guard": {Enabled: &enabled, Required: required}}
++	cfg.Plugins.AllowUninspectableRoutes = allow
++	return newTestServerWithConfig(t, cfg)
++}
++
++func requestRoute(s *Server, method, pattern string) *httptest.ResponseRecorder {
++	path := strings.NewReplacer(":call_id", "call-1").Replace(pattern)
++	req := httptest.NewRequest(method, path, strings.NewReader(`{"query":"secret"}`))
++	req.Header.Set("Authorization", "Bearer test-key")
++	req.Header.Set("Content-Type", "application/json")
++	rec := httptest.NewRecorder()
++	s.engine.ServeHTTP(rec, req)
++	return rec
++}
++
++func TestUninspectableRoutesRejectedWhileRequiredPluginConfigured(t *testing.T) {
++	uninspectable := uninspectablePatterns()
++	gated := uninspectableTestServer(t, true)
++	open := uninspectableTestServer(t, false)
++	checked := 0
++	for _, route := range gated.engine.Routes() {
++		if !uninspectable[route.Path] {
++			continue
++		}
++		checked++
++		rec := requestRoute(gated, route.Method, route.Path)
++		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), UninspectableRouteError) {
++			t.Errorf("required: %s %s = %d %s, want 403 %s", route.Method, route.Path, rec.Code, rec.Body.String(), UninspectableRouteError)
++		}
++		if rec := requestRoute(open, route.Method, route.Path); strings.Contains(rec.Body.String(), UninspectableRouteError) {
++			t.Errorf("without required: %s %s was gated", route.Method, route.Path)
++		}
++	}
++	if checked < len(uninspectable) {
++		t.Fatalf("checked %d route registrations, want at least %d", checked, len(uninspectable))
++	}
++	// Inspected routes are never gated by this check.
++	if rec := requestRoute(gated, http.MethodPost, "/v1/chat/completions"); strings.Contains(rec.Body.String(), UninspectableRouteError) {
++		t.Fatal("/v1/chat/completions was gated as uninspectable")
++	}
++}
++
++func TestUninspectableRouteAllowList(t *testing.T) {
++	s := uninspectableTestServer(t, true, "/v1/realtime/sessions")
++	if rec := requestRoute(s, http.MethodPost, "/v1/realtime/sessions"); strings.Contains(rec.Body.String(), UninspectableRouteError) {
++		t.Fatalf("allowed route gated: %d %s", rec.Code, rec.Body.String())
++	}
++	if rec := requestRoute(s, http.MethodPost, "/v1/alpha/search"); rec.Code != http.StatusForbidden {
++		t.Fatalf("other route not gated: %d", rec.Code)
++	}
++}
+diff --git a/internal/config/config_types.go b/internal/config/config_types.go
+index cfeed666..41984987 100644
+--- a/internal/config/config_types.go
++++ b/internal/config/config_types.go
+@@ -38,6 +38,10 @@ type PluginsConfig struct {
+ 	StoreAuth []sdkpluginstore.AuthConfig `yaml:"store-auth,omitempty" json:"store-auth,omitempty"`
+ 	// AuthRevision changes when Home-managed plugin credentials change.
+ 	AuthRevision int64 `yaml:"auth-revision,omitempty" json:"auth-revision,omitempty"`
++	// AllowUninspectableRoutes keeps listed client routes that bypass plugin request
++	// interceptors and executors (for example "/v1/realtime") open while a required plugin
++	// is configured. Empty by default: such routes are rejected with 403 uninspectable_route.
++	AllowUninspectableRoutes []string `yaml:"allow-uninspectable-routes,omitempty" json:"allow-uninspectable-routes,omitempty"`
+ 	// Configs stores per-plugin instance configuration by plugin ID.
+ 	Configs map[string]PluginInstanceConfig `yaml:"configs" json:"configs"`
+ }
+-- 
+2.53.0
+

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 // A compatible AI path on a host outside the catalog is protected before
@@ -44,13 +44,13 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := newRecordingProvider(t)
-			a := guardWithEndpoint(t, "max_body_bytes: 256", provider)
 			store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 			if err != nil {
 				t.Fatal(err)
 			}
 			w := journal.NewWriter(store, true, true)
-			addr := startGuardProxy(t, WithJournal(a, w, true, true), a.cfg.MaxBodyBytes)
+			a := guardWithEndpoint(t, "max_body_bytes: 256", provider, w)
+			addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
 			pu, _ := url.Parse("http://" + addr)
 			tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()
@@ -90,7 +90,7 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 			for {
 				list, err := store.Flows(context.Background(), journal.FlowQuery{Limit: 10})
 				if err == nil && len(list.Items) == 1 {
-					rec, err := store.Flow(context.Background(), list.Items[0].ID)
+					rec, err := store.Flow(journal.WithOriginals(context.Background()), list.Items[0].ID)
 					if err != nil || rec.Status != "blocked" || rec.Reason != tc.reason {
 						t.Fatalf("journal %+v err=%v", rec, err)
 					}

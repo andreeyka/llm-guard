@@ -4,80 +4,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/lqqyt2423/go-mitmproxy/proxy"
-	"io"
-	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/placeholder"
-	"llm-guard/internal/protocol"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"llm-guard/internal/config"
 )
 
-func fixtureAddon(t *testing.T) (*Addon, state.History) {
-	t.Helper()
-	cfg, e := config.Read(strings.NewReader("{}"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	cfg.TrustedClient = "tester"
-	m, e := rulesmgr.New(t.TempDir(), false)
-	if e != nil {
-		t.Fatal(e)
-	}
-	h := state.NewMemoryHistory(time.Hour, time.Now)
-	return New(cfg, m, h, domain.SessionKey{}), h
-}
-func flowFor(path, body string) *proxy.Flow {
-	return &proxy.Flow{Request: &proxy.Request{Method: "POST", URL: &url.URL{Scheme: "https", Host: "api.test", Path: path}, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(body)}}
-}
-func startTurn(a *Addon, path, body string) *proxy.Flow {
-	f := flowFor(path, body)
-	a.Requestheaders(f)
-	a.Request(f)
-	return f
-}
-func markerIn(t *testing.T, text string, kind domain.EntityType) string {
-	t.Helper()
-	for _, token := range placeholder.Scan(text) {
-		if token.Type == kind {
-			return text[token.Span.Start:token.Span.End]
-		}
-	}
-	t.Fatalf("missing %s marker in %q", kind, text)
-	return ""
-}
-func finishJSON(t *testing.T, a *Addon, f *proxy.Flow, body string) string {
-	t.Helper()
-	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(body)}
-	a.Response(f)
-	r := a.StreamResponseModifier(f, nil)
-	if r == nil {
-		r = bytes.NewReader(f.Response.Body)
-	}
-	if f.Response.BodyReader != nil {
-		r = f.Response.BodyReader
-	}
-	b, e := io.ReadAll(r)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return string(b)
-}
 func TestProxyBuffered(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	f := startTurn(a, "/v1/chat/completions", `{"messages":[{"content":"ada@lab.test"}]}`)
 	var b struct{ Messages []struct{ Content string } }
 	json.Unmarshal(f.Request.Body, &b)
 	token := b.Messages[0].Content
-	login := markerIn(t, token, domain.EntityTypeEmailLocalPart)
-	host := markerIn(t, token, domain.EntityTypeDomainName)
+	login := markerIn(t, token, "login")
+	host := markerIn(t, token, "domain")
 	if token != login+"@"+host || !strings.HasPrefix(login, "[dlp:login:") || !strings.HasPrefix(host, "[dlp:domain:") {
 		t.Fatal(token)
 	}
@@ -120,11 +64,11 @@ func TestServerHistory(t *testing.T) {
 			body = `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`
 		}
 		f := startTurn(a, p, body)
-		key := a.scope(f, domain.WireFormatOpenAIResponses)
+		key := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
 		if claude {
-			key = a.scope(f, domain.WireFormatClaude)
+			key = a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
 		}
-		d := markerIn(t, string(f.Request.Body), domain.EntityTypeDomainName)
+		d := markerIn(t, string(f.Request.Body), "domain")
 		response := `{"id":"A","status":"completed","output":[]}`
 		if claude {
 			response = `{"id":"A","type":"message","stop_reason":"end_turn","content":[]}`
@@ -188,52 +132,27 @@ func TestStandardStreamingShapes(t *testing.T) {
 		}
 	}
 }
-func TestDSNAllCredentials(t *testing.T) {
-	engine := testEngine(t)
-	var tr Turn
-	for _, value := range []string{"p:a@ss", "p@tcp(fake)@ss", "p@unix(fake)@ss", "p@tcp(fake)/nested"} {
-		for _, transport := range []string{"tcp(db.test:3306)", "unix(/tmp/db.sock)"} {
-			raw := "ada:" + value + "@" + transport + "/sales"
-			body, _ := json.Marshal(map[string]string{"input": raw})
-			masked, e := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
-			if e != nil {
-				t.Fatal(e)
-			}
-			var result map[string]string
-			json.Unmarshal(masked, &result)
-			got := result["input"]
-			user := markerIn(t, got, domain.EntityTypeUsername)
-			password := markerIn(t, got, domain.EntityTypeSecret)
-			if !strings.HasPrefix(got, user+":"+password+"@") {
-				t.Errorf("%s: %s", raw, got)
-				continue
-			}
-			orig, ok, _ := tr.Resolve(t.Context(), domain.Placeholder(password))
-			if !ok || orig.Reveal() != value {
-				t.Errorf("wrong password span for %q", raw)
-			}
-		}
-	}
-}
 func TestClaudeConflictingStart(t *testing.T) {
-	var tr Turn
+	a, h := fixtureAddon(t)
 	start := func(id string) string {
 		return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"" + id + "\"}}\n\n"
 	}
 	stop := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	r := protocol.NewWireStream(t.Context(), strings.NewReader(start("A")+stop+start("B")), domain.WireFormatClaude, &tr, 2048)
-	io.ReadAll(r)
-	if r.CompletedID() != "" {
-		t.Fatal("unconfirmed message published", r.CompletedID())
+	f := startTurn(a, "/v1/messages", `{"stream":true,"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
+	scope := a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
+	streamThrough(t, a, f, strings.NewReader(start("A")+stop+start("B")))
+	for _, id := range []string{"A", "B"} {
+		if _, ok, _ := h.Load(t.Context(), scope, id); ok {
+			t.Fatal("unconfirmed message published", id)
+		}
 	}
 }
 func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
-	a, _ := fixtureAddon(t)
 	now := time.Unix(1000, 0)
-	h := state.NewMemoryHistory(time.Hour, func() time.Time { return now })
-	a.history = h
+	h := memoryStore(t, func() time.Time { return now })
+	a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 	first := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)
-	scope := a.scope(first, domain.WireFormatOpenAIResponses)
+	scope := a.scope(first.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
 	finishJSON(t, a, first, `{"id":"A","status":"completed","output":[]}`)
 	now = now.Add(time.Hour - time.Second)
 	next := startTurn(a, "/v1/responses", `{"previous_response_id":"A","store":false,"input":"bob@other.test"}`)
@@ -247,21 +166,24 @@ func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
 	if !ok {
 		t.Fatal("active parent lost on successful unstored continuation")
 	}
-	login := markerIn(t, string(next.Request.Body), domain.EntityTypeEmailLocalPart)
-	if _, ok := parent.Pairs.Lookup(domain.Placeholder(login)); ok {
-		t.Fatal("parent acquired unsaved child's pairs")
+	login := markerIn(t, string(next.Request.Body), "login")
+	for _, p := range parent.Pairs {
+		if p.Marker == login {
+			t.Fatal("parent acquired unsaved child's pairs")
+		}
 	}
 }
 
 func TestScopeKeepsCredentialFieldsSeparate(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	f := flowFor("/v1/responses", "{}")
-	f.Request.Header["Authorization"] = []string{"first", "Authorization"}
-	f.Request.Header["X-Api-Key"] = []string{"last"}
-	first := a.scope(f, domain.WireFormatOpenAIResponses)
-	f.Request.Header["Authorization"] = []string{"first"}
-	f.Request.Header["X-Api-Key"] = []string{"Authorization", "last"}
-	if a.scope(f, domain.WireFormatOpenAIResponses) == first {
+	// Plain concatenation would make both sets the same string.
+	f.Request.Header["Authorization"] = []string{"key"}
+	f.Request.Header["X-Api-Key"] = []string{"Authorization"}
+	first := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+	f.Request.Header["Authorization"] = []string{"keyheader:X-Api-KeyAuthorization"}
+	delete(f.Request.Header, "X-Api-Key")
+	if second := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints); first.Backend == "" || second.Backend == "" || second == first {
 		t.Fatal("distinct credential sets shared a scope")
 	}
 }
@@ -269,20 +191,19 @@ func TestScopeKeepsCredentialFieldsSeparate(t *testing.T) {
 func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, first, next, ok, failure string
-		format                               domain.WireFormat
+		format                               engine.Format
 		code                                 int
 	}{
-		{"incomplete", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"incomplete","output":[]}`, domain.WireFormatOpenAIResponses, 200},
-		{"failed", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"failed","output":[]}`, domain.WireFormatOpenAIResponses, 200},
-		{"thread_not_found", "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`, `{"thread":{"type":"continue","previous_message_id":"A"},"messages":[{"content":"again"}]}`, `{"id":"A","stop_reason":"end_turn","content":[]}`, `{"type":"error","error":{"type":"thread_not_found"}}`, domain.WireFormatClaude, 404},
+		{"incomplete", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"incomplete","output":[]}`, engine.OpenAIResponses, 200},
+		{"failed", "/v1/responses", `{"input":"ada@lab.test"}`, `{"input":"again","previous_response_id":"A"}`, `{"id":"A","status":"completed","output":[]}`, `{"id":"B","status":"failed","output":[]}`, engine.OpenAIResponses, 200},
+		{"thread_not_found", "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`, `{"thread":{"type":"continue","previous_message_id":"A"},"messages":[{"content":"again"}]}`, `{"id":"A","stop_reason":"end_turn","content":[]}`, `{"type":"error","error":{"type":"thread_not_found"}}`, engine.Claude, 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, _ := fixtureAddon(t)
 			now := time.Unix(1000, 0)
-			h := state.NewMemoryHistory(time.Hour, func() time.Time { return now })
-			a.history = h
+			h := memoryStore(t, func() time.Time { return now })
+			a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 			first := startTurn(a, tc.path, tc.first)
-			scope := a.scope(first, tc.format)
+			scope := a.scope(first.Request, tc.format, a.current().snap.Endpoints)
 			finishJSON(t, a, first, tc.ok)
 			root, exists, _ := h.Load(t.Context(), scope, "A")
 			if !exists {
@@ -290,10 +211,8 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 			}
 			now = now.Add(59 * time.Minute)
 			next := startTurn(a, tc.path, tc.next)
-			next.Response = &proxy.Response{StatusCode: tc.code, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(tc.failure)}
-			a.Response(next)
-			if string(next.Response.Body) != tc.failure || a.StreamResponseModifier(next, nil) != nil {
-				t.Fatal("failure changed or scheduled for persistence")
+			if got := respond(t, a, next, tc.code, http.Header{"Content-Type": {"application/json"}}, tc.failure); got != tc.failure {
+				t.Fatal("failure changed", got)
 			}
 			if _, ok, _ := h.Load(t.Context(), scope, "B"); ok {
 				t.Fatal("published failed turn")
@@ -302,7 +221,7 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 			if _, ok, _ := h.Load(t.Context(), scope, "A"); ok {
 				t.Fatal("failed turn renewed its parent")
 			}
-			if tc.format == domain.WireFormatClaude {
+			if tc.format == engine.Claude {
 				retry := startTurn(a, tc.path, tc.first)
 				if !bytes.Equal(first.Request.Body, retry.Request.Body) {
 					t.Fatal("full-history replay changed upstream prefix")
@@ -318,7 +237,7 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 }
 
 func TestUnsupportedDecision(t *testing.T) {
-	a, _ := fixtureAddon(t)
+	rules := fixtureRules(t)
 	for _, tc := range []struct {
 		name, host, path, body, policy, mode string
 		httpCode                             int
@@ -344,8 +263,7 @@ func TestUnsupportedDecision(t *testing.T) {
 			if strings.HasSuffix(tc.name, "media") {
 				f.Request.Header.Set("Content-Type", "text/plain")
 			}
-			a.cfg.Unsupported = tc.policy
-			a.cfg.Mode = tc.mode
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Unsupported, c.Mode = tc.policy, tc.mode }), rules, Services{})
 			a.Requestheaders(f)
 			if tc.stream {
 				f.Stream = true
@@ -398,10 +316,10 @@ func TestUnsupportedKeepsOriginalWire(t *testing.T) {
 				}
 				hdr := f.Request.Header.Clone()
 				a.Requestheaders(f)
-				defer a.release(f)
+				defer a.FlowFinished(f, 0, true)
 				a.Request(f)
 				x := a.flow(f)
-				if x == nil || x.reason != tc.reason || x.admitted || len(x.turn.Occurrences) != 0 || !reflect.DeepEqual(x.turn.Snapshot.Pairs, state.Pairs{}) {
+				if x == nil || x.reason != tc.reason || x.forwarded {
 					t.Fatalf("incorrect decision: %+v", x)
 				}
 				if !bytes.Equal(tc.body, f.Request.Body) || !reflect.DeepEqual(hdr, f.Request.Header) {
@@ -416,12 +334,13 @@ func TestUnsupportedKeepsOriginalWire(t *testing.T) {
 }
 
 func TestRequestBudgetPassBlock(t *testing.T) {
+	rules := fixtureRules(t)
 	for _, mode := range []string{"mask", "redact", "observe"} {
 		for _, policy := range []string{"pass", "block"} {
-			a, _ := fixtureAddon(t)
-			a.cfg.Mode = mode
-			a.cfg.Unsupported = policy
-			a.cfg.Work.ScanBytes = domain.ScalingLimit{Base: 3, HardCap: 3}
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
+				c.Mode, c.Unsupported = mode, policy
+				c.Work.ScanBytes = config.ScalingLimit{Base: 3, HardCap: 3}
+			}), rules, Services{})
 			raw := []byte(`{"input":"ada@lab.test"}`)
 			wire, e := encode(raw, "gzip")
 			if e != nil {
@@ -434,9 +353,23 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 			a.Requestheaders(f)
 			a.Request(f)
 			x := a.flow(f)
-			if x == nil || x.admitted || len(x.turn.Occurrences) != 0 || !bytes.Equal(f.Request.Body, wire) || (f.Response != nil) != (policy == "block") || (f.Response != nil && f.Response.StatusCode != 422) {
+			if x == nil || x.forwarded || x.reason != engine.CodeWorkBudget || !bytes.Equal(f.Request.Body, wire) || (f.Response != nil) != (policy == "block") || (f.Response != nil && f.Response.StatusCode != 422) {
 				t.Fatalf("%s/%s", mode, policy)
 			}
 		}
+	}
+}
+
+func TestProxyRuleEditWaitsForEnginePublication(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	before := a.rules.Snapshot()
+	if err := a.engine.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.rules.SetAction("email", "disabled"); err == nil {
+		t.Fatal("closed engine accepted rule edit")
+	}
+	if a.rules.Snapshot() != before || a.current().snap != before {
+		t.Fatal("failed publication advanced catalog")
 	}
 }

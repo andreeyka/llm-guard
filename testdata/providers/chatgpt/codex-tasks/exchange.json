@@ -1,0 +1,33 @@
+{
+  "id": "chatgpt-codex-tasks",
+  "url": "https://chatgpt.com/backend-api/wham/tasks",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "new_task": {
+          "environment_id": "env_fixture",
+          "branch": "main",
+          "run_environment_in_qa_mode": false
+        },
+        "input_items": [
+          {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "content_type": "text",
+                "text": "fix the login for ada@lab.test"
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

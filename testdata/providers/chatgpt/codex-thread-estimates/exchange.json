@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-codex-thread-estimates",
+  "url": "https://chatgpt.com/backend-api/wham/usage/thread-estimates/query",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "threads": [
+          {
+            "id": "t1",
+            "prompt": "ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

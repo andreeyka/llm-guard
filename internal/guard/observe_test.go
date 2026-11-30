@@ -8,21 +8,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
 )
 
 func TestObserveRulesRecordWithoutMasking(t *testing.T) {
-	a, _ := fixtureAddon(t)
+	rules := fixtureRules(t)
 	// A trial rule overlapping the enforced email rule, and one on its own.
 	for _, rule := range []string{
 		`{"id":"lab_mail","category":"PII","action":"observe","pattern":"[a-z]+@lab\\.test","layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"email"}}]}}`,
 		`{"id":"inventory","category":"PII","action":"observe","pattern":"INV-[0-9]{4}","layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`,
 	} {
-		if _, err := a.rules.SaveRule([]byte(rule), ""); err != nil {
+		if _, err := rules.SaveRule([]byte(rule), ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -32,9 +32,8 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := journaled(t, rules, w, true, true)
 	f := flowFor("/v1/responses", `{"input":"ada@lab.test asks about INV-1234"}`)
-	f.Id = uuid.New()
 	audit.Requestheaders(f)
 	audit.Request(f)
 	sent := string(f.Request.Body)
@@ -48,7 +47,7 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := store.Flow(context.Background(), f.Id.String())
+	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,11 +73,10 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 }
 
 func TestRuleScopeWithMaskCache(t *testing.T) {
-	base, history := fixtureAddon(t)
-	cfg := base.cfg
-	cfg.Cache = &config.CacheConfig{MaxBytes: 65536, MaxEntries: 20, TTL: time.Hour}
-	a := New(cfg, base.rules, history, base.key)
-	defer a.Close()
+	rec := &recorder{}
+	a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
+		c.Cache = &config.CacheConfig{MaxBytes: 65536, MaxEntries: 20, TTL: time.Hour}
+	}), fixtureRules(t), Services{Journal: rec, Capture: JournalCapture(true, true)})
 	const definition = `
 category: PII
 pattern: INV-[0-9]+
@@ -98,28 +96,33 @@ scope: {endpoints: [compatible], paths: ['/input/0/content']}`,
 		}
 	}
 	const body = `{"input":[{"content":"INV-42"},{"content":"INV-42"}]}`
-	engine := a.rules.Engine()
 	for _, host := range []string{"api.openai.com", "team.example", "api.openai.com", "team.example"} {
 		f := flowFor("/v1/responses", body)
 		f.Request.URL.Host = host
 		a.Requestheaders(f)
 		a.Request(f)
-		active := a.flow(f)
-		if active == nil || !active.admitted {
+		if active := a.flow(f); active == nil || !active.forwarded {
 			t.Fatal("request failed", host)
 		}
-		masked, seen := active.turn.Occurrences, active.turn.Observed
+		a.RequestError(f, nil)
+		var masked, seen []engine.Finding
+		for _, h := range rec.event(t, f).Findings {
+			if h.Observed {
+				seen = append(seen, h)
+			} else {
+				masked = append(masked, h)
+			}
+		}
 		if host == "api.openai.com" {
 			if len(masked) != 1 || masked[0].Path != "/input/1/content" || len(seen) != 0 ||
-				string(f.Request.Body) != `{"input":[{"content":"INV-42"},{"content":"`+string(masked[0].Replacement)+`"}]}` {
+				string(f.Request.Body) != `{"input":[{"content":"INV-42"},{"content":"`+masked[0].Replacement+`"}]}` {
 				t.Fatalf("%s: %s, %+v, %+v", host, f.Request.Body, masked, seen)
 			}
 		} else if len(masked) != 0 || len(seen) != 1 || seen[0].Path != "/input/0/content" || string(f.Request.Body) != body {
 			t.Fatalf("%s: %s, %+v, %+v", host, f.Request.Body, masked, seen)
 		}
-		a.RequestError(f, nil)
 	}
-	if calls, _ := engine.Costs(); calls != 4 {
+	if calls := a.RuleCosts().Calls; calls != 4 {
 		t.Fatalf("four distinct cached fields, detector calls = %d", calls)
 	}
 }

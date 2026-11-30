@@ -1,0 +1,23 @@
+{
+  "id": "vertex-claude-count-tokens",
+  "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fixture/locations/us-east5/publishers/anthropic/models/count-tokens:rawPredict",
+  "format": "claude",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "messages",
+      "request": {
+        "model": "fixture-model",
+        "messages": [
+          {
+            "role": "user",
+            "content": "ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "input_tokens": 12
+      }
+    }
+  ]
+}

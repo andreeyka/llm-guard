@@ -1,7 +1,7 @@
 package config
 
 import (
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +20,9 @@ func TestConfig(t *testing.T) {
 	if _, e := ProjectKey("mask", ""); e == nil {
 		t.Fatal("missing key")
 	}
+	if k, e := ProjectKey("observe", ""); e != nil || k != nil {
+		t.Fatal("observe needs no key", k, e)
+	}
 }
 
 func TestUnsupportedPolicy(t *testing.T) {
@@ -29,6 +32,18 @@ func TestUnsupportedPolicy(t *testing.T) {
 	for _, p := range []string{"pass", "block", "other"} {
 		c, err := Read(strings.NewReader("on_unsupported: " + p))
 		if (err == nil) != (p != "other") || err == nil && c.Unsupported != p {
+			t.Errorf("policy %s, err %v", p, err)
+		}
+	}
+}
+
+func TestProviderCredentialsPolicy(t *testing.T) {
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.ProviderCredentials != "allow" {
+		t.Fatalf("default policy %q, err %v", c.ProviderCredentials, err)
+	}
+	for _, p := range []string{"allow", "block", "mask"} {
+		c, err := Read(strings.NewReader("provider_credentials: " + p))
+		if (err == nil) != (p != "mask") || err == nil && c.ProviderCredentials != p {
 			t.Errorf("policy %s, err %v", p, err)
 		}
 	}
@@ -55,11 +70,14 @@ func TestJournalConfiguration(t *testing.T) {
 }
 
 func TestWorkConfigDefaultsAndOverrides(t *testing.T) {
-	c, err := Read(strings.NewReader("work: {max_candidates: {per_kib: 300}, max_occurrences: 1000}"))
-	want := domain.DefaultWorkPolicy()
-	want.Candidates.PerKiB, want.Occurrences = 300, 1000
-	if err != nil || c.Work != want {
-		t.Fatal(c.Work, err)
+	c, err := Read(strings.NewReader("work: {max_candidates: {per_kib: 300}, max_occurrences: 1000}\nmax_body_bytes: 1048576"))
+	want := engine.DefaultBudget()
+	want.Candidates.PerKiB, want.Occurrences, want.MaxBodyBytes, want.MaxPendingStreamBytes = 300, 1000, 1<<20, 1<<20
+	if err != nil || c.Budget() != want {
+		t.Fatal(c.Budget(), err)
+	}
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.Budget() != engine.DefaultBudget() {
+		t.Fatal("factory budget differs from engine.DefaultBudget", c.Budget(), err)
 	}
 	for _, bad := range []string{
 		"work: {max_scan_bytes: {base: 0}}", "work: {max_candidates: {hard_cap: 1}}", "work: {max_candidates: {per_kib: -1}}",
@@ -206,6 +224,22 @@ func TestMaskStyle(t *testing.T) {
 	for _, in := range []string{"mask_style: other", "mask_style: enhanced\nmode: redact", "mask_domain: https://site.ru/path", "mask_domain: '*.am'"} {
 		if _, err := Read(strings.NewReader(in)); err == nil {
 			t.Fatalf("accepted %q", in)
+		}
+	}
+}
+
+func TestStateConfig(t *testing.T) {
+	c, err := Read(strings.NewReader("{}"))
+	if err != nil || c.State.Store != StoreMemory || c.State.Tenant != DefaultTenant || c.State.Path != "" {
+		t.Fatal(c.State, err)
+	}
+	c, err = Read(strings.NewReader("state: {store: sqlite, path: /var/lib/llm-guard/history.sqlite, tenant: team}"))
+	if err != nil || c.State.Store != StoreSQLite || c.State.Tenant != "team" || c.State.TTL != 24*time.Hour {
+		t.Fatal(c.State, err)
+	}
+	for _, bad := range []string{"state: {store: sqlite}", "state: {store: redis}", "state: {path: h.sqlite}", "state: {tenant: ''}"} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
 		}
 	}
 }

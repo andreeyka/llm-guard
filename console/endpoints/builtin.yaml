@@ -1,0 +1,223 @@
+# Every operation of a provider an agent may send user data to. The host of
+# any entry is a provider host: there, a request with a body or a WebSocket
+# upgrade to an operation this registry does not list is refused
+# (unregistered_operation), unless uninspected_operations below names it.
+#
+# operation (engine.Operation): generate (default) and complete (legacy
+# completions, FIM) are masked and their answers restored; count_tokens,
+# embed and store (items the provider keeps: conversations, tasks,
+# telemetry) are masked and their responses delivered as sent. Format json
+# is a document without a model protocol: every string value is read.
+# support: files marks an upload or a batch: its file content cannot be read,
+# so it is refused unless the file_operations policy allows it.
+endpoints:
+  # OpenAI
+  - {id: openai-chat, url: 'https://api.openai.com/v1/chat/completions', format: openai-chat}
+  - {id: openai-responses, url: 'https://api.openai.com/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: openai-responses-compact, url: 'https://api.openai.com/v1/responses/compact', format: openai-responses}
+  - {id: openai-responses-input-tokens, url: 'https://api.openai.com/v1/responses/input_tokens', format: openai-responses, operation: count_tokens}
+  - {id: openai-conversations, url: 'https://api.openai.com/v1/conversations', format: openai-responses, operation: store}
+  - {id: openai-conversation-items, url: 'https://api.openai.com/v1/conversations/*/items', format: openai-responses, operation: store}
+  - {id: openai-completions, url: 'https://api.openai.com/v1/completions', format: openai-chat, operation: complete}
+  - {id: openai-embeddings, url: 'https://api.openai.com/v1/embeddings', format: openai-chat, operation: embed}
+  - {id: openai-files, url: 'https://api.openai.com/v1/files', support: files}
+  - {id: openai-uploads, url: 'https://api.openai.com/v1/uploads', support: files}
+  - {id: openai-upload-parts, url: 'https://api.openai.com/v1/uploads/*/parts', support: files}
+  - {id: openai-batches, url: 'https://api.openai.com/v1/batches', support: files}
+  # ChatGPT sign-in (Codex)
+  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
+  - {id: chatgpt-codex-compact, url: 'https://chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
+  # What else Codex CLI sends to chatgpt.com (from the Codex binary): cloud
+  # tasks, usage queries, settings, credits, workspace messages, memories and
+  # analytics. None has a model protocol, so every string value is read
+  # (format json). The rest of chatgpt.com (the ChatGPT web app) is refused.
+  - {id: chatgpt-codex-tasks, url: 'https://chatgpt.com/backend-api/wham/tasks', format: json, operation: store}
+  - {id: chatgpt-codex-task, url: 'https://chatgpt.com/backend-api/wham/tasks/*', format: json, operation: store}
+  - {id: chatgpt-codex-task-action, url: 'https://chatgpt.com/backend-api/wham/tasks/*/*', format: json, operation: store}
+  - {id: chatgpt-codex-thread-usage, url: 'https://chatgpt.com/backend-api/wham/usage/thread_usage/query', format: json, operation: store}
+  - {id: chatgpt-codex-thread-estimates, url: 'https://chatgpt.com/backend-api/wham/usage/thread-estimates/query', format: json, operation: store}
+  - {id: chatgpt-codex-settings, url: 'https://chatgpt.com/backend-api/wham/settings/user', format: json, operation: store}
+  - {id: chatgpt-codex-credits, url: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume', format: json, operation: store}
+  - {id: chatgpt-codex-account-check, url: 'https://chatgpt.com/backend-api/wham/accounts/check', format: json, operation: store}
+  - {id: chatgpt-codex-credits-nudge, url: 'https://chatgpt.com/backend-api/wham/accounts/send_add_credits_nudge_email', format: json, operation: store}
+  - {id: chatgpt-codex-workspace-messages, url: 'https://chatgpt.com/backend-api/wham/workspace-messages', format: json, operation: store}
+  - {id: chatgpt-codex-security-setup, url: 'https://chatgpt.com/backend-api/wham/security-setup', format: json, operation: store}
+  - {id: chatgpt-codex-memories, url: 'https://chatgpt.com/backend-api/codex/memories/*', format: json, operation: store}
+  - {id: chatgpt-codex-analytics, url: 'https://chatgpt.com/backend-api/codex/analytics-events/events', format: json, operation: store}
+  - {id: chatgpt-codex-connector-history, url: 'https://chatgpt.com/backend-api/connector_openaisupplied_history', format: json, operation: store}
+  - {id: chatgpt-codex-agent-identity, url: 'https://chatgpt.com/codex-backend/agent-identity', format: json, operation: store}
+  - {id: chatgpt-codex-record, url: 'https://chatgpt.com/backend-api/record', format: json, operation: store}
+  - {id: chatgpt-codex-runtime, url: 'https://chatgpt.com/backend-api/runtime', format: json, operation: store}
+  - {id: chatgpt-codex-runtime-action, url: 'https://chatgpt.com/backend-api/runtime/*', format: json, operation: store}
+  - {id: chatgpt-codex-plugins, url: 'https://chatgpt.com/backend-api/plugins/*', format: json, operation: store}
+  - {id: chatgpt-codex-plugins-action, url: 'https://chatgpt.com/backend-api/plugins/*/*', format: json, operation: store}
+  - {id: chatgpt-codex-remote-control, url: 'https://chatgpt.com/backend-api/wham/remote/control/environments', format: json, operation: store}
+  # Codex for ChatGPT Gov: the same operations on gov.chatgpt.com.
+  - {id: chatgpt-gov-codex, url: 'https://gov.chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
+  - {id: chatgpt-gov-codex-compact, url: 'https://gov.chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
+  - {id: chatgpt-gov-codex-runtime, url: 'https://gov.chatgpt.com/backend-api/runtime', format: json, operation: store}
+  - {id: chatgpt-gov-codex-runtime-action, url: 'https://gov.chatgpt.com/backend-api/runtime/*', format: json, operation: store}
+  # Codex usage analytics and its OpenTelemetry export. OTLP is read when it
+  # is JSON (application/json); protobuf (application/x-protobuf) cannot be
+  # read and is refused (unsupported_media_type): Codex telemetry can be
+  # turned off instead, see docs/configuration.md.
+  - {id: chatgpt-codex-turn-costs, url: 'https://api.chatgpt.com/v1/analytics/codex/turn-costs', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: json, operation: store}
+  # Anthropic
+  - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
+  - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
+  - {id: anthropic-batches, url: 'https://api.anthropic.com/v1/messages/batches', support: files}
+  - {id: anthropic-files, url: 'https://api.anthropic.com/v1/files', support: files}
+  # Claude Code telemetry, feature flags, metrics and feedback: masked as
+  # JSON documents (every string value read), so Claude Code keeps working
+  # and no secret in an event leaves.
+  - {id: anthropic-event-logging, url: 'https://api.anthropic.com/api/event_logging/batch', format: json, operation: store}
+  - {id: anthropic-event-logging-v2, url: 'https://api.anthropic.com/api/event_logging/v2/batch', format: json, operation: store}
+  - {id: anthropic-feature-flags, url: 'https://api.anthropic.com/api/eval/*', format: json, operation: store}
+  - {id: anthropic-feature-flags-authed, url: 'https://api.anthropic.com/api/eval-authed/*', format: json, operation: store}
+  - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store}
+  - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store}
+  # Other Claude Code calls with a body (sign-in, account and organization
+  # settings, onboarding, consents): JSON documents as well.
+  - {id: anthropic-claude-code-api-key, url: 'https://api.anthropic.com/api/oauth/claude_cli/create_api_key', format: json, operation: store}
+  - {id: anthropic-claude-code-account-settings, url: 'https://api.anthropic.com/api/oauth/account/settings', format: json, operation: store}
+  - {id: anthropic-claude-code-local-pairing, url: 'https://api.anthropic.com/api/oauth/local_pairing', format: json, operation: store}
+  - {id: anthropic-claude-code-onboarding, url: 'https://api.anthropic.com/api/organizations/*/claude_code/onboarding', format: json, operation: store}
+  - {id: anthropic-claude-code-onboarding-step, url: 'https://api.anthropic.com/api/organizations/*/claude_code/onboarding/*', format: json, operation: store}
+  - {id: anthropic-claude-code-overage, url: 'https://api.anthropic.com/api/oauth/organizations/*/overage_credit_grant', format: json, operation: store}
+  - {id: anthropic-claude-code-referral, url: 'https://api.anthropic.com/api/oauth/organizations/*/referral/redemptions', format: json, operation: store}
+  - {id: anthropic-claude-code-admin-requests, url: 'https://api.anthropic.com/api/oauth/organizations/*/admin_requests', format: json, operation: store}
+  - {id: anthropic-claude-code-plugin-ratings, url: 'https://api.anthropic.com/api/oauth/organizations/*/plugin_ratings', format: json, operation: store}
+  - {id: anthropic-privacy-consents, url: 'https://api.anthropic.com/v1/privacy-consents', format: json, operation: store}
+  # Google Gemini API
+  - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
+  - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: gemini-count-tokens, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: gemini-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:embedContent', format: gemini, operation: embed}
+  - {id: gemini-batch-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchEmbedContents', format: gemini, operation: embed}
+  - {id: gemini-openai-chat, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', format: openai-chat}
+  - {id: gemini-batch-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchGenerateContent', support: files}
+  - {id: gemini-upload, url: 'https://generativelanguage.googleapis.com/upload/v1beta/files', support: files}
+  # Azure OpenAI
+  - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: azure-completions, url: 'https://*.openai.azure.com/openai/deployments/*/completions', format: openai-chat, operation: complete}
+  - {id: azure-embeddings, url: 'https://*.openai.azure.com/openai/deployments/*/embeddings', format: openai-chat, operation: embed}
+  - {id: azure-responses, url: 'https://*.openai.azure.com/openai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: azure-responses-compact, url: 'https://*.openai.azure.com/openai/v1/responses/compact', format: openai-responses}
+  # Google Vertex AI: Gemini, Claude (Claude Code on Vertex) and the OpenAI-compatible endpoint
+  - {id: vertex-generate, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: vertex-claude, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
+  - {id: vertex-claude-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-claude-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
+  - {id: vertex-openai-chat, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
+  # Vertex AI global endpoint (location global, no regional host prefix)
+  - {id: vertex-global-generate, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: vertex-global-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-global-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: vertex-global-claude, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
+  - {id: vertex-global-claude-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-global-claude-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
+  - {id: vertex-global-openai-chat, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
+  # Other providers
+  - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
+  - {id: deepseek-fim, url: 'https://api.deepseek.com/beta/completions', format: openai-chat, operation: complete}
+  - {id: deepseek-anthropic, url: 'https://api.deepseek.com/anthropic/v1/messages', format: claude}
+  - {id: mistral-chat, url: 'https://api.mistral.ai/v1/chat/completions', format: openai-chat}
+  - {id: mistral-fim, url: 'https://api.mistral.ai/v1/fim/completions', format: openai-chat, operation: complete}
+  - {id: mistral-embeddings, url: 'https://api.mistral.ai/v1/embeddings', format: openai-chat, operation: embed}
+  - {id: xai-chat, url: 'https://api.x.ai/v1/chat/completions', format: openai-chat}
+  - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: xai-messages, url: 'https://api.x.ai/v1/messages', format: claude}
+  - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
+  - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
+  - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}
+# Operations of provider hosts that carry no user data and pass uninspected
+# with the methods named, with or without a body. Everything else with a
+# body on a provider host is either listed above or refused. A later layer
+# adds to the list.
+uninspected_operations:
+  - {id: openai-models, url: 'https://api.openai.com/v1/models', methods: [GET]}
+  - {id: openai-model, url: 'https://api.openai.com/v1/models/*', methods: [GET]}
+  - {id: anthropic-models, url: 'https://api.anthropic.com/v1/models', methods: [GET]}
+  - {id: anthropic-model, url: 'https://api.anthropic.com/v1/models/*', methods: [GET]}
+  - {id: gemini-models, url: 'https://generativelanguage.googleapis.com/v1beta/models', methods: [GET]}
+  - {id: gemini-model, url: 'https://generativelanguage.googleapis.com/v1beta/models/*', methods: [GET]}
+# Paths that OpenAI-, Anthropic- and Gemini-compatible gateways serve on any
+# host. A POST to such a path is protected before its body is read: it is
+# masked, or refused under on_unsupported when it cannot be masked. Hosts
+# that use these paths for something else belong in intercept.bypass.
+compatible:
+  - {id: compatible-openai-chat, path: '/v1/chat/completions', format: openai-chat}
+  - {id: compatible-openai-chat-prefixed, path: '/openai/v1/chat/completions', format: openai-chat}
+  - {id: compatible-azure-chat, path: '/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: compatible-openai-completions, path: '/v1/completions', format: openai-chat, operation: complete}
+  - {id: compatible-openai-embeddings, path: '/v1/embeddings', format: openai-chat, operation: embed}
+  - {id: compatible-openai-responses, path: '/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: compatible-openai-responses-prefixed, path: '/openai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: compatible-openai-responses-compact, path: '/v1/responses/compact', format: openai-responses}
+  - {id: compatible-openai-responses-input-tokens, path: '/v1/responses/input_tokens', format: openai-responses, operation: count_tokens}
+  - {id: compatible-anthropic-messages, path: '/v1/messages', format: claude}
+  - {id: compatible-anthropic-count-tokens, path: '/v1/messages/count_tokens', format: claude, operation: count_tokens}
+  - {id: compatible-gemini-generate, path: '/v1/models/*:generateContent', format: gemini}
+  - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-count-tokens, path: '/v1/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: compatible-gemini-beta-generate, path: '/v1beta/models/*:generateContent', format: gemini}
+  - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-beta-count-tokens, path: '/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+# WebSocket protocols. An endpoint or compatible path that names one with
+# `websocket:` has its WebSocket sessions masked message by message; an
+# upgrade to any other protected operation is refused (websocket_unsupported)
+# under on_unsupported. Within a session, a client message whose type the
+# protocol does not list, a binary or unreadable message, closes the session
+# under block: nothing of it reaches the provider. A forward message passes
+# as is only when every member besides the type is one its allowlist names,
+# of its kind (id, boolean, number): none of them holds free text.
+websocket:
+  # OpenAI Responses over WebSocket (Codex): every response.create is one
+  # Responses request, masked as a streaming generation; the events up to
+  # the end of its response are restored as one stream. The provider keeps
+  # the responses of the connection, so previous_response_id continues them
+  # even with store: false. A gateway (CLIProxyAPI) also takes
+  # response.append, an incremental turn that continues the session's last
+  # response without naming it, and response.interrupt, which stops the
+  # current response and carries no model text.
+  - id: openai-responses
+    format: openai-responses
+    type_field: type
+    client:
+      response.create: {action: mask}
+      response.append: {action: continue}
+      # Forwarded as is only when it holds nothing but these members.
+      response.interrupt: {action: forward, members: {response_id: id, event_id: id}}
+    end: [response.completed, response.failed, response.incomplete, error]
+    # A create sent while the previous response still streams (right after
+    # response.interrupt) waits this long for it to end, then is refused.
+    turn_wait: 30s
+    retains_responses: true
+# Before it is compared with any route above, registered or compatible, a
+# request path is normalized by these steps, in this order, so that spelling
+# variants a lenient server accepts stay protected: /V1//chat/./completions/
+# is /v1/chat/completions. A layer that sets the list replaces it as a whole.
+path_normalize: [decode_percent, resolve_dots, collapse_slashes, trim_trailing_slash, fold_case]
+# A request to a protected operation is inspected whatever its method, when
+# it has a body. Without a body, these methods, compared without case, pass
+# uninspected; every other method is inspected and refused if it cannot be
+# masked. A layer that sets the list replaces it as a whole.
+uninspected_methods: [GET, HEAD, OPTIONS]
+# Every place a client may present the credential its provider receives.
+# Continuation history is bound to all of them, so two credentials never
+# share it: request headers, query parameters (Gemini ?key=), and URL
+# userinfo, which the HTTP transport sends as the userinfo header (Basic)
+# when that header is absent. A request whose credential repeats or is set
+# twice that way is ambiguous and continues no history. A layer that sets the
+# policy replaces it as a whole.
+credentials:
+  headers: [Authorization, X-Api-Key, Api-Key, X-Goog-Api-Key, OpenAI-Organization, OpenAI-Project]
+  query: [key]
+  userinfo: Authorization

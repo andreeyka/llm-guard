@@ -1,0 +1,454 @@
+From aee3348135e6a5c1af0ea1efd2d2fb1bad6c50f3 Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:33:25 +0400
+Subject: [PATCH 3/9] feat(plugins): skip the whole caller chain in nested
+ model execution
+
+A plugin executor that calls host.model.execute* used to skip only its own
+router in the nested execution. Two plugins that both route and execute
+then handed a request back and forth forever.
+
+Nested executions now carry the chain of calling plugins in the context.
+Routers of every plugin in the chain are skipped, and nesting deeper than
+MaxNestedModelExecutionDepth (4) fails with 508 Loop Detected. Hosts that
+do not implement the chain interfaces keep skipping the direct caller.
+---
+ internal/api/interceptor_host.go              | 13 ++++
+ internal/pluginhost/model_router.go           | 29 ++++++--
+ internal/pluginhost/required_test.go          | 25 +++++++
+ .../handlers/handlers_model_router_test.go    |  4 +-
+ sdk/api/handlers/handlers_nested.go           | 59 +++++++++++++++
+ sdk/api/handlers/handlers_nested_test.go      | 71 +++++++++++++++++++
+ sdk/api/handlers/handlers_routing.go          | 32 +++++++--
+ sdk/api/handlers/model_execution.go           | 26 +++++--
+ 8 files changed, 240 insertions(+), 19 deletions(-)
+ create mode 100644 sdk/api/handlers/handlers_nested.go
+ create mode 100644 sdk/api/handlers/handlers_nested_test.go
+
+diff --git a/internal/api/interceptor_host.go b/internal/api/interceptor_host.go
+index dc5c1c7a..bfb1f6d6 100644
+--- a/internal/api/interceptor_host.go
++++ b/internal/api/interceptor_host.go
+@@ -129,6 +129,19 @@ func (h *delegatedInterceptorHost) RouteModelRequired(ctx context.Context, req p
+ 	return h.pluginHost.RouteModelRequired(ctx, req, skipPluginID)
+ }
+ 
++// RouteModelExceptAll keeps nested-chain router skipping behind a custom interceptor host.
++func (h *delegatedInterceptorHost) RouteModelExceptAll(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginIDs []string) (pluginapi.ModelRouteResponse, bool, error) {
++	if h == nil || h.pluginHost == nil {
++		return pluginapi.ModelRouteResponse{}, false, nil
++	}
++	return h.pluginHost.RouteModelExceptAll(ctx, req, skipPluginIDs)
++}
++
++// HasModelRoutersExceptAll keeps nested-chain router detection behind a custom interceptor host.
++func (h *delegatedInterceptorHost) HasModelRoutersExceptAll(skipPluginIDs []string) bool {
++	return h != nil && h.pluginHost != nil && h.pluginHost.HasModelRoutersExceptAll(skipPluginIDs)
++}
++
+ // CheckRequiredPlugins keeps the required-plugin admission gate behind a custom interceptor host.
+ func (h *delegatedInterceptorHost) CheckRequiredPlugins() error {
+ 	if h == nil || h.pluginHost == nil {
+diff --git a/internal/pluginhost/model_router.go b/internal/pluginhost/model_router.go
+index 93ae0667..486dccb2 100644
+--- a/internal/pluginhost/model_router.go
++++ b/internal/pluginhost/model_router.go
+@@ -18,12 +18,17 @@ func (h *Host) HasModelRouters() bool {
+ }
+ 
+ func (h *Host) HasModelRoutersExcept(skipPluginID string) bool {
++	return h.HasModelRoutersExceptAll([]string{skipPluginID})
++}
++
++// HasModelRoutersExceptAll reports whether a router outside skipPluginIDs is available.
++func (h *Host) HasModelRoutersExceptAll(skipPluginIDs []string) bool {
+ 	if h == nil {
+ 		return false
+ 	}
+-	skipPluginID = strings.TrimSpace(skipPluginID)
++	skip := routerSkipSet(skipPluginIDs)
+ 	for _, record := range h.activeRecords() {
+-		if record.plugin.Capabilities.ModelRouter != nil && !h.isPluginFused(record.id) && record.id != skipPluginID {
++		if record.plugin.Capabilities.ModelRouter != nil && !h.isPluginFused(record.id) && !skip[record.id] {
+ 			return true
+ 		}
+ 	}
+@@ -39,14 +44,20 @@ func (h *Host) RouteModelExcept(ctx context.Context, req pluginapi.ModelRouteReq
+ // *RequiredPluginError when a required plugin's router failed or returned an unusable
+ // target. Callers must reject the request instead of falling through to other routes.
+ func (h *Host) RouteModelRequired(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool, error) {
++	return h.RouteModelExceptAll(ctx, req, []string{skipPluginID})
++}
++
++// RouteModelExceptAll is RouteModelRequired for a nested execution chain: the routers
++// of all skipPluginIDs are skipped, so plugins cannot route a request back to a caller.
++func (h *Host) RouteModelExceptAll(ctx context.Context, req pluginapi.ModelRouteRequest, skipPluginIDs []string) (pluginapi.ModelRouteResponse, bool, error) {
+ 	if h == nil {
+ 		return pluginapi.ModelRouteResponse{}, false, nil
+ 	}
+-	skipPluginID = strings.TrimSpace(skipPluginID)
++	skip := routerSkipSet(skipPluginIDs)
+ 	req.AvailableProviders = h.availableProvidersSnapshot()
+ 	for _, record := range h.activeRecords() {
+ 		router := record.plugin.Capabilities.ModelRouter
+-		if router == nil || h.isPluginFused(record.id) || record.id == skipPluginID {
++		if router == nil || h.isPluginFused(record.id) || skip[record.id] {
+ 			continue
+ 		}
+ 		nextReq := cloneModelRouteRequest(req)
+@@ -179,3 +190,13 @@ func (h *Host) availableProvidersSnapshot() []string {
+ 	}
+ 	return cloneStringSlice(providers)
+ }
++
++func routerSkipSet(ids []string) map[string]bool {
++	skip := make(map[string]bool, len(ids))
++	for _, id := range ids {
++		if id = strings.TrimSpace(id); id != "" {
++			skip[id] = true
++		}
++	}
++	return skip
++}
+diff --git a/internal/pluginhost/required_test.go b/internal/pluginhost/required_test.go
+index 2d27afee..983a5821 100644
+--- a/internal/pluginhost/required_test.go
++++ b/internal/pluginhost/required_test.go
+@@ -150,3 +150,28 @@ func TestInterceptRequestFailsClosedOnRequiredInterceptorError(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestRouteModelExceptAllSkipsNestedChain(t *testing.T) {
++	called := map[string]bool{}
++	router := func(id string) pluginapi.ModelRouter {
++		return modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++			called[id] = true
++			return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetSelf}, nil
++		})
++	}
++	host := newRouteModelHostWithRecords(
++		capabilityRecord{id: "guard", priority: 100, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{Executor: &fakeExecutor{identifier: "g"}, ModelRouter: router("guard")}}},
++		capabilityRecord{id: "reductant", priority: 50, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{Executor: &fakeExecutor{identifier: "r"}, ModelRouter: router("reductant")}}},
++	)
++	if !host.HasModelRoutersExceptAll([]string{"guard"}) || host.HasModelRoutersExceptAll([]string{"guard", "reductant"}) {
++		t.Fatal("HasModelRoutersExceptAll does not honour the chain")
++	}
++	resp, ok, err := host.RouteModelExceptAll(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, []string{"guard", "reductant"})
++	if err != nil || ok || resp.Handled || len(called) != 0 {
++		t.Fatalf("RouteModelExceptAll() = %#v, %v, %v, called=%v; want no router", resp, ok, err, called)
++	}
++	resp, ok, err = host.RouteModelExceptAll(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, []string{"guard"})
++	if err != nil || !ok || resp.Target != "reductant" {
++		t.Fatalf("RouteModelExceptAll(guard) = %#v, %v, %v; want reductant", resp, ok, err)
++	}
++}
+diff --git a/sdk/api/handlers/handlers_model_router_test.go b/sdk/api/handlers/handlers_model_router_test.go
+index aec9349f..e8775ba0 100644
+--- a/sdk/api/handlers/handlers_model_router_test.go
++++ b/sdk/api/handlers/handlers_model_router_test.go
+@@ -370,7 +370,7 @@ func TestHandlerModelRouterRoutesCountBeforeRequestDetails(t *testing.T) {
+ 
+ func TestRouteModelDoesNotFallbackWhenSkipUnsupported(t *testing.T) {
+ 	host := &handlerRouterOnlyTestHost{hasRouters: true}
+-	resp, ok, _ := routeModel(context.Background(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, "origin-plugin")
++	resp, ok, _ := routeModel(context.Background(), host, pluginapi.ModelRouteRequest{RequestedModel: "model"}, []string{"origin-plugin"})
+ 	if ok || resp.Handled {
+ 		t.Fatalf("routeModel() = %#v, %v; want unhandled when skip is unsupported", resp, ok)
+ 	}
+@@ -407,7 +407,7 @@ func (h *routeModelOnlyHost) RouteModel(context.Context, pluginapi.ModelRouteReq
+ 
+ func TestModelRoutersEnabledFalseWithoutDetector(t *testing.T) {
+ 	host := &routeModelOnlyHost{}
+-	if modelRoutersEnabled(host, "") {
++	if modelRoutersEnabled(host, nil) {
+ 		t.Fatal("modelRoutersEnabled() = true, want false when host has no HasModelRouters")
+ 	}
+ }
+diff --git a/sdk/api/handlers/handlers_nested.go b/sdk/api/handlers/handlers_nested.go
+new file mode 100644
+index 00000000..f3bef374
+--- /dev/null
++++ b/sdk/api/handlers/handlers_nested.go
+@@ -0,0 +1,59 @@
++package handlers
++
++import (
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
++	"golang.org/x/net/context"
++)
++
++// MaxNestedModelExecutionDepth bounds how deeply plugin executors may nest
++// host.model.execute* callbacks. Deeper requests fail with 508 Loop Detected.
++const MaxNestedModelExecutionDepth = 4
++
++type nestedRouteChainKey struct{}
++
++// nestedRouteChain records the plugins whose executors called back into model
++// execution on the way to the current request.
++type nestedRouteChain struct {
++	callers []string
++	depth   int
++}
++
++func nestedRouteChainFromContext(ctx context.Context) nestedRouteChain {
++	if ctx == nil {
++		return nestedRouteChain{}
++	}
++	chain, _ := ctx.Value(nestedRouteChainKey{}).(nestedRouteChain)
++	return chain
++}
++
++// enterNestedModelExecution extends the caller chain for a nested model execution.
++// Routers of every plugin in the chain are skipped, so two plugins that both route
++// and execute cannot hand a request back and forth.
++func enterNestedModelExecution(ctx context.Context, callerPluginID string) (context.Context, []string, *interfaces.ErrorMessage) {
++	parent := nestedRouteChainFromContext(ctx)
++	next := nestedRouteChain{callers: slices.Clone(parent.callers), depth: parent.depth + 1}
++	if id := strings.TrimSpace(callerPluginID); id != "" && !slices.Contains(next.callers, id) {
++		next.callers = append(next.callers, id)
++	}
++	if next.depth > MaxNestedModelExecutionDepth {
++		return ctx, nil, &interfaces.ErrorMessage{
++			StatusCode: http.StatusLoopDetected,
++			Error:      fmt.Errorf("plugin model execution nesting limit %d exceeded (callers: %s)", MaxNestedModelExecutionDepth, strings.Join(next.callers, " -> ")),
++		}
++	}
++	return context.WithValue(ctx, nestedRouteChainKey{}, next), next.callers, nil
++}
++
++// routerSkips returns every plugin whose router must not handle this execution.
++func routerSkips(execOptions modelExecutionOptions) []string {
++	skips := slices.Clone(execOptions.SkipRouterPluginIDs)
++	if id := strings.TrimSpace(execOptions.SkipRouterPluginID); id != "" && !slices.Contains(skips, id) {
++		skips = append(skips, id)
++	}
++	return skips
++}
+diff --git a/sdk/api/handlers/handlers_nested_test.go b/sdk/api/handlers/handlers_nested_test.go
+new file mode 100644
+index 00000000..a23f68ce
+--- /dev/null
++++ b/sdk/api/handlers/handlers_nested_test.go
+@@ -0,0 +1,71 @@
++package handlers
++
++import (
++	"context"
++	"net/http"
++	"slices"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++func TestEnterNestedModelExecutionAccumulatesCallers(t *testing.T) {
++	ctx := context.Background()
++	var chain []string
++	for _, caller := range []string{"llm-guard", "reductant", "llm-guard"} {
++		next, ids, err := enterNestedModelExecution(ctx, caller)
++		if err != nil {
++			t.Fatalf("unexpected error %v", err)
++		}
++		ctx, chain = next, ids
++	}
++	if !slices.Equal(chain, []string{"llm-guard", "reductant"}) {
++		t.Fatalf("chain = %v, want [llm-guard reductant] (deduplicated)", chain)
++	}
++	if got := nestedRouteChainFromContext(ctx).depth; got != 3 {
++		t.Fatalf("depth = %d, want 3", got)
++	}
++}
++
++func TestEnterNestedModelExecutionLimitsDepth(t *testing.T) {
++	ctx := context.Background()
++	for i := 0; i < MaxNestedModelExecutionDepth; i++ {
++		next, _, err := enterNestedModelExecution(ctx, "a")
++		if err != nil {
++			t.Fatalf("depth %d: unexpected error %v", i+1, err)
++		}
++		ctx = next
++	}
++	_, _, err := enterNestedModelExecution(ctx, "b")
++	if err == nil || err.StatusCode != http.StatusLoopDetected {
++		t.Fatalf("error = %#v, want 508 Loop Detected", err)
++	}
++}
++
++type chainRouterTestHost struct {
++	skips []string
++}
++
++func (h *chainRouterTestHost) RouteModel(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, bool) {
++	return pluginapi.ModelRouteResponse{}, false
++}
++func (h *chainRouterTestHost) HasModelRouters() bool { return true }
++func (h *chainRouterTestHost) HasModelRoutersExceptAll(skips []string) bool {
++	return true
++}
++func (h *chainRouterTestHost) RouteModelExceptAll(_ context.Context, _ pluginapi.ModelRouteRequest, skips []string) (pluginapi.ModelRouteResponse, bool, error) {
++	h.skips = slices.Clone(skips)
++	return pluginapi.ModelRouteResponse{}, false, nil
++}
++
++func TestApplyModelRouterSkipsWholeNestedChain(t *testing.T) {
++	host := &chainRouterTestHost{}
++	h := &BaseAPIHandler{ModelRouterHost: host}
++	h.applyModelRouter(context.Background(), "openai", "m", []byte(`{}`), false, modelExecutionOptions{
++		SkipRouterPluginID:  "reductant",
++		SkipRouterPluginIDs: []string{"llm-guard", "reductant"},
++	})
++	if !slices.Equal(host.skips, []string{"llm-guard", "reductant"}) {
++		t.Fatalf("router skips = %v, want the whole chain", host.skips)
++	}
++}
+diff --git a/sdk/api/handlers/handlers_routing.go b/sdk/api/handlers/handlers_routing.go
+index ab98df3a..66ca92da 100644
+--- a/sdk/api/handlers/handlers_routing.go
++++ b/sdk/api/handlers/handlers_routing.go
+@@ -28,6 +28,12 @@ type pluginModelRouterSkipHost interface {
+ 	RouteModelExcept(context.Context, pluginapi.ModelRouteRequest, string) (pluginapi.ModelRouteResponse, bool)
+ }
+ 
++// chainModelRouterHost skips the routers of every plugin in a nested execution chain.
++type chainModelRouterHost interface {
++	RouteModelExceptAll(context.Context, pluginapi.ModelRouteRequest, []string) (pluginapi.ModelRouteResponse, bool, error)
++	HasModelRoutersExceptAll([]string) bool
++}
++
+ type modelRouterDetector interface {
+ 	HasModelRouters() bool
+ }
+@@ -332,11 +338,18 @@ type modelRouteDecision struct {
+ 	Err *interfaces.ErrorMessage
+ }
+ 
+-func routeModel(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginID string) (pluginapi.ModelRouteResponse, bool, error) {
++func routeModel(ctx context.Context, host PluginModelRouterHost, req pluginapi.ModelRouteRequest, skipPluginIDs []string) (pluginapi.ModelRouteResponse, bool, error) {
+ 	if host == nil {
+ 		return pluginapi.ModelRouteResponse{}, false, nil
+ 	}
+-	skipPluginID = strings.TrimSpace(skipPluginID)
++	if chain, ok := host.(chainModelRouterHost); ok {
++		return chain.RouteModelExceptAll(ctx, req, skipPluginIDs)
++	}
++	// Hosts without chain support skip only the direct caller (the last chain entry).
++	skipPluginID := ""
++	if len(skipPluginIDs) > 0 {
++		skipPluginID = strings.TrimSpace(skipPluginIDs[len(skipPluginIDs)-1])
++	}
+ 	if required, ok := host.(requiredModelRouterHost); ok {
+ 		return required.RouteModelRequired(ctx, req, skipPluginID)
+ 	}
+@@ -354,11 +367,17 @@ func routeModelLegacy(ctx context.Context, host PluginModelRouterHost, req plugi
+ 	return host.RouteModel(ctx, req)
+ }
+ 
+-func modelRoutersEnabled(host PluginModelRouterHost, skipPluginID string) bool {
++func modelRoutersEnabled(host PluginModelRouterHost, skipPluginIDs []string) bool {
+ 	if host == nil {
+ 		return false
+ 	}
+-	skipPluginID = strings.TrimSpace(skipPluginID)
++	if chain, ok := host.(chainModelRouterHost); ok && len(skipPluginIDs) > 0 {
++		return chain.HasModelRoutersExceptAll(skipPluginIDs)
++	}
++	skipPluginID := ""
++	if len(skipPluginIDs) > 0 {
++		skipPluginID = strings.TrimSpace(skipPluginIDs[len(skipPluginIDs)-1])
++	}
+ 	if skipPluginID != "" {
+ 		if _, ok := host.(pluginModelRouterSkipHost); !ok {
+ 			return false
+@@ -378,7 +397,8 @@ func modelRoutersEnabled(host PluginModelRouterHost, skipPluginID string) bool {
+ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, modelName string, rawJSON []byte, stream bool, execOptions modelExecutionOptions) modelRouteDecision {
+ 	var decision modelRouteDecision
+ 	host := h.modelRouterHost()
+-	if host == nil || !modelRoutersEnabled(host, execOptions.SkipRouterPluginID) {
++	skips := routerSkips(execOptions)
++	if host == nil || !modelRoutersEnabled(host, skips) {
+ 		return decision
+ 	}
+ 	meta := requestExecutionMetadata(ctx)
+@@ -393,7 +413,7 @@ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, mode
+ 		Query:          modelExecutionQuery(ctx, execOptions.Query),
+ 		Body:           cloneBytes(rawJSON),
+ 		Metadata:       meta,
+-	}, execOptions.SkipRouterPluginID)
++	}, skips)
+ 	if errRoute != nil {
+ 		decision.Err = requiredPluginErrorMessage(errRoute)
+ 		return decision
+diff --git a/sdk/api/handlers/model_execution.go b/sdk/api/handlers/model_execution.go
+index 9f3e36fb..bb605c1e 100644
+--- a/sdk/api/handlers/model_execution.go
++++ b/sdk/api/handlers/model_execution.go
+@@ -26,13 +26,15 @@ type modelExecutionOptions struct {
+ 	InternalSource          bool
+ 	SkipInterceptorPluginID string
+ 	SkipRouterPluginID      string
+-	ForcedProvider          string
+-	AuthSelectionModel      string
+-	ProxyURL                string
+-	Path                    string
+-	CallerScope             string
+-	AllowSpeechModel        bool
+-	homeLocalExecutor       *homeLocalExecution
++	// SkipRouterPluginIDs lists every plugin in the nested execution chain (routers skipped).
++	SkipRouterPluginIDs []string
++	ForcedProvider      string
++	AuthSelectionModel  string
++	ProxyURL            string
++	Path                string
++	CallerScope         string
++	AllowSpeechModel    bool
++	homeLocalExecutor   *homeLocalExecution
+ }
+ 
+ // ProtocolExecutionRequest describes a route-level model execution request with explicit protocols.
+@@ -113,6 +115,10 @@ func (e *ModelExecutionStreamError) Error() string {
+ // for the nested model execution while other plugins may still run.
+ func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionRequest) (ModelExecutionResponse, *interfaces.ErrorMessage) {
+ 	markNestedExecution(ctx)
++	ctx, routeChain, errNested := enterNestedModelExecution(ctx, req.SkipRouterPluginID)
++	if errNested != nil {
++		return ModelExecutionResponse{}, errNested
++	}
+ 	ctx = coreauth.WithFreshRequestContinuitySession(usage.WithoutStreamDelivery(ctx))
+ 	if req.Stream {
+ 		return ModelExecutionResponse{}, modelExecutionModeError("ExecuteModel requires Stream=false")
+@@ -130,6 +136,7 @@ func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionReq
+ 		InternalSource:          true,
+ 		SkipInterceptorPluginID: req.SkipInterceptorPluginID,
+ 		SkipRouterPluginID:      req.SkipRouterPluginID,
++		SkipRouterPluginIDs:     routeChain,
+ 		ForcedProvider:          req.ForcedProvider,
+ 		ProxyURL:                strings.TrimSpace(req.ProxyURL),
+ 		Path:                    strings.TrimSpace(req.Path),
+@@ -151,6 +158,10 @@ func (h *BaseAPIHandler) ExecuteModel(ctx context.Context, req ModelExecutionReq
+ // for the nested model execution while other plugins may still run.
+ func (h *BaseAPIHandler) ExecuteModelStream(ctx context.Context, req ModelExecutionRequest) (ModelExecutionStream, *interfaces.ErrorMessage) {
+ 	markNestedExecution(ctx)
++	ctx, routeChain, errNested := enterNestedModelExecution(ctx, req.SkipRouterPluginID)
++	if errNested != nil {
++		return ModelExecutionStream{}, errNested
++	}
+ 	ctx = coreauth.WithFreshRequestContinuitySession(usage.WithoutStreamDelivery(ctx))
+ 	if !req.Stream {
+ 		return ModelExecutionStream{}, modelExecutionModeError("ExecuteModelStream requires Stream=true")
+@@ -168,6 +179,7 @@ func (h *BaseAPIHandler) ExecuteModelStream(ctx context.Context, req ModelExecut
+ 		InternalSource:          true,
+ 		SkipInterceptorPluginID: req.SkipInterceptorPluginID,
+ 		SkipRouterPluginID:      req.SkipRouterPluginID,
++		SkipRouterPluginIDs:     routeChain,
+ 		ForcedProvider:          req.ForcedProvider,
+ 		ProxyURL:                strings.TrimSpace(req.ProxyURL),
+ 		Path:                    strings.TrimSpace(req.Path),
+-- 
+2.53.0
+

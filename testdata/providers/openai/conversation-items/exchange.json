@@ -1,0 +1,35 @@
+{
+  "id": "openai-conversation-items",
+  "url": "https://api.openai.com/v1/conversations/conv_fixture/items",
+  "format": "openai-responses",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "items",
+      "request": {
+        "items": [
+          {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "ada@lab.test"
+              }
+            ]
+          },
+          {
+            "type": "function_call_output",
+            "call_id": "c1",
+            "output": "ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "object": "list",
+        "data": [],
+        "has_more": false
+      }
+    }
+  ]
+}

@@ -5,16 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/access"
-	"llm-guard/internal/alerts"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
-	"llm-guard/internal/inspector"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulehistory"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 	"log/slog"
 	"net"
 	"net/http"
@@ -57,7 +55,7 @@ func run(file string) (result error) {
 	var ruleLog *rulehistory.Store
 	var listeners []func(rulesmgr.Change)
 	if cfg.Journal.Enabled {
-		store, err = journal.Open(cfg.Journal.Dir, time.Duration(cfg.Journal.TTL), time.Now)
+		store, err = openJournal(cfg)
 		if err != nil {
 			return fmt.Errorf("open journal: %w", err)
 		}
@@ -97,10 +95,26 @@ func run(file string) (result error) {
 	if pub != nil {
 		p.SetEntryFilter(access.ProxyFilter(pub.proxyKey, cfg.Egress.Ports))
 	}
-	history := state.NewMemoryHistory(cfg.State.TTL, time.Now)
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
-	addon := guard.New(cfg, rules, history, key)
+	history, err := openHistory(cfg, key, os.Getenv)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, history.close()) }()
+	services := guard.Services{State: history.store}
+	var writer *journal.Writer
+	if cfg.Journal.Enabled {
+		writer = journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
+		defer func() { result = errors.Join(result, writer.Close()) }()
+		services.Journal, services.Fingerprinter = journal.NewSink(writer), writer.Fingerprinter()
+		services.Capture = guard.JournalCapture(cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
+	}
+	addon, err := guard.New(cfg, rules, key, services)
+	if err != nil {
+		return fmt.Errorf("start masking engine: %w", err)
+	}
 	defer addon.Close()
+	p.AddAddon(addon)
 	detector := alerts.New(cfg.Alerts, time.Now)
 	rules.OnReloadProblem(detector.Reload)
 	var alertJournal alerts.Journal
@@ -108,46 +122,19 @@ func run(file string) (result error) {
 	var listener net.Listener
 	if cfg.Journal.Enabled {
 		alertJournal = store
-		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
-		defer func() { result = errors.Join(result, writer.Close()) }()
-		p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
 		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
-		reader := inspector.WithCatalog(store, rules)
-		if !cfg.Journal.StoreOriginals {
-			reader = inspector.PrivateView{Reader: reader}
+		adminKey, err := consoleKey(pub, key, filepath.Join(cfg.CADir, "console.key"), os.Stderr)
+		if err != nil {
+			return err
 		}
-		if !cfg.Journal.StoreBodies {
-			reader = inspector.MetadataView{Reader: reader}
-		}
-		status := func() inspector.Status {
-			return inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
-				RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-				Dropped: writer.Dropped(), DiskBytes: store.DiskBytes(), ConsoleAuth: pub != nil}
-		}
-		if pub != nil && pub.acme != nil {
-			base := status
-			status = func() inspector.Status { s := base(); s.TLS = pub.acme.Status(); return s }
-		}
-		opts := []inspector.Option{inspector.WithAlerts(detector.Snapshot), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithExceptions(rules.Exceptions), inspector.WithRuleHistory(ruleLog), inspector.WithRuleCosts(rules.Costs),
-			inspector.WithAnalytics(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)}
-		if cfg.Rules.Console == config.RulesConsoleWrite {
-			opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
-		}
-		handler := inspector.NewHandler(reader, status, opts...)
-		if pub != nil {
-			handler = inspector.RequireKey(handler, pub.adminKey, time.Now)
-			handler = withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
-		}
+		handler := consolePortal(cfg, pub, adminKey, consoleParts{store: store, writer: writer, history: ruleLog, rules: rules, detector: detector, costs: addon.RuleCosts, policy: addon.PolicyRevision})
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 		if pub != nil {
 			viewer.TLSConfig = pub.certs.Config()
 		}
 		defer viewer.Close()
-	} else {
-		// No journal: nothing is buffered per exchange and no viewer port is opened.
-		p.AddAddon(addon)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -160,7 +147,9 @@ func run(file string) (result error) {
 	sourcesDone := make(chan struct{})
 	go func() { defer close(sourcesDone); rules.RunSources(ctx) }()
 	defer func() { stop(); <-sourcesDone }()
-	go history.Run(ctx)
+	historyDone := make(chan struct{})
+	go func() { defer close(historyDone); history.run(ctx) }()
+	defer func() { stop(); <-historyDone }()
 	go rules.RunExpiry(ctx.Done())
 	if pub != nil && pub.acme != nil {
 		go pub.acme.Run(ctx)
@@ -216,7 +205,7 @@ func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
 		for id, deadline := range c.Next.Expires {
 			deadlines[string(id)] = deadline
 		}
-		details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
+		details := rulehistory.Attribution{Failed: c.Failure != nil, BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 			slog.Warn("rule history not recorded", "error", err)
 		} else if n > 0 {

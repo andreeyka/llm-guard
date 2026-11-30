@@ -1,0 +1,528 @@
+From a8b4e247647b1169db358f34a4af92a8a3fbb363 Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 14:30:59 +0400
+Subject: [PATCH 8/9] feat(plugins): report management route registration
+ outcomes
+
+RegisterManagementRoutes silently skipped routes and resources that
+conflicted with the host, with a higher-priority plugin, or had an
+invalid path, so a plugin could not prove that its console routes are
+served.
+
+Every rebuild of the route tables now records, per plugin, the outcome
+of each declared route and resource: accepted with the served full path,
+or rejected with host_conflict, plugin_conflict (with the owning plugin
+ID), duplicate or invalid_route; a failed management.register is
+reported as an error. The host keeps the outcome of the last rebuild
+(ManagementRegistrationResults) with a generation number and, after the
+new tables are active, sends it in management.registered to plugins
+that declare management_registration_results. Plugins without the
+capability see no new calls.
+---
+ internal/pluginhost/host.go                   |   2 +
+ internal/pluginhost/management.go             | 115 +++++++++++--
+ .../pluginhost/management_results_test.go     | 152 ++++++++++++++++++
+ internal/pluginhost/rpc_client.go             |   9 ++
+ internal/pluginhost/rpc_schema.go             |   2 +
+ sdk/pluginabi/types.go                        |   4 +
+ sdk/pluginapi/types.go                        |  50 ++++++
+ 7 files changed, 320 insertions(+), 14 deletions(-)
+ create mode 100644 internal/pluginhost/management_results_test.go
+
+diff --git a/internal/pluginhost/host.go b/internal/pluginhost/host.go
+index 3198a608..d4bea11e 100644
+--- a/internal/pluginhost/host.go
++++ b/internal/pluginhost/host.go
+@@ -102,6 +102,8 @@ type Host struct {
+ 	commandLineHits            map[string]struct{}
+ 	managementRoutes           map[string]managementRouteRecord
+ 	resourceRoutes             map[string]resourceRouteRecord
++	managementResults          map[string]pluginapi.ManagementRegistrationResult
++	managementGeneration       uint64
+ 	streams                    *streamBridge
+ 	httpStreams                *hostHTTPStreamBridge
+ 	httpOperations             *hostHTTPOperationBridge
+diff --git a/internal/pluginhost/management.go b/internal/pluginhost/management.go
+index 536e8b32..cdedf7e9 100644
+--- a/internal/pluginhost/management.go
++++ b/internal/pluginhost/management.go
+@@ -37,6 +37,9 @@ type resourceRouteRecord struct {
+ }
+ 
+ // RegisterManagementRoutes rebuilds the plugin-owned Management API and resource route tables.
++// Every declared route and resource gets an outcome (accepted, or rejected with a reason).
++// Outcomes are kept per plugin (ManagementRegistrationResults) and delivered to plugins that
++// implement ManagementRegistrationObserver after the new tables are active.
+ func (h *Host) RegisterManagementRoutes(ctx context.Context, reserved map[string]struct{}) {
+ 	if h == nil {
+ 		return
+@@ -44,36 +47,52 @@ func (h *Host) RegisterManagementRoutes(ctx context.Context, reserved map[string
+ 
+ 	nextRoutes := make(map[string]managementRouteRecord)
+ 	nextResources := make(map[string]resourceRouteRecord)
++	results := make(map[string]pluginapi.ManagementRegistrationResult)
++	var observers []capabilityRecord
+ 	for _, record := range h.activeRecords() {
+ 		plugin := record.plugin.Capabilities.ManagementAPI
+ 		if plugin == nil || h.isPluginFused(record.id) {
+ 			continue
+ 		}
++		if record.plugin.Capabilities.ManagementRegistrationObserver != nil {
++			observers = append(observers, record)
++		}
++		result := pluginapi.ManagementRegistrationResult{Routes: []pluginapi.ManagementRouteResult{}}
+ 		resp, errRegister := h.callManagementRegistrar(ctx, record, plugin)
+ 		if errRegister != nil {
+ 			log.Warnf("pluginhost: management registrar %s failed: %v", record.id, errRegister)
++			result.Error = errRegister.Error()
++			results[record.id] = result
+ 			continue
+ 		}
+ 
+ 		for _, item := range resp.Routes {
++			outcome := pluginapi.ManagementRouteResult{Kind: pluginapi.ManagementRouteKindManagement, Method: item.Method, Path: item.Path}
+ 			method, path, okRoute := normalizeManagementRoute(item)
+ 			if !okRoute {
+ 				log.Warnf("pluginhost: plugin %s declared invalid management route %s %s", record.id, item.Method, item.Path)
++				outcome.Reason = pluginapi.ManagementRouteRejectedInvalid
++				result.Routes = append(result.Routes, outcome)
+ 				continue
+ 			}
+ 			if routeDeclaresLegacyMenuResource(method, item) {
+-				if !registerResourceRoute(nextResources, record, resourceRouteFromManagementRoute(item)) {
+-					log.Warnf("pluginhost: plugin %s declared invalid resource route %s", record.id, item.Path)
+-				}
++				outcome = registerResourceRoute(nextResources, record, resourceRouteFromManagementRoute(item))
++				outcome.Method = item.Method
++				result.Routes = append(result.Routes, outcome)
+ 				continue
+ 			}
++			outcome.FullPath = path
+ 			key := managementRouteKey(method, path)
+ 			if _, exists := reserved[key]; exists {
+ 				log.Warnf("pluginhost: plugin %s management route %s conflicts with an existing route and was skipped", record.id, key)
++				outcome.Reason = pluginapi.ManagementRouteRejectedHost
++				result.Routes = append(result.Routes, outcome)
+ 				continue
+ 			}
+-			if _, exists := nextRoutes[key]; exists {
+-				log.Warnf("pluginhost: plugin %s management route %s conflicts with a higher-priority plugin and was skipped", record.id, key)
++			if owner, exists := nextRoutes[key]; exists {
++				outcome.Reason, outcome.ConflictPluginID = routeConflict(record.id, owner.pluginID)
++				log.Warnf("pluginhost: plugin %s management route %s conflicts with %s and was skipped", record.id, key, routeConflictOwner(outcome))
++				result.Routes = append(result.Routes, outcome)
+ 				continue
+ 			}
+ 			item.Method = method
+@@ -85,19 +104,81 @@ func (h *Host) RegisterManagementRoutes(ctx context.Context, reserved map[string
+ 				schemaVersion: record.plugin.SchemaVersion,
+ 				route:         item,
+ 			}
++			outcome.Accepted = true
++			result.Routes = append(result.Routes, outcome)
+ 		}
+ 
+ 		for _, item := range resp.Resources {
+-			if !registerResourceRoute(nextResources, record, item) {
+-				log.Warnf("pluginhost: plugin %s declared invalid resource route %s", record.id, item.Path)
+-			}
++			result.Routes = append(result.Routes, registerResourceRoute(nextResources, record, item))
+ 		}
++		results[record.id] = result
+ 	}
+ 
+ 	h.mu.Lock()
++	h.managementGeneration++
++	generation := h.managementGeneration
++	for id, result := range results {
++		result.Generation = generation
++		results[id] = result
++	}
+ 	h.managementRoutes = nextRoutes
+ 	h.resourceRoutes = nextResources
++	h.managementResults = results
+ 	h.mu.Unlock()
++
++	for _, record := range observers {
++		result, ok := results[record.id]
++		if !ok {
++			continue
++		}
++		h.notifyManagementRegistered(ctx, record, result)
++	}
++}
++
++// ManagementRegistrationResults returns the outcome of the last route table rebuild for a plugin.
++func (h *Host) ManagementRegistrationResults(pluginID string) (pluginapi.ManagementRegistrationResult, bool) {
++	if h == nil {
++		return pluginapi.ManagementRegistrationResult{}, false
++	}
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	result, ok := h.managementResults[strings.TrimSpace(pluginID)]
++	if !ok {
++		return pluginapi.ManagementRegistrationResult{}, false
++	}
++	result.Routes = append([]pluginapi.ManagementRouteResult(nil), result.Routes...)
++	return result, true
++}
++
++func (h *Host) notifyManagementRegistered(ctx context.Context, record capabilityRecord, result pluginapi.ManagementRegistrationResult) {
++	observer := record.plugin.Capabilities.ManagementRegistrationObserver
++	if observer == nil || h.isPluginFused(record.id) || !h.recordCurrent(record) {
++		return
++	}
++	defer func() {
++		if recovered := recover(); recovered != nil {
++			h.fusePlugin(record.id, "ManagementRegistrationObserver.ManagementRegistered", recovered)
++		}
++	}()
++	if errNotify := observer.ManagementRegistered(ctx, result); errNotify != nil {
++		log.Warnf("pluginhost: management registration observer %s failed: %v", record.id, errNotify)
++	}
++}
++
++// routeConflict classifies a route already owned by another registration in this rebuild.
++// Records are visited in priority order, so an earlier owner has a higher (or equal, lower-ID) priority.
++func routeConflict(pluginID, ownerID string) (string, string) {
++	if ownerID == pluginID {
++		return pluginapi.ManagementRouteRejectedDuplicate, ""
++	}
++	return pluginapi.ManagementRouteRejectedPlugin, ownerID
++}
++
++func routeConflictOwner(outcome pluginapi.ManagementRouteResult) string {
++	if outcome.ConflictPluginID != "" {
++		return "higher-priority plugin " + outcome.ConflictPluginID
++	}
++	return "an earlier declaration of the same plugin"
+ }
+ 
+ func (h *Host) callManagementRegistrar(ctx context.Context, record capabilityRecord, plugin pluginapi.ManagementAPI) (resp pluginapi.ManagementRegistrationResponse, err error) {
+@@ -167,15 +248,20 @@ func resourceRouteFromManagementRoute(item pluginapi.ManagementRoute) pluginapi.
+ 	}
+ }
+ 
+-func registerResourceRoute(routes map[string]resourceRouteRecord, record capabilityRecord, item pluginapi.ResourceRoute) bool {
++func registerResourceRoute(routes map[string]resourceRouteRecord, record capabilityRecord, item pluginapi.ResourceRoute) pluginapi.ManagementRouteResult {
++	outcome := pluginapi.ManagementRouteResult{Kind: pluginapi.ManagementRouteKindResource, Method: http.MethodGet, Path: item.Path}
+ 	path, okRoute := normalizeResourceRoute(record.id, item)
+ 	if !okRoute {
+-		return false
++		log.Warnf("pluginhost: plugin %s declared invalid resource route %s", record.id, item.Path)
++		outcome.Reason = pluginapi.ManagementRouteRejectedInvalid
++		return outcome
+ 	}
++	outcome.FullPath = path
+ 	key := managementRouteKey(http.MethodGet, path)
+-	if _, exists := routes[key]; exists {
+-		log.Warnf("pluginhost: plugin %s resource route %s conflicts with a higher-priority plugin and was skipped", record.id, key)
+-		return true
++	if owner, exists := routes[key]; exists {
++		outcome.Reason, outcome.ConflictPluginID = routeConflict(record.id, owner.pluginID)
++		log.Warnf("pluginhost: plugin %s resource route %s conflicts with %s and was skipped", record.id, key, routeConflictOwner(outcome))
++		return outcome
+ 	}
+ 	item.Path = path
+ 	routes[key] = resourceRouteRecord{
+@@ -184,7 +270,8 @@ func registerResourceRoute(routes map[string]resourceRouteRecord, record capabil
+ 		version:  record.version,
+ 		route:    item,
+ 	}
+-	return true
++	outcome.Accepted = true
++	return outcome
+ }
+ 
+ func normalizeResourceRoute(pluginID string, item pluginapi.ResourceRoute) (string, bool) {
+diff --git a/internal/pluginhost/management_results_test.go b/internal/pluginhost/management_results_test.go
+new file mode 100644
+index 00000000..e112996a
+--- /dev/null
++++ b/internal/pluginhost/management_results_test.go
+@@ -0,0 +1,152 @@
++package pluginhost
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"testing"
++
++	"github.com/MoeForge/moego/json"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++type managementObserverDouble struct {
++	*managementPluginDouble
++	results []pluginapi.ManagementRegistrationResult
++}
++
++func (p *managementObserverDouble) ManagementRegistered(_ context.Context, result pluginapi.ManagementRegistrationResult) error {
++	p.results = append(p.results, result)
++	return nil
++}
++
++func okHandler() pluginapi.ManagementHandler {
++	return managementHandlerFunc(func(context.Context, pluginapi.ManagementRequest) (pluginapi.ManagementResponse, error) {
++		return pluginapi.ManagementResponse{}, nil
++	})
++}
++
++func TestRegisterManagementRoutesReportsPerRouteOutcome(t *testing.T) {
++	high := &managementPluginDouble{
++		routes:    []pluginapi.ManagementRoute{{Method: http.MethodGet, Path: "/llm-guard/api", Handler: okHandler()}},
++		resources: []pluginapi.ResourceRoute{{Path: "/console", Handler: okHandler()}},
++	}
++	guard := &managementObserverDouble{managementPluginDouble: &managementPluginDouble{
++		routes: []pluginapi.ManagementRoute{
++			{Method: http.MethodGet, Path: "/config", Handler: okHandler()},                        // host route
++			{Method: http.MethodGet, Path: "/llm-guard/api", Handler: okHandler()},                 // higher-priority plugin
++			{Method: http.MethodGet, Path: "/llm-guard/*any", Handler: okHandler()},                // invalid
++			{Method: http.MethodPost, Path: "/llm-guard/rules", Handler: okHandler()},              // accepted
++			{Method: http.MethodPost, Path: "llm-guard/rules/", Handler: okHandler()},              // duplicate after normalization
++			{Method: http.MethodGet, Path: "/llm-guard/menu", Menu: "Guard", Handler: okHandler()}, // legacy resource
++		},
++		resources: []pluginapi.ResourceRoute{
++			{Path: "/console", Handler: okHandler()},
++			{Path: "/../escape", Handler: okHandler()},
++		},
++	}}
++	host := newHostWithRecords(
++		capabilityRecord{id: "llm-guard", priority: 10, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{ManagementAPI: guard, ManagementRegistrationObserver: guard}}},
++		capabilityRecord{id: "reductant", priority: 100, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{ManagementAPI: high}}},
++	)
++	host.RegisterManagementRoutes(context.Background(), map[string]struct{}{"GET /v0/management/config": {}})
++
++	if len(guard.results) != 1 {
++		t.Fatalf("observer calls = %d, want 1", len(guard.results))
++	}
++	got := guard.results[0]
++	want := []struct {
++		kind, path string
++		accepted   bool
++		reason     string
++		conflict   string
++	}{
++		{pluginapi.ManagementRouteKindManagement, "/config", false, pluginapi.ManagementRouteRejectedHost, ""},
++		{pluginapi.ManagementRouteKindManagement, "/llm-guard/api", false, pluginapi.ManagementRouteRejectedPlugin, "reductant"},
++		{pluginapi.ManagementRouteKindManagement, "/llm-guard/*any", false, pluginapi.ManagementRouteRejectedInvalid, ""},
++		{pluginapi.ManagementRouteKindManagement, "/llm-guard/rules", true, "", ""},
++		{pluginapi.ManagementRouteKindManagement, "llm-guard/rules/", false, pluginapi.ManagementRouteRejectedDuplicate, ""},
++		{pluginapi.ManagementRouteKindResource, "/llm-guard/menu", true, "", ""},
++		{pluginapi.ManagementRouteKindResource, "/console", true, "", ""},
++		{pluginapi.ManagementRouteKindResource, "/../escape", false, pluginapi.ManagementRouteRejectedInvalid, ""},
++	}
++	if len(got.Routes) != len(want) || got.Generation == 0 || got.Error != "" {
++		t.Fatalf("result = %#v", got)
++	}
++	for i, w := range want {
++		r := got.Routes[i]
++		if r.Kind != w.kind || r.Path != w.path || r.Accepted != w.accepted || r.Reason != w.reason || r.ConflictPluginID != w.conflict {
++			t.Fatalf("route %d = %#v, want %+v", i, r, w)
++		}
++	}
++	if got.Routes[3].FullPath != "/v0/management/llm-guard/rules" || got.Routes[6].FullPath != "/v0/resource/plugins/llm-guard/console" {
++		t.Fatalf("full paths = %q, %q", got.Routes[3].FullPath, got.Routes[6].FullPath)
++	}
++	stored, ok := host.ManagementRegistrationResults("llm-guard")
++	if !ok || stored.Generation != got.Generation || len(stored.Routes) != len(want) {
++		t.Fatalf("stored = %#v, %v", stored, ok)
++	}
++	// Plugins without the observer capability are not called but still have stored results.
++	if res, ok := host.ManagementRegistrationResults("reductant"); !ok || len(res.Routes) != 2 || !res.Routes[0].Accepted {
++		t.Fatalf("reductant results = %#v, %v", res, ok)
++	}
++
++	host.RegisterManagementRoutes(context.Background(), nil)
++	if len(guard.results) != 2 || guard.results[1].Generation <= got.Generation {
++		t.Fatalf("rebuild results = %#v", guard.results)
++	}
++	if !guard.results[1].Routes[0].Accepted {
++		t.Fatal("route not reserved on rebuild is still rejected")
++	}
++}
++
++type failingManagementDouble struct{ managementObserverDouble }
++
++func (p *failingManagementDouble) RegisterManagement(context.Context, pluginapi.ManagementRegistrationRequest) (pluginapi.ManagementRegistrationResponse, error) {
++	return pluginapi.ManagementRegistrationResponse{}, errors.New("register broke")
++}
++
++func TestRegisterManagementRoutesReportsRegistrarFailure(t *testing.T) {
++	plugin := &failingManagementDouble{managementObserverDouble{managementPluginDouble: &managementPluginDouble{}}}
++	host := newHostWithRecords(capabilityRecord{id: "guard", plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{ManagementAPI: plugin, ManagementRegistrationObserver: plugin}}})
++	host.RegisterManagementRoutes(context.Background(), nil)
++	if len(plugin.results) != 1 || plugin.results[0].Error != "register broke" {
++		t.Fatalf("results = %#v", plugin.results)
++	}
++}
++
++func TestRPCManagementRegistrationResultsCapability(t *testing.T) {
++	for _, withResults := range []bool{true, false} {
++		plugin := validTestPlugin("guard")
++		double := &managementObserverDouble{managementPluginDouble: &managementPluginDouble{}}
++		plugin.Capabilities.ManagementAPI = double
++		if withResults {
++			plugin.Capabilities.ManagementRegistrationObserver = double
++		}
++		lookup := newTestSymbolLookup(&testPlugin{registerResult: plugin})
++		registered, errRegister := registerRPCPlugin(context.Background(), nil, "guard", lookup, pluginabi.MethodPluginRegister, nil)
++		if errRegister != nil {
++			t.Fatalf("registerRPCPlugin() error = %v", errRegister)
++		}
++		if got := registered.Capabilities.ManagementRegistrationObserver != nil; got != withResults {
++			t.Fatalf("withResults=%v: observer present = %v", withResults, got)
++		}
++	}
++}
++
++func TestRPCManagementRegisteredSendsResult(t *testing.T) {
++	client := &capturePluginClient{}
++	adapter := &rpcPluginAdapter{host: New(), client: client}
++	result := pluginapi.ManagementRegistrationResult{Generation: 7, Routes: []pluginapi.ManagementRouteResult{{Kind: pluginapi.ManagementRouteKindManagement, Path: "/x", Reason: pluginapi.ManagementRouteRejectedHost}}}
++	if errNotify := adapter.ManagementRegistered(context.Background(), result); errNotify != nil {
++		t.Fatalf("ManagementRegistered() error = %v", errNotify)
++	}
++	var got pluginapi.ManagementRegistrationResult
++	if errDecode := json.Unmarshal(client.requests[pluginabi.MethodManagementRegistered], &got); errDecode != nil {
++		t.Fatalf("decode: %v", errDecode)
++	}
++	if got.Generation != 7 || len(got.Routes) != 1 || got.Routes[0].Reason != pluginapi.ManagementRouteRejectedHost {
++		t.Fatalf("sent = %#v", got)
++	}
++}
+diff --git a/internal/pluginhost/rpc_client.go b/internal/pluginhost/rpc_client.go
+index 03bd49fc..17883bb6 100644
+--- a/internal/pluginhost/rpc_client.go
++++ b/internal/pluginhost/rpc_client.go
+@@ -277,6 +277,9 @@ func registerRPCPluginWithOutcome(ctx context.Context, host *Host, id string, cl
+ 	}
+ 	if resp.Capabilities.ManagementAPI {
+ 		plugin.Capabilities.ManagementAPI = adapter
++		if resp.Capabilities.ManagementRegistrationResults {
++			plugin.Capabilities.ManagementRegistrationObserver = adapter
++		}
+ 	}
+ 	if resp.Capabilities.QuotaProvider {
+ 		if errContext := ctx.Err(); errContext != nil {
+@@ -958,6 +961,12 @@ func (a *rpcPluginAdapter) RegisterManagement(ctx context.Context, req pluginapi
+ 	return pluginapi.ManagementRegistrationResponse{Routes: routes, Resources: resources}, nil
+ }
+ 
++// ManagementRegistered delivers the route registration outcome to the plugin.
++func (a *rpcPluginAdapter) ManagementRegistered(ctx context.Context, result pluginapi.ManagementRegistrationResult) error {
++	_, errCall := callPlugin[rpcEmptyResponse](ctx, a.client, pluginabi.MethodManagementRegistered, result)
++	return errCall
++}
++
+ func (a *rpcPluginAdapter) HandleManagement(ctx context.Context, req pluginapi.ManagementRequest) (pluginapi.ManagementResponse, error) {
+ 	callbackID, closeCallback := a.openHostCallbackContext(ctx)
+ 	defer closeCallback()
+diff --git a/internal/pluginhost/rpc_schema.go b/internal/pluginhost/rpc_schema.go
+index 7ab6e884..10951a15 100644
+--- a/internal/pluginhost/rpc_schema.go
++++ b/internal/pluginhost/rpc_schema.go
+@@ -58,6 +58,7 @@ type rpcCapabilities struct {
+ 	UsagePlugin                       bool                         `json:"usage_plugin"`
+ 	CommandLinePlugin                 bool                         `json:"command_line_plugin"`
+ 	ManagementAPI                     bool                         `json:"management_api"`
++	ManagementRegistrationResults     bool                         `json:"management_registration_results,omitempty"`
+ 	QuotaProvider                     bool                         `json:"quota_provider"`
+ }
+ 
+@@ -287,6 +288,7 @@ func rpcCapabilitiesFromPlugin(plugin pluginapi.Plugin) rpcCapabilities {
+ 		UsagePlugin:                       caps.UsagePlugin != nil,
+ 		CommandLinePlugin:                 caps.CommandLinePlugin != nil,
+ 		ManagementAPI:                     caps.ManagementAPI != nil,
++		ManagementRegistrationResults:     caps.ManagementRegistrationObserver != nil,
+ 		QuotaProvider:                     caps.QuotaProvider != nil,
+ 	}
+ }
+diff --git a/sdk/pluginabi/types.go b/sdk/pluginabi/types.go
+index 9e01f198..e4a95009 100644
+--- a/sdk/pluginabi/types.go
++++ b/sdk/pluginabi/types.go
+@@ -135,6 +135,10 @@ const (
+ 
+ 	MethodManagementRegister = "management.register"
+ 	MethodManagementHandle   = "management.handle"
++	// MethodManagementRegistered delivers the per-route registration outcome
++	// (pluginapi.ManagementRegistrationResult) to plugins that declare
++	// management_registration_results.
++	MethodManagementRegistered = "management.registered"
+ 
+ 	MethodQuotaIdentifier = "quota.identifier"
+ 	MethodQuotaDescribe   = "quota.describe"
+diff --git a/sdk/pluginapi/types.go b/sdk/pluginapi/types.go
+index 9066094f..d81a405f 100644
+--- a/sdk/pluginapi/types.go
++++ b/sdk/pluginapi/types.go
+@@ -180,6 +180,9 @@ type Capabilities struct {
+ 	CommandLinePlugin CommandLinePlugin
+ 	// ManagementAPI declares plugin-owned diagnostic Management API and resource routes.
+ 	ManagementAPI ManagementAPI
++	// ManagementRegistrationObserver receives the per-route outcome of Management API
++	// registration after every route table rebuild. Optional; requires ManagementAPI.
++	ManagementRegistrationObserver ManagementRegistrationObserver
+ 	// QuotaProvider surfaces credential quota and billing information for management clients.
+ 	QuotaProvider QuotaProvider
+ }
+@@ -1883,6 +1886,53 @@ type ManagementAPI interface {
+ 	RegisterManagement(context.Context, ManagementRegistrationRequest) (ManagementRegistrationResponse, error)
+ }
+ 
++// ManagementRegistrationObserver receives the outcome of Management API registration.
++type ManagementRegistrationObserver interface {
++	ManagementRegistered(context.Context, ManagementRegistrationResult) error
++}
++
++// Management route registration outcomes.
++const (
++	ManagementRouteKindManagement = "management"
++	ManagementRouteKindResource   = "resource"
++
++	// ManagementRouteRejectedHost: the route is already served by the host itself.
++	ManagementRouteRejectedHost = "host_conflict"
++	// ManagementRouteRejectedPlugin: a higher-priority plugin registered the route first.
++	ManagementRouteRejectedPlugin = "plugin_conflict"
++	// ManagementRouteRejectedDuplicate: the plugin declared the same route twice.
++	ManagementRouteRejectedDuplicate = "duplicate"
++	// ManagementRouteRejectedInvalid: the method or path is not allowed (wildcards, ':', '..', outside the base path).
++	ManagementRouteRejectedInvalid = "invalid_route"
++)
++
++// ManagementRouteResult is the registration outcome of one declared route or resource.
++type ManagementRouteResult struct {
++	// Kind is ManagementRouteKindManagement or ManagementRouteKindResource.
++	Kind string `json:"kind"`
++	// Method and Path are as declared by the plugin.
++	Method string `json:"method,omitempty"`
++	Path   string `json:"path"`
++	// FullPath is the normalized path the host serves; empty for invalid routes.
++	FullPath string `json:"full_path,omitempty"`
++	// Accepted reports whether the host serves this route for the plugin.
++	Accepted bool `json:"accepted"`
++	// Reason is one of the ManagementRouteRejected* codes when Accepted is false.
++	Reason string `json:"reason,omitempty"`
++	// ConflictPluginID names the plugin that owns the route on ManagementRouteRejectedPlugin.
++	ConflictPluginID string `json:"conflict_plugin_id,omitempty"`
++}
++
++// ManagementRegistrationResult reports one route table rebuild to a plugin.
++type ManagementRegistrationResult struct {
++	// Generation increases with every route table rebuild.
++	Generation uint64 `json:"generation"`
++	// Routes lists every declared route and resource in declaration order.
++	Routes []ManagementRouteResult `json:"routes"`
++	// Error is set when the plugin's own management.register call failed.
++	Error string `json:"error,omitempty"`
++}
++
+ // ManagementRegistrationRequest carries host context for Management API registration.
+ type ManagementRegistrationRequest struct {
+ 	// Plugin is the metadata of the plugin being registered.
+-- 
+2.53.0
+

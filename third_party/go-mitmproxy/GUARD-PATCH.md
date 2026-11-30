@@ -76,3 +76,49 @@ provider reads no byte; TestCanonicalAuthority covers the comparison.
 Proxy.Serve(ln) starts the proxy on a listener the caller already opened.
 Tests use it instead of choosing a free port, closing it and listening again,
 which another process could take in between.
+
+WebSocket sessions can be relayed by an addon (S16). Every upgrade, inside a
+tunnel or sent to the proxy in absolute form, goes through
+webSocketHandler.serve (isWebSocketUpgrade compares the Connection and Upgrade
+token lists without case, across header lines): addons judge the handshake in
+Requestheaders and may answer it; then an addon implementing the optional
+WebSocketRelayer interface (proxy/websocket_relay.go) may return a
+WebSocketRelay that takes over every data message of the session in both
+directions. The handler reads whole messages (fragments joined), bounds them
+with MaxMessageBytes (1009 message_too_big), answers control frames itself and
+calls Client/Server sequentially per direction. A relay ends the session by
+returning *WebSocketClose: the client gets that close status, the server a
+normal close, and the message is not forwarded. End reports the error that
+closed the session. Compression is negotiated on neither side
+(Sec-WebSocket-Extensions is not forwarded, the upgrader refuses it), so a
+compressed frame is a protocol error rather than an unread message.
+forwardMessages now closes both connections when the first direction stops and
+waits for the other one. Without a relay the upstream WebSocketMessage
+callbacks run as before. Guard tests: TestWebSocketResponsesMasked,
+TestWebSocketRefusesUnknownMessages, TestWebSocketFramesAndCompression,
+TestWebSocketAbsoluteFormRelayed.
+
+S16 review: a close the handler makes for a message over MaxMessageBytes is a
+*WebSocketClose with Client set when the client sent it, so the relay's End
+can journal it (gorilla itself sends the 1009 frame, without reason text).
+attacker.ServeHTTP refuses an HTTP/2 extended CONNECT (RFC 8441, a CONNECT
+with :protocol) with 501 {"reason":"extended_connect_unsupported"} before any
+addon or upstream write: the WebSocket handler serves HTTP/1.1 upgrades only.
+x/net's h2 server advertises extended CONNECT only under
+GODEBUG=http2xconnect=1 and resets such a stream otherwise; the proxy test
+TestExtendedConnectRefused checks both, the second in a child process.
+
+A session ends with the error the relay or the handler decided. forwardMessages
+waits for both directions and returns a *WebSocketClose from either one
+(sessionError): the direction that returns it closes the other connection
+first, so the other direction could report its broken read earlier, and the
+relay's End used to miss the 1009 close of an oversized client message, which
+then went unjournaled. Test: TestSessionErrorPrefersDecidedClose; the guard
+test TestWebSocketOversizedMessageJournaled waits for the journal event.
+
+Proxy.Close and Shutdown also stop the attacker's HTTP server. Upstream, its
+attackerListener never returned from Accept, so the attacker goroutine kept
+every closed proxy, its addons and their compiled rules alive: a test process
+grew by hundreds of megabytes per proxy-backed test until it was killed. The
+listener now closes (Accept returns net.ErrClosed, a late connection is closed
+rather than blocking). Test: TestCloseStopsAttacker.

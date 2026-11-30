@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-workspace-messages",
+  "url": "https://chatgpt.com/backend-api/wham/workspace-messages",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "message": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

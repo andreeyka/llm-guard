@@ -1,3 +1,8 @@
+// The test binary trusts only fixture CAs once a test installs them: the
+// fallback root pool replaces the system roots whichever test installs it
+// first, so a subset of the tests sees the same roots as the full run.
+//go:debug x509usefallbackroots=1
+
 package guard
 
 import (
@@ -9,8 +14,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,19 +28,14 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
-	"llm-guard/internal/domain"
 )
 
 // Each case traverses the real proxy listener and an independent HTTP server.
 // An EPERM from socket creation identifies a restricted runner, not a passing E2E.
 func TestProxyEndToEnd(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	var key [32]byte
-	for i := range key {
-		key[i] = byte(i)
-	}
-	a.key = domain.NewSessionKey(key)
+	a := matrixAddon(t, nil)
 	p, e := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 	if e != nil {
 		t.Fatal(e)
@@ -60,14 +60,14 @@ func TestProxyEndToEnd(t *testing.T) {
 		}
 		if meta["stream"] == true || strings.Contains(r.URL.Path, ":streamGenerateContent") {
 			w.Header().Set("Content-Type", "text/event-stream")
-			wf := domain.WireFormatOpenAIChat
+			wf := engine.OpenAIChat
 			switch r.URL.Path {
 			case "/v1/messages":
-				wf = domain.WireFormatClaude
+				wf = engine.Claude
 			case "/v1/responses":
-				wf = domain.WireFormatOpenAIResponses
+				wf = engine.OpenAIResponses
 			case "/v1/models/demo:streamGenerateContent":
-				wf = domain.WireFormatGemini
+				wf = engine.Gemini
 			}
 			io.WriteString(w, wireDelta(wf, 0, text[:1]))
 			w.(http.Flusher).Flush()
@@ -95,7 +95,6 @@ func TestProxyEndToEnd(t *testing.T) {
 	ca := p.GetCertificate()
 	roots.AddCert(&ca)
 	// Isolated test process trusts only fixture CAs on both TLS legs.
-	t.Setenv("GODEBUG", "x509usefallbackroots=1")
 	trustForTest(secure.Certificate(), &ca)
 	addr := serveTestProxy(t, p)
 	u, _ := url.Parse("http://" + addr)
@@ -178,7 +177,9 @@ func TestProxyEndToEnd(t *testing.T) {
 var fixtureRootsOnce sync.Once
 
 // fixtureRoots is the process fallback root pool; tests add their fixture
-// certificates to it, since the fallback can be installed only once.
+// certificates to it, since the fallback can be installed only once. The
+// //go:debug directive above makes it replace the system roots for every
+// test, not only for the first caller that happened to set GODEBUG.
 var fixtureRoots = x509.NewCertPool()
 
 func trustForTest(certs ...*x509.Certificate) {
@@ -222,18 +223,16 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 			defer backend.Close()
-			a, _ := fixtureAddon(t)
-			a.cfg.Unsupported = policy
-			a.cfg.MaxBodyBytes = 256
 			dir := t.TempDir()
 			routes := fmt.Sprintf("endpoints:\n  - {id: team, url: '%s/team/ask', format: openai-responses}\n", backend.URL)
 			if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte(routes), 0600); err != nil {
 				t.Fatal(err)
 			}
-			a.rules, err = rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+			rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
 			if err != nil {
 				t.Fatal(err)
 			}
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Unsupported, c.MaxBodyBytes = policy, 256 }), rules, Services{})
 			p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 			if err != nil {
 				t.Fatal(err)
@@ -267,7 +266,8 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 				{"fixed_size", "/team/ask", "application/json", "", "", large, false, 413, "body_limit"},
 				{"clean", "/team/ask", "application/json", "", sig, []byte(`{"input":"hello"}`), false, 204, ""},
 				{"chunked_clean", "/team/ask", "application/json", "", "", []byte(`{"input":"hello"}`), true, 204, ""},
-				{"tracker", "/tasks", "application/json", "", "", []byte(`{"model":"fixture","messages":[{"role":"user","content":"ada@lab.test"}]}`), false, 204, ""},
+				// Another operation of the provider host is not in the registry (S17).
+				{"tracker", "/tasks", "application/json", "", "", []byte(`{"model":"fixture","messages":[{"role":"user","content":"ada@lab.test"}]}`), false, 422, "unregistered_operation"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					mu.Lock()

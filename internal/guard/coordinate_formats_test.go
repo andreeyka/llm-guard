@@ -3,17 +3,15 @@ package guard
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine"
+	"llm-guard/internal/config"
 )
 
 func TestCoordinateRecordRoundTrips(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	for _, tc := range []struct{ source, marker, private string }{
 		{"POINT Z (120.500 -33.750 214)", "POINT Z (", "120.500"},
 		{`<trkpt lon="-120.500" lat='33.750'><ele>320</ele></trkpt>`, "<ele>320</ele>", "120.500"},
@@ -43,8 +41,7 @@ func TestCoordinateRecordRoundTrips(t *testing.T) {
 }
 
 func TestGeoJSONGeometryCollectionMasksAllPositions(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const geometry = `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"GeometryCollection","geometries":[{"type":"Polygon","coordinates":[[[151.23,-33.85],[151.24,-33.85],[151.24,-33.86],[151.23,-33.85]]]},{"type":"MultiLineString","coordinates":[[[122.5,41.2,555],[122.6,41.3,666]]]}]},"properties":{"version":151.23}}]}`
 	f := startTurn(a, "/v1/messages", `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"x","input":`+geometry+`}]}]}`)
 	var req struct {
@@ -66,8 +63,7 @@ func TestGeoJSONGeometryCollectionMasksAllPositions(t *testing.T) {
 }
 
 func TestEnhancedCoordinateFormatsThroughProxy(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	for _, tc := range []struct{ prefix, value, suffix string }{
 		{"", "55,7558; 37,6173", ""},
 		{"GPS: ", "55, 37", ""},
@@ -104,8 +100,7 @@ func TestEnhancedCoordinateFormatsThroughProxy(t *testing.T) {
 }
 
 func TestGPSRecordCRCOnWire(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const input = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
 	f := startTurn(a, "/v1/responses", `{"input":"`+input+`"}`)
 	var out struct{ Input string }
@@ -126,8 +121,7 @@ func TestGPSRecordCRCOnWire(t *testing.T) {
 }
 
 func TestQuotedAxisMembersRoundTrip(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const point = `{"Latitude":"55.750","Longitude":"37.61","version":"37.61"}`
 	f := startTurn(a, "/v1/messages", `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"x","input":`+point+`}]}]}`)
 	var req struct {
@@ -149,27 +143,25 @@ func TestQuotedAxisMembersRoundTrip(t *testing.T) {
 }
 
 func TestCoordinatesBothProfilesAndSSE(t *testing.T) {
-	a, _ := fixtureAddon(t)
 	for _, style := range []string{"classic", "enhanced"} {
 		t.Run(style, func(t *testing.T) {
-			a.cfg.MaskStyle = style
+			a, _ := fixtureAddon(t, func(c *config.Config) { c.MaskStyle = style })
 			const original = "N55°45.348′ E37°37.038′"
-			request, _ := json.Marshal(map[string]string{"input": original})
-			f := startTurn(a, "/v1/responses", string(request))
-			var masked struct{ Input string }
-			if err := json.Unmarshal(f.Request.Body, &masked); err != nil || masked.Input == original {
-				t.Fatal(masked.Input, err)
+			request, _ := json.Marshal(map[string]any{"stream": true, "messages": []map[string]string{{"role": "user", "content": original}}})
+			f := startTurn(a, "/v1/chat/completions", string(request))
+			var masked struct{ Messages []struct{ Content string } }
+			if err := json.Unmarshal(f.Request.Body, &masked); err != nil || masked.Messages[0].Content == original {
+				t.Fatal(string(f.Request.Body), err)
 			}
-			if strings.HasPrefix(masked.Input, "[dlp:coordinates:") != (style == "classic") {
-				t.Fatal(masked.Input)
+			input := masked.Messages[0].Content
+			if strings.HasPrefix(input, "[dlp:coordinates:") != (style == "classic") {
+				t.Fatal(input)
 			}
-			runes := []rune(masked.Input)
+			runes := []rune(input)
 			cut := len(runes) / 2
-			wire := wireDelta(domain.WireFormatOpenAIChat, 0, string(runes[:cut])) + wireDelta(domain.WireFormatOpenAIChat, 0, string(runes[cut:])+"!") + "data: [DONE]\r\n\r\n"
-			stream := protocol.NewWireStream(t.Context(), strings.NewReader(wire), domain.WireFormatOpenAIChat, &a.flow(f).turn, 64<<10)
-			response, err := io.ReadAll(stream)
-			if err != nil || !strings.Contains(string(response), original) || stream.Incomplete() {
-				t.Fatal(string(response), err)
+			wire := wireDelta(engine.OpenAIChat, 0, string(runes[:cut])) + wireDelta(engine.OpenAIChat, 0, string(runes[cut:])+"!") + "data: [DONE]\r\n\r\n"
+			if response := streamThrough(t, a, f, strings.NewReader(wire)); !strings.Contains(response, original) {
+				t.Fatal(response)
 			}
 		})
 	}

@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-credits",
+  "url": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "reason": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "id": "chatgpt-codex-analytics",
+  "url": "https://chatgpt.com/backend-api/codex/analytics-events/events",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "events": [
+          {
+            "event_type": "codex_turn",
+            "event_params": {
+              "cwd": "/home/ada@lab.test"
+            }
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

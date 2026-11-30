@@ -1,0 +1,49 @@
+{
+  "id": "gemini-batch-embed",
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/fixture:batchEmbedContents",
+  "format": "gemini",
+  "operation": "embed",
+  "cases": [
+    {
+      "name": "requests",
+      "request": {
+        "requests": [
+          {
+            "model": "models/fixture",
+            "content": {
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            }
+          },
+          {
+            "model": "models/fixture",
+            "content": {
+              "parts": [
+                {
+                  "text": "second"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "response": {
+        "embeddings": [
+          {
+            "values": [
+              0.1
+            ]
+          },
+          {
+            "values": [
+              0.2
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -5,33 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"gopkg.in/yaml.v3"
-	"llm-guard/internal/rulebundle"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 )
-
-type SourceInterval time.Duration
-
-func (d *SourceInterval) UnmarshalYAML(n *yaml.Node) error {
-	v, err := time.ParseDuration(n.Value)
-	if err != nil || v < 100*time.Millisecond {
-		return errors.New("Интервал проверки должен быть не меньше 100 мс.")
-	}
-	*d = SourceInterval(v)
-	return nil
-}
-
-type RemoteConfig struct {
-	Location rulebundle.Source `yaml:",inline"`
-	Interval SourceInterval    `yaml:"interval"`
-}
-type PackConfig struct {
-	RemoteConfig `yaml:",inline"`
-	Update       string `yaml:"update"`
-}
 
 func (c *Config) validateRuleSources() error {
 	seen := map[string]bool{}
-	validate := func(r *RemoteConfig, interval time.Duration) error {
+	validate := func(r *rulebundle.Remote, interval time.Duration) error {
 		if err := r.Location.Validate(); err != nil {
 			return err
 		}
@@ -40,13 +19,13 @@ func (c *Config) validateRuleSources() error {
 		}
 		seen[r.Location.Source] = true
 		if r.Interval == 0 {
-			r.Interval = SourceInterval(interval)
+			r.Interval = rulebundle.Interval(interval)
 		}
 		return nil
 	}
 	for i := range c.Rules.Packs {
 		p := &c.Rules.Packs[i]
-		if err := validate(&p.RemoteConfig, 6*time.Hour); err != nil {
+		if err := validate(&p.Remote, 6*time.Hour); err != nil {
 			return fmt.Errorf("rules.packs[%d]: %w", i, err)
 		}
 		if p.Update == "" {

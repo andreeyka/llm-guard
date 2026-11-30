@@ -10,9 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"llm-guard/internal/catalog"
-	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 
 	"gopkg.in/yaml.v3"
 )
@@ -78,8 +76,8 @@ func spansMatch(re *syntax.Regexp, group int) bool {
 	return false
 }
 
-func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []allowlist) (catalog.Rule, error) {
-	r := catalog.Rule{ID: id, Category: domain.CategorySecrets, Action: action, Pattern: s.Regex, MinEntropy: s.Entropy, Tags: []string{"gitleaks"}}
+func mapRule(s sourceRule, id rules.RuleID, action rules.RuleAction, global []allowlist) (rules.Rule, error) {
+	r := rules.Rule{ID: id, Category: rules.CategorySecrets, Action: action, Pattern: s.Regex, MinEntropy: s.Entropy, Tags: []string{"gitleaks"}}
 	if s.Path != "" {
 		return r, fmt.Errorf("ограничение path")
 	}
@@ -91,8 +89,8 @@ func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []
 	if s.SecretGroup < 0 || s.SecretGroup > groups {
 		return r, fmt.Errorf("secretGroup вне диапазона")
 	}
-	r.Layout.Value = catalog.CaptureMatch
-	group := func(i int) catalog.Capture { return catalog.Capture(fmt.Sprintf("$%d", i)) }
+	r.Layout.Value = rules.CaptureMatch
+	group := func(i int) rules.Capture { return rules.Capture(fmt.Sprintf("$%d", i)) }
 	if s.SecretGroup > 0 {
 		r.Layout.Value = group(s.SecretGroup)
 	} else if groups > 0 {
@@ -100,9 +98,9 @@ func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []
 		for i := 2; i <= groups; i++ {
 			r.Layout.FallbackValues = append(r.Layout.FallbackValues, group(i))
 		}
-		r.Layout.FallbackValues = append(r.Layout.FallbackValues, catalog.CaptureMatch)
+		r.Layout.FallbackValues = append(r.Layout.FallbackValues, rules.CaptureMatch)
 	}
-	r.Layout.Parts = []catalog.LayoutPart{{Hide: &catalog.Hide{Capture: catalog.CaptureValue, Type: "secret"}}}
+	r.Layout.Parts = []rules.LayoutPart{{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: "secret"}}}
 	title := []rune(strings.Join(strings.Fields(s.Description), " "))
 	r.Title = string(title[:min(120, len(title))])
 	if r.Title != s.Description {
@@ -119,7 +117,7 @@ func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []
 		}
 	}
 	for _, k := range s.Keywords {
-		r.Keywords = append(r.Keywords, catalog.Keyword{Value: k, Boundary: "none"})
+		r.Keywords = append(r.Keywords, rules.Keyword{Value: k, Boundary: "none"})
 	}
 	for _, list := range slices.Concat(global, s.Lists) {
 		switch {
@@ -129,7 +127,7 @@ func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []
 			return r, fmt.Errorf("condition %q", list.Condition)
 		case list.RegexTarget != "" && !strings.EqualFold(list.RegexTarget, "secret") && !strings.EqualFold(list.RegexTarget, "match"):
 			return r, fmt.Errorf("regexTarget %q", list.RegexTarget)
-		case strings.EqualFold(list.RegexTarget, "match") && len(list.Regexes) > 0 && r.Layout.Value != catalog.CaptureMatch:
+		case strings.EqualFold(list.RegexTarget, "match") && len(list.Regexes) > 0 && r.Layout.Value != rules.CaptureMatch:
 			if !spansMatch(re, max(1, s.SecretGroup)) {
 				return r, fmt.Errorf("regexTarget match отличается от выбранной группы")
 			}
@@ -144,9 +142,8 @@ func mapRule(s sourceRule, id domain.RuleID, action domain.RuleAction, global []
 	}
 	// Disabled rules normally bypass the detector compiler until enabled.
 	active := r
-	active.Action = domain.Enforce
-	_, err = detect.New(catalog.Catalog{Rules: []catalog.Rule{active}})
-	return r, err
+	active.Action = rules.Enforce
+	return r, rules.Validate(rules.Catalog{Rules: []rules.Rule{active}})
 }
 
 // reportText keeps input-derived diagnostics on one printable YAML comment line.
@@ -157,7 +154,7 @@ func reportText(s string) string {
 	return s
 }
 
-func Convert(data []byte, base catalog.Catalog, prefix string, action domain.RuleAction, existing string) (Result, error) {
+func Convert(data []byte, base rules.Catalog, prefix string, action rules.RuleAction, existing string) (Result, error) {
 	result := Result{Skipped: map[string][]string{}}
 	c, err := parse(data)
 	if err != nil {
@@ -175,10 +172,10 @@ func Convert(data []byte, base catalog.Catalog, prefix string, action domain.Rul
 		Rules   []*yaml.Node `yaml:"rules"`
 	}
 	layer.Version = 2
-	seen := map[domain.RuleID]bool{}
+	seen := map[rules.RuleID]bool{}
 	for _, s := range c.Rules {
 		name := snakeCase(s.ID)
-		id := domain.RuleID(prefix + name)
+		id := rules.RuleID(prefix + name)
 		at := base.Index(id)
 		reason := s.Unsupported
 		if c.Unsupported != "" {
@@ -209,7 +206,7 @@ func Convert(data []byte, base catalog.Catalog, prefix string, action domain.Rul
 			if existing == "override" {
 				r.Action = old.Action
 			}
-			diff, err := catalog.Diff(old, r)
+			diff, err := rules.Diff(old, r)
 			if err != nil {
 				return result, err
 			}
@@ -218,8 +215,8 @@ func Convert(data []byte, base catalog.Catalog, prefix string, action domain.Rul
 				continue
 			}
 			if err := node.Encode(struct {
-				ID       domain.RuleID `yaml:"id"`
-				Override bool          `yaml:"override"`
+				ID       rules.RuleID `yaml:"id"`
+				Override bool         `yaml:"override"`
 			}{id, true}); err != nil {
 				return result, err
 			}

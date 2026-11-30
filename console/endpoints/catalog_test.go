@@ -1,0 +1,310 @@
+package endpoints
+
+import (
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestEndpointPrecedence(t *testing.T) {
+	extra := fstest.MapFS{"routes.yaml": {Data: []byte(`endpoints:
+  - {id: general, url: 'https://*.corp.example:8443/team/*', format: auto}
+  - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
+  - {id: standard, url: 'https://api.test/v1/messages', format: claude}
+`)}}
+	c, err := Load(nil, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{
+		"https://llm.corp.example:8443/team/ask?q=1":       "team-assistant",
+		"https://llm.corp.example:8443/team/ask-extra":     "general",
+		"https://llm.corp.example:8443/team/ask/more":      "",
+		"https://llm.corp.example:8443/team%2Fask":         "",
+		"https://llm.corp.example/team/ask":                "",
+		"https://llm.corp.example.evil.test:8443/team/ask": "",
+		"https://a.llm.corp.example:8443/team/ask":         "",
+		"https://API.TEST.:443/v1/messages":                "standard",
+		"http://api.test:443/v1/messages":                  "",
+	} {
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := c.Match(u)
+		if (want != "") != ok || e.ID != want || want == "team-assistant" && e.Format != "openai-responses" {
+			t.Errorf("%s: %+v %v", address, e, ok)
+		}
+		if u.String() != address {
+			t.Errorf("modified URL %s", address)
+		}
+	}
+}
+
+// Compatible paths match on any host, scheme and port, by path alone, and
+// come from the registry; extra files may add paths.
+func TestCompatiblePaths(t *testing.T) {
+	extra := fstest.MapFS{"team.yaml": {Data: []byte("compatible:\n  - {id: team-chat, path: '/llm/*/chat', format: openai-chat}\n")}}
+	c, err := Load(Builtin, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{
+		"https://gateway.test/v1/chat/completions":                                            "openai-chat",
+		"http://10.0.0.5:8000/v1/responses":                                                   "openai-responses",
+		"https://proxy.corp/v1/messages":                                                      "claude",
+		"https://g.test/v1beta/models/gemini-2.0:streamGenerateContent":                       "gemini",
+		"https://g.test/v1/projects/p/locations/l/publishers/google/models/m:generateContent": "gemini",
+		"https://azure.corp/openai/deployments/gpt/chat/completions":                          "openai-chat",
+		"https://llm.corp/llm/team/chat":                                                      "openai-chat",
+		"https://tracker.test/v1/messages/42":                                                 "",
+		"https://tracker.test/items":                                                          "",
+		"https://g.test/v1beta/models/:generateContent":                                       "",
+	} {
+		u, _ := url.Parse(address)
+		e, ok := c.Compatible(u)
+		if ok != (want != "") || string(e.Format) != want || e.ID != "" {
+			t.Errorf("%s: %+v %v, want %q", address, e, ok, want)
+		}
+	}
+	for _, bad := range []string{
+		"compatible:\n  - {id: x, path: '/v1/x', format: auto}\n",
+		"compatible:\n  - {id: x, path: 'v1/x', format: claude}\n",
+		"compatible:\n  - {id: x, path: '/v1/x?a', format: claude}\n",
+		"compatible:\n  - {id: openai-chat, path: '/v1/x', format: claude}\n",
+		"compatible:\n  - {id: x, path: '/v1/*/chat/completions', format: openai-chat}\n  - {id: y, path: '/v1/a*/chat/completions', format: openai-chat}\n",
+	} {
+		if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+// The path_normalize policy keeps spelling variants of a protected
+// path protected; a layer may restate the policy, and unknown steps fail.
+func TestCompatibleNormalization(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"/v1/chat/completions/", "/v1//chat/completions", "//v1/chat/completions", "/V1/Chat/Completions",
+		"/v1/chat/./completions", "/x/../v1/chat/completions", "/v1/chat%2Fcompletions", "/v1/%63hat/completions",
+		"/v1/chat/completions//", "/V1BETA/models/gemini:GENERATECONTENT",
+	} {
+		u := &url.URL{Scheme: "https", Host: "gw.test"}
+		u.RawPath, u.Path = p, p
+		if d, err := url.PathUnescape(p); err == nil {
+			u.Path = d
+		}
+		if _, ok := c.Compatible(u); !ok {
+			t.Errorf("%s left protection", p)
+		}
+	}
+	for _, p := range []string{"/v1/chat", "/api/v1/chat/completions", "/v1/chat/completionsx"} {
+		if _, ok := c.Compatible(&url.URL{Scheme: "https", Host: "gw.test", Path: p}); ok {
+			t.Errorf("%s matched", p)
+		}
+	}
+	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("path_normalize: []\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := strict.Compatible(&url.URL{Scheme: "https", Host: "gw.test", Path: "/v1/chat/completions/"}); ok {
+		t.Error("an empty policy still normalized")
+	}
+	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("path_normalize: [strip_everything]\n")}}); err == nil {
+		t.Error("accepted an unknown step")
+	}
+}
+
+// Registered routes are matched after the same path_normalize policy as the
+// compatible paths, so their spelling variants stay registered.
+func TestRegisteredPathNormalization(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{
+		"https://chatgpt.com/backend-api/codex/responses/":   "chatgpt-codex",
+		"https://chatgpt.com/Backend-api/codex/responses":    "chatgpt-codex",
+		"https://chatgpt.com/backend-api//codex/./responses": "chatgpt-codex",
+		"https://api.deepseek.com/chat/completions/":         "deepseek-chat",
+		"https://API.DEEPSEEK.COM/Chat/Completions":          "deepseek-chat",
+		"https://api.deepseek.com/chat%2Fcompletions":        "deepseek-chat",
+		"https://api.openai.com/v1/responses/":               "openai-responses",
+		"https://api.deepseek.com/chat/completions/extra":    "",
+	} {
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := c.Match(u)
+		if ok != (want != "") || e.ID != want {
+			t.Errorf("%s: %q %v, want %q", address, e.ID, ok, want)
+		}
+	}
+}
+
+// Every request with a body is inspected; without one, only the methods of
+// the uninspected_methods policy pass, compared without case.
+func TestInspectedMethods(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		body   bool
+		want   bool
+	}{
+		{"POST", false, true}, {"post", true, true}, {"PUT", true, true}, {"PATCH", false, true},
+		{"GET", true, true}, {"GET", false, false}, {"get", false, false}, {"HEAD", false, false},
+		{"OPTIONS", false, false}, {"DELETE", false, true}, {"M-SEARCH", false, true},
+	} {
+		if got := c.Inspects(tc.method, tc.body); got != tc.want {
+			t.Errorf("%s body=%v: %v", tc.method, tc.body, got)
+		}
+	}
+	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("uninspected_methods: []\n")}})
+	if err != nil || !strict.Inspects("GET", false) {
+		t.Fatalf("an empty policy left GET uninspected: %v", err)
+	}
+	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("uninspected_methods: ['GE T']\n")}}); err == nil {
+		t.Error("accepted an invalid method")
+	}
+}
+
+func TestCredentialSources(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := func(raw string, h http.Header) ([]string, CredentialState) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Credential(u, h)
+	}
+	alice, s := req("http://alice:key-a@h/v1/responses", http.Header{})
+	bob, _ := req("http://bob:key-b@h/v1/responses", http.Header{})
+	if s != CredentialPresent || slices.Equal(alice, bob) {
+		t.Fatal("userinfo is not part of the credential", alice, bob)
+	}
+	for name, tc := range map[string]struct {
+		url  string
+		h    http.Header
+		want CredentialState
+	}{
+		"none":              {"http://h/v1/responses", http.Header{"Content-Type": {"application/json"}}, CredentialNone},
+		"header":            {"http://h/v1/responses", http.Header{"X-Api-Key": {"k"}}, CredentialPresent},
+		"query key":         {"http://h/v1/responses?key=k", http.Header{}, CredentialPresent},
+		"repeated header":   {"http://h/v1/responses", http.Header{"Authorization": {"a", "b"}}, CredentialAmbiguous},
+		"repeated query":    {"http://h/v1/responses?key=a&key=b", http.Header{}, CredentialAmbiguous},
+		"userinfo + header": {"http://u:p@h/v1/responses", http.Header{"Authorization": {"Bearer x"}}, CredentialAmbiguous},
+	} {
+		if _, got := req(tc.url, tc.h); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	bad := fstest.MapFS{"c.yaml": {Data: []byte("credentials: {headers: [Authorization], userinfo: X-Other}\n")}}
+	if _, err := Load(Builtin, bad); err == nil {
+		t.Fatal("userinfo outside the headers accepted")
+	}
+	custom := fstest.MapFS{"c.yaml": {Data: []byte("credentials: {headers: [X-Team-Token], userinfo: X-Team-Token}\n")}}
+	c2, err := Load(Builtin, custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("http://h/v1/responses")
+	if _, s := c2.Credential(u, http.Header{"Authorization": {"Bearer x"}}); s != CredentialNone {
+		t.Fatal("a replaced policy kept the built-in headers")
+	}
+}
+
+// The websocket section names the protocols an endpoint's sessions speak;
+// an entry without one has none, and every reference is checked.
+func TestWebSocketProtocols(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
+	e, _ := c.Match(codex)
+	w, ok := c.WebSocket(e)
+	if !ok || w.Format != "openai-responses" || w.Client["response.create"].Action != WebSocketMask || w.Client["response.append"].Action != WebSocketContinue ||
+		w.Client["response.interrupt"].Action != WebSocketForward || !w.Ends("response.completed") || !w.RetainsResponses {
+		t.Fatalf("codex websocket: %+v %v", w, ok)
+	}
+	compatible, _ := url.Parse("https://gateway.test/v1/responses")
+	if e, _ := c.Compatible(compatible); e.WebSocket != "openai-responses" {
+		t.Fatalf("compatible responses: %+v", e)
+	}
+	chat, _ := url.Parse("https://api.openai.com/v1/chat/completions")
+	if e, _ := c.Match(chat); func() bool { _, ok := c.WebSocket(e); return ok }() {
+		t.Fatal("chat completions has a websocket protocol")
+	}
+
+	proto := "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {response.create: {action: mask}}, end: [done]}\n"
+	if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte("endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: p}\n")},
+		"b.yaml": {Data: []byte(proto)}}); err != nil {
+		t.Fatalf("protocol from a later file: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"unknown protocol": "endpoints:\n  - {id: x, url: 'https://x.test/r', format: openai-responses, websocket: q}\n" + proto,
+		"format mismatch":  "endpoints:\n  - {id: x, url: 'https://x.test/r', format: claude, websocket: p}\n" + proto,
+		"unknown action":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: open}}, end: [done]}\n",
+		"no end":           "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask}}}\n",
+		"no type field":    "websocket:\n  - {id: p, format: openai-responses, client: {a: {action: mask}}, end: [done]}\n",
+		"no messages":      "websocket:\n  - {id: p, format: openai-responses, type_field: type, end: [done]}\n",
+		"unknown format":   "websocket:\n  - {id: p, format: soap, type_field: type, client: {a: {action: mask}}, end: [done]}\n",
+		"members on mask":  "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask, members: {x: id}}}, end: [done]}\n",
+		"text member kind": "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward, members: {x: string}}}}\n",
+		"type as member":   "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward, members: {Type: id}}}}\n",
+		"bare action":      "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: forward}}\n",
+		"duplicate":        proto + "  - {id: p, format: openai-responses, type_field: type, client: {a: {action: forward}}}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"a.yaml": {Data: []byte(doc)}}); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+}
+
+// A forwarded message passes only with allowlisted members of their kind,
+// each once: no free text, no object, no other member.
+func TestWebSocketForwardable(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, _ := url.Parse("https://chatgpt.com/backend-api/codex/responses")
+	e, _ := c.Match(codex)
+	w, _ := c.WebSocket(e)
+	for msg, want := range map[string]bool{
+		`{"type":"response.interrupt"}`:                                                  true,
+		`{"type":"response.interrupt","response_id":"resp_1a2B","event_id":"ev-3"}`:      true,
+		` { "response_id" : "r1" , "type":"response.interrupt" } `:                       true,
+		`{"type":"response.interrupt","input":"mail me"}`:                                false,
+		`{"type":"response.interrupt","response_id":"mail me at a@b.c"}`:                 false,
+		`{"type":"response.interrupt","response_id":""}`:                                 false,
+		`{"type":"response.interrupt","response_id":{"t":"x"}}`:                          false,
+		`{"type":"response.interrupt","response_id":["r"]}`:                              false,
+		`{"type":"response.interrupt","response_id":"r1","response_id":"secret text"}`:   false,
+		`{"type":"response.interrupt","response_id":"r1","Response_id":"r2"}`:            false,
+		`{"type":"response.interrupt","response_id":"` + strings.Repeat("a", 129) + `"}`: false,
+		`{"type":"response.interrupt"} {}`:                                               false,
+		`{"type":"response.create"}`:                                                     false,
+	} {
+		typ := "response.interrupt"
+		if strings.Contains(msg, "response.create") {
+			typ = "response.create"
+		}
+		if got := w.Forwardable(typ, []byte(msg)); got != want {
+			t.Errorf("%s: forwardable %v", msg, got)
+		}
+	}
+}

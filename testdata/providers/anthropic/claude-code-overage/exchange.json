@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-overage",
+  "url": "https://api.anthropic.com/api/oauth/organizations/org_fixture/overage_credit_grant",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "reason": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,1588 @@
+version: 2
+rules:
+    - id: email
+      category: PII
+      action: enforce
+      pattern: (?P<value>(?P<local>[A-Z0-9._%+-]{1,128})@(?P<domain>[A-Z0-9.-]{1,255}\.[A-Z]{2,24}))
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: local
+                type: email_local_part
+            - literal: '@'
+            - hide:
+                capture: domain
+                type: domain_name
+        opaque_tokens: true
+      min_length: 6
+      checks:
+        - email_ascii
+        - email_personal
+    - id: shell_user_dns
+      category: PII
+      action: enforce
+      pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))(?::[0-9]{1,5})?
+      boundary: user_host
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: user
+                type: username
+            - literal: '@'
+            - hide:
+                capture: host
+                type: domain_name
+        opaque_tokens: true
+    - id: shell_user_dns_prompt
+      category: PII
+      action: enforce
+      pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*))(?::[0-9]{1,5})?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]
+      boundary: user_host
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: user
+                type: username
+            - literal: '@'
+            - hide:
+                capture: host
+                type: domain_name
+        opaque_tokens: true
+      specificity: explicit-context
+      checks:
+        - user_host_dns
+    - id: shell_user_ipv4
+      category: PII
+      action: enforce
+      pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>(?:[0-9]{1,3}\.){3}[0-9]{1,3}))(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
+      boundary: user_host
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: user
+                type: username
+            - literal: '@'
+            - hide:
+                capture: host
+                type: ip_address
+        opaque_tokens: true
+      checks:
+        - user_host_ipv4
+    - id: shell_user_ipv6
+      category: PII
+      action: enforce
+      pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@\[(?P<host>[0-9A-Fa-f:.]{2,45})\])(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
+      boundary: user_host
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: user
+                type: username
+            - literal: '@['
+            - hide:
+                capture: host
+                type: ip_address
+            - literal: ']'
+        opaque_tokens: true
+      checks:
+        - user_host_ipv6
+    - id: phone_domestic_trunk
+      category: PII
+      action: enforce
+      pattern: (?:\+7|8)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\(?\d{3}\)?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{3}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}
+      boundary: phone
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: phone
+      keywords:
+        - value: телефон
+          boundary: both
+        - value: телефону
+          boundary: both
+        - value: тел
+          boundary: both
+        - value: моб
+          boundary: both
+        - value: phone
+          boundary: both
+        - value: tel
+          boundary: both
+        - value: mob
+          boundary: both
+        - value: call
+          boundary: both
+        - value: contact
+          boundary: both
+        - value: звон
+          boundary: both
+        - value: звонить
+          boundary: both
+        - value: контакт
+          boundary: both
+        - value: номер
+          boundary: both
+        - value: номеру
+          boundary: both
+        - value: whatsapp
+          boundary: both
+        - value: telegram
+          boundary: both
+        - value: связ
+          boundary: both
+        - value: связаться
+          boundary: both
+        - value: свяжись
+          boundary: both
+        - value: клиент
+          boundary: both
+        - value: позвон
+          boundary: both
+        - value: позвони
+          boundary: both
+        - value: позвонить
+          boundary: both
+        - value: позвоните
+          boundary: both
+        - value: набер
+          boundary: both
+        - value: набери
+          boundary: both
+        - value: наберите
+          boundary: both
+        - value: созвон
+          boundary: both
+      min_length: 10
+      banlist:
+        - "+74950000000"
+        - "+78000000000"
+        - "+71234567890"
+        - "81234567890"
+        - "+70000000000"
+        - "+79000000000"
+        - "80000000000"
+        - "+74959999999"
+    - id: phone_international
+      category: PII
+      action: enforce
+      pattern: \+[1-9]\d{6,14}
+      boundary: phone
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: phone
+      keywords:
+        - value: phone
+          boundary: both
+        - value: tel
+          boundary: both
+        - value: mob
+          boundary: both
+        - value: call
+          boundary: both
+        - value: contact
+          boundary: both
+        - value: whatsapp
+          boundary: both
+        - value: telegram
+          boundary: both
+        - value: viber
+          boundary: both
+        - value: телефон
+          boundary: both
+        - value: тел
+          boundary: both
+        - value: моб
+          boundary: both
+        - value: звон
+          boundary: both
+        - value: контакт
+          boundary: both
+        - value: номер
+          boundary: both
+      min_length: 8
+    - id: name_with_patronymic
+      category: PII
+      action: enforce
+      pattern: '[А-ЯЁ][а-яё]{1,30}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,20}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,30}'
+      boundary: word
+      layout:
+        value: $match
+        format: name
+        fallback_type: person_name
+        fields: {part: {type: person_name}}
+      min_length: 8
+      checks:
+        - name_with_patronymic
+    - id: name_with_initials
+      category: PII
+      action: enforce
+      pattern: (?:[А-ЯЁ][а-яё]{1,30}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?[А-ЯЁ]\.|[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?[А-ЯЁ]\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яё]{1,30})
+      boundary: word
+      layout:
+        value: $match
+        format: name
+        fallback_type: person_name
+        fields: {part: {type: person_name}}
+      min_length: 6
+      checks:
+        - fio_initials
+    - id: person_name_salutation
+      category: PII
+      action: enforce
+      pattern: (?:^|[^\pL\pN_])(?i:(?:(?:(?:email|letter|write|addressed|regards)[\p{Zs}\t]+to|dear|sincerely|mrs?\.?|ms\.?)[,:]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)+)(?P<value>[A-Z][a-z]{1,20}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[A-Z][a-z]{1,20})
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: person_name
+      min_length: 5
+    - id: person_name_context_single
+      category: PII
+      action: enforce
+      pattern: (?:(?:имя|фамилия|отчество|клиент[а]?|пациент[а]?|заявител[ьяю]|арендатор[а]?|получател[ьяю]|истец|ответчик|доверител[ьяю]|курьер[а]?|инициатор[а]?|абонент[а]?|собственник[а]?)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[А-ЯЁ][а-яё]{1,30})
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: person_name
+      keywords:
+        - value: имя
+          boundary: both
+        - value: фамилия
+          boundary: both
+        - value: отчество
+          boundary: both
+        - value: клиент
+          boundary: both
+        - value: пациент
+          boundary: both
+        - value: заявител
+          boundary: leading
+        - value: арендатор
+          boundary: both
+        - value: получател
+          boundary: leading
+        - value: истец
+          boundary: both
+        - value: ответчик
+          boundary: both
+        - value: доверител
+          boundary: leading
+        - value: курьер
+          boundary: both
+        - value: инициатор
+          boundary: both
+        - value: абонент
+          boundary: both
+        - value: собственник
+          boundary: both
+    - id: person_name_greeting
+      category: PII
+      action: enforce
+      pattern: (?:Здравствуйте|Добрый день|Привет|Уважаемый|Уважаемая|Дорогой|Дорогая)[,!]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?P<value>[А-ЯЁ][а-яё]{1,30})
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: person_name
+      keywords:
+        - value: Здравствуйте
+          boundary: both
+        - value: Добрый день
+          boundary: both
+        - value: Привет
+          boundary: both
+        - value: Уважаемый
+          boundary: both
+        - value: Уважаемая
+          boundary: both
+        - value: Дорогой
+          boundary: both
+        - value: Дорогая
+          boundary: both
+    - id: person_name_self_introduction
+      category: PII
+      action: enforce
+      pattern: (?:^|[.!?][\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?:Я,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[А-ЯЁ][а-яё]{1,30})
+      flags:
+        - MULTILINE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: person_name
+      keywords:
+        - value: я
+          boundary: both
+      min_length: 3
+    - id: date_of_birth
+      category: PII
+      action: enforce
+      pattern: (?:(?:0[1-9]|[12]\d|3[01])[.\-/](?:0[1-9]|1[0-2])[.\-/](?:19|20)\d{2})|(?:(?:19|20)\d{2}[.\-/](?:0[1-9]|1[0-2])[.\-/](?:0[1-9]|[12]\d|3[01]))
+      flags:
+        - IGNORECASE
+      layout:
+        value: $match
+        format: date
+        fallback_type: date_of_birth
+        fields: {part: {type: date_of_birth}}
+      keywords:
+        - value: дата рождения
+          boundary: both
+        - value: дата_рождения
+          boundary: both
+        - value: рождения
+          boundary: both
+        - value: date of birth
+          boundary: both
+        - value: birth
+          boundary: both
+        - value: birthday
+          boundary: both
+        - value: born
+          boundary: both
+        - value: д.р.
+          boundary: leading
+        - value: ДР
+          boundary: both
+    - id: address_cyrillic
+      category: PII
+      action: enforce
+      pattern: (?:(?:(?:г\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+|город[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)?[А-ЯЁа-яё]+(?:-(?:на-)?[А-ЯЁа-яё]+)*(?:[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+обл(?:асть)?\.?)?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)*(?:(?:г\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+|город[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)[А-ЯЁа-яё]{2,}(?:-(?:на-)?[А-ЯЁа-яё]+)*[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)?(?:ул(?:ица)?\.?|пр(?:оспект)?\.?|пр-т\.?|пер(?:еулок)?\.?|б-р\.?|бульвар|набережн(?:ая|ую)\.?|наб\.?|шоссе|ш\.?|площадь|пл\.?|проезд|тупик|аллея|мкр\.?|микрорайон|пос\.?)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁа-яё0-9][А-ЯЁа-яё0-9\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\.\-]{1,40}?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:д(?:ом)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?\d+(?:к\d+|[а-яёА-ЯЁ]?)|[А-ЯЁа-яё][а-яё\-]{2,}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?:проспект|улиц[ау]|набережн(?:ая|ую)|площадь|бульвар|шоссе|переул(?:ок|ке)|проезд)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:д(?:ом)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?\d+(?:к\d+|[а-яёА-ЯЁ]?)|[А-ЯЁа-яё][а-яё]{2,}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+\d+(?:к\d+|[а-яёА-ЯЁ]?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:кв\.?|квартир[ау]|корп(?:ус)?\.?|стр\.?|подъезд|подьезд|под)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+))(?:[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*,?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:к[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|корп(?:ус)?\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|стр\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|кв\.?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|квартир[ау][\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|офис[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*[0-9А-ЯA-Z]+|подъезд[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|подьезд[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*\d+|под[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+\d+))*
+      flags:
+        - IGNORECASE
+      boundary: address
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: address
+      keywords:
+        - value: адрес
+          boundary: both
+        - value: проживает
+          boundary: both
+        - value: проживания
+          boundary: both
+        - value: зарегистрирован
+          boundary: both
+        - value: регистрации
+          boundary: both
+        - value: доставка
+          boundary: both
+        - value: доставки
+          boundary: both
+        - value: местонахождение
+          boundary: both
+        - value: расположен
+          boundary: both
+        - value: находится
+          boundary: both
+        - value: address
+          boundary: both
+        - value: ул.
+          boundary: leading
+        - value: 'ул '
+          boundary: leading
+        - value: пр.
+          boundary: leading
+        - value: пр-т
+          boundary: both
+        - value: пер.
+          boundary: leading
+        - value: б-р
+          boundary: both
+        - value: наб.
+          boundary: leading
+        - value: д.
+          boundary: leading
+        - value: кв.
+          boundary: leading
+        - value: корп
+          boundary: both
+        - value: стр.
+          boundary: leading
+    - id: city_cyrillic
+      category: PII
+      action: enforce
+      pattern: (?:п\.|пос\.|посёлок|поселок|с\.|село|ст\.|станица|к\.|клх|пгт|рп|дер\.|деревня|хут\.|хутор|г\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.|с\.[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*п\.)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ][а-яёА-ЯЁ\-]{1,30}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: address
+      keywords:
+        - value: адрес
+          boundary: both
+        - value: проживает
+          boundary: both
+        - value: проживания
+          boundary: both
+        - value: зарегистрирован
+          boundary: both
+        - value: регистрации
+          boundary: both
+        - value: доставка
+          boundary: both
+        - value: доставки
+          boundary: both
+        - value: местонахождение
+          boundary: both
+        - value: расположен
+          boundary: both
+        - value: находится
+          boundary: both
+        - value: address
+          boundary: both
+        - value: г.
+          boundary: leading
+        - value: город
+          boundary: both
+        - value: пос.
+          boundary: leading
+        - value: село
+          boundary: both
+        - value: деревня
+          boundary: both
+    - id: street_cyrillic
+      category: PII
+      action: enforce
+      pattern: (?:ул\.|улица|пр\.|проспект|пр-т\.|пер\.|переулок|б-р\.|бульвар|наб\.|набережная|набережную|шоссе|ш\.|площадь|пл\.|проезд|тупик|аллея|алл\.|мкр\.|микрорайон)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[А-ЯЁ0-9][А-ЯЁа-яё0-9\.\-]{1,40}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: address
+      keywords:
+        - value: адрес
+          boundary: both
+        - value: проживает
+          boundary: both
+        - value: проживания
+          boundary: both
+        - value: зарегистрирован
+          boundary: both
+        - value: регистрации
+          boundary: both
+        - value: доставка
+          boundary: both
+        - value: доставки
+          boundary: both
+        - value: местонахождение
+          boundary: both
+        - value: address
+          boundary: both
+        - value: ул.
+          boundary: leading
+        - value: улица
+          boundary: both
+        - value: пр.
+          boundary: leading
+        - value: проспект
+          boundary: both
+        - value: пер.
+          boundary: leading
+        - value: переулок
+          boundary: both
+        - value: б-р
+          boundary: both
+        - value: бульвар
+          boundary: both
+        - value: наб.
+          boundary: leading
+        - value: набережная
+          boundary: both
+        - value: шоссе
+          boundary: both
+        - value: площадь
+          boundary: both
+        - value: проезд
+          boundary: both
+        - value: тупик
+          boundary: both
+        - value: аллея
+          boundary: both
+        - value: мкр.
+          boundary: leading
+        - value: микрорайон
+          boundary: both
+    - id: postal_index_cyrillic
+      category: PII
+      action: enforce
+      pattern: (?:индекс|почтовый[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+индекс|почтовый[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+код)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*:?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>\d{5,6})
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: address
+      keywords:
+        - value: индекс
+          boundary: both
+        - value: почтовый
+          boundary: both
+    - id: snils
+      category: PII
+      action: enforce
+      pattern: \d{3}-\d{3}-\d{3}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]\d{2}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      checks:
+        - snils
+    - id: snils_compact
+      category: PII
+      action: enforce
+      pattern: (?:снилс|snils)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+){0,3}?(?P<value>\d{11})
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      keywords:
+        - value: СНИЛС
+          boundary: both
+        - value: снилс
+          boundary: both
+        - value: snils
+          boundary: both
+        - value: SNILS
+          boundary: both
+      min_length: 11
+      checks:
+        - snils
+    - id: inn_person
+      category: PII
+      action: enforce
+      pattern: \d{12}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: tax_id
+      keywords:
+        - value: ИНН
+          boundary: both
+        - value: инн
+          boundary: both
+        - value: inn
+          boundary: both
+      min_length: 12
+      checks:
+        - inn_person
+    - id: inn_org
+      category: PII
+      action: enforce
+      pattern: \d{10}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: tax_id
+      keywords:
+        - value: ИНН
+          boundary: both
+        - value: инн
+          boundary: both
+        - value: inn
+          boundary: both
+      min_length: 10
+      checks:
+        - inn_org
+    - id: ogrn
+      category: PII
+      action: enforce
+      pattern: \d{13}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: business_registration_id
+      keywords:
+        - value: ОГРН
+          boundary: both
+        - value: огрн
+          boundary: both
+        - value: ogrn
+          boundary: both
+      min_length: 13
+      checks:
+        - ogrn
+    - id: ogrnip
+      category: PII
+      action: enforce
+      pattern: 3\d{14}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: business_registration_id
+      keywords:
+        - value: ОГРНИП
+          boundary: both
+        - value: огрнип
+          boundary: both
+        - value: ogrnip
+          boundary: both
+      min_length: 15
+      checks:
+        - ogrnip
+    - id: inn_person_biz_context
+      category: PII
+      action: disabled
+      pattern: \d{12}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: tax_id
+      keywords:
+        - value: реквизиты
+          boundary: both
+        - value: реквизитов
+          boundary: both
+        - value: контрагент
+          boundary: both
+        - value: контрагента
+          boundary: both
+        - value: контрагенту
+          boundary: both
+        - value: выписка
+          boundary: both
+        - value: выписке
+          boundary: both
+        - value: выписки
+          boundary: both
+        - value: плательщик
+          boundary: both
+        - value: получатель
+          boundary: both
+        - value: налоговой
+          boundary: both
+        - value: организация
+          boundary: both
+        - value: егрюл
+          boundary: both
+        - value: егрип
+          boundary: both
+      negative_keywords:
+        - ИНН
+        - инн
+        - inn
+      min_length: 12
+      checks:
+        - inn_person
+    - id: inn_org_biz_context
+      category: PII
+      action: disabled
+      pattern: \d{10}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: tax_id
+      keywords:
+        - value: реквизиты
+          boundary: both
+        - value: реквизитов
+          boundary: both
+        - value: контрагент
+          boundary: both
+        - value: контрагента
+          boundary: both
+        - value: контрагенту
+          boundary: both
+        - value: выписка
+          boundary: both
+        - value: выписке
+          boundary: both
+        - value: выписки
+          boundary: both
+        - value: плательщик
+          boundary: both
+        - value: получатель
+          boundary: both
+        - value: налоговой
+          boundary: both
+        - value: организация
+          boundary: both
+        - value: егрюл
+          boundary: both
+        - value: егрип
+          boundary: both
+      negative_keywords:
+        - ИНН
+        - инн
+        - inn
+      min_length: 10
+      checks:
+        - inn_org
+    - id: ogrn_biz_context
+      category: PII
+      action: disabled
+      pattern: \d{13}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: business_registration_id
+      keywords:
+        - value: реквизиты
+          boundary: both
+        - value: реквизитов
+          boundary: both
+        - value: контрагент
+          boundary: both
+        - value: контрагента
+          boundary: both
+        - value: контрагенту
+          boundary: both
+        - value: выписка
+          boundary: both
+        - value: выписке
+          boundary: both
+        - value: выписки
+          boundary: both
+        - value: плательщик
+          boundary: both
+        - value: получатель
+          boundary: both
+        - value: налоговой
+          boundary: both
+        - value: организация
+          boundary: both
+        - value: егрюл
+          boundary: both
+        - value: егрип
+          boundary: both
+      negative_keywords:
+        - ОГРН
+        - огрн
+        - ogrn
+      min_length: 13
+      checks:
+        - ogrn
+    - id: kpp
+      category: PII
+      action: enforce
+      pattern: (?:0[1-9]|[1-9]\d)(?:0[1-9]|[1-4]\d|50|51|52|99)\d{2}\d{3}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: tax_id
+      keywords:
+        - value: КПП
+          boundary: both
+        - value: кпп
+          boundary: both
+        - value: kpp
+          boundary: both
+      min_length: 9
+      banlist:
+        - "000000000"
+        - "111111111"
+        - "123456789"
+    - id: passport_number_series
+      category: PII
+      action: enforce
+      pattern: (?:0[1-9]|[1-9]\d)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?(?:0[0-9]|1[0-9]|2[0-6])[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?\d{6}
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: passport
+      keywords:
+        - value: паспорт
+          boundary: both
+        - value: passport
+          boundary: both
+        - value: серия
+          boundary: both
+        - value: номер паспорта
+          boundary: both
+        - value: выдан
+          boundary: both
+        - value: удостоверяющий
+          boundary: both
+        - value: серия/номер
+          boundary: both
+      banlist:
+        - "0000000000"
+        - 0000 000000
+    - id: passport_number_series_without_label
+      category: PII
+      action: enforce
+      pattern: (?:0[1-9]|[1-9]\d)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]?(?:0[0-9]|1[0-9]|2[0-6])[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]\d{6}
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: passport
+      negative_keywords:
+        - паспорт
+        - passport
+        - серия
+        - номер паспорта
+        - выдан
+        - удостоверяющий
+        - серия/номер
+      banlist:
+        - "0000000000"
+        - 0000 000000
+    - id: credit_card
+      category: PII
+      action: enforce
+      pattern: (?:4|5[1-5]|2(?:2(?:2[1-9]|[3-9]\d)|[3-6]\d{2}|7(?:0\d|20))|3[47]|6011|64[4-9]|65|62|220[0-4])(?:[ -]?\d){11,17}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: bank_card
+      min_length: 13
+      banlist:
+        - "4242424242424242"
+        - "4000056655665556"
+        - "5555555555554444"
+        - "378282246310005"
+        - "6011111111111117"
+        - "3530111333300000"
+        - "2200000000000004"
+        - "4111111111111111"
+        - "5105105105105100"
+      checks:
+        - luhn
+        - payment_card
+    - id: cvc_cvv
+      category: PII
+      action: enforce
+      pattern: (?:CVC2?|CVV2?|код[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+безопасности|security[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+code|код[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+карты|цвс)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]{0,5}?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>\d{3,4})
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: card_security_code
+      min_length: 3
+      banlist:
+        - "000"
+        - "123"
+        - "1234"
+    - id: iban
+      category: PII
+      action: enforce
+      pattern: '[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}'
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: iban
+      min_length: 15
+      checks:
+        - iban_mod97
+    - id: bank_account_context
+      category: PII
+      action: enforce
+      pattern: '[34]\d{19}'
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: bank_account
+      keywords:
+        - value: расчетный
+          boundary: both
+        - value: расчётный
+          boundary: both
+        - value: корреспондентский
+          boundary: both
+        - value: лицевой счет
+          boundary: both
+        - value: лицевой счёт
+          boundary: both
+        - value: банковский счет
+          boundary: both
+        - value: банковский счёт
+          boundary: both
+        - value: р/с
+          boundary: both
+        - value: к/с
+          boundary: both
+        - value: р.с.
+          boundary: leading
+        - value: к.с.
+          boundary: leading
+        - value: расч. счет
+          boundary: both
+        - value: расч. счёт
+          boundary: both
+        - value: bank account
+          boundary: both
+        - value: account number
+          boundary: both
+        - value: settlement account
+          boundary: both
+    - id: bank_routing_code_context
+      category: PII
+      action: enforce
+      pattern: 04\d{7}
+      boundary: word
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: bic
+      keywords:
+        - value: БИК
+          boundary: both
+        - value: бик
+          boundary: both
+        - value: bik
+          boundary: both
+    - id: ipv4_address
+      category: PII
+      action: enforce
+      pattern: (?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)
+      boundary: ip
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: ip_address
+      banlist:
+        - 8.8.8.8
+        - 8.8.4.4
+        - 1.1.1.1
+        - 1.0.0.1
+        - 77.88.8.8
+        - 77.88.8.1
+        - 9.9.9.9
+        - 9.9.9.10
+        - 208.67.222.222
+        - 208.67.220.220
+        - 76.76.2.0
+        - 76.76.10.0
+        - 94.140.14.14
+        - 94.140.15.15
+      checks:
+        - ip_v4
+    - id: ipv4_cidr
+      category: PII
+      action: enforce
+      pattern: (?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)/(?:3[0-2]|[12]?\d)
+      boundary: ip
+      layout:
+        value: $match
+        format: cidr
+        fallback_type: ip_network
+        fields: {host: {type: ip_address}, prefix: {type: ip_network}}
+      banlist:
+        - 0.0.0.0/0
+        - 127.0.0.0/8
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+        - 224.0.0.0/4
+        - 255.255.255.255/32
+    - id: username
+      category: PII
+      action: enforce
+      pattern: (?:(?:логин|аккаунт|профил[ьея]|пользовател[ьяей]+|клиент|курьер|арендатор)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: username
+      keywords:
+        - value: логин
+          boundary: both
+        - value: аккаунт
+          boundary: both
+        - value: профил
+          boundary: leading
+        - value: пользовател
+          boundary: leading
+        - value: клиент
+          boundary: both
+        - value: курьер
+          boundary: both
+        - value: арендатор
+          boundary: both
+    - id: username_greeting
+      category: PII
+      action: enforce
+      pattern: (?:Здравствуйте|Добрый день|Привет),[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})[!.\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: username
+      keywords:
+        - value: Здравствуйте
+          boundary: both
+        - value: Добрый день
+          boundary: both
+        - value: Привет
+          boundary: both
+    - id: username_in_system
+      category: PII
+      action: enforce
+      pattern: (?:логин|аккаунт)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:в[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?(?:–|—|-|:)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
+      flags:
+        - IGNORECASE
+      boundary: word
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: username
+      keywords:
+        - value: логин
+          boundary: both
+        - value: аккаунт
+          boundary: both
+    - id: dni
+      category: PII
+      action: enforce
+      pattern: '[0-9]{8}(?:-?[A-Za-z]| [A-Z])'
+      boundary: alnum
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      checks:
+        - dni
+    - id: nie
+      category: PII
+      action: enforce
+      pattern: '[XYZxyz][\s-]?[0-9]{7}[\s-]?[A-Za-z]'
+      boundary: alnum
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      checks:
+        - dni
+    - id: ssn
+      category: PII
+      action: enforce
+      pattern: '[0-9]{3}-[0-9]{2}-[0-9]{4}'
+      boundary: digits
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      checks:
+        - ssn
+    - id: ipv6
+      category: PII
+      action: enforce
+      pattern: '[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*'
+      boundary: alnum
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: ip_address
+      checks:
+        - ip_v6
+    - id: phone_local_nine_digit
+      category: PII
+      action: enforce
+      pattern: (?:(?:\+|00)34[\s.-]?)?[6789](?:[\s-]?[0-9]){8}
+      boundary: digits
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: phone
+    - id: phone_formatted_ten_digit
+      category: PII
+      action: enforce
+      pattern: (?:\+?1[\s.-]?)?(?:\([2-9][0-9]{2}\)|[2-9][0-9]{2})[\s.-]?[2-9][0-9]{2}[\s.-]?[0-9]{4}
+      boundary: digits
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: phone
+      checks:
+        - phone_formatted_ten_digit
+    - id: phone_e164
+      category: PII
+      action: enforce
+      pattern: \+[1-9][0-9]{0,3}(?:[\s.-]?\(?[0-9]{1,4}\)?){2,6}
+      boundary: digits
+      layout:
+        value: $match
+        parts:
+            - hide:
+                capture: $value
+                type: phone
+      checks:
+        - phone_e164
+    - id: date_of_birth_international
+      category: PII
+      action: enforce
+      pattern: (?:fecha\s+de\s+nacimiento|f\.\s*nacimiento|nacid[oa]\s+el|date\s+of\s+birth|birth\s*date|\bdob\b|born\s+on)\s*[:=]?\s*(?P<value>[0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4})
+      flags:
+        - IGNORECASE
+      layout:
+        value: value
+        format: date
+        fallback_type: date_of_birth
+        fields: {part: {type: date_of_birth}}
+    - id: passport_international
+      category: PII
+      action: enforce
+      pattern: (?:pasaporte|passport)(?:\s*(?:n[º°o.]?|no\.?|num\.?|número|numero|number|#))?\s*[:=]?\s*(?P<value>[A-Z]{1,3}[0-9]{6,9}|[0-9]{8,9})
+      flags:
+        - IGNORECASE
+      boundary: alnum
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: passport
+    - id: social_security_international
+      category: PII
+      action: enforce
+      pattern: (?:\bssn\b|\bnss\b|n[º°]?\s*(?:de\s+)?(?:la\s+)?seguridad\s+social|seguridad\s+social|social\s+security(?:\s+number)?)\s*[:=#]?\s*(?P<value>[0-9][0-9 /-]{7,14}[0-9])
+      flags:
+        - IGNORECASE
+      boundary: digits
+      layout:
+        value: value
+        parts:
+            - hide:
+                capture: $value
+                type: national_id
+      checks:
+        - social_security
+    # These two structured rules locate candidate envelopes; the parser verifies their type and ID.
+    - id: shell_prompt_components
+      category: PII
+      action: enforce
+      pattern: '(?:[\w.-]+|~[\w-]+~|\[[\w:-]+\])@(?:\[\[?[\w:%.~-]+\]\]?|[\w.~-]+)(?::(?:[0-9]{1,5}|~[\w-]+~|\[[\w:-]+\]))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
+      layout:
+        value: $match
+        format: bash_prompt
+        fields: {user: {type: username}, host: {type: domain_name}, port: {type: port}, path_segment: {type: path_segment}}
+    - id: explicit_host_port
+      category: PII
+      action: enforce
+      pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
+      boundary: authority
+      allowlist:
+        # A host name needs a dot: one word before a colon is a key, a label or
+        # a clock as often as a host (status:200, geo:55, UTC-05:30). Links,
+        # DSNs and shell prompts still hide single-label hosts with their rules.
+        # The pattern itself stays dot-free, so the colon remains its anchor.
+        - '^[\w-]+:'
+        # A source position: main.go:12.
+        - '^[\w.-]+\.(?:go|py|rs|ts|tsx|js|jsx|c|h|cpp|java|rb|sh|md|yaml|yml|json):[0-9]+$'
+      examples:
+        match: ['db.internal:5432', '10.0.0.5:8080', '[2001:db8::1]:443']
+        skip: ['status:200', 'localhost:8080', 'main.go:12', 'src/app.py:40', '2026-11-28T12:30:00Z', 'UTC-05:30', 'v1.2:3.4']
+      layout:
+        value: $match
+        format: host_port
+        fields: {host: {type: domain_name}, port: {type: port}}
+
+    - id: bare_domain
+      category: PII
+      # A bare name cannot be told apart from file names and attribute access
+      # (README.md, user.name, datetime.now), and every dotted identifier in
+      # code is a candidate. Emails, URLs and host:port pairs are covered by
+      # their own rules; promote this one only for prose-heavy traffic.
+      action: observe
+      pattern: '(?:[\p{L}0-9][\p{L}0-9-]*\.)+(?:xn--[a-z0-9-]{2,59}|[\p{L}]{2,63})'
+      flags: [IGNORECASE]
+      boundary: dns
+      checks: [public_dns_name]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: domain_name}}]}
+    - id: username_handle
+      category: PII
+      # Decorators, annotations, at-rules and scoped packages share this
+      # notation (@dataclass, @param, @media, @types/node).
+      action: observe
+      pattern: '(?:^|[^\p{L}\p{N}_@.+/\-])@(?P<user>[a-zA-Z_][a-zA-Z0-9_]{1,31})'
+      boundary: identifier
+      layout: {value: user, parts: [{hide: {capture: $value, type: username}}]}
+    - id: username_label
+      category: PII
+      action: enforce
+      # A capitalized "User:" opens a turn in chat transcripts, so the bare key
+      # is matched only as written in configuration: user or USER.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:(?i:username|login)|user|USER)["']?[ \t]*[:=][ \t]*["']?(?P<user>[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})
+      boundary: identifier
+      examples:
+        match: ['user: root', 'USER=deploy', 'Login: admin', 'username="lavi.n-7"']
+        skip: ['User: Hello there']
+      layout: {value: user, parts: [{hide: {capture: $value, type: username}}]}
+    - id: city_label
+      category: PII
+      action: enforce
+      # Quotes delimit a whole field. In unquoted prose a recognized first
+      # component such as Великий or New can introduce a two-word place name.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:(?i:г\.|город|city)["']?[\p{Z}\s]*[:=][\p{Z}\s]*|(?i:г\.|город)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?:"(?P<double>\p{L}[\p{L}\p{M} ’'\-]{0,95})"|'(?P<single>\p{L}[\p{L}\p{M} ’\-]{0,95})'|(?P<city>(?:(?:Великий|Великие|Верхняя|Верхний|Нижний|Нижняя|Новая|Новый|Старый|Старая|Набережные|Минеральные|Северный|Южный|New|San|Santa|Los|Las|Port|Fort|Saint)[\p{Z}\t]+)?\p{Lu}[\p{L}\p{M}-]{1,64}))
+      boundary: word
+      layout:
+        value: double
+        fallback_values: [single, city]
+        parts: [{hide: {capture: $value, type: city}}]
+    - id: city_dictionary
+      category: PII
+      action: enforce
+      # Expands to escaped, longest-first alternatives from the city inflection dictionary.
+      pattern: '{{known_city}}'
+      flags: [IGNORECASE]
+      boundary: identifier
+      layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
+    - id: timezone_iana
+      category: PII
+      action: enforce
+      pattern: '(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc|US|Canada|Brazil|Mexico|Chile)/(?:[A-Za-z0-9_+\-]+/)?[A-Za-z0-9_+\-]+'
+      boundary: identifier
+      checks: [iana_timezone]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_label
+      category: PII
+      action: enforce
+      # Consume the offset as one unit. A bare UTC or GMT is the common
+      # reference rather than somebody's zone, so it needs an offset.
+      pattern: '(?:(?:UTC|GMT)[+-](?:14(?::?00)?|(?:1[0-3]|0?[0-9])(?::?[0-5][0-9])?)|МСК|MSK)'
+      flags: [IGNORECASE]
+      boundary: identifier
+      examples:
+        match: ['UTC+3', 'GMT-05:30', 'в 10:00 МСК']
+        skip: ['timezone.utc', 'Sat, 28 Nov 2026 17:38:33 GMT', '12:00 UTC']
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_named_abbreviation
+      category: PII
+      action: enforce
+      pattern: '(?:^|[^\p{L}\p{N}_])(?i:time[ _-]?zone|tz|часовой пояс)["'']?[ \t]*[:=]?[ \t]*["'']?(?P<zone>EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|WET|WEST|BST|IST|JST|KST|AEST|AEDT|AWST|NZST|NZDT)'
+      boundary: identifier
+      layout: {value: zone, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: timezone_iso_offset
+      category: PII
+      action: enforce
+      pattern: '\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)'
+      boundary: word
+      checks: [iso_offset_timestamp]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+    - id: coordinates_decimal
+      category: PII
+      action: enforce
+      # Decimal commas are unambiguous with a semicolon between the axes.
+      # Three fractional digits on both axes keep prices, ratios and style
+      # values out; a coarser pair needs a label (coordinates_labeled).
+      pattern: '(?:[+−-]?[0-9]{1,2}\.[0-9]{3,15}[ \t]*[,;][ \t]*[+−-]?[0-9]{1,3}\.[0-9]{3,15}|[+−-]?[0-9]{1,2},[0-9]{3,15}[ \t]*;[ \t]*[+−-]?[0-9]{1,3},[0-9]{3,15})'
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_precise_pair
+      category: PII
+      action: enforce
+      # Without a label a pair must stand alone, not inside a row of numbers.
+      pattern: '{{precise_pair}}'
+      boundary: coordinate
+      checks: [coordinates, outside_number_row]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_dms
+      category: PII
+      action: enforce
+      # Unit/hemisphere markers distinguish angular notation from arbitrary numbers.
+      # Case sensitive on purpose: hemispheres are capital N, S, E, W and the
+      # degree unit is a sign or "deg". Lower-case letters and a bare "d"
+      # would make every hexadecimal string in code and logs a candidate.
+      pattern: '{{angular_coordinates}}'
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55°45′21″N 37°37′03″E', 'N55.75 E37.61', '55°45′21″ с. ш., 37°37′03″ в. д.', '55 deg 45'' N, 37 deg 37'' E']
+        skip: ['55.75°n 37.6°e', 'n55 e37', '55d 45m 21s N 37d 37m 03s E', 'id d192e95e 5d3e']
+    - id: coordinates_labeled
+      category: PII
+      action: enforce
+      # Integer pairs, mixed precision and whitespace-separated axes need a label.
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])(?:GPS(?:[ \t]+coordinates)?|coordinates?|coords|lat[ /,-]?lon[g]?|координат[ыа]|геопозиция|геолокация)["']?[ \t]*(?:[:=][ \t]*)?["'(\[]?(?P<point>{{plain_coordinates}})
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map
+      category: PII
+      action: enforce
+      # Decimal points and a comma are fixed in map URLs and geo URIs; stop
+      # before the optional altitude, zoom or uncertainty parameter.
+      pattern: '(?:\bgeo:|/@|[?&](?:center|q|query|destination|origin|location)=)(?P<point>{{map_pair}})'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map_ll
+      category: PII
+      action: enforce
+      # Map services use different axis orders for ll. The key disambiguates
+      # this notation from a plain latitude-first pair.
+      pattern: '[?&](?P<point>s?ll={{map_pair}})'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_google_data
+      category: PII
+      action: enforce
+      pattern: '{{google_point}}'
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_map_fragment
+      category: PII
+      action: enforce
+      pattern: '#map=[0-9]{1,2}(?:\.[0-9]+)?/(?P<point>{{slippy_pair}})'
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_named_axes
+      category: PII
+      action: enforce
+      pattern: '{{labeled_angles}}'
+      flags: [IGNORECASE]
+      boundary: coordinate
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_iso6709
+      category: PII
+      action: enforce
+      pattern: '{{iso_coordinates}}'
+      boundary: coordinate
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_grid
+      category: PII
+      action: enforce
+      # UTM, MGRS and Plus Codes are written in capitals. Without case folding
+      # hexadecimal strings stop being candidates.
+      pattern: '{{grid_coordinates}}'
+      boundary: identifier
+      checks: [grid_coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['33U 448251 5411932', '31UDQ4825111932', '849VCWC8+R9', '33U 448251mE 5411932mN']
+        skip: ['33u 448251 5411932', '31udq4825111932', '849vcwc8+r9', '5c86526639ad192e95ec51483361268dd7a9343a']
+    - id: coordinates_short_plus
+      category: PII
+      action: enforce
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])plus[ _-]?code["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{short_plus_code}})
+      flags: [IGNORECASE]
+      boundary: identifier
+      specificity: explicit-context
+      layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_geohash
+      category: PII
+      action: enforce
+      pattern: >-
+        (?:^|[^\p{L}\p{N}_])geohash["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{geohash}})
+      flags: [IGNORECASE]
+      boundary: identifier
+      specificity: explicit-context
+      layout: {value: code, parts: [{hide: {capture: $value, type: coordinates}}]}
+    - id: coordinates_record
+      category: PII
+      action: enforce
+      pattern: '{{coordinate_record}}'
+      boundary: word
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+
+    - id: coordinates_geojson_position
+      category: PII
+      action: enforce
+      # GeoJSON Point pasted into a message. Hiding the position together
+      # keeps longitude first and preserves optional altitude in enhanced mode.
+      pattern: '"coordinates"[ \t\r\n]*:[ \t\r\n]*(?P<point>{{geojson_position}})'
+      checks: [coordinates]
+      specificity: explicit-context
+      layout: {value: point, parts: [{hide: {capture: $value, type: coordinates}}]}
+
+    # Field rules read one whole tool argument value, chosen by the member that
+    # holds it: the member name is the context, so the value needs no label.
+    - id: username_field
+      category: PII
+      action: enforce
+      field: {keys: [username, user, login, user_name, логин]}
+      pattern: '[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: username}}]}
+      examples:
+        match: [ivan, log.in-7]
+        skip: ['Иван Петров', 'ivan@corp.ru']
+    - id: city_field
+      category: PII
+      action: enforce
+      field: {keys: [city, город]}
+      pattern: '\p{L}[\p{L}\p{M} ’''\-]{0,95}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
+      examples:
+        match: [Сосновск, New Castle]
+        skip: ['12', 'city-1']
+    - id: timezone_field
+      category: PII
+      action: enforce
+      field: {keys: [timezone, time_zone, time-zone, tz, часовой пояс]}
+      pattern: '(?:[A-Za-z]+/[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)?|(?:UTC|GMT)(?:[+-](?:1[0-4]|0?[0-9])(?::?[0-5][0-9])?)?|[A-Z]{2,5}|МСК)'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
+      examples:
+        match: [Europe/Moscow, PST, UTC+3, GMT-05:30, МСК]
+        skip: [local, '+3']
+    - id: coordinates_field
+      category: PII
+      action: enforce
+      field: {keys: [coordinates, coords, gps]}
+      pattern: '{{plain_coordinates}}'
+      checks: [coordinates]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55, 37', '55.7558 37.6173']
+        skip: ['91, 37', home]
+    - id: geohash_field
+      category: PII
+      action: enforce
+      field: {keys: [geohash]}
+      pattern: '{{geohash}}'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: [u09tunqu]
+        skip: [u09tunqa]
+    - id: plus_code_field
+      category: PII
+      action: enforce
+      field: {keys: [plus_code, pluscode, plus-code, plus code]}
+      pattern: '(?:{{short_plus_code}}|{{grid_coordinates}})'
+      flags: [IGNORECASE]
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: [CWC8+R9, 9G7VQJ2C+2V]
+        skip: [home]
+
+    # Structure rules read values the protocol assembles from JSON numbers. The
+    # protocol has already checked the shape and the coordinate ranges.
+    - id: coordinates_point
+      category: PII
+      action: enforce
+      field: {structure: geo_point}
+      pattern: '.+'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55.7558, 37.6173']
+    - id: coordinates_bbox
+      category: PII
+      action: enforce
+      field: {structure: geo_bbox}
+      pattern: '.+'
+      layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      examples:
+        match: ['55.5, 37.3; 55.9, 37.9']

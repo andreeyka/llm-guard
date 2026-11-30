@@ -14,13 +14,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/rulesmgr"
-	"llm-guard/internal/state"
 )
 
 // echoProvider is a real WebSocket server that returns every frame.
@@ -72,7 +69,7 @@ func websocketGuard(t *testing.T, source string, provider *echoProvider) (string
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	a := newAddon(t, cfg, m, Services{State: memoryStore(t, nil)})
 	ca := t.TempDir()
 	addr := startGuardProxyCA(t, a, a.cfg.MaxBodyBytes, ca)
 	raw, err := os.ReadFile(filepath.Join(ca, "mitmproxy-ca-cert.pem"))
@@ -132,8 +129,8 @@ func TestWebSocketTransport(t *testing.T) {
 			scheme = "wss"
 		}
 		t.Run(scheme, func(t *testing.T) {
-			// The proxy verifies the provider against the fallback roots.
-			t.Setenv("GODEBUG", "x509usefallbackroots=1")
+			// The proxy verifies the provider against the fallback roots
+			// (see trustForTest).
 			provider := newEchoProvider(t, secure)
 			host := strings.TrimPrefix(strings.TrimPrefix(provider.URL, "http://"), "https://")
 			addr, roots := websocketGuard(t, "{}", provider)
@@ -143,9 +140,20 @@ func TestWebSocketTransport(t *testing.T) {
 			if n := provider.upgrades.Load(); n != 0 {
 				t.Fatalf("provider upgraded %d connections", n)
 			}
-			c, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+host+"/socket")
+			// Another operation of the provider host is not in the registry:
+			// refused like a request with a body (S17).
+			if _, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+host+"/socket"); err == nil || status != http.StatusUnprocessableEntity {
+				t.Fatalf("unregistered operation of the provider host: status %d, err %v", status, err)
+			}
+			if n := provider.upgrades.Load(); n != 0 {
+				t.Fatalf("provider upgraded %d connections", n)
+			}
+			// A host outside the registry is not a provider: its sessions are relayed.
+			other := newEchoProvider(t, secure)
+			otherHost := strings.TrimPrefix(strings.TrimPrefix(other.URL, "http://"), "https://")
+			c, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+otherHost+"/socket")
 			if err != nil || status != http.StatusSwitchingProtocols {
-				t.Fatalf("unregistered upgrade: status %d, err %v", status, err)
+				t.Fatalf("upgrade to another host: status %d, err %v", status, err)
 			}
 			echoOnce(t, c)
 			passAddr, passRoots := websocketGuard(t, "on_unsupported: pass", provider)

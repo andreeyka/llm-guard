@@ -2,6 +2,8 @@ package guard
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 	"log/slog"
@@ -9,34 +11,83 @@ import (
 	"strings"
 )
 
+// Journal statuses of a flow.
+const (
+	statusPassed   = "passed"
+	statusBlocked  = "blocked"
+	statusClean    = "clean"
+	statusMasked   = "masked"
+	statusRedacted = "redacted"
+	statusObserved = "observed"
+)
+
 // unsupported finalizes an outbound decision before the transport sends
 // headers. Every flow it sees is protected: admission happened at the headers.
+// block answers locally; pass forwards the original request, unprotected.
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
-	x := a.flow(f)
-	if x == nil {
+	fl := a.flow(f)
+	if fl == nil || a.refuse(fl, reason) {
 		return
 	}
-	if x.turn.budget != nil {
-		if d := x.turn.budget.Failure(); d.Counter != "" {
-			slog.Info("masking work limit reached", "counter", d.Counter, "used", d.Used, "requested", d.Requested, "limit", d.Limit)
-		}
-	}
-	x.reason = reason
-	x.admitted = false
-	if a.cfg.Unsupported == config.UnsupportedPass {
-		x.status = "passed"
-		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
-		return
-	}
-	x.status = "blocked"
 	code := http.StatusUnprocessableEntity
 	if reason == "body_limit" {
 		code = http.StatusRequestEntityTooLarge
 	}
+	f.Response = refusal(code, reason)
+}
+
+// Reasons of the proxy's own refusals.
+const (
+	// reasonUnregistered refuses an operation of a provider host that the
+	// endpoint registry does not list.
+	reasonUnregistered = "unregistered_operation"
+	// reasonFileOperation refuses an upload or a batch under file_operations: block.
+	reasonFileOperation = "file_operation"
+)
+
+// refuse applies on_unsupported to a request that cannot be masked and
+// reports whether it passes: pass forwards the original, unprotected and
+// journaled as passed; block refuses it.
+func (a *Addon) refuse(fl *flow, reason string) bool {
+	fl.reason, fl.forwarded = reason, false
+	// provider_credentials: block and file_operations: block are decisions
+	// of their own, not requests the proxy cannot mask: on_unsupported: pass
+	// does not forward them.
+	policy := reason == engine.CodeProviderCredential || reason == reasonFileOperation
+	if a.cfg.Unsupported == config.UnsupportedPass && !policy {
+		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
+		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
+		return true
+	}
+	fl.status, fl.record.Sent = statusBlocked, journal.SentNothing
+	return false
+}
+
+// fileOperation applies the file_operations policy to an upload or a batch:
+// the proxy cannot read the files it carries or refers to. allow forwards it
+// unmasked and journals it as passed; block refuses it.
+func (a *Addon) fileOperation(f *proxy.Flow, fl *flow) {
+	if a.cfg.FileOperations != config.FileOperationsAllow {
+		a.unsupported(f, reasonFileOperation)
+		return
+	}
+	fl.reason, fl.status, fl.partial, fl.record.Sent = reasonFileOperation, statusPassed, true, journal.SentOriginal
+	slog.Warn("file operation forwarded unmasked", "path", f.Request.URL.Path, "file_operations", config.FileOperationsAllow)
+}
+
+// abort replaces a response the engine refused to deliver: nothing of it
+// reaches the client.
+func (a *Addon) abort(f *proxy.Flow, fl *flow, reason string) {
+	fl.reason, fl.identity = reason, false
+	slog.Warn("response withheld", "reason", reason)
+	f.Response = refusal(http.StatusBadGateway, reason)
+}
+
+func refusal(code int, reason string) *proxy.Response {
 	body, _ := json.Marshal(struct {
 		Reason string `json:"reason"`
 	}{reason})
-	f.Response = &proxy.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+	return &proxy.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
 // An explicit payload digest or a SigV4 body hash cannot survive a body edit.

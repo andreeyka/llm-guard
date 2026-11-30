@@ -14,10 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/config"
-	"llm-guard/internal/rulebundle"
-	"llm-guard/internal/rulehistory"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 func TestSignedRemoteHistoryAndOfflineVerification(t *testing.T) {
@@ -39,9 +38,9 @@ func TestSignedRemoteHistoryAndOfflineVerification(t *testing.T) {
 		return sig
 	}
 	write("v1", "observe")
-	remote := &config.RemoteConfig{
+	remote := &rulebundle.Remote{
 		Location: rulebundle.Source{Source: source, PublicKey: "ed25519:" + base64.StdEncoding.EncodeToString(pub)},
-		Interval: config.SourceInterval(100 * time.Millisecond),
+		Interval: rulebundle.Interval(100 * time.Millisecond),
 	}
 	store, err := rulehistory.Open(filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {
@@ -140,8 +139,8 @@ func TestVersionOnlyPackChangesCarryAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	pack := config.PackConfig{RemoteConfig: config.RemoteConfig{Location: rulebundle.Source{Source: source, InsecureUnsigned: true}, Interval: config.SourceInterval(100 * time.Millisecond)}, Update: "manual"}
-	m, err := rulesmgr.NewWithSources(t.TempDir(), false, t.TempDir(), false, []config.PackConfig{pack}, nil, recordRuleChange(store))
+	pack := rulebundle.Pack{Remote: rulebundle.Remote{Location: rulebundle.Source{Source: source, InsecureUnsigned: true}, Interval: rulebundle.Interval(100 * time.Millisecond)}, Update: "manual"}
+	m, err := rulesmgr.NewWithSources(t.TempDir(), false, t.TempDir(), false, []rulebundle.Pack{pack}, nil, recordRuleChange(store))
 	if err != nil {
 		t.Fatal(err)
 	}

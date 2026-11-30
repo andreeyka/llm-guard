@@ -1,0 +1,865 @@
+From 0912d69e60914d328b760a0d524739266393334d Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:43:45 +0400
+Subject: [PATCH 5/9] feat(plugins): end-of-stream call and N outputs for
+ stream interceptors
+
+A stream interceptor that holds output (for example a marker split across
+chunks) had no way to release it: there was no call after the last chunk,
+and one input chunk could produce at most one output chunk.
+
+StreamChunkInterceptResponse.Bodies replaces a chunk with several payloads,
+delivered downstream in order; later interceptors in the chain process
+each one. Plugins that declare response_stream_interceptor_end receive one
+more call with EndOfStream after the last payload chunk, on clean end and
+before an upstream error is reported, and may release held output in Body
+or Bodies. Failures before the first delivered chunk stay bootstrap
+failures and get no end call, because the attempt may be retried on
+another credential. Plugins without the capability never see the call.
+---
+ internal/api/interceptor_host.go             |  11 +
+ internal/pluginhost/adapters_interceptors.go | 149 ++++++++++---
+ internal/pluginhost/rpc_client.go            |   1 +
+ internal/pluginhost/rpc_schema.go            |   1 +
+ internal/pluginhost/stream_end_test.go       |  81 +++++++
+ sdk/api/handlers/handlers_interceptors.go    |  35 +++
+ sdk/api/handlers/handlers_stream.go          | 223 ++++++++++++-------
+ sdk/api/handlers/handlers_stream_end_test.go |  99 ++++++++
+ sdk/pluginapi/types.go                       |  11 +
+ 9 files changed, 499 insertions(+), 112 deletions(-)
+ create mode 100644 internal/pluginhost/stream_end_test.go
+ create mode 100644 sdk/api/handlers/handlers_stream_end_test.go
+
+diff --git a/internal/api/interceptor_host.go b/internal/api/interceptor_host.go
+index bfb1f6d6..6176243d 100644
+--- a/internal/api/interceptor_host.go
++++ b/internal/api/interceptor_host.go
+@@ -175,6 +175,17 @@ func (h *delegatedInterceptorHost) HasRequestInterceptors() bool {
+ 
+ // HasStreamInterceptors reports whether the embedder's host has stream
+ // interceptors, with the same optional-detector default-true semantics.
++// HasStreamEndInterceptors asks the primary host when it supports end-of-stream calls.
++func (h *delegatedInterceptorHost) HasStreamEndInterceptors() bool {
++	if h == nil || h.primary == nil {
++		return false
++	}
++	if detector, ok := h.primary.(interface{ HasStreamEndInterceptors() bool }); ok {
++		return detector.HasStreamEndInterceptors()
++	}
++	return false
++}
++
+ func (h *delegatedInterceptorHost) HasStreamInterceptors() bool {
+ 	if h.primary == nil {
+ 		return false
+diff --git a/internal/pluginhost/adapters_interceptors.go b/internal/pluginhost/adapters_interceptors.go
+index 206acef3..73db1a9a 100644
+--- a/internal/pluginhost/adapters_interceptors.go
++++ b/internal/pluginhost/adapters_interceptors.go
+@@ -372,50 +372,135 @@ func (h *Host) InterceptStreamChunk(ctx context.Context, req pluginapi.StreamChu
+ }
+ 
+ func (h *Host) InterceptStreamChunkExcept(ctx context.Context, req pluginapi.StreamChunkInterceptRequest, skipPluginID string) pluginapi.StreamChunkInterceptResponse {
+-	current := pluginapi.StreamChunkInterceptResponse{
+-		Headers: cloneHeader(req.ResponseHeaders),
+-		Body:    bytes.Clone(req.Body),
+-	}
++	headers := cloneHeader(req.ResponseHeaders)
++	// pieces are the ordered payloads still flowing down the interceptor chain. A plugin may
++	// split one payload into several (Bodies) or drop it; an end-of-stream call starts empty
++	// and collects the tails released by end-aware plugins.
++	var pieces [][]byte
++	if !req.EndOfStream {
++		pieces = [][]byte{bytes.Clone(req.Body)}
++	}
++	var dropped []byte
+ 	skipPluginID = strings.TrimSpace(skipPluginID)
+ 	for _, record := range h.activeRecords() {
+ 		interceptor := record.plugin.Capabilities.StreamChunkInterceptor
+-		if h.isPluginFused(record.id) || interceptor == nil || current.DropChunk || record.id == skipPluginID {
++		if h.isPluginFused(record.id) || interceptor == nil || record.id == skipPluginID {
+ 			continue
+ 		}
+-		nextReq := req
+-		nextReq.RequestHeaders = cloneHeader(req.RequestHeaders)
+-		nextReq.ResponseHeaders = cloneHeader(current.Headers)
+-		// Schema v3+ omits request bodies on payload chunks to avoid re-sending multi-MB
+-		// prompts across cgo/JSON for every frame. Legacy plugins still receive them.
+-		if req.ChunkIndex != pluginapi.StreamChunkHeaderInitIndex && streamChunkOmitsRequestBodies(record.plugin.SchemaVersion) {
+-			nextReq.OriginalRequest = nil
+-			nextReq.RequestBody = nil
+-		} else {
+-			nextReq.OriginalRequest = bytes.Clone(req.OriginalRequest)
+-			nextReq.RequestBody = bytes.Clone(req.RequestBody)
+-		}
+-		nextReq.Body = bytes.Clone(current.Body)
+-		// Schema v5+ omits HistoryChunks on payload chunks to avoid cloning and re-encoding
+-		// recent chunk windows across cgo/JSON for every frame. Legacy plugins still receive them.
+-		if req.ChunkIndex != pluginapi.StreamChunkHeaderInitIndex && streamChunkOmitsHistory(record.plugin.SchemaVersion) {
+-			nextReq.HistoryChunks = nil
+-		} else {
+-			nextReq.HistoryChunks = cloneByteSlices(req.HistoryChunks)
+-		}
+-		nextReq.Metadata = cloneInterceptorMetadata(req.Metadata)
+-		if resp, ok := h.callStreamChunkInterceptor(ctx, record, interceptor, nextReq); ok {
+-			current.Headers = mergeHeaders(current.Headers, resp.Headers, resp.ClearHeaders)
+-			if len(resp.Body) > 0 {
+-				current.Body = bytes.Clone(resp.Body)
++		if len(pieces) == 0 && !req.EndOfStream {
++			break // every payload was dropped: later interceptors are not called
++		}
++		next := make([][]byte, 0, len(pieces)+1)
++		for _, piece := range pieces {
++			pieceReq := req
++			pieceReq.EndOfStream = false
++			out, ok := h.callStreamChunkPiece(ctx, record, interceptor, pieceReq, headers, piece)
++			if ok {
++				headers = mergeHeaders(headers, out.Headers, out.ClearHeaders)
++				if out.DropChunk {
++					// Keep the legacy contract: a dropped chunk still reports its last body.
++					dropped = streamChunkDroppedBody(out, piece)
++				}
+ 			}
+-			if resp.DropChunk {
+-				current.DropChunk = true
++			next = append(next, streamChunkOutputs(out, ok, piece, true)...)
++		}
++		if req.EndOfStream && record.plugin.Capabilities.StreamChunkInterceptorEnd {
++			out, ok := h.callStreamChunkPiece(ctx, record, interceptor, req, headers, nil)
++			if ok {
++				headers = mergeHeaders(headers, out.Headers, out.ClearHeaders)
++				next = append(next, streamChunkOutputs(out, ok, nil, false)...)
+ 			}
+ 		}
++		pieces = next
++	}
++	current := pluginapi.StreamChunkInterceptResponse{Headers: headers}
++	switch len(pieces) {
++	case 0:
++		current.DropChunk = true
++		current.Body = dropped
++	case 1:
++		current.Body = pieces[0]
++	default:
++		current.Body = pieces[0]
++		current.Bodies = pieces
+ 	}
+ 	return current
+ }
+ 
++// callStreamChunkPiece invokes one stream interceptor for one payload piece.
++func (h *Host) callStreamChunkPiece(ctx context.Context, record capabilityRecord, interceptor pluginapi.StreamChunkInterceptor, req pluginapi.StreamChunkInterceptRequest, headers http.Header, body []byte) (pluginapi.StreamChunkInterceptResponse, bool) {
++	nextReq := req
++	nextReq.RequestHeaders = cloneHeader(req.RequestHeaders)
++	nextReq.ResponseHeaders = cloneHeader(headers)
++	// Schema v3+ omits request bodies on payload chunks to avoid re-sending multi-MB
++	// prompts across cgo/JSON for every frame. Legacy plugins still receive them.
++	if req.ChunkIndex != pluginapi.StreamChunkHeaderInitIndex && streamChunkOmitsRequestBodies(record.plugin.SchemaVersion) {
++		nextReq.OriginalRequest = nil
++		nextReq.RequestBody = nil
++	} else {
++		nextReq.OriginalRequest = bytes.Clone(req.OriginalRequest)
++		nextReq.RequestBody = bytes.Clone(req.RequestBody)
++	}
++	nextReq.Body = bytes.Clone(body)
++	// Schema v5+ omits HistoryChunks on payload chunks to avoid cloning and re-encoding
++	// recent chunk windows across cgo/JSON for every frame. Legacy plugins still receive them.
++	if req.ChunkIndex != pluginapi.StreamChunkHeaderInitIndex && streamChunkOmitsHistory(record.plugin.SchemaVersion) {
++		nextReq.HistoryChunks = nil
++	} else {
++		nextReq.HistoryChunks = cloneByteSlices(req.HistoryChunks)
++	}
++	nextReq.Metadata = cloneInterceptorMetadata(req.Metadata)
++	return h.callStreamChunkInterceptor(ctx, record, interceptor, nextReq)
++}
++
++// streamChunkOutputs maps one interceptor response to the payloads it releases.
++// A failed call passes the input through unchanged, as before.
++func streamChunkOutputs(resp pluginapi.StreamChunkInterceptResponse, ok bool, input []byte, hasInput bool) [][]byte {
++	switch {
++	case !ok:
++		if !hasInput {
++			return nil
++		}
++		return [][]byte{input}
++	case resp.DropChunk:
++		return nil
++	case len(resp.Bodies) > 0:
++		out := make([][]byte, 0, len(resp.Bodies))
++		for _, body := range resp.Bodies {
++			if len(body) > 0 {
++				out = append(out, bytes.Clone(body))
++			}
++		}
++		return out
++	case len(resp.Body) > 0:
++		return [][]byte{bytes.Clone(resp.Body)}
++	case !hasInput:
++		return nil
++	default:
++		return [][]byte{input}
++	}
++}
++
++func streamChunkDroppedBody(resp pluginapi.StreamChunkInterceptResponse, input []byte) []byte {
++	if len(resp.Body) > 0 {
++		return bytes.Clone(resp.Body)
++	}
++	return input
++}
++
++// HasStreamEndInterceptors reports whether an active plugin wants end-of-stream calls.
++func (h *Host) HasStreamEndInterceptors() bool {
++	if h == nil {
++		return false
++	}
++	for _, record := range h.activeRecords() {
++		if !h.isPluginFused(record.id) && record.plugin.Capabilities.StreamChunkInterceptor != nil && record.plugin.Capabilities.StreamChunkInterceptorEnd {
++			return true
++		}
++	}
++	return false
++}
++
+ func (h *Host) HasStreamInterceptors() bool {
+ 	if h == nil {
+ 		return false
+diff --git a/internal/pluginhost/rpc_client.go b/internal/pluginhost/rpc_client.go
+index 98f2c534..03bd49fc 100644
+--- a/internal/pluginhost/rpc_client.go
++++ b/internal/pluginhost/rpc_client.go
+@@ -261,6 +261,7 @@ func registerRPCPluginWithOutcome(ctx context.Context, host *Host, id string, cl
+ 	}
+ 	if resp.Capabilities.StreamChunkInterceptor {
+ 		plugin.Capabilities.StreamChunkInterceptor = adapter
++		plugin.Capabilities.StreamChunkInterceptorEnd = resp.Capabilities.StreamChunkInterceptorEnd
+ 	}
+ 	if resp.Capabilities.WebSocketResponseObserver {
+ 		plugin.Capabilities.WebSocketResponseObserver = adapter
+diff --git a/internal/pluginhost/rpc_schema.go b/internal/pluginhost/rpc_schema.go
+index 48a15c2a..7ab6e884 100644
+--- a/internal/pluginhost/rpc_schema.go
++++ b/internal/pluginhost/rpc_schema.go
+@@ -52,6 +52,7 @@ type rpcCapabilities struct {
+ 	ResponseAfterTranslator           bool                         `json:"response_after_translator"`
+ 	ResponseInterceptor               bool                         `json:"response_interceptor"`
+ 	StreamChunkInterceptor            bool                         `json:"response_stream_interceptor"`
++	StreamChunkInterceptorEnd         bool                         `json:"response_stream_interceptor_end,omitempty"`
+ 	WebSocketResponseObserver         bool                         `json:"websocket_response_observer"`
+ 	ThinkingApplier                   bool                         `json:"thinking_applier"`
+ 	UsagePlugin                       bool                         `json:"usage_plugin"`
+diff --git a/internal/pluginhost/stream_end_test.go b/internal/pluginhost/stream_end_test.go
+new file mode 100644
+index 00000000..6b7ba3b1
+--- /dev/null
++++ b/internal/pluginhost/stream_end_test.go
+@@ -0,0 +1,81 @@
++package pluginhost
++
++import (
++	"context"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++func streamRecord(id string, priority int, end bool, fn func(pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse) capabilityRecord {
++	return capabilityRecord{id: id, priority: priority, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++		StreamChunkInterceptor: responseInterceptorFunc{interceptStreamChunk: func(_ context.Context, req pluginapi.StreamChunkInterceptRequest) (pluginapi.StreamChunkInterceptResponse, error) {
++			return fn(req), nil
++		}},
++		StreamChunkInterceptorEnd: end,
++	}}}
++}
++
++func TestStreamChunkBodiesFanOutThroughChain(t *testing.T) {
++	host := newHostWithRecords(
++		streamRecord("split", 20, false, func(req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++			return pluginapi.StreamChunkInterceptResponse{Bodies: [][]byte{[]byte("a"), []byte("b")}}
++		}),
++		streamRecord("suffix", 10, false, func(req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++			return pluginapi.StreamChunkInterceptResponse{Body: append(append([]byte{}, req.Body...), "|s"...)}
++		}),
++	)
++	got := host.InterceptStreamChunk(context.Background(), pluginapi.StreamChunkInterceptRequest{Body: []byte("ab"), ChunkIndex: 3})
++	if got.DropChunk || len(got.Bodies) != 2 || string(got.Bodies[0]) != "a|s" || string(got.Bodies[1]) != "b|s" || string(got.Body) != "a|s" {
++		t.Fatalf("response = %#v, want Bodies [a|s b|s]", got)
++	}
++}
++
++func TestStreamEndReleasesTailThroughLaterPlugins(t *testing.T) {
++	var endSeenByPlain bool
++	var plainChunks []string
++	host := newHostWithRecords(
++		streamRecord("guard", 20, true, func(req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++			if req.EndOfStream {
++				return pluginapi.StreamChunkInterceptResponse{Bodies: [][]byte{[]byte("held"), []byte("tail")}}
++			}
++			return pluginapi.StreamChunkInterceptResponse{DropChunk: true}
++		}),
++		streamRecord("plain", 10, false, func(req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++			if req.EndOfStream {
++				endSeenByPlain = true
++			}
++			plainChunks = append(plainChunks, string(req.Body))
++			return pluginapi.StreamChunkInterceptResponse{Body: append(append([]byte{}, req.Body...), "|p"...)}
++		}),
++	)
++	if !host.HasStreamEndInterceptors() {
++		t.Fatal("HasStreamEndInterceptors() = false")
++	}
++	if got := host.InterceptStreamChunk(context.Background(), pluginapi.StreamChunkInterceptRequest{Body: []byte("x")}); !got.DropChunk {
++		t.Fatalf("held chunk = %#v, want dropped", got)
++	}
++	got := host.InterceptStreamChunk(context.Background(), pluginapi.StreamChunkInterceptRequest{EndOfStream: true, ChunkIndex: 1})
++	if endSeenByPlain {
++		t.Fatal("plugin without StreamChunkInterceptorEnd received the end-of-stream call")
++	}
++	if len(got.Bodies) != 2 || string(got.Bodies[0]) != "held|p" || string(got.Bodies[1]) != "tail|p" {
++		t.Fatalf("end response = %#v, want tail delivered through the plain plugin", got)
++	}
++	if len(plainChunks) != 2 || plainChunks[0] != "held" {
++		t.Fatalf("plain plugin chunks = %v", plainChunks)
++	}
++}
++
++func TestStreamEndWithoutReceiversIsEmpty(t *testing.T) {
++	host := newHostWithRecords(streamRecord("plain", 10, false, func(req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++		t.Fatalf("plain plugin called with %#v", req)
++		return pluginapi.StreamChunkInterceptResponse{}
++	}))
++	if host.HasStreamEndInterceptors() {
++		t.Fatal("HasStreamEndInterceptors() = true without opted-in plugins")
++	}
++	if got := host.InterceptStreamChunk(context.Background(), pluginapi.StreamChunkInterceptRequest{EndOfStream: true}); !got.DropChunk || len(got.Body) != 0 {
++		t.Fatalf("end response = %#v, want empty", got)
++	}
++}
+diff --git a/sdk/api/handlers/handlers_interceptors.go b/sdk/api/handlers/handlers_interceptors.go
+index 4570d125..c053bbde 100644
+--- a/sdk/api/handlers/handlers_interceptors.go
++++ b/sdk/api/handlers/handlers_interceptors.go
+@@ -387,6 +387,41 @@ func streamInterceptorsEnabled(host PluginInterceptorHost) bool {
+ 	return true
+ }
+ 
++type streamEndInterceptorDetector interface {
++	HasStreamEndInterceptors() bool
++}
++
++// streamEndInterceptorsEnabled reports whether an end-of-stream call has a receiver.
++func streamEndInterceptorsEnabled(host PluginInterceptorHost) bool {
++	if detector, ok := host.(streamEndInterceptorDetector); ok && detector != nil {
++		return detector.HasStreamEndInterceptors()
++	}
++	return false
++}
++
++// interceptedStreamPayloads maps a stream interceptor response to the payloads to deliver.
++// input is the chunk payload, or nil for the end-of-stream call.
++func interceptedStreamPayloads(resp pluginapi.StreamChunkInterceptResponse, input []byte) [][]byte {
++	switch {
++	case resp.DropChunk:
++		return nil
++	case len(resp.Bodies) > 0:
++		out := make([][]byte, 0, len(resp.Bodies))
++		for _, body := range resp.Bodies {
++			if len(body) > 0 {
++				out = append(out, cloneBytes(body))
++			}
++		}
++		return out
++	case len(resp.Body) > 0:
++		return [][]byte{cloneBytes(resp.Body)}
++	case len(input) > 0:
++		return [][]byte{input}
++	default:
++		return nil
++	}
++}
++
+ func requestInterceptorsEnabled(host PluginInterceptorHost) bool {
+ 	if host == nil {
+ 		return false
+diff --git a/sdk/api/handlers/handlers_stream.go b/sdk/api/handlers/handlers_stream.go
+index cb3aa3b5..715de1fd 100644
+--- a/sdk/api/handlers/handlers_stream.go
++++ b/sdk/api/handlers/handlers_stream.go
+@@ -239,6 +239,61 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
+ 		defer close(errChan)
+ 		chunkIndex := 0
+ 		var historyChunks [][]byte
++		// deliverPayloads validates and sends payloads in order; false ends the stream.
++		deliverPayloads := func(payloads [][]byte) bool {
++			for _, payload := range payloads {
++				if responseSSEValidator != nil {
++					validatedPayload, errValidate := responseSSEValidator.AddChunk(payload)
++					if errValidate != nil {
++						completionOutcome = pluginapi.RequestCompletionFailed
++						completionStatus = http.StatusBadGateway
++						completionErr = errValidate
++						select {
++						case errChan <- &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errValidate}:
++						case <-done:
++						}
++						return false
++					}
++					payload = validatedPayload
++					if len(payload) == 0 {
++						continue
++					}
++				}
++				select {
++				case dataChan <- payload:
++					if streamInterceptorsActive && streamChunkPayloadIncludesHistory(interceptorHost) {
++						historyChunks = appendStreamInterceptorHistory(historyChunks, payload)
++					}
++				case <-done:
++					completionOutcome = pluginapi.RequestCompletionCanceled
++					completionStatus = 0
++					if ctx != nil {
++						completionErr = ctx.Err()
++					}
++					return false
++				}
++			}
++			return true
++		}
++		// releaseStreamEnd lets end-aware stream interceptors release held output.
++		releaseStreamEnd := func() bool {
++			if !streamInterceptorsActive || !streamEndInterceptorsEnabled(interceptorHost) {
++				return true
++			}
++			intercepted := interceptStreamChunk(ctx, interceptorHost, pluginapi.StreamChunkInterceptRequest{
++				RequestID:       lifecycle.requestID(),
++				SourceFormat:    responseProtocol,
++				Model:           modelName,
++				RequestedModel:  originalRequestedModel,
++				RequestHeaders:  cloneHeader(streamRequestHeaders),
++				ResponseHeaders: cloneHeader(rawStreamHeaders),
++				ChunkIndex:      chunkIndex,
++				EndOfStream:     true,
++				Metadata:        opts.Metadata,
++			}, execOptions.SkipInterceptorPluginID)
++			applyStreamHeaders(intercepted.Headers)
++			return deliverPayloads(interceptedStreamPayloads(intercepted, nil))
++		}
+ 		for {
+ 			chunk, ok, canceled := nextStreamChunk(ctx, nil, nil, chunks)
+ 			if canceled {
+@@ -250,6 +305,9 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
+ 				return
+ 			}
+ 			if !ok {
++				if !releaseStreamEnd() {
++					return
++				}
+ 				if responseSSEValidator != nil {
+ 					if errValidate := responseSSEValidator.Finish(); errValidate != nil {
+ 						completionOutcome = pluginapi.RequestCompletionFailed
+@@ -264,6 +322,9 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
+ 				return
+ 			}
+ 			if chunk.Err != nil {
++				if !releaseStreamEnd() {
++					return
++				}
+ 				errMsg := executionErrorMessage(chunk.Err)
+ 				completionOutcome = pluginapi.RequestCompletionFailed
+ 				completionStatus = errMsg.StatusCode
+@@ -304,44 +365,14 @@ func (h *BaseAPIHandler) streamWithPluginExecutor(ctx context.Context, entryProt
+ 				}
+ 				intercepted := interceptStreamChunk(ctx, interceptorHost, chunkReq, execOptions.SkipInterceptorPluginID)
+ 				applyStreamHeaders(intercepted.Headers)
+-				if len(intercepted.Body) > 0 {
+-					payload = cloneBytes(intercepted.Body)
+-				}
+ 				chunkIndex++
+-				if intercepted.DropChunk {
+-					continue
+-				}
+-			} else {
+-				chunkIndex++
+-			}
+-			if responseSSEValidator != nil {
+-				validatedPayload, errValidate := responseSSEValidator.AddChunk(payload)
+-				if errValidate != nil {
+-					completionOutcome = pluginapi.RequestCompletionFailed
+-					completionStatus = http.StatusBadGateway
+-					completionErr = errValidate
+-					select {
+-					case errChan <- &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errValidate}:
+-					case <-done:
+-					}
++				if !deliverPayloads(interceptedStreamPayloads(intercepted, payload)) {
+ 					return
+ 				}
+-				payload = validatedPayload
+-				if len(payload) == 0 {
+-					continue
+-				}
++				continue
+ 			}
+-			select {
+-			case dataChan <- payload:
+-				if streamInterceptorsActive && streamChunkPayloadIncludesHistory(interceptorHost) {
+-					historyChunks = appendStreamInterceptorHistory(historyChunks, payload)
+-				}
+-			case <-done:
+-				completionOutcome = pluginapi.RequestCompletionCanceled
+-				completionStatus = 0
+-				if ctx != nil {
+-					completionErr = ctx.Err()
+-				}
++			chunkIndex++
++			if !deliverPayloads([][]byte{payload}) {
+ 				return
+ 			}
+ 		}
+@@ -542,7 +573,23 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 		responseSSEValidator = &sseJSONValidationState{}
+ 	}
+ 
+-	transformStreamPayload := func(payload []byte, chunkIndex *int, historyChunks [][]byte) ([]byte, bool, *interfaces.ErrorMessage) {
++	validateStreamPayloads := func(payloads [][]byte) ([][]byte, *interfaces.ErrorMessage) {
++		if responseSSEValidator == nil {
++			return payloads, nil
++		}
++		out := payloads[:0:0]
++		for _, payload := range payloads {
++			validatedPayload, errValidate := responseSSEValidator.AddChunk(payload)
++			if errValidate != nil {
++				return nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errValidate}
++			}
++			if len(validatedPayload) > 0 {
++				out = append(out, validatedPayload)
++			}
++		}
++		return out, nil
++	}
++	transformStreamPayload := func(payload []byte, chunkIndex *int, historyChunks [][]byte) ([][]byte, *interfaces.ErrorMessage) {
+ 		applyStreamHeaderInit()
+ 		payload = cloneBytes(payload)
+ 		if streamInterceptorsActive {
+@@ -569,30 +616,34 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 			}
+ 			intercepted := interceptStreamChunk(ctx, interceptorHost, chunkReq, execOptions.SkipInterceptorPluginID)
+ 			applyStreamHeaders(intercepted.Headers)
+-			if len(intercepted.Body) > 0 {
+-				payload = cloneBytes(intercepted.Body)
+-			}
+-			(*chunkIndex)++
+-			if intercepted.DropChunk {
+-				return nil, false, nil
+-			}
+-		} else {
+ 			(*chunkIndex)++
++			return validateStreamPayloads(interceptedStreamPayloads(intercepted, payload))
+ 		}
+-		if responseSSEValidator != nil {
+-			validatedPayload, errValidate := responseSSEValidator.AddChunk(payload)
+-			if errValidate != nil {
+-				return nil, false, &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errValidate}
+-			}
+-			payload = validatedPayload
+-			if len(payload) == 0 {
+-				return nil, false, nil
+-			}
++		(*chunkIndex)++
++		return validateStreamPayloads([][]byte{payload})
++	}
++	// transformStreamEnd lets end-aware stream interceptors release held output.
++	transformStreamEnd := func(chunkIndex int) ([][]byte, *interfaces.ErrorMessage) {
++		applyStreamHeaderInit()
++		if !streamInterceptorsActive || !streamEndInterceptorsEnabled(interceptorHost) {
++			return nil, nil
+ 		}
+-		return payload, true, nil
++		intercepted := interceptStreamChunk(ctx, interceptorHost, pluginapi.StreamChunkInterceptRequest{
++			RequestID:       lifecycle.requestID(),
++			SourceFormat:    responseProtocol,
++			Model:           normalizedModel,
++			RequestedModel:  originalRequestedModel,
++			RequestHeaders:  cloneHeader(streamRequestHeaders),
++			ResponseHeaders: cloneHeader(rawStreamHeaders),
++			ChunkIndex:      chunkIndex,
++			EndOfStream:     true,
++			Metadata:        opts.Metadata,
++		}, execOptions.SkipInterceptorPluginID)
++		applyStreamHeaders(intercepted.Headers)
++		return validateStreamPayloads(interceptedStreamPayloads(intercepted, nil))
+ 	}
+ 
+-	var bootstrapPayload []byte
++	var bootstrapPayloads [][]byte
+ 	bootstrapChunkIndex := 0
+ 	var bootstrapHistoryChunks [][]byte
+ 	var bootstrapStreamErr error
+@@ -616,15 +667,15 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 			if len(chunk.Payload) == 0 {
+ 				continue
+ 			}
+-			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &bootstrapChunkIndex, bootstrapHistoryChunks)
++			payloads, errMsg := transformStreamPayload(chunk.Payload, &bootstrapChunkIndex, bootstrapHistoryChunks)
+ 			if errMsg != nil {
+ 				bootstrapErr = errMsg
+ 				return
+ 			}
+-			if !deliverable {
++			if len(payloads) == 0 {
+ 				continue
+ 			}
+-			bootstrapPayload = payload
++			bootstrapPayloads = payloads
+ 			return
+ 		}
+ 	}
+@@ -694,7 +745,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 		streamHeaderInitialized = false
+ 		streamClosedBeforeRead = false
+ 		bootstrapStreamErr = nil
+-		bootstrapPayload = nil
++		bootstrapPayloads = nil
+ 		bootstrapChunkIndex = 0
+ 		bootstrapHistoryChunks = nil
+ 		if responseSSEValidator != nil {
+@@ -773,18 +824,35 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 
+ 		chunkIndex := bootstrapChunkIndex
+ 		historyChunks := bootstrapHistoryChunks
+-		if bootstrapPayload != nil {
+-			if okSendData := sendData(bootstrapPayload); !okSendData {
+-				completionOutcome = pluginapi.RequestCompletionCanceled
+-				completionStatus = 0
+-				if ctx != nil {
+-					completionErr = ctx.Err()
++		sendPayloads := func(payloads [][]byte) bool {
++			for _, payload := range payloads {
++				if okSendData := sendData(payload); !okSendData {
++					completionOutcome = pluginapi.RequestCompletionCanceled
++					completionStatus = 0
++					if ctx != nil {
++						completionErr = ctx.Err()
++					}
++					return false
++				}
++				if streamInterceptorsActive && streamChunkPayloadIncludesHistory(interceptorHost) {
++					historyChunks = appendStreamInterceptorHistory(historyChunks, payload)
+ 				}
+-				return
+ 			}
+-			if streamInterceptorsActive && streamChunkPayloadIncludesHistory(interceptorHost) {
+-				historyChunks = appendStreamInterceptorHistory(historyChunks, bootstrapPayload)
++			return true
++		}
++		if !sendPayloads(bootstrapPayloads) {
++			return
++		}
++		sendStreamEnd := func() bool {
++			payloads, errMsg := transformStreamEnd(chunkIndex)
++			if errMsg != nil {
++				completionOutcome = pluginapi.RequestCompletionFailed
++				completionStatus = errMsg.StatusCode
++				completionErr = errMsg.Error
++				_ = sendErr(errMsg)
++				return false
+ 			}
++			return sendPayloads(payloads)
+ 		}
+ 		for {
+ 			chunk, ok, canceled := nextStreamChunk(ctx, nil, &streamClosedBeforeRead, chunks)
+@@ -797,6 +865,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 				return
+ 			}
+ 			if !ok {
++				if !sendStreamEnd() {
++					return
++				}
+ 				if responseSSEValidator != nil {
+ 					if errValidate := responseSSEValidator.Finish(); errValidate != nil {
+ 						errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errValidate}
+@@ -809,6 +880,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 				return
+ 			}
+ 			if chunk.Err != nil {
++				if !sendStreamEnd() {
++					return
++				}
+ 				errMsg := executionErrorMessage(chunk.Err)
+ 				completionOutcome = pluginapi.RequestCompletionFailed
+ 				completionStatus = errMsg.StatusCode
+@@ -819,7 +893,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 			if len(chunk.Payload) == 0 {
+ 				continue
+ 			}
+-			payload, deliverable, errMsg := transformStreamPayload(chunk.Payload, &chunkIndex, historyChunks)
++			payloads, errMsg := transformStreamPayload(chunk.Payload, &chunkIndex, historyChunks)
+ 			if errMsg != nil {
+ 				completionOutcome = pluginapi.RequestCompletionFailed
+ 				completionStatus = errMsg.StatusCode
+@@ -827,20 +901,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 				_ = sendErr(errMsg)
+ 				return
+ 			}
+-			if !deliverable {
+-				continue
+-			}
+-			if okSendData := sendData(payload); !okSendData {
+-				completionOutcome = pluginapi.RequestCompletionCanceled
+-				completionStatus = 0
+-				if ctx != nil {
+-					completionErr = ctx.Err()
+-				}
++			if !sendPayloads(payloads) {
+ 				return
+ 			}
+-			if streamInterceptorsActive && streamChunkPayloadIncludesHistory(interceptorHost) {
+-				historyChunks = appendStreamInterceptorHistory(historyChunks, payload)
+-			}
+ 		}
+ 	}()
+ 	return dataChan, upstreamHeaders, errChan
+diff --git a/sdk/api/handlers/handlers_stream_end_test.go b/sdk/api/handlers/handlers_stream_end_test.go
+new file mode 100644
+index 00000000..2fb2e060
+--- /dev/null
++++ b/sdk/api/handlers/handlers_stream_end_test.go
+@@ -0,0 +1,99 @@
++package handlers
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"testing"
++
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
++)
++
++type streamEndTestHost struct {
++	*handlerInterceptorTestHost
++}
++
++func (h *streamEndTestHost) HasStreamEndInterceptors() bool { return true }
++
++func runStreamEndHandler(t *testing.T, upstream []coreexecutor.StreamChunk) ([]string, []string) {
++	t.Helper()
++	model := "handler-stream-end-model"
++	executor := &interceptorCaptureExecutor{
++		stream: func(ctx context.Context, auth *coreauth.Auth, req coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
++			chunks := make(chan coreexecutor.StreamChunk, len(upstream))
++			for _, c := range upstream {
++				chunks <- c
++			}
++			close(chunks)
++			return &coreexecutor.StreamResult{Chunks: chunks}, nil
++		},
++	}
++	handler := newInterceptorHandler(t, model, executor, &sdkconfig.SDKConfig{})
++	var seen []string
++	handler.SetPluginHost(&streamEndTestHost{&handlerInterceptorTestHost{
++		interceptStreamChunk: func(ctx context.Context, req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
++			switch {
++			case req.ChunkIndex == pluginapi.StreamChunkHeaderInitIndex:
++				return pluginapi.StreamChunkInterceptResponse{}
++			case req.EndOfStream:
++				seen = append(seen, fmt.Sprintf("end@%d", req.ChunkIndex))
++				return pluginapi.StreamChunkInterceptResponse{Bodies: [][]byte{[]byte("held"), []byte("tail")}}
++			}
++			seen = append(seen, string(req.Body))
++			switch string(req.Body) {
++			case "split":
++				return pluginapi.StreamChunkInterceptResponse{Bodies: [][]byte{[]byte("s1"), []byte("s2")}}
++			case "hold":
++				return pluginapi.StreamChunkInterceptResponse{DropChunk: true}
++			}
++			return pluginapi.StreamChunkInterceptResponse{}
++		},
++	}})
++	dataChan, _, errChan := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", model, []byte(fmt.Sprintf(`{"model":%q}`, model)), "")
++	var got []string
++	for chunk := range dataChan {
++		got = append(got, string(chunk))
++	}
++	var errs []string
++	for msg := range errChan {
++		if msg != nil {
++			errs = append(errs, msg.Error.Error())
++		}
++	}
++	return append(got, errs...), seen
++}
++
++func TestHandlerStreamEndReleasesHeldOutputAndFansOut(t *testing.T) {
++	got, seen := runStreamEndHandler(t, []coreexecutor.StreamChunk{{Payload: []byte("split")}, {Payload: []byte("hold")}, {Payload: []byte("plain")}})
++	want := []string{"s1", "s2", "plain", "held", "tail"}
++	if fmt.Sprint(got) != fmt.Sprint(want) {
++		t.Fatalf("delivered = %q, want %q", got, want)
++	}
++	if fmt.Sprint(seen) != fmt.Sprint([]string{"split", "hold", "plain", "end@3"}) {
++		t.Fatalf("interceptor calls = %q", seen)
++	}
++}
++
++func TestHandlerStreamEndRunsBeforeUpstreamError(t *testing.T) {
++	got, _ := runStreamEndHandler(t, []coreexecutor.StreamChunk{{Payload: []byte("plain")}, {Payload: []byte("hold")}, {Err: errors.New("upstream broke")}})
++	if len(got) != 4 || got[0] != "plain" || got[1] != "held" || got[2] != "tail" || got[3] != "upstream broke" {
++		t.Fatalf("delivered = %q, want plain, held, tail, then the upstream error", got)
++	}
++}
++
++// A failure before the first delivered chunk stays a bootstrap failure: the attempt may be
++// retried on another credential, so held output of the failed attempt is not released.
++func TestHandlerStreamEndSkippedOnBootstrapFailure(t *testing.T) {
++	got, seen := runStreamEndHandler(t, []coreexecutor.StreamChunk{{Payload: []byte("hold")}, {Err: errors.New("upstream broke")}})
++	if len(got) != 1 || got[0] != "upstream broke" {
++		t.Fatalf("delivered = %q, want only the upstream error", got)
++	}
++	for _, call := range seen {
++		if len(call) > 3 && call[:4] == "end@" {
++			t.Fatalf("end-of-stream call on bootstrap failure: %q", seen)
++		}
++	}
++}
+diff --git a/sdk/pluginapi/types.go b/sdk/pluginapi/types.go
+index bedeb6b3..311aa360 100644
+--- a/sdk/pluginapi/types.go
++++ b/sdk/pluginapi/types.go
+@@ -166,6 +166,10 @@ type Capabilities struct {
+ 	ResponseInterceptor ResponseInterceptor
+ 	// StreamChunkInterceptor rewrites successful HTTP stream chunks before downstream delivery.
+ 	StreamChunkInterceptor StreamChunkInterceptor
++	// StreamChunkInterceptorEnd opts StreamChunkInterceptor into one extra call with
++	// StreamChunkInterceptRequest.EndOfStream after the last payload chunk (clean end or
++	// upstream error), so held output can be released before the stream closes.
++	StreamChunkInterceptorEnd bool
+ 	// WebSocketResponseObserver receives upstream WebSocket response events during execution.
+ 	WebSocketResponseObserver WebSocketResponseObserver
+ 	// ThinkingApplier applies validated thinking configuration to provider payloads.
+@@ -1709,6 +1713,10 @@ type StreamChunkInterceptRequest struct {
+ 	HistoryChunks [][]byte
+ 	// ChunkIndex starts at 0 for payload chunks. StreamChunkHeaderInitIndex marks the header-only initialization call.
+ 	ChunkIndex int
++	// EndOfStream marks the call after the last payload chunk. Body is empty; the response
++	// may release held output in Body or Bodies. Sent only to plugins that declare
++	// StreamChunkInterceptorEnd.
++	EndOfStream bool `json:",omitempty"`
+ 	// Metadata is a best-effort cloned context snapshot. Treat it as read-only and JSON-like.
+ 	Metadata map[string]any
+ }
+@@ -1719,6 +1727,9 @@ type StreamChunkInterceptResponse struct {
+ 	Headers http.Header
+ 	// Body replaces the current stream chunk body only when non-empty.
+ 	Body []byte
++	// Bodies, when non-empty, replaces the current chunk with these payloads in order;
++	// each is delivered downstream as a separate chunk. It takes precedence over Body.
++	Bodies [][]byte `json:",omitempty"`
+ 	// ClearHeaders explicitly removes current stream headers before Headers is applied.
+ 	ClearHeaders []string
+ 	// DropChunk skips delivery of the current payload chunk and prevents it from entering HistoryChunks.
+-- 
+2.53.0
+
