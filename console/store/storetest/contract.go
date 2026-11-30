@@ -46,6 +46,48 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 		run  func(*testing.T, engine.StateStore, *time.Time)
 	}{
+		{"alias_provenance", func(t *testing.T, s engine.StateStore, now *time.Time) {
+			source := engine.PairSource{RuleID: "city", EntityType: "city", Origin: engine.Origin{ExchangeID: "ex", OccurrenceID: "occ", RuleVersion: "v1"}}
+			p := engine.StateSnapshot{Pairs: []engine.ReplacementPair{{Marker: "alias-a", Original: "city-a", AliasType: "city", Group: "alias-a", Source: source}, {Marker: "alias-b", Original: "city-b", AliasType: "city", Group: "alias-a", Source: source}}}
+			must(t, s.Publish(t.Context(), scope, "p", p))
+			got := load(t, s, "p")
+			for i := range p.Pairs {
+				if got.Pairs[i] != p.Pairs[i] {
+					t.Fatal("alias/provenance roundtrip")
+				}
+			}
+			p.Pairs[0].Source.RuleID = "later"
+			p.Pairs[1].Source.RuleID = "later"
+			must(t, s.Publish(t.Context(), scope, "p", p))
+			if load(t, s, "p").Pairs[0].Source != source {
+				t.Fatal("first provenance overwritten")
+			}
+			p = load(t, s, "p")
+			p.Pairs[1].Group = "alias-b"
+			if s.Publish(t.Context(), scope, "p", p) == nil {
+				t.Fatal("alias group split accepted")
+			}
+			p = load(t, s, "p")
+			p.Pairs[0].AliasType = "other"
+			p.Pairs[1].AliasType = "other"
+			if s.Publish(t.Context(), scope, "p", p) == nil {
+				t.Fatal("alias type conflict accepted")
+			}
+		}},
+		{"classic_provenance", func(t *testing.T, s engine.StateStore, now *time.Time) {
+			p := sample()
+			p.Pairs[0].Source = engine.PairSource{RuleID: "rule", EntityType: "token", Origin: engine.Origin{ExchangeID: "ex", OccurrenceID: "occ", RuleVersion: "v1"}}
+			must(t, s.Publish(t.Context(), scope, "p", p))
+			got := load(t, s, "p")
+			if got.Pairs[0] != p.Pairs[0] {
+				t.Fatal("classic source lost")
+			}
+			p.Pairs[0].Source.Origin.RuleVersion = "later"
+			must(t, s.Publish(t.Context(), scope, "p", p))
+			if load(t, s, "p").Pairs[0] != got.Pairs[0] {
+				t.Fatal("source changed on repeat")
+			}
+		}},
 		{"isolation", func(t *testing.T, s engine.StateStore, now *time.Time) {
 			must(t, s.Publish(t.Context(), scope, "p", sample()))
 			for _, other := range []engine.Scope{{Tenant: "other", Client: scope.Client, Backend: scope.Backend}, {Tenant: scope.Tenant, Client: "other", Backend: scope.Backend}, {Tenant: scope.Tenant, Client: scope.Client, Backend: "other"}} {

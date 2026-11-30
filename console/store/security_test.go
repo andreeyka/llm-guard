@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -85,12 +86,12 @@ func TestRotation(t *testing.T) {
 		}
 	}
 	var epoch string
-	if err := s.db.QueryRow("SELECT epoch FROM state_snapshots WHERE response='new'").Scan(&epoch); err != nil || epoch != "two" {
+	if err := s.db.QueryRow("SELECT epoch FROM state_snapshots WHERE response=?", s.responseKey(scope, "new")).Scan(&epoch); err != nil || epoch != "two" {
 		t.Fatal("new epoch", epoch, err)
 	}
 	delete(k.keys, "one")
-	if _, ok, err := s.Load(t.Context(), scope, "old"); !errors.Is(err, ErrKeyUnavailable) || ok {
-		t.Fatal("revoked key was not an error", err)
+	if _, ok, err := s.Load(t.Context(), scope, "old"); err != nil || !ok {
+		t.Fatal("rewrap lost old snapshot", err)
 	}
 	if _, ok, err := s.Load(t.Context(), scope, "new"); err != nil || !ok {
 		t.Fatal("new key", err)
@@ -98,54 +99,66 @@ func TestRotation(t *testing.T) {
 }
 
 func TestTampering(t *testing.T) {
-	tests := []struct {
-		name, sql string
-		args      []any
-	}{
-		{"ciphertext", "UPDATE state_snapshots SET body=randomblob(length(body))", nil},
-		{"short", "UPDATE state_snapshots SET body=x'00'", nil},
-		{"wrong_type", "UPDATE state_snapshots SET body='текст'", nil},
-		{"schema", "UPDATE state_snapshots SET version=2", nil},
-		{"epoch", "UPDATE state_snapshots SET epoch='two'", nil},
-		{"response", "UPDATE state_snapshots SET response='swapped'", nil},
-		{"scope", "UPDATE state_snapshots SET scope=?", []any{namespace(engine.Scope{Tenant: "other", Client: scope.Client, Backend: scope.Backend})}},
-		{"chain", "UPDATE state_snapshots SET chain='another'", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, name := range []string{"ciphertext", "short", "wrong_type", "schema", "epoch", "response", "scope", "chain"} {
+		t.Run(name, func(t *testing.T) {
 			k := keys()
 			k.keys["two"] = k.keys["one"]
 			s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
-			if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
+			p := snapshot()
+			p.ChainID = "original-chain"
+			if err := s.Publish(t.Context(), scope, "p", p); err != nil {
 				t.Fatal(err)
 			}
-			// Make valid FK targets so substitution reaches AEAD verification.
-			for _, sc := range []engine.Scope{scope, {Tenant: "other", Client: scope.Client, Backend: scope.Backend}} {
-				var chain string
-				s.db.QueryRow("SELECT chain FROM state_snapshots LIMIT 1").Scan(&chain)
-				for _, c := range []string{chain, "another"} {
-					expires := time.Now().Add(time.Hour).UnixNano()
-					epoch, proof, err := s.chainProof(t.Context(), sc, c, expires)
-					if err != nil {
-						t.Fatal(err)
+			other := scope
+			other.Tenant = "other"
+			// Valid foreign-key destinations make substitutions reach authentication.
+			for _, sc := range []engine.Scope{scope, other} {
+				if err := s.transaction(t.Context(), func(tx *sql.Tx) error {
+					for _, raw := range []string{"original-chain", "another"} {
+						if err := s.extend(t.Context(), tx, sc, s.chainKey(sc, raw), time.Now()); err != nil {
+							return err
+						}
 					}
-					if _, err := s.db.Exec("INSERT OR IGNORE INTO state_chains VALUES(?,?,?,?,?)", namespace(sc), c, expires, epoch, proof); err != nil {
-						t.Fatal(err)
-					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if _, err := s.db.Exec(tt.sql, tt.args...); err != nil {
+			query := ""
+			args := []any{}
+			switch name {
+			case "ciphertext":
+				query = "UPDATE state_snapshots SET body=randomblob(length(body))"
+			case "short":
+				query = "UPDATE state_snapshots SET body=x'00'"
+			case "wrong_type":
+				query = "UPDATE state_snapshots SET body='текст'"
+			case "schema":
+				query = "UPDATE state_snapshots SET version=999"
+			case "epoch":
+				query = "UPDATE state_snapshots SET epoch='two'"
+			case "response":
+				query = "UPDATE state_snapshots SET response=?"
+				args = []any{s.responseKey(scope, "swapped")}
+			case "scope":
+				query = "UPDATE state_snapshots SET scope=?,chain=?,response=?"
+				args = []any{s.scopeKey(other), s.chainKey(other, p.ChainID), s.responseKey(other, "p")}
+			case "chain":
+				query = "UPDATE state_snapshots SET chain=?"
+				args = []any{s.chainKey(scope, "another")}
+			}
+			if _, err := s.db.Exec(query, args...); err != nil {
 				t.Fatal(err)
 			}
 			sc, id := scope, "p"
-			if tt.name == "scope" {
-				sc.Tenant = "other"
+			if name == "scope" {
+				sc = other
 			}
-			if tt.name == "response" {
+			if name == "response" {
 				id = "swapped"
 			}
 			if _, ok, err := s.Load(t.Context(), sc, id); err == nil || ok {
-				t.Fatal("tampering accepted", ok, err)
+				t.Fatal("tampering accepted", err)
 			}
 		})
 	}
@@ -165,12 +178,13 @@ func TestExpiryTamperingFailsClosed(t *testing.T) {
 			if _, err := s.db.Exec("UPDATE state_chains SET expires=?", expiry); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok, err := s.Load(t.Context(), scope, "p"); err == nil || ok {
-				t.Fatal("modified expiry accepted or treated as miss", err)
+			_, ok, err := s.Load(t.Context(), scope, "p")
+			if ok || (future && err == nil) || (!future && err != nil) {
+				t.Fatal("expiry decision", ok, err)
 			}
 			if !future {
-				if err := s.Prune(t.Context()); err == nil {
-					t.Fatal("pruned unauthenticated expiry")
+				if err = s.Prune(t.Context()); err != nil {
+					t.Fatal(err)
 				}
 			}
 		})
@@ -186,7 +200,7 @@ func TestRenewalTampering(t *testing.T) {
 	if err := s.Renew(t.Context(), scope, "p", "child", p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec("UPDATE state_renewals SET completed='other'"); err != nil {
+	if _, err := s.db.Exec("UPDATE state_renewals SET completed=?", s.responseKey(scope, "other")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Renew(t.Context(), scope, "p", "other", p); err == nil {
@@ -247,7 +261,7 @@ func TestConcurrentConnections(t *testing.T) {
 
 func TestProcessRestart(t *testing.T) {
 	if path := os.Getenv("LLMGUARD_S10_RESTART_DB"); path != "" {
-		s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys()})
+		s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys(), IndexKeys: keys()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +317,7 @@ func TestLimitsAndValidation(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys()}
+			o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
 			tt.alter(&o)
 			s, err := Open(o)
 			if err != nil {
@@ -321,7 +335,7 @@ func TestLimitsAndValidation(t *testing.T) {
 }
 
 func TestEntryLimitsRollback(t *testing.T) {
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), MaxEntriesPerChain: 2, MaxEntries: 3})
+	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerChain: 2, MaxEntriesPerScope: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +373,9 @@ func TestRunLifecycle(t *testing.T) {
 
 func FuzzDecode(f *testing.F) {
 	s := &Store{opts: Options{MaxPairs: 1000, MaxSnapshotBytes: 1 << 20}}
-	encoded, _ := s.encode(snapshot())
+	p := snapshot()
+	p.ChainID = "chain"
+	encoded, _ := s.encode(p)
 	f.Add(encoded)
 	f.Add([]byte{0, 0, 0, 1, 255, 255, 255, 255})
 	f.Add([]byte{})
@@ -367,7 +383,7 @@ func FuzzDecode(f *testing.F) {
 		if len(b) > 1<<20 {
 			t.Skip()
 		}
-		p, err := s.decode(b, "chain")
+		p, err := s.decode(b)
 		if err == nil {
 			again, err := s.encode(p)
 			if err != nil || !bytes.Equal(again, b) {
@@ -384,7 +400,7 @@ func BenchmarkSnapshot(b *testing.B) {
 			for i := range p.Pairs {
 				p.Pairs[i] = engine.ReplacementPair{Marker: fmt.Sprint("marker-", i), Original: "synthetic-secret-for-benchmark"}
 			}
-			s, err := Open(Options{Path: filepath.Join(b.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), MaxEntries: 1000000, MaxEntriesPerChain: 1000000})
+			s, err := Open(Options{Path: filepath.Join(b.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000, MaxEntriesPerChain: 1000000})
 			if err != nil {
 				b.Fatal(err)
 			}

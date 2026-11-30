@@ -2,11 +2,10 @@
 package store
 
 import (
-	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"net/url"
 	"os"
@@ -22,61 +21,46 @@ var (
 	ErrInvalid        = errors.New("state store: invalid input")
 	ErrConflict       = errors.New("state store: conflicting snapshot")
 	ErrCorrupt        = errors.New("state store: corrupt or unauthenticated snapshot")
+	ErrVersion        = errors.New("state store: unsupported schema version")
 	ErrKeyUnavailable = errors.New("state store: encryption key unavailable")
 	ErrLimit          = errors.New("state store: size limit exceeded")
 	ErrStorage        = errors.New("state store: database operation failed")
 )
 
-// Options are immutable after Open. Zero limits use conservative defaults.
-// Clock must be concurrency-safe; nil means time.Now. Path must be a local file
-// in a host-owned directory. Run supplies optional background garbage collection.
+// IndexKeyProvider supplies a stable random 32-byte master key, distinct from
+// data encryption and marker keys. Changing it requires offline reindexing.
+type IndexKeyProvider interface {
+	IndexKey(context.Context) ([]byte, error)
+}
 type Options struct {
 	Path               string
 	TTL                time.Duration
 	Keys               StorageKeyProvider
+	IndexKeys          IndexKeyProvider
 	Clock              func() time.Time
 	MaxPairs           int
 	MaxSnapshotBytes   int
 	MaxEntriesPerChain int
-	MaxEntries         int
+	MaxEntriesPerScope int
+	Readers            int
 	CleanupInterval    time.Duration
+	// Called synchronously after maintenance failures. Must be fast and not panic.
+	// Run retries on its next tick and still processes other chains/scopes.
+	OnMaintenanceError func(error)
 }
-
-// Store owns its database connections, not Keys. It is safe for concurrent use,
-// including multiple processes opening the same database on a local filesystem.
 type Store struct {
-	db        *sql.DB
-	opts      Options
-	closeOnce sync.Once
-	closeErr  error
-	done      chan struct{}
+	db, readDB            *sql.DB
+	opts                  Options
+	indexKey, metadataKey []byte
+	closeOnce             sync.Once
+	closeErr              error
+	done                  chan struct{}
 }
 
 var _ engine.StateStore = (*Store)(nil)
 
-const ddl = `
-CREATE TABLE IF NOT EXISTS state_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL);
-INSERT OR IGNORE INTO state_meta VALUES(1,1);
-CREATE TABLE IF NOT EXISTS state_chains (
- scope TEXT NOT NULL, chain TEXT NOT NULL, expires INTEGER NOT NULL,
- epoch TEXT NOT NULL, proof BLOB NOT NULL,
- PRIMARY KEY(scope,chain));
-CREATE INDEX IF NOT EXISTS state_expiry ON state_chains(expires);
-CREATE TABLE IF NOT EXISTS state_snapshots (
- scope TEXT NOT NULL, response TEXT NOT NULL, chain TEXT NOT NULL,
- version INTEGER NOT NULL, epoch TEXT NOT NULL, body BLOB NOT NULL,
- PRIMARY KEY(scope,response),
- FOREIGN KEY(scope,chain) REFERENCES state_chains(scope,chain) ON DELETE CASCADE);
-CREATE INDEX IF NOT EXISTS state_snapshot_chain ON state_snapshots(scope,chain);
-CREATE TABLE IF NOT EXISTS state_renewals (
- scope TEXT NOT NULL, chain TEXT NOT NULL, completed TEXT NOT NULL,
- epoch TEXT NOT NULL, proof BLOB NOT NULL,
- PRIMARY KEY(scope,chain,completed),
- FOREIGN KEY(scope,chain) REFERENCES state_chains(scope,chain) ON DELETE CASCADE);
-`
-
 func Open(opts Options) (*Store, error) {
-	if opts.Path == "" || opts.TTL <= 0 || opts.Keys == nil {
+	if opts.Path == "" || opts.TTL <= 0 || opts.Keys == nil || opts.IndexKeys == nil {
 		return nil, ErrInvalid
 	}
 	if opts.Clock == nil {
@@ -91,21 +75,27 @@ func Open(opts Options) (*Store, error) {
 	if opts.MaxEntriesPerChain == 0 {
 		opts.MaxEntriesPerChain = 10000
 	}
-	if opts.MaxEntries == 0 {
-		opts.MaxEntries = 100000
+	if opts.MaxEntriesPerScope == 0 {
+		opts.MaxEntriesPerScope = 100000
+	}
+	if opts.Readers == 0 {
+		opts.Readers = 4
 	}
 	if opts.CleanupInterval == 0 {
 		opts.CleanupInterval = min(opts.TTL, time.Minute)
 	}
-	if opts.MaxPairs < 1 || opts.MaxSnapshotBytes < 8 || opts.MaxSnapshotBytes > 1<<30 || opts.MaxEntriesPerChain < 1 || opts.MaxEntries < 1 || opts.CleanupInterval < 0 {
+	if opts.MaxPairs < 1 || opts.MaxSnapshotBytes < 12 || opts.MaxSnapshotBytes > 1<<30 || opts.MaxEntriesPerChain < 1 || opts.MaxEntriesPerScope < 1 || opts.Readers < 1 || opts.CleanupInterval < 0 {
 		return nil, ErrInvalid
 	}
+	root, err := opts.IndexKeys.IndexKey(context.Background())
+	if err != nil || len(root) != 32 {
+		return nil, ErrKeyUnavailable
+	}
+	s := &Store{opts: opts, indexKey: derive(root, "index-v2"), metadataKey: derive(root, "scope-envelope-v2"), done: make(chan struct{})}
 	path, err := filepath.Abs(opts.Path)
 	if err != nil {
 		return nil, ErrStorage
 	}
-	// SQLite inherits the main database mode for WAL/SHM sidecars. Do not chmod
-	// an existing host file; reject an unsafe mode instead.
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err == nil {
 		err = f.Close()
@@ -127,34 +117,93 @@ func Open(opts Options) (*Store, error) {
 	q.Set("_busy_timeout", "5000")
 	q.Set("_txlock", "immediate")
 	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite3", u.String())
+	s.db, err = sql.Open("sqlite3", u.String())
 	if err != nil {
 		return nil, ErrStorage
 	}
-	db.SetMaxOpenConns(1)
-	s := &Store{db: db, opts: opts, done: make(chan struct{})}
-	if _, err = db.Exec(ddl); err != nil {
-		db.Close()
+	s.db.SetMaxOpenConns(1)
+	if err = s.initialize(); err != nil {
+		s.db.Close()
+		return nil, err
+	}
+	q.Set("mode", "ro")
+	q.Set("_query_only", "on")
+	q.Set("_txlock", "deferred")
+	q.Del("_journal_mode")
+	u.RawQuery = q.Encode()
+	s.readDB, err = sql.Open("sqlite3", u.String())
+	if err != nil {
+		s.db.Close()
 		return nil, ErrStorage
 	}
-	var version int
-	if err = db.QueryRow("SELECT version FROM state_meta WHERE singleton=1").Scan(&version); err != nil || version != schemaVersion {
-		db.Close()
-		return nil, ErrCorrupt
+	s.readDB.SetMaxOpenConns(opts.Readers)
+	s.readDB.SetMaxIdleConns(opts.Readers)
+	if err = s.readDB.Ping(); err != nil {
+		s.Close()
+		return nil, ErrStorage
 	}
 	return s, nil
 }
-
-func (s *Store) Close() error {
-	s.closeOnce.Do(func() { close(s.done); s.closeErr = s.db.Close() })
-	return s.closeErr
-}
-func namespace(scope engine.Scope) string {
-	var b bytes.Buffer
-	for _, v := range []string{scope.Tenant, scope.Client, scope.Backend} {
-		putString(&b, v)
+func (s *Store) initialize() error {
+	// Existing databases need only reads. Re-running CREATE IF NOT EXISTS under
+	// an immediate transaction would starve new readers behind an active writer.
+	if exists, err := s.verifySchema(s.db); exists || err != nil {
+		return err
 	}
-	return base64.RawStdEncoding.EncodeToString(b.Bytes())
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ErrStorage
+	}
+	defer tx.Rollback()
+	// A competing initializer may have created the schema before our lock.
+	if exists, err := s.verifySchema(tx); exists || err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ddl); err != nil {
+		return ErrStorage
+	}
+	check := derive(s.indexKey, "database-index-check-v2")
+	if _, err = tx.Exec("INSERT OR IGNORE INTO state_meta(singleton,version,index_check) VALUES(1,?,?)", schemaVersion, check); err != nil {
+		return ErrStorage
+	}
+	return databaseError(context.Background(), tx.Commit())
+}
+
+type schemaReader interface{ QueryRow(string, ...any) *sql.Row }
+
+func (s *Store) verifySchema(q schemaReader) (bool, error) {
+	var exists bool
+	if err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='state_meta')").Scan(&exists); err != nil {
+		return false, ErrStorage
+	}
+	if !exists {
+		return false, nil
+	}
+	var version int
+	if err := q.QueryRow("SELECT version FROM state_meta WHERE singleton=1").Scan(&version); err != nil {
+		return true, ErrCorrupt
+	}
+	if version != schemaVersion {
+		return true, ErrVersion
+	}
+	var stored []byte
+	if err := q.QueryRow("SELECT CASE WHEN length(index_check)=32 THEN index_check ELSE NULL END FROM state_meta WHERE singleton=1").Scan(&stored); err != nil {
+		return true, ErrCorrupt
+	}
+	if !hmac.Equal(stored, derive(s.indexKey, "database-index-check-v2")) {
+		return true, ErrKeyUnavailable
+	}
+	return true, nil
+}
+func (s *Store) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		if s.readDB != nil {
+			s.closeErr = s.readDB.Close()
+		}
+		s.closeErr = errors.Join(s.closeErr, s.db.Close())
+	})
+	return s.closeErr
 }
 func valid(scope engine.Scope, ids ...string) error {
 	for _, v := range append([]string{scope.Tenant, scope.Client, scope.Backend}, ids...) {
@@ -173,7 +222,6 @@ func databaseError(ctx context.Context, err error) error {
 	}
 	return ErrStorage
 }
-
 func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -191,24 +239,18 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	return databaseError(ctx, tx.Commit())
 }
-
 func (s *Store) load(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, now time.Time) (engine.StateSnapshot, bool, error) {
 	var chain, epoch string
 	var version int
 	var body []byte
-	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(chain AS BLOB))<=1024 THEN chain ELSE NULL END,version,CASE WHEN length(CAST(epoch AS BLOB))<=1024 THEN epoch ELSE NULL END,length(CAST(body AS BLOB)),CASE WHEN typeof(body)='blob' AND length(body)<=? THEN body ELSE NULL END
- FROM state_snapshots WHERE scope=? AND response=?`, s.opts.MaxSnapshotBytes+28, namespace(scope), id).Scan(&chain, &version, &epoch, &size, &body)
+	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(chain)=64 THEN chain ELSE NULL END,version,CASE WHEN length(CAST(epoch AS BLOB))<=1024 THEN epoch ELSE NULL END,CASE WHEN typeof(body)='blob' AND length(body)<=? THEN body ELSE NULL END FROM state_snapshots WHERE scope=? AND response=?`, s.opts.MaxSnapshotBytes+28, s.scopeKey(scope), id).Scan(&chain, &version, &epoch, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return engine.StateSnapshot{}, false, nil
 	}
 	if err != nil {
 		return engine.StateSnapshot{}, false, databaseError(ctx, err)
 	}
-	if valid(scope, chain, epoch) != nil || size > int64(s.opts.MaxSnapshotBytes+28) {
-		return engine.StateSnapshot{}, false, ErrCorrupt
-	}
-	expires, found, err := s.checkChain(ctx, tx, scope, chain)
+	expires, found, err := s.checkChain(ctx, tx, scope, chain, now)
 	if err != nil {
 		return engine.StateSnapshot{}, false, err
 	}
@@ -221,57 +263,68 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, scope engine.Scope, id str
 	p, err := s.unseal(ctx, scope, id, chain, epoch, version, body)
 	return p, err == nil, err
 }
-
-func (s *Store) Load(ctx context.Context, scope engine.Scope, id string) (p engine.StateSnapshot, ok bool, err error) {
-	if err = valid(scope, id); err != nil {
-		return
+func (s *Store) Load(ctx context.Context, scope engine.Scope, id string) (engine.StateSnapshot, bool, error) {
+	if err := valid(scope, id); err != nil {
+		return engine.StateSnapshot{}, false, err
 	}
-	err = s.transaction(ctx, func(tx *sql.Tx) error { var e error; p, ok, e = s.load(ctx, tx, scope, id, s.opts.Clock()); return e })
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return engine.StateSnapshot{}, false, databaseError(ctx, err)
+	}
+	defer tx.Rollback()
+	p, ok, err := s.load(ctx, tx, scope, s.responseKey(scope, id), s.opts.Clock())
 	if err != nil {
 		return engine.StateSnapshot{}, false, err
 	}
-	return
+	if err = tx.Commit(); err != nil {
+		return engine.StateSnapshot{}, false, databaseError(ctx, err)
+	}
+	return p, ok, nil
 }
 
+// Expired address replacement is a separate, bounded transaction, never a
+// global sweep in Publish/Renew. No keys or proofs are needed to delete.
+func (s *Store) expireTargets(ctx context.Context, scope engine.Scope, id, chain string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM state_chains WHERE scope=? AND expires<=? AND (chain=? OR chain IN(SELECT chain FROM state_snapshots WHERE scope=? AND response=?))`, s.scopeKey(scope), now.UnixNano(), chain, s.scopeKey(scope), id)
+	return databaseError(ctx, err)
+}
+func (s *Store) capacity(ctx context.Context, tx *sql.Tx, scope engine.Scope, chain string, n int) error {
+	var local, total int
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT entries FROM state_chains WHERE scope=? AND chain=?),0),COALESCE((SELECT entries FROM state_scopes WHERE scope=?),0)`, s.scopeKey(scope), chain, s.scopeKey(scope)).Scan(&local, &total)
+	if err != nil {
+		return databaseError(ctx, err)
+	}
+	if n > s.opts.MaxEntriesPerChain-local || n > s.opts.MaxEntriesPerScope-total {
+		return ErrLimit
+	}
+	return nil
+}
 func (s *Store) extend(ctx context.Context, tx *sql.Tx, scope engine.Scope, chain string, now time.Time) error {
 	expires := now.Add(s.opts.TTL)
 	if !expires.After(now) || expires.UnixNano() <= now.UnixNano() {
 		return ErrInvalid
 	}
-	if _, _, err := s.checkChain(ctx, tx, scope, chain); err != nil {
+	if _, _, err := s.checkChain(ctx, tx, scope, chain, now); err != nil {
+		return err
+	}
+	if err := s.ensureScope(ctx, tx, scope); err != nil {
 		return err
 	}
 	epoch, proof, err := s.chainProof(ctx, scope, chain, expires.UnixNano())
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO state_chains(scope,chain,expires,epoch,proof) VALUES(?,?,?,?,?) ON CONFLICT(scope,chain) DO UPDATE SET expires=excluded.expires,epoch=excluded.epoch,proof=excluded.proof`, namespace(scope), chain, expires.UnixNano(), epoch, proof)
+	_, err = tx.ExecContext(ctx, `INSERT INTO state_chains(scope,chain,expires,epoch,proof) VALUES(?,?,?,?,?) ON CONFLICT(scope,chain) DO UPDATE SET expires=excluded.expires,epoch=excluded.epoch,proof=excluded.proof`, s.scopeKey(scope), chain, expires.UnixNano(), epoch, proof)
 	return databaseError(ctx, err)
 }
-
-func (s *Store) capacity(ctx context.Context, tx *sql.Tx, scope engine.Scope, chain string, additional int) error {
-	var local, total int
-	err := tx.QueryRowContext(ctx, `SELECT
- (SELECT count(*) FROM state_snapshots WHERE scope=? AND chain=?)+(SELECT count(*) FROM state_renewals WHERE scope=? AND chain=?),
- (SELECT count(*) FROM state_snapshots)+(SELECT count(*) FROM state_renewals)`, namespace(scope), chain, namespace(scope), chain).Scan(&local, &total)
-	if err != nil {
-		return databaseError(ctx, err)
-	}
-	if additional > s.opts.MaxEntriesPerChain-local || additional > s.opts.MaxEntries-total {
-		return ErrLimit
-	}
-	return nil
-}
-
 func (s *Store) insert(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, p engine.StateSnapshot) error {
 	epoch, body, err := s.seal(ctx, scope, id, p)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body) VALUES(?,?,?,?,?,?)`, namespace(scope), id, p.ChainID, schemaVersion, epoch, body)
+	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body) VALUES(?,?,?,?,?,?)`, s.scopeKey(scope), id, s.chainKey(scope, p.ChainID), schemaVersion, epoch, body)
 	return databaseError(ctx, err)
 }
-
 func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) error {
 	if err := valid(scope, id); err != nil {
 		return err
@@ -287,38 +340,45 @@ func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p en
 			return err
 		}
 	}
-	_, err := s.snapshotSize(p)
-	if err != nil {
+	if _, err := s.snapshotSize(p); err != nil {
+		return err
+	}
+	now := s.opts.Clock()
+	id = s.responseKey(scope, id)
+	chain := ""
+	if p.ChainID != "" {
+		chain = s.chainKey(scope, p.ChainID)
+	}
+	if err := s.expireTargets(ctx, scope, id, chain, now); err != nil {
 		return err
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		now := s.opts.Clock()
-		if err := s.prune(ctx, tx, now); err != nil {
-			return err
-		}
 		old, ok, err := s.load(ctx, tx, scope, id, now)
 		if err != nil {
 			return err
 		}
 		if ok {
 			if (p.ChainID == "" || p.ChainID == old.ChainID) && sameMappings(old, p) {
-				return nil
+				return s.rewrapChain(ctx, tx, scope, s.chainKey(scope, old.ChainID))
 			}
 			return ErrConflict
 		}
 		if p.ChainID == "" {
 			p.ChainID = rand.Text()
 		}
-		if err = s.capacity(ctx, tx, scope, p.ChainID, 1); err != nil {
+		chain = s.chainKey(scope, p.ChainID)
+		if err = s.capacity(ctx, tx, scope, chain, 1); err != nil {
 			return err
 		}
-		if err = s.extend(ctx, tx, scope, p.ChainID, now); err != nil {
+		if err = s.rewrapChain(ctx, tx, scope, chain); err != nil {
+			return err
+		}
+		if err = s.extend(ctx, tx, scope, chain, now); err != nil {
 			return err
 		}
 		return s.insert(ctx, tx, scope, id, p)
 	})
 }
-
 func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, completedID string, p engine.StateSnapshot) error {
 	if err := valid(scope, parentID, completedID, p.ChainID); err != nil {
 		return err
@@ -326,15 +386,17 @@ func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, complet
 	if len(p.Pairs) == 0 {
 		return ErrInvalid
 	}
-	_, err := s.snapshotSize(p)
-	if err != nil {
+	if _, err := s.snapshotSize(p); err != nil {
+		return err
+	}
+	now := s.opts.Clock()
+	chain := s.chainKey(scope, p.ChainID)
+	parentID = s.responseKey(scope, parentID)
+	completedID = s.responseKey(scope, completedID)
+	if err := s.expireTargets(ctx, scope, parentID, chain, now); err != nil {
 		return err
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		now := s.opts.Clock()
-		if err := s.prune(ctx, tx, now); err != nil {
-			return err
-		}
 		old, exists, err := s.load(ctx, tx, scope, parentID, now)
 		if err != nil {
 			return err
@@ -342,21 +404,24 @@ func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, complet
 		if exists && (old.ChainID != p.ChainID || !sameMappings(old, p)) {
 			return ErrConflict
 		}
-		seen, err := s.completed(ctx, tx, scope, p.ChainID, completedID, now)
+		seen, err := s.completed(ctx, tx, scope, chain, completedID, now)
 		if err != nil {
+			return err
+		}
+		if err = s.rewrapChain(ctx, tx, scope, chain); err != nil {
 			return err
 		}
 		if seen {
 			return nil
 		}
-		additional := 1
+		n := 1
 		if !exists {
-			additional++
+			n++
 		}
-		if err = s.capacity(ctx, tx, scope, p.ChainID, additional); err != nil {
+		if err = s.capacity(ctx, tx, scope, chain, n); err != nil {
 			return err
 		}
-		if err = s.extend(ctx, tx, scope, p.ChainID, now); err != nil {
+		if err = s.extend(ctx, tx, scope, chain, now); err != nil {
 			return err
 		}
 		if !exists {
@@ -364,36 +429,11 @@ func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, complet
 				return err
 			}
 		}
-		epoch, proof, err := s.renewalProof(ctx, scope, p.ChainID, completedID)
+		epoch, proof, err := s.renewalProof(ctx, scope, chain, completedID)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO state_renewals(scope,chain,completed,epoch,proof) VALUES(?,?,?,?,?)", namespace(scope), p.ChainID, completedID, epoch, proof)
+		_, err = tx.ExecContext(ctx, `INSERT INTO state_renewals(scope,chain,completed,epoch,proof) VALUES(?,?,?,?,?)`, s.scopeKey(scope), chain, completedID, epoch, proof)
 		return databaseError(ctx, err)
 	})
-}
-
-// Prune removes expired database rows. Detached snapshots held by active
-// exchanges remain usable by Renew even after their original rows are removed.
-func (s *Store) Prune(ctx context.Context) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error { return s.prune(ctx, tx, s.opts.Clock()) })
-}
-
-// Run blocks until cancellation, Close, or a cleanup error. Hosts must observe
-// its error and decide whether to retry; failures are never silently swallowed.
-func (s *Store) Run(ctx context.Context) error {
-	ticker := time.NewTicker(s.opts.CleanupInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.done:
-			return nil
-		case <-ticker.C:
-			if err := s.Prune(ctx); err != nil {
-				return err
-			}
-		}
-	}
 }

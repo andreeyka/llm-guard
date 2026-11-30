@@ -12,7 +12,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 // StorageKey is a data-encryption key, never an engine marker/HMAC key.
 // IDs are immutable epochs; Bytes must be 32 bytes and must not be logged.
@@ -45,7 +45,13 @@ func (s *Store) snapshotSize(p engine.StateSnapshot) (int, error) {
 	if len(p.Pairs) > s.opts.MaxPairs {
 		return 0, ErrLimit
 	}
-	size := 8
+	if len(p.ChainID) > 1024 {
+		return 0, ErrInvalid
+	}
+	size := 12 + len(p.ChainID)
+	if size > s.opts.MaxSnapshotBytes {
+		return 0, ErrLimit
+	}
 	seen := make(map[string]struct{}, len(p.Pairs))
 	for _, v := range p.Pairs {
 		if v.Marker == "" || v.Original == "" {
@@ -73,6 +79,8 @@ func (s *Store) encode(p engine.StateSnapshot) ([]byte, error) {
 	b := make([]byte, 0, size)
 	b = binary.BigEndian.AppendUint32(b, schemaVersion)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(p.Pairs)))
+	b = binary.BigEndian.AppendUint32(b, uint32(len(p.ChainID)))
+	b = append(b, p.ChainID...)
 	for _, v := range p.Pairs {
 		for _, f := range fields(v) {
 			b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
@@ -82,16 +90,20 @@ func (s *Store) encode(p engine.StateSnapshot) ([]byte, error) {
 	return b, nil
 }
 
-func (s *Store) decode(data []byte, chain string) (engine.StateSnapshot, error) {
-	if len(data) > s.opts.MaxSnapshotBytes || len(data) < 8 {
+func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
+	if len(data) > s.opts.MaxSnapshotBytes || len(data) < 12 {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	version, n := binary.BigEndian.Uint32(data[:4]), binary.BigEndian.Uint32(data[4:8])
-	if version != schemaVersion || n == 0 || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-8) {
+	chainSize := binary.BigEndian.Uint32(data[8:12])
+	if chainSize == 0 || chainSize > 1024 || uint64(chainSize) > uint64(len(data)-12) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	p := engine.StateSnapshot{ChainID: chain, Pairs: make([]engine.ReplacementPair, int(n))}
-	offset := 8
+	if version != schemaVersion || n == 0 || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
+		return engine.StateSnapshot{}, ErrCorrupt
+	}
+	p := engine.StateSnapshot{ChainID: string(data[12 : 12+int(chainSize)]), Pairs: make([]engine.ReplacementPair, int(n))}
+	offset := 12 + int(chainSize)
 	for i := range p.Pairs {
 		v := &p.Pairs[i]
 		dest := []*string{&v.Marker, &v.Original, &v.AliasType, &v.Group, &v.Source.Origin.ExchangeID, &v.Source.Origin.OccurrenceID, &v.Source.Origin.RuleVersion, &v.Source.RuleID, &v.Source.EntityType}
@@ -119,11 +131,11 @@ func (s *Store) decode(data []byte, chain string) (engine.StateSnapshot, error) 
 	return p, nil
 }
 
-func associated(scope engine.Scope, chain, id, epoch string) []byte {
+func associated(scope string, chain, id, epoch string) []byte {
 	var b bytes.Buffer
 	b.WriteString("llm-guard/state/snapshot\x00")
 	binary.Write(&b, binary.BigEndian, uint32(schemaVersion))
-	for _, v := range []string{scope.Tenant, scope.Client, scope.Backend, chain, id, epoch} {
+	for _, v := range []string{scope, chain, id, epoch} {
 		putString(&b, v)
 	}
 	return b.Bytes()
@@ -160,7 +172,7 @@ func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engin
 	if _, err = rand.Read(nonce); err != nil {
 		return "", nil, ErrStorage
 	}
-	return key.ID, a.Seal(nonce, nonce, data, associated(scope, p.ChainID, id, key.ID)), nil
+	return key.ID, a.Seal(nonce, nonce, data, associated(s.scopeKey(scope), s.chainKey(scope, p.ChainID), id, key.ID)), nil
 }
 
 func (s *Store) unseal(ctx context.Context, scope engine.Scope, id, chain, epoch string, version int, body []byte) (engine.StateSnapshot, error) {
@@ -178,12 +190,16 @@ func (s *Store) unseal(ctx context.Context, scope engine.Scope, id, chain, epoch
 	if len(body) < a.NonceSize()+a.Overhead() {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	data, err := a.Open(nil, body[:a.NonceSize()], body[a.NonceSize():], associated(scope, chain, id, epoch))
+	data, err := a.Open(nil, body[:a.NonceSize()], body[a.NonceSize():], associated(s.scopeKey(scope), chain, id, epoch))
 	if err != nil {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	defer clear(data)
-	return s.decode(data, chain)
+	p, err := s.decode(data)
+	if err == nil && s.chainKey(scope, p.ChainID) != chain {
+		return engine.StateSnapshot{}, ErrCorrupt
+	}
+	return p, err
 }
 
 func sameMappings(a, b engine.StateSnapshot) bool {

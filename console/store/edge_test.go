@@ -43,7 +43,7 @@ func TestAliasAndProvenance(t *testing.T) {
 func TestBackgroundCleanupPreservesDetachedSnapshot(t *testing.T) {
 	var tick atomic.Int64
 	tick.Store(time.Now().UnixNano())
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), Clock: func() time.Time { return time.Unix(0, tick.Load()) }, CleanupInterval: time.Millisecond})
+	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), Clock: func() time.Time { return time.Unix(0, tick.Load()) }, CleanupInterval: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ loop:
 
 func TestInvalidOptionsAndFiles(t *testing.T) {
 	for _, mutate := range []func(*Options){func(o *Options) { o.TTL = 0 }, func(o *Options) { o.Keys = nil }, func(o *Options) { o.MaxPairs = -1 }, func(o *Options) { o.MaxSnapshotBytes = 1 }, func(o *Options) { o.CleanupInterval = -1 }} {
-		o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys()}
+		o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
 		mutate(&o)
 		if s, err := Open(o); err == nil {
 			s.Close()
@@ -103,7 +103,7 @@ func TestInvalidOptionsAndFiles(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a SQLite database"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys()}); err == nil {
+	if s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys(), IndexKeys: keys()}); err == nil {
 		s.Close()
 		t.Fatal("corrupt file accepted")
 	}
@@ -112,7 +112,7 @@ func TestInvalidOptionsAndFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Chmod(path, 0644)
-	if s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys()}); err == nil {
+	if s, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys(), IndexKeys: keys()}); err == nil {
 		s.Close()
 		t.Fatal("world readable database accepted")
 	}
@@ -134,7 +134,7 @@ func TestUnknownSchemaAndOversizedCiphertext(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	if reopened, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys()}); !errors.Is(err, ErrCorrupt) {
+	if reopened, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys(), IndexKeys: keys()}); !errors.Is(err, ErrVersion) {
 		if reopened != nil {
 			reopened.Close()
 		}

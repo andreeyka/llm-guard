@@ -14,6 +14,12 @@ import (
 
 type probeKeys struct{}
 
+func (probeKeys) IndexKey(context.Context) ([]byte, error) {
+	k := make([]byte, 32)
+	k[0] = 99
+	return k, nil
+}
+
 func (probeKeys) Current(context.Context, engine.Scope) (store.StorageKey, error) {
 	return store.StorageKey{ID: "probe-only", Bytes: make([]byte, 32)}, nil
 }
@@ -28,7 +34,7 @@ func StateStoreABIProbe() C.int {
 		return 0
 	}
 	defer os.RemoveAll(dir)
-	s, err := store.Open(store.Options{Path: filepath.Join(dir, "state.db"), TTL: time.Hour, Keys: probeKeys{}})
+	s, err := store.Open(store.Options{Path: filepath.Join(dir, "state.db"), TTL: time.Hour, IndexKeys: probeKeys{}, Keys: probeKeys{}})
 	if err != nil {
 		return 0
 	}

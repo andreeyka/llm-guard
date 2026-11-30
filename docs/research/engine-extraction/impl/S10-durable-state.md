@@ -1,5 +1,9 @@
 # S10: постоянная история
 
+**Актуальное состояние — схема v2, исправления по рецензии описаны в последнем
+разделе «Исправления после Claude review».** Предыдущие разделы фиксируют
+первоначальную реализацию коммита 169a9a0 и её проверки, а не текущую схему.
+
 ## План реализации
 
 Основание: задание W9, `10-execution-plan.md`, контракт `engine/state.go`.
@@ -157,3 +161,143 @@ console на engine и SQLite с локальным replace на `../engine`; п
 
 Открытых блокирующих вопросов нет. Эксплуатационные решения хостов: TTL, дисковый
 бюджет, доверенные Scope, provider/keyring, политика хранения старых epochs и backups.
+
+## Исправления после Claude review
+
+Основание: `S10-review-claude.md` и решения координатора по повторному заданию.
+Рецензия добавлена в тот же коммит, её исходный текст сохранён. Engine, хосты,
+интеграционная ветка и чужие стенды не изменялись; новые артефакты стенда находятся
+только в `/home/user/llmguard-research/s10-cpa-probe`.
+
+### Находка → решение → тест
+
+| Находка | Решение | Проверка |
+|---|---|---|
+| Блокер: expired chain с отозванным ключом/подменённым expires ломает все Scope | Prune удаляет без key lookup/proof, глобальный sweep исключён из Publish/Renew; адресное освобождение собственного expired ID — отдельная ограниченная транзакция | `TestExpiredOtherScopeDoesNotBlockWrites` сначала RED на обоих сценариях, затем PASS |
+| Run прекращает работу после ошибки | Run повторяет обслуживание по интервалу, сообщает через OnMaintenanceError, Rewrap продолжает другие цепочки/Scope | `TestMaintenanceContinuesAfterCorruptLiveChain` |
+| Ротация живых цепочек не завершается | Publish/Renew (включая replay) перешифровывают snapshots всей цепочки и переподписывают proofs; Rewrap/Run обслуживает нетронутые цепочки | `TestRotationConverges/{publish,renew,background}`, `TestRotation` |
+| Нельзя определить, когда удалить ключ | Транзакционные SQLite triggers поддерживают state_epochs; EpochReferences считает ссылки chains+snapshots+renewals без full scan | `TestRotationConverges`, `TestRewrapFailureRollsBackEpochCounters`, crash counter checks |
+| Открытые Tenant/Client/Backend/ChainID/response IDs | HMAC blind indexes отдельным stable index key; Scope encrypted отдельным derived AEAD key, raw ChainID внутри encrypted snapshot | `TestMetadataBlindIndexes` читает DB/WAL/SHM; `TestBinaryStringsAndScope`, `TestTampering` |
+| Глобальная quota и count(*) под write-lock | MaxEntriesPerScope, точечные counters в state_scopes/state_chains, triggers на insert/delete/cascade; глобальной квоты нет | `TestQuotaIsPerScopeAndCountersReclaim`, `TestEntryLimitsRollback`, crash checks |
+| Alias/provenance только на диске | Два сценария добавлены в общую storetest.Run; legacy adapter переносит AliasType/Group/PairSource | `TestContract/{alias_provenance,classic_provenance}` и та же suite в MemoryHistory |
+| Legacy module пропускается go test ./... | TestLegacyContract запускает его с -race в штатном входе тестов; production graph от root не зависит | `go test ./...`, включая nested subprocess |
+| Load получает write-lock | Отдельный mode=ro/query_only/deferred пул, 4 readers по умолчанию; writer остаётся immediate | `TestLoadDoesNotWaitForWriter` RED→GREEN, `TestReadersAreReadOnly`, `BenchmarkLoadWithWriter` |
+| AEAD nonce расходуется на metadata proofs | Proofs заменены на HMAC-SHA256 с domain-separated ключом, выведенным из storage epoch | Tampering/rotation tests |
+| clear() создаёт ложное обещание zeroization | Документирована память AES/GC и отсутствие гарантии уничтожения ключей | Проверка текста state.md |
+| Нет двух процессов/kill/Prune-vs-Renew | Одновременные процессы-писатели, kill активного child, integrity_check и сверка counters; отдельный concurrent Renew/Prune | `TestMultiprocessCrash`, `TestConcurrentRenewAndPrune` |
+| Ошибка версии неотличима от повреждения | ErrVersion; v1/unknown отвергается до изменения таблиц, явная breaking migration note | `TestUnknownSchemaAndOversizedCiphertext` |
+| SQLite symbols в global namespace | Version script скрывает всё кроме init и test probe; две независимые .so загружены в настоящий CPA | `cpa_probe.py`, `nm -D`: 0 sqlite3_* exports, 16 concurrent HTTP probes PASS |
+| Собственная находка: разные Clock readings на границе expiry могли пропустить proof | Один момент времени для проверки expiry и authorization чтения | `TestExpiryBoundaryCannotSkipAuthentication` RED→GREEN |
+| Повтор полного набора выявил busy timeout при Open второго процесса под непрерывным writer | Существующая схема проверяется чтением без BEGIN IMMEDIATE; writer transaction нужна только для первого создания, с повторной проверкой после lock | `TestOpenExistingDoesNotWaitForWriter` RED→GREEN, повтор `TestMultiprocessCrash` |
+| MaxDatabaseBytes | Не добавлен: page_count не ограничивает WAL, общий лимит повторно создаёт cross-scope отказ; требуется filesystem budget/admission хоста | Ограничение явно описано в state.md |
+| Полный rollback backup / другие ОС | Ограничение сохранено; внешняя freshness attestation и другие платформы вне этого потока | Документация, smoke только linux/amd64 |
+
+### Схема и эксплуатационные изменения
+
+Новая schema/codec **2** намеренно не читают предварительную v1 как новую.
+Автоматический импорт v1 не реализован; текущая история v1 требует отдельного
+offline import либо нового файла с потерей только старой continuity. Старый файл
+не преобразуется и не удаляется. `ErrVersion` позволяет отличить эту ситуацию.
+
+В Options добавлены обязательный `IndexKeys`, Readers и OnMaintenanceError;
+`MaxEntries` заменён на `MaxEntriesPerScope`. Index master стабилен и отделён от
+data epochs и marker HMAC. Ротация index master потребует отдельного offline
+reindex; требование завершаемой ротации реализовано для **data epochs**.
+Для snapshot/Scope AEAD используются разные ключи/домены; metadata proofs — HMAC.
+Время, размеры, epoch IDs, счётчики и равенство blind indexes остаются открытыми.
+
+Ротация не меняет TTL при replay. Для удаления старого data key: переключить
+Current **на всех writers**, дождаться Rewrap и Prune, проверить EpochReferences=0,
+отдельно решить судьбу backups. Ранний отзыв активного ключа остаётся ошибкой;
+expired rows не требуют ключей даже после раннего отзыва. Quota counters и epoch
+counters обновляются атомарно с данными, включая rollback и cascade.
+
+Фоновая обработка ограничивает enumeration страницами и не держит всю БД/все
+plaintext снимки в памяти. Ошибки отдельных цепочек не блокируют другие; на выходе
+возвращается ограниченный набор безопасных ошибок, Run уведомляет хост и повторяет.
+Хост обязан наблюдать OnMaintenanceError. Строгий физический диск/WAL бюджет —
+filesystem quota и admission/раздельные файлы хоста, не ложный page_count ceiling.
+
+Legacy adapter всё ещё нужен, поскольку NewMemoryStore здесь заглушка. Его тесты
+теперь включены в основной запуск; публичный старый API не даёт Group accessor,
+поэтому suite использует один alias paradigm на entity type. Проверка конфликтного
+разделения группы выполняется реальным MemoryHistory.sameMappings, а не адаптером.
+После S9 следует заменить factory на настоящий engine.NewMemoryStore.
+
+### Проверки исправленной версии
+
+Переменные GOCACHE/GOTMPDIR/TMPDIR те же, все на диске. В `console/`:
+
+```sh
+gofmt -l .
+go vet ./...
+go test ./... -count=1
+go test -race ./... -count=1
+go test ./store -run '^$' -fuzz FuzzDecode -fuzztime=10s -parallel=2
+go test ./store -run '^$' -bench 'BenchmarkSnapshot|BenchmarkLoadWithWriter' -benchmem -benchtime=10x
+python3 store/testdata/cpa_probe.py /home/user/llmguard-research/s7-stand/bin/cpa-stock /home/user/llmguard-research/s10-cpa-probe
+```
+
+`go test ./...` включает 11 общих контрактных сценариев на диске и памяти через
+TestLegacyContract; последняя дополнительно запускает legacy suite под `-race`.
+gofmt/vet: пусто; test/race: PASS; fuzz: PASS. `git diff --check`: пусто.
+В nested legacy module также выполнены gofmt/vet/test отдельно.
+
+Бенчмарк linux/amd64, Intel Xeon Gold 6448H, Go 1.26.8, 10 операций:
+
+| Случай | ns/op | B/op | allocs/op |
+|---|---:|---:|---:|
+| Load при непрерывном конкурентном writer | 221966 | 21122 | 293 |
+| Publish 1000 пар | 3971754 | 326200 | 776 |
+| Load 1000 пар | 538868 | 511776 | 2241 |
+| Publish 10000 пар | 11452220 | 2465359 | 829 |
+| Load 10000 пар | 5675251 | 4684048 | 20266 |
+
+Это наблюдения на общей машине, не стабильный performance gate. Benchmark Publish
+публикует новые response IDs, а не измеряет replay. Ротация большой активной цепочки
+временно держит writer lock; readers WAL продолжают работать. Лимит размера цепочки
+ограничивает объём одной транзакции, но latency массовой ротации зависит от данных.
+
+Один поздний повтор полного набора обнаружил `TestMultiprocessCrash` failure:
+второй Open исчерпал 5-секундный busy timeout, поскольку initialize повторно брал
+write lock для существующей схемы. Это исправлено в production initialize, а не
+замаскировано sleep/retry в тесте; детерминированный тест удерживает writer lock
+и открывает второй Store. SQLite по-прежнему допускает busy timeout при настоящей
+конкуренции двух writers; отсутствие starvation для произвольной нагрузки не обещается.
+
+### Стенд CPA и передача S12
+
+Использован готовый **read-only** бинарник S7 `cpa-stock` и его `.rev`:
+`dbe641f286a489ecb39e3c041c554371e6add864`, CPA v8.1.8. Исходники/файлы S7 не менялись.
+Скрипт создаёт собственный config, два плагина s10-state-a/b и выбирает свободный
+loopback port. После проверки процесс CPA остановлен, логи оставлены в
+`/home/user/llmguard-research/s10-cpa-probe/cpa.log`.
+
+Фактический вывод:
+
+```text
+s10-state-a: exported SQLite symbols = 0
+s10-state-b: exported SQLite symbols = 0
+CPA: two plugins loaded, 16 concurrent SQLite probes PASS
+```
+
+Каждый probe внутри CPA открывает настоящую SQLite БД, делает encrypted Publish
+и Load и проверяет восстановленную пару; HTTP endpoints обоих плагинов отвечают
+200. У каждого плагина собственные Go runtime/SQLite, скрытые linker map. Прежняя
+только ctypes-проверка расширена до реального CPA с двумя библиотеками.
+
+Первоначально тестовая ABI-обвязка не собрала C header из-за двух `_` параметров;
+они получили уникальные имена. Первый запуск CPA не зарегистрировал маршруты из-за
+отсутствия обязательных Metadata.Author/GitHubRepository; добавлены поля из
+проверенного host.validPlugin, затем весь smoke повторён успешно. Это ошибки
+тестовой обвязки, не скрытые отказы итоговой проверки.
+
+**Обязательное действие S12:** перенести version script в production build, оставить
+только необходимые ABI exports (без StateStoreABIProbe), повторить smoke на финальном
+плагине и окончательном CPA build. Без linker flags обычная сборка снова экспортирует
+SQLite; пакет Go сам по себе не может задавать список публичных символов целого хоста.
+Скрипт/обвязка воспроизводимы и лежат в `console/store/testdata/`.
+
+Блокирующих вопросов нет; повторную независимую рецензию организует координатор.
+Дополнительные исполнители не запускались. Незакрытые мелкие ограничения — физическая
+quota хоста, автоматический import v1, index-key reindex и платформы кроме linux/amd64.

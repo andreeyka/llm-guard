@@ -1,190 +1,222 @@
-# Постоянная история диалогов
+# Постоянная история: схема v2
 
-`console/store.Store` реализует `engine.StateStore` для прокси и CPA.
-Хосты S11/S12 создают хранилище и передают его в `engine.Dependencies.State`.
-Источник ключей, доверенный Scope и жизненный цикл принадлежат хосту.
+`console/store.Store` реализует `engine.StateStore` для прокси и CPA. Хост
+передаёт доверенный Scope, источники ключей, запускает обслуживание и наблюдает
+его ошибки. Engine и его интерфейс ключей не меняются.
 
-## Движок хранения и схема
+## Хранение и изоляция
 
-SQLite через `github.com/mattn/go-sqlite3 v1.14.32` выбран потому, что этот же
-драйвер уже используется журналом проекта. Транзакции дают атомарную проверку
-конфликта, публикацию, renewal и изменение TTL даже между процессами.
-Проверяется сборка маленькой обвязки с `-buildmode=c-shared`; engine остаётся
-без cgo. Целевая платформа — linux/amd64, `CGO_ENABLED=1`, C-компилятор.
+SQLite/mattn v1.14.32 выбран как уже используемый проектом драйвер журнала.
+WAL, `synchronous=FULL`, foreign keys, busy timeout 5 секунд. Один writer connection
+с `BEGIN IMMEDIATE`; отдельный read-only пул (по умолчанию 4 connections),
+`mode=ro`, `query_only=on`, deferred read transactions. Load не получает write lock
+и читает согласованный snapshot/chain во время чужой записи. Поддерживается
+несколько процессов на одном **локальном** файле, не сетевой filesystem.
+Open существующей схемы тоже обходится чтением; write lock для schema creation
+нужен только при первом создании файла. Два writer по-прежнему сериализуются;
+при исчерпании busy timeout операция возвращает безопасную ошибку.
 
-Настройки SQLite: WAL, `synchronous=FULL`, foreign keys, busy timeout 5 секунд,
-`BEGIN IMMEDIATE`; один connection на Store. Все операции сериализуются через
-транзакции SQLite, включая чтение согласованного snapshot/chain. Это сознательный
-выбор корректности и предсказуемого использования памяти; отдельные процессы
-могут открыть одну БД. Не использовать сетевую файловую систему.
-
-Версия схемы — **1**, неизвестная версия запрещает открытие. Таблицы:
-
-| Таблица | Данные |
+| Таблица | Содержимое |
 |---|---|
-| `state_meta` | единственная версия схемы |
-| `state_chains` | `(scope, chain)` PK, `expires` Unix nanoseconds, `epoch`, AEAD `proof` |
-| `state_snapshots` | `(scope, response)` PK, chain FK, schema version, epoch, encrypted body |
-| `state_renewals` | `(scope, chain, completed)` PK, epoch, AEAD proof идемпотентности |
+| state_meta | schema version 2, проверка индексного ключа |
+| state_scopes | HMAC Scope, зашифрованный Scope для фонового обслуживания, счётчик записей |
+| state_chains | HMAC Scope/ChainID, expires, epoch, HMAC proof, счётчик записей цепочки |
+| state_snapshots | HMAC Scope/response/chain, schema, epoch, encrypted snapshot |
+| state_renewals | HMAC Scope/chain/completed ID, epoch, HMAC proof |
+| state_epochs | epoch → число ссылок в chains + snapshots + renewals |
 
-Удаление цепочки каскадно удаляет снимки и renewal IDs. Есть индексы срока
-истечения и снимков по цепочке. Scope кодируется как base64 трёх строк с
-32-битными длинами: Tenant, Client, Backend. Поэтому разделители, NUL и
-невалидный UTF-8 не смешивают пространства имён. Идентификаторы стабильны,
-не выводятся из сменяемого HMAC-ключа; Backend включает provider и credential
-namespace. Scope назначается доверенным хостом, а не телом запроса.
+Все идентификаторы строк — HMAC-SHA256 с отдельными доменами scope, chain,
+response. Входы имеют длины-префиксы, поэтому NUL, разделители и невалидный UTF-8
+не создают неоднозначности. Chain/response indexes включают namespace Scope.
+В БД нет открытых Tenant, Client, Backend, ChainID, provider response/completed IDs.
+ChainID хранится внутри encrypted snapshot; raw response/completed ID вообще
+не нужен после вычисления индекса. Raw Scope хранится в encrypted envelope,
+чтобы фоновая ротация могла обратиться к scope-dependent key provider.
 
-Снимок имеет явный бинарный codec: uint32 version, uint32 pair count, затем для
-каждой пары девять length-prefixed строк: Marker, Original, AliasType, Group,
-Origin.ExchangeID, Origin.OccurrenceID, Origin.RuleVersion, RuleID, EntityType.
-Числа big-endian. Кодек сохраняет байты без UTF-8-нормализации, проверяет длины,
-число пар, пустые marker/original, дубликаты marker и отсутствие хвоста.
-`json.Marshal(StateSnapshot)` здесь неприменим: Original имеет `json:"-"`.
+Открыты schema, key epoch ID, expiry, счётчики, длины ciphertext и структура
+равенства HMAC-индексов. Это позволяет индексированный TTL, квоты, подсчёт ссылок
+и поиск. Padding размеров не добавлен. Равенство записей/объём/время видимы;
+содержимое чувствительных идентификаторов скрыто от чтения диска без ключей.
 
-## Шифрование и ротация
-
-Все поля пары, включая original и provenance, зашифрованы **до передачи SQLite**.
-На диске body — случайный 12-байтовый nonce и AES-256-GCM ciphertext/tag.
-Associated data включает отдельный domain separator, schema version, полный
-Scope, ChainID, response ID и key epoch. Перенос ciphertext на другой адрес
-не проходит аутентификацию. Срок истечения цепочки и записи идемпотентности
-также защищены AEAD с отдельными domain separators. SQL и provider errors
-возвращаются как безопасные sentinel errors, без исходных значений.
-
-Новый файл создаётся с правами 0600, WAL/SHM наследуют режим SQLite; существующий
-необычный или доступный группе/остальным файл отвергается. Каталог должен быть
-доверенным, принадлежать пользователю процесса и обычно иметь режим 0700.
-Store не защищает от подмены файлов в недоверенном родительском каталоге.
-
-Scope, response/chain/completed IDs, timestamps, epochs, размеры и количество
-строк остаются видимыми. AEAD не доказывает свежесть полной копии БД и не может
-обнаружить удаление всех следов строки: rollback backup и намеренная потеря данных
-требуют внешнего доверенного журнала. Подмена существующих зашифрованных записей
-или их аутентифицируемых полей вызывает ошибку, а не успешное чтение.
-
-Хост реализует **отдельный** интерфейс:
+## Ключи
 
 ```go
 type StorageKeyProvider interface {
     Current(context.Context, engine.Scope) (store.StorageKey, error)
     Lookup(context.Context, engine.Scope, string) (store.StorageKey, error)
 }
+type IndexKeyProvider interface {
+    IndexKey(context.Context) ([]byte, error)
+}
 ```
 
-`StorageKey{ID, Bytes}` содержит 32 случайных байта и непустой epoch ID до 1024
-байт. Провайдер конкурентно-безопасен, отдаваемые bytes неизменяемы во время
-вызова. Store копирует ключ перед созданием AES. Хост не должен использовать
-тот же ключ для marker HMAC, journal fingerprints или другого назначения.
-`engine.KeyProvider` не меняется; ключи не сохраняются в SQLite.
+Оба источника подключает хост. StorageKey — immutable epoch ID и 32 случайных
+байта AES key. Provider конкурентно-безопасен; returned slices неизменяемы во
+время копирования/вызова. IndexKeyProvider отдаёт **другой**, стабильный случайный
+32-байтовый master key. Marker HMAC, journal fingerprint, storage encryption и
+index master не должны использовать одинаковый материал.
 
-Ротация:
+Из index master через domain-separated HMAC-SHA256 KDF выводятся отдельно ключ
+индексов и AES-ключ scope envelopes. Сам index master не сохраняется. Проверка
+ключа при Open предотвращает тихий miss при открытии той же БД с другим master.
+Index master не меняется при ротации storage epochs. Его замена требует offline
+перестроения индексов отдельной миграцией; автоматическая замена не реализована.
 
-1. Добавить новый epoch в provider и атомарно переключить Current.
-2. Сохранить Lookup для старых epochs. Новые записи используют Current;
-   существующие снимки читаются исходными ключами, без фонового переписывания.
-3. Сохранять старые ключи, пока существуют ссылающиеся строки **во всех трёх
-   таблицах**, включая backups, которые требуется уметь восстановить.
-4. Выполнить Prune с ещё доступными ключами, затем удалить неиспользуемые epochs.
+Snapshot AES-256-GCM использует случайный 96-bit nonce. Associated data содержит
+domain, schema, HMAC Scope, HMAC chain, HMAC response и epoch. Изменение адреса,
+эпохи или ciphertext не проходит проверку. Все поля пары (включая originals,
+aliases/groups и provenance), а также raw ChainID шифруются **до** вызова SQLite.
+Scope envelope — другой AEAD domain под отдельным derived key.
 
-TTL скользящий: новый потомок/renewal продлевает всю цепочку. Поэтому «удалить
-старый ключ через один TTL после ротации» неверно — активная цепочка может жить
-дольше. Можно перечислить используемые epochs следующим запросом из доверенного
-административного инструмента, после координации с Current/пишущими процессами:
+Proof цепочки и renewal — HMAC-SHA256 ключом, выведенным из storage epoch через
+отдельный KDF domain. Proof включает соответствующие HMAC indexes, epoch и
+expires для цепочки. Здесь нет nonce и расхода GCM nonce budget. Для snapshot
+encryption хост меняет data epoch до 2³² шифрований этим ключом; тот же предел
+отдельно относится к scope envelopes под стабильным derived key.
 
-```sql
-SELECT epoch FROM state_chains
-UNION SELECT epoch FROM state_snapshots
-UNION SELECT epoch FROM state_renewals;
-```
+Ключи и plaintext существуют в памяти процесса. Очистка временных byte buffers
+не гарантирует уничтожение AES key schedule, строк или копий Go GC; защита от
+доступа к памяти процесса не заявляется. Errors не раскрывают provider/SQL raw
+ошибки или содержимое пар. DB создаётся 0600; небезопасные существующие файлы
+отвергаются. Родительский каталог — доверенный, обычно 0700, его создаёт хост.
 
-Store намеренно не удаляет ключи сам. Преждевременный отзыв ключа даёт
-`ErrKeyUnavailable`, не cache miss. Даже для проверки TTL и очистки нужен ключ
-аутентификации метаданных цепочки. Сбой проверки очистки возвращается хосту;
-нельзя молча считать такую очистку успешной.
-Для случайных 96-битных GCM nonces хост должен менять epoch до 2³² операций
-AEAD этим ключом; учитывать также proofs метаданных, а не только snapshots.
+## Завершаемая ротация
 
-## Семантика
+1. Все процессы переключают `Current` на новый epoch; старый материал остаётся
+   доступен `Lookup`. Epoch IDs неизменяемы; для сходимости sweep Current стабилен.
+2. Любой Publish/Renew перешифровывает старые snapshots **всей затронутой живой
+   цепочки**, включая parent и siblings, а также переподписывает metadata/renewals.
+   Даже no-op replay выполняет rewrap, но **не продлевает TTL**.
+3. `Rewrap(ctx)` обрабатывает остальные живые цепочки, по одной транзакции на
+   цепочку; `Run(ctx)` вызывает его после Prune. Ошибка одной цепочки не мешает
+   обработке остальных. Enumeration разбита на страницы, plaintext обрабатывается
+   по одному снимку, объём цепочки ограничен настройками.
+4. `EpochReferences(ctx)` читает транзакционные счётчики. Старый ключ можно убрать
+   только когда все writers уже переключены и для эпохи нет ссылок. Учитываются
+   также expired rows до Prune. Backup требует отдельного решения о ключах.
 
-- Publish — atomic put-if-absent-or-identical. Сравниваются Marker, Original,
-  AliasType, Group без порядка и provenance; существующая provenance сохраняется.
-  Разные mapping или непустой другой ChainID дают `ErrConflict`.
-- Пустые пары Publish — no-op. Пустой ChainID нового снимка получает случайный ID.
-  Идентичный повтор не продлевает TTL; новый response продлевает всю цепочку.
-- Load не продлевает TTL, возвращает независимую копию. На точной границе expiry
-  цепочка уже недоступна. Missing/expired — `(zero, false, nil)`; ошибки не misses.
-- Renew хранит только исходного предка и completed ID, не пары ребёнка.
-  Повтор completed ID и уже опубликованный ребёнок той же цепочки не продлевают TTL.
-  Конфликт живого предка запрещён. После expiry Renew может вернуть исходного предка.
-- **Закрепление активного обмена:** Exchange владеет отсоединённой копией Load.
-  Prune удаляет истёкшие строки БД, но не эту копию. Долгий обмен сохраняет пары и
-  может вызвать Renew после expiry. Это согласованная с координатором семантика
-  `internal/state.MemoryHistory`; Pin/Release/lease API отсутствует и не требуется.
-- Отмена context проверяется до изменений и commit; SQLite rollback не оставляет
-  частичной публикации. Callback ключей обязан соблюдать переданный context.
+Counters поддерживаются SQLite triggers на insert/delete/update epoch и FK
+cascade; rollback откатывает counters вместе с данными. Записи не пересчитываются
+через `count(*)` на каждую публикацию. `Rewrap` не меняет время истечения.
+При отсутствии старого ключа живая история даёт `ErrKeyUnavailable`; восстановить
+уже потерянный материал ротация не может. Ключи Store самостоятельно не удаляет.
 
-## Настройки и подключение
+## TTL, очистка, семантика
 
-`Open(store.Options)` требует Path, положительный TTL и Keys. Родительский каталог
-создаёт хост. Clock — optional конкурентно-безопасный clock для тестов; production
-использует `time.Now`. Диапазон времени ограничен Unix nanoseconds (до 2262 года).
+- Publish — atomic put-if-absent-or-identical. Сравниваются Marker/Original/
+  AliasType/Group без порядка и provenance; исходная provenance сохраняется.
+  Конфликт — `ErrConflict`. Пустые пары — no-op, новый пустой ChainID генерируется.
+- Новая публикация продлевает всю цепочку; идентичный повтор не продлевает TTL.
+  Load возвращает независимую копию и не продлевает TTL. На точной границе expiry
+  результат отсутствует: `(zero, false, nil)`.
+- Renew хранит только исходного предка и completed ID, не пары unstored child.
+  Повтор completed ID или уже опубликованный ребёнок — no-op по TTL. Конфликт
+  живого предка запрещён; после expiry исходный parent может быть восстановлен.
+- Активный Exchange держит detached snapshot. Prune удаляет строки, но не эту
+  копию; долгий запрос может вызвать Renew после expiry. Pin/Release API не нужен.
 
-| Поле | Нулевое значение / default |
+Глобальная очистка выполняется только через Prune/Run, **вне** транзакций
+Publish/Renew. Для повторного использования истёкшего адреса Publish/Renew делают
+отдельный ограниченный DELETE только цепочек этого Scope, затронутых parent/ID
+или явно заданным ChainID; это не глобальный sweep. Далее publication выполняется
+собственной атомарной транзакцией. Повреждённые unrelated rows не участвуют.
+
+**Expired rows удаляются без Lookup и без проверки proof.** Подмена expires
+в прошлое может лишить истории, но не раскрыть пары; она трактуется как expiry.
+Подмена expires в будущее не обходит authentication: Load живой записи проверяет
+proof до выдачи данных. Исчезновение записи и полный rollback backup без внешнего
+доверенного журнала не обнаруживаются. Counters — эксплуатационные данные, а не
+защита от владельца, способного переписать всю БД/индексы/triggers.
+
+Run продолжает работу после ошибки и повторяет попытку на следующем интервале.
+Хост должен подключить `OnMaintenanceError` для видимой диагностики; callback
+быстрый, не panics, без логирования чувствительных значений. Context cancellation
+завершает Run; Close тоже останавливает цикл. При остановке хост отменяет context,
+дожидается Run и закрывает Store. Источники ключей остаются собственностью хоста.
+
+## Кодек, лимиты и конфигурация
+
+Binary codec v2: big-endian uint32 version, pair count, length-prefixed ChainID,
+затем девять length-prefixed строк каждой пары: Marker, Original, AliasType, Group,
+Origin.ExchangeID/OccurrenceID/RuleVersion, RuleID, EntityType. Проверяются размеры,
+дубликаты marker, пустые marker/original и остаток bytes. Никакой UTF-8 нормализации.
+
+| Options | Default при нуле |
 |---|---|
-| TTL | ошибка; хост выбирает явно |
-| MaxPairs | 100000 пар на снимок |
-| MaxSnapshotBytes | 32 MiB plaintext codec на снимок, максимум настройки 1 GiB |
-| MaxEntriesPerChain | 10000 snapshot + renewal записей на цепочку |
-| MaxEntries | 100000 snapshot + renewal записей во всей БД |
+| Path, TTL, Keys, IndexKeys | обязательны; TTL > 0 |
+| MaxPairs | 100000 |
+| MaxSnapshotBytes | 32 MiB encoded plaintext, разрешено до 1 GiB |
+| MaxEntriesPerChain | 10000 snapshots + renewals |
+| MaxEntriesPerScope | 100000 snapshots + renewals **на Scope** |
+| Readers | 4 read-only connections |
 | CleanupInterval | min(TTL, 1 минута) |
+| Clock | time.Now, concurrent-safe, диапазон Unix nanoseconds |
 
-Scope components, response IDs, chain IDs и key IDs ограничены 1024 байтами.
-Отрицательные лимиты отвергаются. Превышение размера — `ErrLimit`; это отказ,
-не вытеснение живой цепочки. За счёт count × snapshot-size ограничена логическая
-ёмкость, но WAL/страницы/backup требуют дополнительного места. Хосту нужен
-дисковый бюджет; TTL удаляет строки, но не обещает уменьшения размера файла БД.
+Scope components и raw IDs ограничены 1024 байтами. Превышение квоты — ErrLimit,
+без вытеснения живой истории. Квота одного клиента не расходует квоту другого;
+проверка читает два точечных counters по индексам. Просроченные unrelated записи
+освобождают квоту после Prune, поэтому обслуживание должно быть запущено.
 
-Хост запускает `Run(ctx)` отдельной goroutine и наблюдает возвращённую ошибку.
-При остановке отменяет context, ждёт Run, затем вызывает идемпотентный Close.
-Close останавливает Run, но не закрывает host-owned Keys. Publish/Renew также
-убирают просроченные цепочки в своей транзакции. Load может оставить истёкшую
-строку до следующей очистки, но никогда не возвращает её как живую.
+Общий физический диск/WAL/backup бюджет остаётся обязанностью хоста (filesystem
+quota/отдельные файлы для доверенных границ). `MaxDatabaseBytes` не добавлен: общий
+жёсткий потолок снова создаёт cross-scope отказ; SQLite page_count не ограничивает
+WAL и не является строгой гарантией. Число Scope должен ограничивать admission хоста.
 
-Предложенная конфигурация для S11/S12 (парсер в S10 не добавляется):
+Предложение конфигурации S11/S12 (парсер здесь не реализуется):
 
 ```yaml
 history:
   driver: sqlite
-  path: /var/lib/llm-guard/history.sqlite
+  path: /var/lib/llm-guard/history-v2.sqlite
   ttl: 24h
   cleanup_interval: 1m
+  readers: 4
   max_pairs: 100000
   max_snapshot_bytes: 33554432
   max_entries_per_chain: 10000
-  max_entries: 100000
+  max_entries_per_scope: 100000
   encryption:
     provider: host-keyring
     current_epoch: history-2026-11
+    index_key_ref: history-index-master
 ```
 
-Материал ключей хранится в host keyring/secret manager, не в этой конфигурации.
-Прокси и плагин могут использовать один формат и реализацию, но обязаны согласовать
-Scope, ключи, TTL и лимиты при совместном доступе. Для отдельных доверенных границ
-предпочтительны отдельные файлы и keyrings.
+Секретный материал — в keyring/secret manager, не YAML. Совместный файл требует
+общих index master, scope model и providers, способных обслуживать все Scope файла.
+Backend обязательно включает credential namespace, Scope не выводится из ключей.
 
-## Проверки и миграция
+## Миграция и проверки хостов
 
-Общий `store/storetest.Run` принимает factory StateStore с TTL 1 час и test clock.
-Он запускается на SQLite и на `internal/state.MemoryHistory` через **тестовый**
-адаптер в `store/testdata/legacy`. Этот nested module нужен только пока S9 реализует
-NewMemoryStore; он не участвует в production graph. После S9 ту же suite можно
-вызвать с factory `engine.NewMemoryStore`, не менять сами сценарии.
+v1 была предварительной схемой S10 до рецензии. v2 меняет индексы, counters,
+codec и proofs, поэтому Open возвращает отдельный `ErrVersion` на v1/неизвестную
+версию **до изменения таблиц**. Автоматическая миграция v1 не реализована:
+использовать новый файл либо согласовать отдельный offline import с сохранением
+старых ключей. Нельзя подменять номер схемы вручную. `MaxEntries` заменён на
+`MaxEntriesPerScope`, `IndexKeys` теперь обязателен. Ошибка не включает fail-open.
 
-Дополнительные тесты: aliases/provenance, concurrent connections/conflict,
-restart subprocess без Close, key rotation/revocation, no plaintext DB/WAL,
-tampering и malformed codec, limits/rollback, background cleanup и fuzz.
+Обычный `go test ./...` запускает SQLite и test-only legacy module через
+`TestLegacyContract`; общая suite содержит alias/group и provenance. Legacy API
+не имеет Group accessor: адаптер ограничен одним alias paradigm на entity type
+в suite, но конфликт разделения группы проверяется реальным MemoryHistory.
+После S9 заменить только factory на `engine.NewMemoryStore`; engine здесь не менялся.
 
-Существующий API engine не меняется. Дисковая схема новая; автоматического импорта
-старой in-memory истории нет. При миграции нужно выбрать стабильный Scope,
-создать отдельные encryption keys, решить доступный дисковый бюджет и включить
-хранилище в хосте. Ошибка открытия/чтения не должна включать обход защиты.
+`store/testdata/cpa_probe.py CPA_BINARY OUTPUT_DIR` собирает **две** native ABI
+.so с этим Store, запускает отдельный CPA и вызывает resource probes параллельно.
+Проверено на CPA v8.1.8/dbe641f linux/amd64: обе .so загружены, 16 concurrent
+SQLite Publish/Load проверок проходят. Это smoke хранилища внутри CPA, а не
+сквозная проверка маскирования рабочего плагина S12.
+
+Для c-shared обязателен linker version script. `store/testdata/cshared/exports.map`
+экспортирует только ABI init и test probe; `nm -D --defined-only` подтверждает
+**0 sqlite3_* exports**. S12 должен включить аналогичный map в production сборку,
+оставив `cliproxy_plugin_init` и нужные публичные ABI entrypoints, убрав test probe:
+
+```sh
+go build -buildmode=c-shared \
+  -ldflags '-extldflags=-Wl,--version-script=/absolute/path/exports.map' \
+  -o plugin.so ./path/to/plugin
+```
+
+Обычный build без этого флага не скрывает SQLite. Проверка двух независимых копий
+в CPA подтверждает отсутствие конфликтов на проверенной платформе; S12 повторяет
+smoke на окончательном production бинарнике/сборке. Другие ОС не проверялись.

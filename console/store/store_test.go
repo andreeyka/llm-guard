@@ -23,6 +23,10 @@ type testKeys struct {
 	keys    map[string][]byte
 }
 
+func (k *testKeys) IndexKey(context.Context) ([]byte, error) {
+	return bytes.Repeat([]byte{99}, 32), nil
+}
+
 func (k *testKeys) Current(context.Context, engine.Scope) (StorageKey, error) {
 	return StorageKey{ID: k.current, Bytes: k.keys[k.current]}, nil
 }
@@ -42,7 +46,7 @@ func snapshot() engine.StateSnapshot {
 }
 func openTest(t *testing.T, path string, k *testKeys, now func() time.Time) *Store {
 	t.Helper()
-	s, err := Open(Options{Path: path, TTL: time.Hour, Keys: k, Clock: now})
+	s, err := Open(Options{Path: path, TTL: time.Hour, Keys: k, IndexKeys: k, Clock: now})
 	if err != nil {
 		t.Fatal(err)
 	}
