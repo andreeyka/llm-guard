@@ -55,3 +55,27 @@ func TestPlainHTTP(t *testing.T) {
 		t.Error("an undecided stream was classified")
 	}
 }
+
+// Authorities compare without case, a final dot or an implied default port.
+func TestCanonicalAuthority(t *testing.T) {
+	for _, tc := range []struct{ a, b, scheme string }{
+		{"API.example.com:443", "api.example.com.", "https"},
+		{"api.example.com:80", "api.example.com", "http"},
+		{"[::1]:443", "[::1]", "https"},
+		{"127.0.0.1:8080", "127.0.0.1:8080", "http"},
+	} {
+		if canonicalAuthority(tc.a, tc.scheme) != canonicalAuthority(tc.b, tc.scheme) {
+			t.Errorf("%s != %s", tc.a, tc.b)
+		}
+	}
+	for _, tc := range []struct{ a, b, scheme string }{
+		{"api.example.com:443", "api.example.com", "http"},
+		{"api.example.com:443", "other.example.com:443", "https"},
+		{"127.0.0.1:8080", "127.0.0.1", "http"},
+		{"127.0.0.1:8080", "", "http"},
+	} {
+		if canonicalAuthority(tc.a, tc.scheme) == canonicalAuthority(tc.b, tc.scheme) {
+			t.Errorf("%s == %s", tc.a, tc.b)
+		}
+	}
+}

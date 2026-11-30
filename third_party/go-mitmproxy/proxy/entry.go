@@ -161,6 +161,10 @@ func (e *entry) start() error {
 	if err != nil {
 		return err
 	}
+	return e.serve(ln)
+}
+
+func (e *entry) serve(ln net.Listener) error {
 	if cfg := e.proxy.Opts.TLSConfig; cfg != nil {
 		ln = &tlsListener{Listener: tls.NewListener(ln, cfg)}
 	}
@@ -238,6 +242,7 @@ func (e *entry) handleConnect(res http.ResponseWriter, req *http.Request) {
 	f.Request = newRequest(req)
 	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
 	f.ConnContext.Intercept = shouldIntercept
+	f.ConnContext.Authority = req.Host
 	defer f.finish()
 
 	// trigger addon event Requestheaders
