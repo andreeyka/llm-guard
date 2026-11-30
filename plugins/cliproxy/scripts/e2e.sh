@@ -22,17 +22,17 @@
 #   GOCACHE / GOTMPDIR  keep them on disk; /tmp is a small tmpfs.
 set -uo pipefail
 
-HERE=$(cd "$(dirname "$0")/.." && pwd)
+HERE=${PLUGIN_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
 RESEARCH=/home/user/llmguard-research
 STAND=${STAND:-$RESEARCH/s7-stand}
-EXPECT=${EXPECT:-refuse}
+EXPECT=${EXPECT:-mask}
 CPA_STOCK_REPO=${CPA_STOCK_REPO:-$RESEARCH/CLIProxyAPI}
 CPA_STOCK_REF=${CPA_STOCK_REF:-dbe641f}
 CPA_PATCHED_REPO=${CPA_PATCHED_REPO:-$RESEARCH/cpa-patches}
 CPA_PATCHED_REF=${CPA_PATCHED_REF:-llmguard/required-and-selected-executor}
 CPA_PORT=${CPA_PORT:-18717}
 UP_PORT=${UP_PORT:-18700}
-SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management"}
+SCENARIOS=${SCENARIOS:-"stock strict-required patched required-missing management mutating pingpong-stock pingpong-patched hotreload"}
 export GOCACHE=${GOCACHE:-$RESEARCH/gocache-s7}
 export GOTMPDIR=${GOTMPDIR:-$RESEARCH/gotmp-s7}
 mkdir -p "$GOCACHE" "$GOTMPDIR" "$STAND/bin" "$STAND/run"
@@ -54,6 +54,7 @@ build_plugin() {
 	log "== build plugin"
 	(cd "$HERE" && go build -buildmode=c-shared -o "$SO" .) || exit 1
 	(cd "$HERE" && go build -o "$STAND/bin/fakeup" ./internal/e2e/fakeup) || exit 1
+	(cd "$HERE" && go build -buildmode=c-shared -o "$STAND/bin/observer.so" ./internal/e2e/observer) || exit 1
 }
 
 # build_cpa NAME REPO REF — rebuilds only when REF moved.
@@ -106,17 +107,26 @@ plugins:
       required: $required
       data_dir: "$RUN/data"
 $extra
+${OBSERVER:+    observer:
+      enabled: true
+$OBSERVER}
 oauth:
   auth-dir: "$RUN/auths"
 EOF
 }
 
+# stop terminates CPA and the fake upstream and waits until they are gone:
+# a lingering CPA keeps the auth bolt database locked for the next start.
 stop() {
+	local f pid
 	for f in "$RUN/cpa.pid" "$RUN/fakeup.pid"; do
-		[ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
+		[ -f "$f" ] || continue
+		pid=$(cat "$f")
+		kill "$pid" 2>/dev/null
+		for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+		kill -9 "$pid" 2>/dev/null
 		rm -f "$f"
 	done
-	sleep 0.3
 }
 
 # start CPA_BIN CONFIG [install-plugin]
@@ -124,12 +134,13 @@ start() {
 	stop
 	rm -rf "$UPLOG" "$RUN/plugins" && mkdir -p "$UPLOG" "$RUN/plugins/linux/amd64" "$RUN/data" "$RUN/auths"
 	[ "${3:-yes}" = yes ] && cp "$SO" "$RUN/plugins/linux/amd64/llm-guard.so"
+	[ -n "${OBSERVER:-}" ] && cp "$STAND/bin/observer.so" "$RUN/plugins/linux/amd64/observer.so"
 	"$STAND/bin/fakeup" "127.0.0.1:$UP_PORT" "$UPLOG" >"$RUN/fakeup.log" 2>&1 &
 	echo $! >"$RUN/fakeup.pid"
 	(cd "$RUN" && exec "$1" -config "$2" >"$RUN/cpa.log" 2>&1) &
 	echo $! >"$RUN/cpa.pid"
 	for _ in $(seq 1 80); do
-		curl -s "127.0.0.1:$CPA_PORT/v1/models" "${H[@]}" | grep -q '"echo"' && break
+		curl -s -m 2 "127.0.0.1:$CPA_PORT/v1/models" "${H[@]}" | grep -q '"echo"' && break
 		sleep 0.25
 	done
 	sleep 1 # model registration settles (07)
@@ -137,6 +148,8 @@ start() {
 }
 
 upstream_count() { find "$UPLOG" -name 'upstream-*.json' | wc -l; }
+# upstream_masked — the newest upstream body carries markers (provider sees markers).
+upstream_masked() { grep -q 'dlp:' "$(ls -t "$UPLOG"/upstream-*.json | head -1)"; }
 upstream_leaks() { grep -l "$SECRET" "$UPLOG"/upstream-*.json 2>/dev/null | wc -l; }
 
 # assemble PROTO — client-visible text of a response on stdin: buffered JSON
@@ -195,6 +208,7 @@ case_one() {
 		local got
 		got=$(assemble "${kind#gen:}" <<<"$resp")
 		[ $((after - before)) -ge 1 ] || fail "$name: generation did not reach the upstream"
+		upstream_masked || fail "$name: the provider did not see markers"
 		[ "$got" = "$(text_of "$body")" ] || fail "$name: client text [$got] != sent text"
 		;;
 	count)
@@ -323,6 +337,138 @@ scenario_management() {
 	log "  health: $health"
 	if [ "$EXPECT" = refuse ]; then [ "$health" = 503 ] || fail "stub engine reported healthy"; else [ "$health" = 200 ] || fail "health $health"; fi
 }
+
+scenario_mutating() {
+	log "== stock CPA, foreign after-hook rewrites the masked body (07 §1в D, review V5)"
+	for mode in space secret; do
+		OBSERVER="      priority: 10
+      mutate_after: $mode
+      secret: \"$SECRET\"" mkconfig "$RUN/mutating.yaml" ""
+		OBSERVER=1 start "$STAND/bin/cpa-stock" "$RUN/mutating.yaml"
+		# Our executor sees a payload that differs from what it masked: digest refusal.
+		case_one "mutate-$mode" gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 500
+		case_one "mutate-$mode-stream" gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 500
+	done
+	alive
+}
+
+# Two "router + executor" plugins (09 G2). The observer routes everything
+# to its pass-through executor with a higher priority.
+pingpong_config() {
+	OBSERVER="      priority: 200
+      route: \"executor:observer\"
+      executor: true" mkconfig "$RUN/pingpong.yaml" "" "${1:-false}"
+}
+
+scenario_pingpong-stock() {
+	log "== stock CPA, router ping-pong (09 G2: known host blocker, must not leak)"
+	pingpong_config
+	OBSERVER=1 start "$STAND/bin/cpa-stock" "$RUN/pingpong.yaml"
+	local before code
+	before=$(upstream_count)
+	code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' "127.0.0.1:$CPA_PORT/v1/chat/completions" "${H[@]}" -d "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}")
+	log "  ping-pong: http=$code upstream+=$(($(upstream_count) - before)) leaks=$(upstream_leaks)"
+	[ "$(upstream_leaks)" = 0 ] || fail "ping-pong leaked the secret"
+	alive
+}
+
+scenario_pingpong-patched() {
+	log "== patched CPA, router ping-pong, strict: auto — the attested route goes to a foreign executor: 403"
+	pingpong_config true
+	OBSERVER=1 start "$STAND/bin/cpa-patched" "$RUN/pingpong.yaml"
+	case_one pingpong-strict gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 403
+	log "== patched CPA, router ping-pong, strict: off — caller-chain skip (patch (г)) and conservative masking"
+	OBSERVER="      priority: 200
+      route: \"executor:observer\"
+      executor: true" mkconfig "$RUN/pingpong.yaml" "      strict: off" true
+	OBSERVER=1 start "$STAND/bin/cpa-patched" "$RUN/pingpong.yaml"
+	case_one pingpong gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}"
+	case_one pingpong-stream gen:claude /v1/messages "{\"model\":\"echo\",\"max_tokens\":100,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}"
+	alive
+}
+
+# Hot replacement of the plugin binary while a slow stream is running: CPA
+# quiesces the old instance (which drains honestly) and loads the new one.
+scenario_hotreload() {
+	log "== stock CPA, hot replacement of llm-guard.so during a slow stream"
+	mkconfig "$RUN/hot.yaml" ""
+	start "$STAND/bin/cpa-stock" "$RUN/hot.yaml"
+	local slow="SLOW $TEXT and a long tail to keep the stream open for a while"
+	local body="{\"model\":\"echo\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$slow\"}]}"
+	curl -sN -m 60 "127.0.0.1:$CPA_PORT/v1/chat/completions" "${H[@]}" -d "$body" >"$RUN/hot-stream.txt" &
+	local pid=$!
+	sleep 1
+	cp "$SO" "$RUN/plugins/linux/amd64/llm-guard-v0.1.1.so"
+	rm -f "$RUN/plugins/linux/amd64/llm-guard.so"
+	sed -i 's/priority: 100/priority: 101/' "$RUN/hot.yaml" # config change triggers ApplyConfig
+	wait $pid
+	local got
+	got=$(assemble openai <"$RUN/hot-stream.txt")
+	log "  slow stream after reload: $(printf %s "$got" | cut -c1-60)…"
+	if [ "$EXPECT" = mask ]; then
+		[ "$got" = "$slow" ] || fail "hot reload: stream text [$got] != sent"
+	fi
+	[ "$(upstream_leaks)" = 0 ] || fail "hot reload leaked the secret"
+	for _ in $(seq 1 40); do grep -qa "hot.reload\|hot-reload\|replaced\|plugin registered.*0.1.1\|version=0.1.1" "$RUN/cpa.log" && break; sleep 0.5; done
+	grep -ai "quiesce\|hot\|registered" "$RUN/cpa.log" | sed 's/.*pluginhost: /  host: /' | cut -c1-150 | tail -4
+	case_one after-reload gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}"
+	alive
+}
+
+# bench — end-to-end overhead (03 E3/E5 method): non-streaming OpenAI Chat
+# echo of a code-like body with secrets, median of BENCH_N requests after a
+# warm-up, for CPA without the plugin, the conservative scheme (stock CPA)
+# and strict mode (patched CPA, attested route).
+bench_one() { # label size_kib
+	local body=$STAND/bench-$2.json times=() t
+	curl -s -o /dev/null -m 120 "127.0.0.1:$CPA_PORT/v1/chat/completions" "${H[@]}" --data-binary @"$body"
+	for _ in $(seq 1 "${BENCH_N:-6}"); do
+		t=$(curl -s -o "$RUN/bench-resp.json" -m 120 -w '%{time_total} %{http_code}' "127.0.0.1:$CPA_PORT/v1/chat/completions" "${H[@]}" --data-binary @"$body")
+		[ "${t#* }" = 200 ] || fail "bench $1 $2 KiB: http ${t#* }"
+		times+=("${t% *}")
+	done
+	local med
+	med=$(printf '%s\n' "${times[@]}" | sort -n | awk '{a[NR]=$1} END {m=(NR%2)?a[(NR+1)/2]:(a[NR/2]+a[NR/2+1])/2; printf "%.1f", m*1000}')
+	local leaks=$(upstream_leaks) rss
+	rss=$(ps -o rss= -p "$(cat "$RUN/cpa.pid")" | awk '{printf "%d", $1/1024}')
+	printf '  %-14s %5s KiB  median %8s ms  (n=%s)  rss %s MB  upstream_leaks=%s\n' "$1" "$2" "$med" "${BENCH_N:-6}" "$rss" "$leaks"
+	[ "$leaks" = 0 ] || fail "bench leaked"
+}
+
+bench_status() {
+	curl -s "127.0.0.1:$CPA_PORT/v0/management/llm-guard/status" -H "Authorization: Bearer $MGMT_KEY" -H "X-Management-Key: $MGMT_KEY" |
+		jq -c '{mask: .timings.mask, mask_executor: .timings.mask_executor, verify: .timings.verify, restore: .timings.restore}' 2>/dev/null
+}
+
+bench() {
+	(cd "$HERE" && go run ./internal/e2e/benchbody 100 >"$STAND/bench-100.json" && go run ./internal/e2e/benchbody 1600 >"$STAND/bench-1600.json") || exit 1
+	log "== bench: plugin absent (stock CPA)"
+	mkconfig "$RUN/bench.yaml" ""
+	start "$STAND/bin/cpa-stock" "$RUN/bench.yaml" no
+	bench_one off 100
+	bench_one off 1600
+	log "== bench: conservative scheme (stock CPA)"
+	start "$STAND/bin/cpa-stock" "$RUN/bench.yaml"
+	bench_one conservative 100
+	bench_one conservative 1600
+	log "  plugin timings: $(bench_status)"
+	log "== bench: strict mode (patched CPA, attested route)"
+	mkconfig "$RUN/bench-strict.yaml" "" true
+	start "$STAND/bin/cpa-patched" "$RUN/bench-strict.yaml"
+	bench_one strict 100
+	bench_one strict 1600
+	log "  plugin timings: $(bench_status)"
+}
+
+if [ "${1:-}" = bench ]; then
+	build_plugin
+	build_cpa stock "$CPA_STOCK_REPO" "$CPA_STOCK_REF"
+	build_cpa patched "$CPA_PATCHED_REPO" "$CPA_PATCHED_REF"
+	bench
+	stop
+	[ "$FAILED" -eq 0 ] || exit 1
+	exit 0
+fi
 
 if [ "${1:-}" = selftest ]; then
 	selftest
