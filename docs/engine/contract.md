@@ -1,13 +1,15 @@
 # Контракт engine v1 (S2 + реализация S9)
 
-Статус: **реализация** (поток S9). Заглушки S2 заменены настоящим движком поверх
-ядра `engine/<pkg>` (S6). Решения и уточнения S9 собраны в разделе
-[«Реализация S9»](#реализация-s9-решения-и-уточнения) в конце документа; при
-расхождении с ранними разделами действует он.
+Статус: **реализация, ядро запечатано** (S9, S15). Заглушки S2 заменены настоящим
+движком поверх ядра `engine/internal/<pkg>`. Решения и уточнения S9 собраны в разделе
+[«Реализация S9»](#реализация-s9-решения-и-уточнения), публичная поверхность модуля —
+в разделе [«Публичная поверхность (S15)»](#публичная-поверхность-s15) в конце
+документа; при расхождении с ранними разделами действуют они.
 
-Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Публичный пакет
-импортирует ядро `engine/<pkg>`; сторонние зависимости — только у ядра
-(yaml.v3, x/net, x/text).
+Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Публичных пакетов два:
+`engine` (обмен, поток, история, события, Evaluate) и `engine/rules` (модель
+правил для control). Ядро — `engine/internal/<pkg>`, вне модуля его импортировать
+нельзя. Сторонние зависимости — только yaml.v3, x/net, x/text; cgo нет.
 
 ## Источники и приоритет решений
 
@@ -444,12 +446,12 @@ Load, Publish и Renew с пустым компонентом Scope или пу�
 
 `engine.NewMemoryStore` теперь возвращает `(*MemoryStore, error)` с методом Prune
 (было: `(StateStore, error)`); `*MemoryStore` реализует StateStore. Память
-реализована над `engine/state.MemoryHistory` (Scope → Project=Tenant,
+реализована над `engine/internal/state.MemoryHistory` (Scope → Project=Tenant,
 Upstream=Backend, Client=Client).
 
 ### Политика и движок
 
-- `PolicySpec.Builtins == nil` — встроенный каталог `engine/rules` (go:embed).
+- `PolicySpec.Builtins == nil` — встроенный каталог (`rules.FS`, go:embed в `engine/internal/builtin`).
   Хост, которому нужен изолированный каталог (alone-превью), передаёт свой fs.FS.
 - `Layer.Name` обязателен: это File в диагностике. `rules.yaml` — консольный слой.
 - Revision = SHA-256 правил по порядку, исключений и **всех настроек политики**
@@ -508,7 +510,7 @@ Reason — безопасная деталь (имя счётчика бюдже
   истории тогда отклоняется (`backend_required`/`missing_parent`), а не
   начинает новый разговор.
 - Верхний уровень всех четырёх форматов описывает реестр `requestMembers`
-  (`engine/protocol/registry.go`), общий для HTTP и WebSocket. Каждый член —
+  (`engine/internal/protocol/registry.go`), общий для HTTP и WebSocket. Каждый член —
   одно из четырёх:
   - разговор — обходится как текст модели. Responses: `input`,
     `instructions`, `tools`, `text`. Chat: `messages`, `tools`. Claude:
@@ -531,7 +533,7 @@ Reason — безопасная деталь (имя счётчика бюдже
     `cachedContent` и `modelArmorConfig`;
   - опция — числа, флаги, перечисления, имя модели; не читается;
   - учётные данные для провайдера (`provider_credential`, реестр
-    `providerCredentials` в `engine/protocol/credentials.go`). Это значение,
+    `providerCredentials` в `engine/internal/protocol/credentials.go`). Это значение,
     которым провайдер пользуется сам: Claude
     `mcp_servers[].authorization_token`; Responses `tools[type=mcp]`
     `.authorization` и `.headers.*`; Gemini/Vertex
@@ -570,7 +572,7 @@ Reason — безопасная деталь (имя счётчика бюдже
 
 ### Реестр форматов
 
-Обходчик запроса (`engine/protocol/registry.go`) знает каждый тип элемента и части
+Обходчик запроса (`engine/internal/protocol/registry.go`) знает каждый тип элемента и части
 каждого формата. Каждая запись либо **текстовая** — обходит все места, где тип несёт
 текст для модели, — либо **медиа/opaque** — явно объявляет, что текста нет. Всё
 незарегистрированное отклоняется (`unsupported_input`). Что именно чувствительно в
@@ -703,3 +705,70 @@ Reason — безопасная деталь (имя счётчика бюдже
   координаты тела, которого никто не видел. Теперь Output находки запроса
   (не observe-правила) в ObserveMode равен Source: координаты в фактически
   отправленном теле. Так было в журнале прокси до перевода.
+
+## Публичная поверхность (S15)
+
+После S15 вне модуля видны только два пакета. Всё остальное — `engine/internal/…`:
+`alias`, `builtin` (вшитые YAML), `catalog`, `detect`, `domain`, `geocoord`, `maskcore`,
+`payload`, `placeholder`, `protocol`, `ruleset`, `state`. Компилятор Go запрещает
+импортировать их из другого модуля и из корня репозитория, это проверяет
+`scripts/check-engine-module.sh`.
+
+### `engine` — данные
+
+Без изменений против v1: Compile/Policy, New/Engine, Exchange, Stream, State,
+Events, Evaluate, Endpoints. Детектор, бюджет и маркеры доступны только через них,
+поэтому любой путь к данным проходит лимиты, Coverage и fail-closed.
+
+### `engine/rules` — модель правил для control
+
+Кому нужен: менеджер правил консоли (`console/rulesmgr`), редактор и пакеты
+консоли (`console/inspector`, `console/rulebundle`, `console/rulehistory`, журнал),
+CLI правил (`llm-guard rules convert`, `bundle`) и конвертер gitleaks. Это
+**исходники** правил, а не исполнение: пакет ничего не маскирует и не сканирует.
+
+| Что | Состав | Почему так |
+|---|---|---|
+| Встроенный каталог | `FS fs.FS` | тот же набор файлов, что берёт `PolicySpec{Builtins: nil}`; переприсвоение переменной в чужом модуле не меняет встроенный каталог движка |
+| Имена | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` | общие имена правил, находок и состояния консоли |
+| Модель исходников | `Catalog`, `Rule`, `Exception`, `Source`, `Scope`, `FieldSelector`, `Keyword`, `Layout`, `LayoutPart`, `Hide`, `Capture` (`CaptureMatch`, `CaptureValue`), `LayerFile`, `ConsoleFile` | разбор, патч и запись YAML: консоль правит верхний слой поверх нижних |
+| Ошибки | `ConfigError` (+ `ConfigErrorKind`: `InvalidYAML`, `InvalidRule`, `Example`), `LayerError` | диагностика с файлом и правилом |
+| Операции над исходниками | `Load`, `LoadLayers`, `ReadLayers`, `DecodeRule`, `DecodeException`, `DecodeStrictDocument`, `Diff`, `RuleVersion`, `PreserveMultilineText` | то, что раньше консоль брала из `engine/catalog` |
+| Проверка | `Validate(Catalog) error` | компилирует правила как политика (шаблоны, флаги, проверки, раскладки) и ничего не сохраняет; так конвертер gitleaks отбрасывает непереносимые правила |
+| Control-снимок | `Compile(Input) (*Set, error)`; `Set{Revision, RuleYAML, ExceptionsYAML, Versions, Configured, Expires, Sources, Orphans, Catalog, Below}`, `Set.Rule`, `Set.Base` | интроспекция для консоли (S8, I1, п. 1): источник по слоям, версии, сроки, сироты, действие под консольным слоем. Валидация та же, что у `engine.Compile`, включая примеры правил |
+
+Типы модели — те же типы ядра под публичными именами (псевдонимы типов), а не
+копии: перевода между двумя моделями нет. Это данные. Изменение `Rule` или
+`Catalog` ничего не меняет в работающей политике, пока YAML не скомпилирован
+снова через `engine.Compile` (данные) или `rules.Compile` (control).
+
+**Чего в `engine/rules` намеренно нет**, чтобы не обходить инварианты:
+
+- детектора (`detect.Engine`), `Turn`, обходчиков форматов и маркеров. Раньше
+  `ruleset.Set.Engine` давал прямой `Detect` без бюджета, Coverage и Begin;
+  `rules.Set` его не содержит;
+- изменяемых реестров (`LayoutFormatFields` и т. п.). Реестры редактора отдаёт
+  `Evaluate(EvaluateEditor)` копиями;
+- стоимости правил. Её считает политика, через которую идут обмены:
+  `Policy.Costs()`. Хост сам переводит её в формат консоли (`rulesmgr.CostsOf`).
+
+### Кто что импортирует
+
+| Потребитель | `engine` | `engine/rules` |
+|---|---|---|
+| прокси, путь данных (`internal/guard`) | да | нет, проверяет `TestHostUsesOnlyPublicEngineAPI` |
+| плагин CPA (`plugins/cliproxy`) | да | только тесты (имена правил) |
+| консоль (`console/...`) | да | да: control, журнал, редактор |
+| CLI правил, gitleaks (`cmd/llm-guard`, `internal/gitleaks`) | — | да |
+
+### Правки S15
+
+- `rulesmgr.Snapshot` встраивает `rules.Set` вместо `ruleset.Set`. `Manager.Engine()`
+  и `Manager.Costs()` удалены: первым после S11 никто не пользовался, вторая
+  мерила детектор снимка control, через который не идёт ни один обмен. В плагине
+  CPA это давало нули на странице стоимости правил портала. Теперь прокси и
+  плагин отдают `rulesmgr.CostsOf(policy.Costs(), compiled)` опубликованной политики.
+- `journal.Record.Shadowed` — собственный тип журнала `journal.Shadowed` с тем же
+  JSON (`rule`, `by`, `count`).
+- `endpoints` консоли использует `engine.Format` вместо внутреннего `WireFormat`;
+  значения те же.

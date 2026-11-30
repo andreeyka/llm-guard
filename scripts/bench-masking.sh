@@ -5,7 +5,9 @@
 #
 #   scripts/bench-masking.sh [база] [раунды]
 #
-#   база     git-ревизия для сравнения (по умолчанию origin/main)
+#   база     git-ревизия для сравнения (по умолчанию origin/main). База без
+#            модуля engine (main 2069500) измеряется тем же корпусом через
+#            internal/guard: обвязка в scripts/benchlegacy
 #   раунды   сколько раз чередовать «база / текущая», целое > 0 (по умолчанию 3)
 #
 # Сравниваются минимумы CPU-времени потока (cpu-ns/op): так соседние процессы
@@ -82,11 +84,26 @@ trap cleanup EXIT
 
 git -C "$root" worktree add --detach "$work/base" "$base" >/dev/null || fail "cannot check out $base"
 # The benchmark reports cpu-ns/op from the current tree's helpers; the base
-# gets the same benchmark files so both sides measure identical work.
-for f in bench_test.go cputime_test.go cputime_linux_test.go cputime_other_test.go corpus_test.go corpus_ru_test.go; do
-	cp "$root/engine/$f" "$work/base/engine/$f"
-done
-(cd "$work/base/engine" && go test -c -o "$work/base.test" .) || fail "cannot build the base benchmark"
+# gets the same corpus and helpers so both sides measure identical work.
+helpers=(cputime_test.go cputime_linux_test.go cputime_other_test.go corpus_test.go corpus_ru_test.go)
+if [[ -f $work/base/engine/go.mod ]]; then
+	# An engine module: the same benchmark, its core imports adjusted when
+	# the base keeps the core in public subpackages (before engine/internal).
+	internal=engine/internal/
+	[[ -d $work/base/engine/internal ]] || internal=engine/
+	for f in bench_test.go "${helpers[@]}"; do
+		sed "s#llm-guard/engine/internal/#llm-guard/$internal#" "$root/engine/$f" >"$work/base/engine/$f"
+	done
+	(cd "$work/base/engine" && go test -c -o "$work/base.test" .) || fail "cannot build the base benchmark"
+else
+	# A tree before the engine module (main 2069500): the same work through
+	# its internal/guard Turn, see scripts/benchlegacy.
+	for f in "${helpers[@]}"; do
+		sed 's/^package engine$/package guard/' "$root/engine/$f" >"$work/base/internal/guard/benchcopy_$f"
+	done
+	cp "$root/scripts/benchlegacy/masking_legacy_test.go" "$work/base/internal/guard/"
+	(cd "$work/base" && go test -c -tags benchlegacy -o "$work/base.test" ./internal/guard) || fail "cannot build the legacy base benchmark"
+fi
 (cd "$root/engine" && go test -c -o "$work/head.test" .) || fail "cannot build the current benchmark"
 
 : >"$work/raw.txt"
