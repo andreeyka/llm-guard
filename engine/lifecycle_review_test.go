@@ -43,3 +43,25 @@ func TestLifecycleUnrestoredPlainResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleWhitespaceJSONResponseMatrix(t *testing.T) {
+	w := newWorld(t)
+	for _, media := range []string{"application/json", "text/event-stream"} {
+		for _, framing := range []engine.Framing{engine.Auto, engine.JSONDocument} {
+			for _, body := range []string{" ", " \n\t"} {
+				t.Run(fmt.Sprintf("%s/%d/%q", media, framing, body), func(t *testing.T) {
+					x, _ := w.streamedChat(email)
+					y, _ := w.streamedChat(email)
+					defer x.Finish(bg, engine.Delivery{})
+					defer y.Finish(bg, engine.Delivery{})
+					info := engine.ResponseInfo{Format: engine.OpenAIChat, StatusCode: 200, MediaType: media, Framing: framing}
+					r := x.Restore(bg, info, []byte(body))
+					out, end := run(t, w.stream(y, info), body)
+					if r.Action != end.Action || r.Partial != end.Partial || string(r.Body) != out || (r.Fault == nil) != (end.Fault == nil) {
+						t.Fatalf("buffer=%+v stream=%+v output=%q", r, end, out)
+					}
+				})
+			}
+		}
+	}
+}

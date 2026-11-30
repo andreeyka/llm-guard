@@ -838,6 +838,11 @@ func (x *Exchange) restore(ctx context.Context, info ResponseInfo, body []byte) 
 	case sseResponse:
 		return x.restoreStream(ctx, body)
 	}
+	// Like a bare stream block, whitespace carries no JSON event to restore.
+	if len(body) > 0 && len(bytes.TrimSpace(body)) == 0 {
+		x.resp = response{done: true, delivered: true}
+		return ResponseResult{Action: Deliver, Body: bytes.Clone(body)}
+	}
 	out, hits, err := protocol.DemaskObserved(ctx, body, domain.WireFormat(x.format), &x.turn)
 	if err != nil {
 		if ctx.Err() != nil {
