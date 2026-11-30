@@ -23,17 +23,11 @@ func BenchmarkMaskingHistory(b *testing.B) {
 	for _, mib := range []int{1, 10, 32} {
 		b.Run(fmt.Sprintf("%dMiB", mib), func(b *testing.B) {
 			cfg, err := config.Read(strings.NewReader(`
-on_unsupported: block
 work:
-  accounting: measured
-  max_scan_bytes: 1073741824
-  max_input_tokens: 4096
-  max_candidates: 262144
-  max_item_hash_bytes: 33554432
+  max_scan_bytes: {base: 1073741824, per_kib: 0, hard_cap: 1073741824}
+  max_candidates: {base: 262144, per_kib: 0, hard_cap: 262144}
   max_field_hash_bytes: 2097152
   max_new_text_bytes: 2097152
-  max_occurrences: 65536
-  max_output_bytes: 35651584
 cache: {max_bytes: 67108864, max_entries: 16384, ttl: 1h}`))
 			if err != nil {
 				b.Fatal(err)
@@ -82,5 +76,43 @@ cache: {max_bytes: 67108864, max_entries: 16384, ttl: 1h}`))
 				mask(body)
 			}
 		})
+	}
+}
+
+// BenchmarkMaskingCorpus measures one cold request through the proxy addon,
+// masking plus the observe-mode pass, with the factory configuration.
+//
+//	go test ./internal/guard/ -run '^$' -bench BenchmarkMaskingCorpus -benchtime 5x -count 3
+func BenchmarkMaskingCorpus(b *testing.B) {
+	cfg, err := config.Read(strings.NewReader("{}"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	m, err := rulesmgr.New(b.TempDir(), false)
+	if err != nil {
+		b.Fatal(err)
+	}
+	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	u, err := url.Parse("https://api.anthropic.com/v1/messages")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
+		for _, kib := range []int{100, 1600} {
+			body := corpusRequest(kind, kib<<10)
+			b.Run(fmt.Sprintf("%s/%dKiB", kind, kib), func(b *testing.B) {
+				b.SetBytes(int64(len(body)))
+				b.ReportAllocs()
+				for b.Loop() {
+					f := &proxy.Flow{Request: &proxy.Request{Method: "POST", URL: u, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}}
+					a.Requestheaders(f)
+					a.Request(f)
+					if x := a.flow(f); x == nil || x.status != "masked" {
+						b.Fatal("benchmark input did not pass masking")
+					}
+					a.RequestError(f, nil)
+				}
+			})
+		}
 	}
 }

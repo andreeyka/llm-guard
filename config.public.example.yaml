@@ -24,5 +24,6 @@ tls:
 # egress: {ports: [443], allow_cidrs: []}
 mode: mask
 mask_style: classic  # classic | enhanced
+on_unsupported: block  # default; pass forwards unmasked requests (unsafe)
 ca_dir: .llm-guard-ca
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}

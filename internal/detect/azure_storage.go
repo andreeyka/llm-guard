@@ -1,8 +1,8 @@
 package detect
 
 import (
-	"llm-guard/internal/domain"
 	"encoding/base64"
+	"llm-guard/internal/domain"
 	"net/url"
 	"strings"
 	"time"

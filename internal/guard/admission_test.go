@@ -29,15 +29,17 @@ func TestEndpointAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, address, body              string
 		anthropic, sniff, bypass, masked bool
+		// A registered endpoint whose format stays unknown is refused.
+		blocked bool
 	}{
-		{"declared", "https://ai.test/v1/messages", responses, false, false, false, true},
-		{"tracker", "https://tracker.test/items", messages, true, true, false, false},
-		{"ambiguous", "https://ai.test/team/ask", messages, false, true, false, false},
-		{"anthropic", "https://ai.test/team/ask", messages, true, true, false, true},
-		{"sniff_disabled", "https://ai.test/team/ask", messages, true, false, false, false},
-		{"compatible", "https://gateway.test/v1/responses", responses, false, false, false, true},
-		{"incompatible", "https://gateway.test/v1/responses", messages, false, true, false, false},
-		{"bypass", "https://ai.test/v1/messages", responses, false, true, true, false},
+		{"declared", "https://ai.test/v1/messages", responses, false, false, false, true, false},
+		{"tracker", "https://tracker.test/items", messages, true, true, false, false, false},
+		{"ambiguous", "https://ai.test/team/ask", messages, false, true, false, false, true},
+		{"anthropic", "https://ai.test/team/ask", messages, true, true, false, true, false},
+		{"sniff_disabled", "https://ai.test/team/ask", messages, true, false, false, false, true},
+		{"compatible", "https://gateway.test/v1/responses", responses, false, false, false, true, false},
+		{"incompatible", "https://gateway.test/v1/responses", messages, false, true, false, false, false},
+		{"bypass", "https://ai.test/v1/messages", responses, false, true, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := flowFor("/", tc.body)
@@ -52,7 +54,8 @@ func TestEndpointAdmission(t *testing.T) {
 			}
 			a.Requestheaders(f)
 			a.Request(f)
-			if masked := !strings.Contains(string(f.Request.Body), "ada@lab.test"); masked != tc.masked || f.Response != nil && f.Response.StatusCode >= http.StatusBadRequest {
+			blocked := f.Response != nil && f.Response.StatusCode == http.StatusUnprocessableEntity
+			if masked := !strings.Contains(string(f.Request.Body), "ada@lab.test"); masked != tc.masked || blocked != tc.blocked || f.Response != nil && !blocked {
 				t.Errorf("got %s", f.Request.Body)
 			}
 		})

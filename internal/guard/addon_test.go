@@ -414,7 +414,7 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 			a, _ := fixtureAddon(t)
 			a.cfg.Mode = mode
 			a.cfg.Unsupported = policy
-			a.cfg.Work.ScanBytes = 3
+			a.cfg.Work.ScanBytes = domain.ScalingLimit{Base: 3, HardCap: 3}
 			raw := []byte(`{"input":"ada@lab.test"}`)
 			wire, e := encode(raw, "gzip")
 			if e != nil {

@@ -150,8 +150,10 @@ func TestMaskingLoadTLS(t *testing.T) {
 			}
 		}
 		yaml = settings.String()
-		if rev == "published-block" {
-			yaml = strings.Replace(yaml, "on_unsupported: pass", "on_unsupported: block", 1)
+		// The published example blocks; "published" keeps measuring the
+		// explicit pass policy.
+		if rev == "published" {
+			yaml = strings.Replace(yaml, "on_unsupported: block", "on_unsupported: pass", 1)
 		}
 	}
 	s := newLimitsTLS(t, yaml, true, handler)
@@ -166,7 +168,8 @@ func TestMaskingLoadTLS(t *testing.T) {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Test-Digest", digest)
-		if rev == "published" && kind == "unique" && m >= 10 {
+		if rev == "published" && kind == "dense" {
+			// Over the budget, the explicit pass policy forwards the original.
 			req.Header.Set("X-Test-Digest", fmt.Sprintf("%x", sha256.Sum256(body)))
 			req.Header.Set("X-Test-Pass", "yes")
 		}
@@ -262,14 +265,17 @@ func TestMaskingLoadTLS(t *testing.T) {
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	sort.Slice(firsts, func(i, j int) bool { return firsts[i] < firsts[j] })
 	mid := (len(times) - 1) / 2
+	// The factory limits scale with the body and mask unique histories up to
+	// max_body_bytes; the explicit profile caps new text at 2 MiB.
+	factory := rev == "base" || strings.HasPrefix(rev, "published")
 	want := 200
-	if kind == "unique" && m > 2 || kind == "dense" || rev == "base" && m >= 10 {
+	if kind == "unique" && m > 2 && !factory || kind == "dense" {
 		want = 422
 	}
 	if mode == "eviction" && m > 2 {
 		want = 422
 	}
-	if rev == "published" && kind == "unique" && m >= 10 {
+	if rev == "published" && kind == "dense" {
 		want = 204
 	}
 	if len(statuses) != 1 || statuses[want] != len(times) || calls.Load()-beforeCalls != int32(statuses[200]+statuses[204]) {
