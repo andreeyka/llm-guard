@@ -62,13 +62,27 @@ func encodedArgumentsOf(key string) partHandler {
 
 // opaque is allowed only at positions explicitly declared by a shape.
 func opaque(key string) partHandler {
-	return func(r *redaction, m map[string]any, _ string) bool {
-		switch m[key].(type) {
-		case nil, jsonNull, *jsonString:
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+		case *jsonString:
+			if !encodedPayload(v.value) {
+				r.immutableText(v.value, joinPath(path, key))
+			}
 		default:
 			r.invalid()
 		}
 		return false
+	}
+}
+
+// mediaPayload also accepts the data URL envelope used by uploaded files.
+func mediaPayload(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		if v, ok := m[key].(*jsonString); ok && encodedDataURL(v.value) {
+			return false
+		}
+		return opaque(key)(r, m, path)
 	}
 }
 
@@ -77,7 +91,7 @@ func (r *redaction) immutableText(text, path string) {
 	if r.err != nil || r.visit == nil {
 		return
 	}
-	edits, err := r.visit(Field{Path: path, Text: text})
+	edits, err := r.visit(Field{Path: path, Text: text, Immutable: true})
 	if err != nil {
 		r.err = err
 	} else if len(edits) > 0 {
@@ -98,16 +112,52 @@ func optionString(key string) partHandler {
 }
 func mediaURL(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
-		if v, ok := m[key].(*jsonString); ok && len(v.value) >= 5 && strings.EqualFold(v.value[:5], "data:") {
+		if v, ok := m[key].(*jsonString); ok && encodedDataURL(v.value) {
 			return false
 		}
 		return optionString(key)(r, m, path)
 	}
 }
 
+// encodedPayload validates the standard and URL-safe base64 alphabets without
+// allocating a decoded media buffer. Padding is optional, whitespace is not.
+func encodedPayload(s string) bool {
+	n := len(s)
+	padding := 0
+	for n > 0 && s[n-1] == '=' {
+		n--
+		padding++
+	}
+	if padding > 2 || n%4 == 1 || (padding > 0 && (len(s)%4 != 0 || padding != (4-n%4)%4)) {
+		return false
+	}
+	standard, url := false, false
+	for i := 0; i < n; i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '+' || c == '/':
+			standard = true
+		case c == '-' || c == '_':
+			url = true
+		default:
+			return false
+		}
+	}
+	return !(standard && url)
+}
+
+func encodedDataURL(s string) bool {
+	if len(s) < 5 || !strings.EqualFold(s[:5], "data:") {
+		return false
+	}
+	header, data, ok := strings.Cut(s[5:], ",")
+	return ok && strings.HasSuffix(strings.ToLower(header), ";base64") && encodedPayload(data)
+}
+
 var imageURLShape = shape{"url": mediaURL("url"), "detail": token("detail")}
 var audioDataShape = shape{"data": opaque("data"), "format": token("format")}
-var fileShape = shape{"file_id": identifierOf("file_id"), "file_data": opaque("file_data"), "filename": stringOf("filename")}
+var fileShape = shape{"file_id": identifierOf("file_id"), "file_data": mediaPayload("file_data"), "filename": stringOf("filename")}
 var inlineDataShape = shape{"data": opaque("data"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
 var fileDataShape = shape{"fileUri": mediaURL("fileUri"), "file_uri": mediaURL("file_uri"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
 var screenshotShape = shape{"type": token("type"), "image_url": mediaURL("image_url"), "file_id": identifierOf("file_id")}
@@ -147,7 +197,7 @@ func formatParts() map[domain.WireFormat]map[string]shape {
 			"input_text": part(shape{"text": stringOf("text")}), "output_text": part(shape{"text": stringOf("text")}),
 			"summary_text": part(shape{"text": stringOf("text")}), "reasoning_text": part(shape{"text": stringOf("text")}), "refusal": part(shape{"refusal": stringOf("refusal")}),
 			"input_image": part(shape{"image_url": mediaURL("image_url"), "file_id": identifierOf("file_id"), "detail": token("detail")}),
-			"input_file":  part(shape{"file_id": identifierOf("file_id"), "file_data": opaque("file_data"), "file_url": mediaURL("file_url"), "filename": stringOf("filename")}),
+			"input_file":  part(shape{"file_id": identifierOf("file_id"), "file_data": mediaPayload("file_data"), "file_url": mediaURL("file_url"), "filename": stringOf("filename")}),
 			"input_audio": part(shape{"input_audio": objectOf("input_audio", audioDataShape), "data": opaque("data"), "format": token("format")}),
 		},
 		domain.WireFormatClaude: {

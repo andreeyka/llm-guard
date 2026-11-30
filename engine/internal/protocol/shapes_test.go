@@ -399,3 +399,29 @@ func TestReviewSyntaxFindingsRefuse(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodedOpaquePayload(t *testing.T) {
+	for _, tc := range []struct {
+		s     string
+		valid bool
+	}{
+		{"YWJjZA==", true}, {"YWJjZA", true}, {"-_8=", true}, {"+/8=", true},
+		{"a", false}, {"YW Jj", false}, {"YWJj\n", false}, {"====", false},
+		{"abc==", false}, {"ab=c", false}, {"+_8=", false},
+	} {
+		if got := encodedPayload(tc.s); got != tc.valid {
+			t.Errorf("%q: %v", tc.s, got)
+		}
+	}
+	for _, tc := range []struct {
+		s     string
+		valid bool
+	}{
+		{"data:image/png;base64,YWJjZA==", true},
+		{"data:text/plain,secret", false}, {"data:image/png;base64,a b", false},
+	} {
+		if got := encodedDataURL(tc.s); got != tc.valid {
+			t.Errorf("%q: %v", tc.s, got)
+		}
+	}
+}

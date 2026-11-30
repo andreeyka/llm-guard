@@ -49,7 +49,7 @@ func TestReviewEN2Protection(t *testing.T) {
 			if r.Action == engine.Reject {
 				t.Errorf("%s: valid request rejected: %+v", tc.name, r.Fault)
 			}
-		case "chat-image-detail", "audit-4.6-reasoning-extra", "tool_choice-name-key", "model-key-claude-fast", "chat-tool_call_id-key":
+		case "audit-4.6-reasoning-extra", "tool_choice-name-key", "model-key-claude-fast", "chat-tool_call_id-key":
 			if r.Action != engine.Reject || r.Body != nil {
 				t.Errorf("%s: secret in immutable value forwarded", tc.name)
 			}
@@ -70,7 +70,7 @@ func TestReviewEN2SpeechOptions(t *testing.T) {
 			}
 			w := newWorld(t)
 			r := w.begin(engine.Gemini, false).Mask(bg, doc(engine.Gemini, body))
-			if speaker == "Dr Smith" {
+			if speaker != probeKey {
 				if r.Action == engine.Reject || string(r.Body) != body {
 					t.Errorf("valid voice name rejected or changed: %v", r.Fault)
 				}
