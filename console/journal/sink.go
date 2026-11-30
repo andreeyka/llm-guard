@@ -78,6 +78,12 @@ func (s *Sink) Emit(ctx context.Context, ev engine.Event) error {
 	return nil
 }
 
+// EmitDurable records an event synchronously (audit mode): nil means the
+// journal transaction committed.
+func (s *Sink) EmitDurable(ctx context.Context, ev engine.Event) error {
+	return s.w.RecordDurable(ctx, Translate(ev, exchangeFrom(ctx)))
+}
+
 // Dropped counts events the writer could not accept or store.
 func (s *Sink) Dropped() uint64 { return s.w.Dropped() }
 

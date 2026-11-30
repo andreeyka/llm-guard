@@ -14,7 +14,7 @@ go build -buildmode=c-shared -trimpath \
 rm -f "${OUT%.so}.h"
 exports=$(nm -D --defined-only "$OUT" | awk '$2 ~ /^[TDBVWRi]$/ {print $3}')
 sqlite=$(grep -c '^sqlite3_' <<<"$exports" || true)
-if [ "$sqlite" != 0 ] || ! grep -qx 'cliproxy_plugin_init' <<<"$exports"; then
+if [ "$sqlite" != 0 ] || [ "$exports" != cliproxy_plugin_init ]; then
 	echo "build.sh: bad exports in $OUT (sqlite3_*: $sqlite)" >&2
 	sed 's/^/  /' <<<"$exports" >&2
 	exit 1

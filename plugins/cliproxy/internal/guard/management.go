@@ -95,6 +95,7 @@ type Status struct {
 	Timings         map[string]TimingStats `json:"timings"`
 	Events          EventStats             `json:"events"`
 	Journal         JournalStatus          `json:"journal"`
+	Warnings        []string               `json:"warnings,omitempty"`
 }
 
 // HistoryStatus says whether continuity can work (secret-free).
@@ -135,6 +136,12 @@ func (p *Plugin) Status() Status {
 		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
 		History: p.historyStatus(rt.cfg),
 		Timings: p.table.timings.snapshot(), Events: p.events.stats(), Journal: p.journalStatus(rt.cfg),
+	}
+	if id, _ := p.hostPluginID.Load().(string); id != "" && id != rt.cfg.ID {
+		s.Warnings = append(s.Warnings, "config id "+rt.cfg.ID+" differs from the CPA plugin id "+id+": strict routes and executor attestation fail; set id or rename the .so")
+	}
+	if len(rt.cfg.Unknown) > 0 {
+		s.Warnings = append(s.Warnings, "unknown configuration keys (ignored): "+strings.Join(rt.cfg.Unknown, ", "))
 	}
 	if es.Fault != nil && s.Fault == "" {
 		s.Fault = es.Fault.Code
