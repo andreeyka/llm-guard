@@ -297,3 +297,55 @@ func TestObserveRulesUsesFieldCache(t *testing.T) {
 		t.Fatalf("observed rules scanned the field %d times", calls-observed)
 	}
 }
+
+// Observe-mode records follow the same keys as the enforced ones: the
+// rule revision, the project key, the endpoint of a scoped observer and
+// the expiry each make the next pass scan again, and a scoped rule never
+// replays findings into an endpoint outside its scope.
+func TestObserveCacheKeys(t *testing.T) {
+	engine := rulesFrom(t, nil, func(r *catalog.Rule) bool {
+		if r.ID == "bare_domain" {
+			r.Scope = catalog.Scope{Endpoints: []string{"claude"}}
+		}
+		return r.ID == "email" || r.ID == "bare_domain"
+	})
+	observer := engine.Observer()
+	now := time.Unix(1000, 0)
+	cache := NewCache(CacheLimits{MaxBytes: 4 << 20, MaxEntries: 256, TTL: time.Minute}, func() time.Time { return now })
+	t.Cleanup(cache.Close)
+	const body = `{"input":"docs at example.org"}`
+	observe := func(revision string, project byte, endpoint string) (scans int64, domains int) {
+		t.Helper()
+		before, _ := observer.Costs()
+		tr := Turn{Key: domain.NewSessionKey([32]byte{project}), Cache: cache, Revision: revision, Endpoint: endpoint, Budget: &domain.WorkBudget{}}
+		hits, err := tr.ObserveRules(t.Context(), observer, domain.WireFormatOpenAIResponses, []byte(body), domain.DefaultWorkLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _ := observer.Costs()
+		return after - before, len(hits)
+	}
+	for _, step := range []struct {
+		name     string
+		revision string
+		project  byte
+		endpoint string
+		advance  time.Duration
+		scans    int64
+		observed int
+	}{
+		{"first pass", "r1", 1, "claude", 0, 1, 1},
+		{"repeat", "r1", 1, "claude", 0, 0, 1},
+		{"new revision", "r2", 1, "claude", 0, 1, 1},
+		{"other project", "r1", 2, "claude", 0, 1, 1},
+		{"outside the scope", "r1", 1, "compatible", 0, 1, 0},
+		{"outside the scope, repeat", "r1", 1, "compatible", 0, 0, 0},
+		{"after expiry", "r1", 1, "claude", 2 * time.Minute, 1, 1},
+	} {
+		now = now.Add(step.advance)
+		scans, observed := observe(step.revision, step.project, step.endpoint)
+		if scans != step.scans || observed != step.observed {
+			t.Fatalf("%s: %d scans and %d observed, want %d and %d", step.name, scans, observed, step.scans, step.observed)
+		}
+	}
+}
