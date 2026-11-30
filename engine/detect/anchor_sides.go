@@ -1,10 +1,14 @@
 package detect
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"regexp/syntax"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
@@ -19,11 +23,11 @@ import (
 // anchor occurrence as its witness can reach; no match means no match uses
 // it.
 //
-// The side runs on a small Pike machine over its compiled program rather
-// than on regexp: most occurrences end at the first or second rune, where
-// a regexp call costs more than the match, and printing a side for
-// regexp.Compile costs milliseconds per negated class (the printer checks
-// case folding rune by rune).
+// The side runs on a lazy DFA over its compiled program rather than on
+// regexp: most occurrences end at the first or second rune, where a regexp
+// call costs more than the match, and printing a side for regexp.Compile
+// costs milliseconds per negated class (the printer checks case folding
+// rune by rune).
 
 // sideNodes are the parts of an expression on one side of a witness, in
 // text order, from the outermost concatenation inwards.
@@ -96,13 +100,31 @@ func reversed(n *syntax.Regexp) *syntax.Regexp {
 	return &r
 }
 
-// sideExpr bounds one unbounded side of a literal anchor.
+// sideExpr bounds one unbounded side of a literal anchor. It runs as a
+// lazy DFA: a state is the set of program threads alive after the runes
+// read so far, built on first use and shared by every Detect call. ASCII
+// transitions are cached in the state; others step the threads and look the
+// resulting state up. A side that grows past sideStateCap states keeps
+// stepping without caching.
 type sideExpr struct {
-	prog *syntax.Prog
-	// start is the closure of the program's start: the rune instructions
-	// that can read the first rune. nullable reports an empty match.
-	start    []uint32
-	nullable bool
+	prog  *syntax.Prog
+	start *sideState
+	mu    sync.RWMutex
+	// states holds every cached state by its encoded thread set, at most
+	// stateCap of them.
+	states   map[string]*sideState
+	stateCap int
+}
+
+const sideStateCap = 256
+
+type sideState struct {
+	// pcs are the rune instructions of the live threads, sorted; none
+	// means the side cannot read further.
+	pcs []uint32
+	// matched reports that a match ends where this state was entered.
+	matched bool
+	ascii   [utf8.RuneSelf]atomic.Pointer[sideState]
 }
 
 // sideKey names a side by the identity of its nodes. Witnesses of one
@@ -157,19 +179,21 @@ func newSideExpr(side *syntax.Regexp) *sideExpr {
 			return nil
 		}
 	}
-	x := &sideExpr{prog: prog}
+	x := &sideExpr{prog: prog, states: make(map[string]*sideState), stateCap: sideStateCap}
 	var m sideMachine
 	m.reset(len(prog.Inst))
-	x.nullable = x.add(&x.start, uint32(prog.Start), &m)
+	matched := x.add(&m.next, uint32(prog.Start), &m)
+	x.start, _ = x.state(&m, matched)
 	return x
 }
 
-// sideMachine is the scratch of a side match: two thread lists and the
-// generation marks that keep each list free of duplicates.
+// sideMachine is the scratch of a side match: the thread list being built,
+// the generation marks that keep it free of duplicates, and a key buffer.
 type sideMachine struct {
-	cur, next []uint32
-	mark      []uint32
-	gen       uint32
+	next []uint32
+	mark []uint32
+	gen  uint32
+	key  []byte
 }
 
 func (m *sideMachine) reset(size int) {
@@ -182,6 +206,59 @@ func (m *sideMachine) reset(size int) {
 		m.gen = 0
 	}
 	m.gen++
+	m.next = m.next[:0]
+}
+
+// state returns the state of the threads in m.next and whether it is
+// cached. Past the cap a new state is built per step and never linked from
+// another, so the cache stays bounded.
+func (x *sideExpr) state(m *sideMachine, matched bool) (*sideState, bool) {
+	slices.Sort(m.next)
+	m.key = m.key[:0]
+	if matched {
+		m.key = append(m.key, 1)
+	}
+	for _, pc := range m.next {
+		m.key = binary.LittleEndian.AppendUint32(m.key, pc)
+	}
+	x.mu.RLock()
+	st := x.states[string(m.key)]
+	x.mu.RUnlock()
+	if st != nil {
+		return st, true
+	}
+	st = &sideState{pcs: slices.Clone(m.next), matched: matched}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if cached := x.states[string(m.key)]; cached != nil {
+		return cached, true
+	}
+	if len(x.states) >= x.stateCap {
+		return st, false
+	}
+	x.states[string(m.key)] = st
+	return st, true
+}
+
+// step returns the state after reading c in st.
+func (x *sideExpr) step(st *sideState, c rune, m *sideMachine) *sideState {
+	if c < utf8.RuneSelf {
+		if next := st.ascii[c].Load(); next != nil {
+			return next
+		}
+	}
+	m.reset(len(x.prog.Inst))
+	matched := false
+	for _, pc := range st.pcs {
+		if i := &x.prog.Inst[pc]; takes(i, c) && x.add(&m.next, i.Out, m) {
+			matched = true
+		}
+	}
+	next, cached := x.state(m, matched)
+	if cached && c < utf8.RuneSelf {
+		st.ascii[c].Store(next)
+	}
+	return next
 }
 
 // add follows the empty transitions from pc, appends the rune
@@ -211,18 +288,26 @@ func (x *sideExpr) add(list *[]uint32, pc uint32, m *sideMachine) bool {
 // whether it needed more than limit bytes. It reads a rune only while some
 // thread can take it, decoding as the matcher does.
 func (x *sideExpr) longest(text string, at int, left bool, limit int, m *sideMachine) (longest, read int, exhausted bool) {
+	st := x.start
 	longest = -1
-	if x.nullable {
+	if st.matched {
 		longest = 0
 	}
-	m.cur = append(m.cur[:0], x.start...)
-	for len(m.cur) > 0 {
+	for len(st.pcs) > 0 {
 		var c rune
 		var width int
 		if left && at-read > 0 {
-			c, width = utf8.DecodeLastRuneInString(text[:at-read])
+			if c = rune(text[at-read-1]); c < utf8.RuneSelf {
+				width = 1
+			} else {
+				c, width = utf8.DecodeLastRuneInString(text[:at-read])
+			}
 		} else if !left && at+read < len(text) {
-			c, width = utf8.DecodeRuneInString(text[at+read:])
+			if c = rune(text[at+read]); c < utf8.RuneSelf {
+				width = 1
+			} else {
+				c, width = utf8.DecodeRuneInString(text[at+read:])
+			}
 		}
 		if width == 0 {
 			break
@@ -231,18 +316,10 @@ func (x *sideExpr) longest(text string, at int, left bool, limit int, m *sideMac
 			return longest, read, true
 		}
 		read += width
-		m.reset(len(x.prog.Inst))
-		m.next = m.next[:0]
-		matched := false
-		for _, pc := range m.cur {
-			if i := &x.prog.Inst[pc]; takes(i, c) && x.add(&m.next, i.Out, m) {
-				matched = true
-			}
-		}
-		if matched {
+		st = x.step(st, c, m)
+		if st.matched {
 			longest = read
 		}
-		m.cur, m.next = m.next, m.cur
 	}
 	return longest, read, false
 }

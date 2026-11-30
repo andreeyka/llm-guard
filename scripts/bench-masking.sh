@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Сравнение скорости маскирования с базовой ревизией: холодный запрос
-# (mask + observe) на корпусах кода и логов 100 KiB и 1.6 MiB,
+# (mask + observe) на корпусах кода, логов и русского текста 100 KiB и 1.6 MiB,
 # BenchmarkMaskingCorpus/core из модуля engine.
 #
 #   scripts/bench-masking.sh [база] [раунды]
@@ -83,7 +83,7 @@ trap cleanup EXIT
 git -C "$root" worktree add --detach "$work/base" "$base" >/dev/null || fail "cannot check out $base"
 # The benchmark reports cpu-ns/op from the current tree's helpers; the base
 # gets the same benchmark files so both sides measure identical work.
-for f in bench_test.go cputime_test.go cputime_linux_test.go cputime_other_test.go corpus_test.go; do
+for f in bench_test.go cputime_test.go cputime_linux_test.go cputime_other_test.go corpus_test.go corpus_ru_test.go; do
 	cp "$root/engine/$f" "$work/base/engine/$f"
 done
 (cd "$work/base/engine" && go test -c -o "$work/base.test" .) || fail "cannot build the base benchmark"
