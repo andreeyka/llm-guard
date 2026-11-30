@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -33,6 +34,7 @@ type handlers struct {
 	history     RuleHistory
 	analytics   analyticsView
 	costs       func() rulesmgr.Costs
+	eval        *evaluation.Service
 }
 
 func send(w http.ResponseWriter, data any, err error) {

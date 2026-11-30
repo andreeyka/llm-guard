@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"net/http/httptest"
@@ -12,13 +13,13 @@ import (
 const inventoryRule = `{"id":"inventory","origin":"custom","category":"PII","action":"enforce","pattern":"INV-[0-9]{4,}",` +
 	`"layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`
 
-func editorHandler(t *testing.T, record journal.Record) (func(method, path string, body any, header ...string) (int, map[string]any), *rulesmgr.Manager) {
+func editorHandler(t *testing.T, record journal.Record, opts ...Option) (func(method, path string, body any, header ...string) (int, map[string]any), *rulesmgr.Manager) {
 	t.Helper()
 	manager, err := rulesmgr.New(t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(WithCatalog(fixtureStore{record: record}, manager), nil, WithRuleControl(manager))
+	h := NewHandler(WithCatalog(fixtureStore{record: record}, manager), nil, append([]Option{WithRuleControl(manager)}, opts...)...)
 	return func(method, path string, body any, header ...string) (int, map[string]any) {
 		var raw string
 		if body != nil {
@@ -39,7 +40,7 @@ func editorHandler(t *testing.T, record journal.Record) (func(method, path strin
 }
 
 func TestEditorDraftPreviewsSample(t *testing.T) {
-	do, manager := editorHandler(t, journal.Record{})
+	do, manager := editorHandler(t, journal.Record{}, WithEvaluation(evaluationtest.Service(t)))
 	before := manager.Snapshot()
 	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": inventoryRule, "sample": "ticket INV-12345, mail ada@lab.example.org"})
 	if code != 200 || out["error"] != nil {
@@ -109,7 +110,7 @@ func TestEditorSavesAndResets(t *testing.T) {
 func TestEditorBacktestReplaysJournal(t *testing.T) {
 	body := `{"model":"m","messages":[{"role":"user","content":"order INV-12345 for ada@lab.example.org"}]}`
 	record := journal.Record{ID: "flow1", Format: "openai-chat", OriginalRequest: journal.Body{Text: body, Available: true}}
-	do, _ := editorHandler(t, record)
+	do, _ := editorHandler(t, record, WithEvaluation(evaluationtest.Service(t)))
 	code, out := do("POST", "/api/v1/rule-drafts/backtest", map[string]any{"source": inventoryRule})
 	if code != 200 || out["available"] != true || out["flows"].(float64) != 1 {
 		t.Fatal(code, out)
@@ -121,7 +122,7 @@ func TestEditorBacktestReplaysJournal(t *testing.T) {
 	}
 	// Without originals the private view leaves nothing to replay.
 	manager, _ := rulesmgr.New(t.TempDir(), false)
-	h := NewHandler(PrivateView{WithCatalog(fixtureStore{record: record}, manager)}, nil, WithRuleControl(manager))
+	h := NewHandler(PrivateView{WithCatalog(fixtureStore{record: record}, manager)}, nil, WithRuleControl(manager), WithEvaluation(evaluationtest.Service(t)))
 	r := httptest.NewRequest("POST", "/api/v1/rule-drafts/backtest", strings.NewReader(`{"source":`+mustJSON(inventoryRule)+`}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -137,7 +138,7 @@ func mustJSON(s string) string {
 }
 
 func TestEditorDraftInObserveMode(t *testing.T) {
-	do, manager := editorHandler(t, journal.Record{})
+	do, manager := editorHandler(t, journal.Record{}, WithEvaluation(evaluationtest.Service(t)))
 	source := strings.Replace(inventoryRule, `"action":"enforce"`, `"action":"observe"`, 1)
 	code, out := do("POST", "/api/v1/rule-drafts", map[string]any{"source": source, "sample": "ticket INV-12345"})
 	if code != 200 || out["error"] != nil {
@@ -163,7 +164,7 @@ func TestEditorDraftInObserveMode(t *testing.T) {
 func TestEditorBacktestScope(t *testing.T) {
 	const body = `{"messages":[{"content":"INV-12345"},{"content":"INV-12345"}]}`
 	record := journal.Record{ID: "flow1", Endpoint: "team", Format: "openai-chat", OriginalRequest: journal.Body{Text: body, Available: true}}
-	do, manager := editorHandler(t, record)
+	do, manager := editorHandler(t, record, WithEvaluation(evaluationtest.Service(t)))
 	source := strings.Replace(inventoryRule, `"layout":`, `"scope":{"endpoints":["team"],"paths":["/messages/1/content"]},"layout":`, 1)
 	if _, err := manager.SaveRule([]byte(source), ""); err != nil {
 		t.Fatal(err)

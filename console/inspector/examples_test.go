@@ -3,6 +3,7 @@ package inspector
 import (
 	"context"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 )
 
 func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
+	eval := evaluationtest.Service(t)
 	m, err := rulesmgr.New(t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +41,7 @@ func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
 	const path = "/api/v1/flows/one/hits/o1/snippet"
 	check := func(reader Reader, originals, bodies bool, code int, want string) {
 		t.Helper()
-		h := NewHandler(reader, nil, WithAnalytics(store, originals, bodies), WithRuleControl(m))
+		h := NewHandler(reader, nil, WithAnalytics(store, originals, bodies), WithRuleControl(m), WithEvaluation(eval))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != code || strings.Contains(w.Body.String(), "other.test") || strings.Contains(w.Body.String(), "unrelated secret") {
@@ -229,45 +231,5 @@ func TestMarkedValuesBeyondTopViaAPI(t *testing.T) {
 		if row.Value == v2 && (row.FlowID != "current" || row.HitID != "q3") || row.Value != v2 && (row.FlowID != "" || row.HitID != "") {
 			t.Fatal("incorrect retained reference")
 		}
-	}
-}
-
-func TestCompoundSnippetAddsRequiredContextAndExcludesAdjacentSecret(t *testing.T) {
-	m, err := rulesmgr.New(t.TempDir(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rule, _ := m.Snapshot().Rule("email")
-	rule.Keywords = []catalog.Keyword{{Value: "mailbox", Boundary: catalog.KeywordBoth}}
-	field := "private-value mailbox ada@lab.test"
-	start := strings.Index(field, "ada")
-	hit := journal.Hit{ID: "q2", RuleID: "email", Direction: "request", Path: "/input", Original: "ada", DecodedStart: start, DecodedEnd: start + 3}
-	hits := []journal.Hit{
-		{ID: "q1", RuleID: "other", Direction: "request", Path: "/input", DecodedStart: 0, DecodedEnd: len("private-value")},
-		hit, {ID: "q3", RuleID: "email", Direction: "request", Path: "/input", DecodedStart: start + 4, DecodedEnd: len(field)},
-	}
-	if got := compoundExample(context.Background(), field, hit, hits, rule); !strings.Contains(got, "mailbox") || !strings.Contains(got, "ada@lab.test") || strings.Contains(got, "private-value") {
-		t.Fatal("context was lost or disclosed an adjacent finding")
-	}
-}
-
-func TestCompoundSnippetWithCatalogPattern(t *testing.T) {
-	rule, err := catalog.DecodeRule([]byte(`
-id: city_route
-category: PII
-action: enforce
-pattern: '(?P<from>{{known_city}})/(?P<to>{{known_city}})'
-flags: [IGNORECASE]
-layout:
-  value: $match
-  parts: [{hide: {capture: from, type: city}}, {literal: /}, {hide: {capture: to, type: city}}]
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const field = "москва/Москва"
-	hit := journal.Hit{ID: "q1", RuleID: "city_route", Direction: "request", Path: "/input", DecodedStart: len("москва/"), DecodedEnd: len(field)}
-	if got := compoundExample(t.Context(), field, hit, []journal.Hit{hit}, rule); got != field {
-		t.Fatalf("got %q, want %q", got, field)
 	}
 }

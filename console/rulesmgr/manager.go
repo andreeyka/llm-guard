@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/engine"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -466,6 +467,24 @@ func (m *Manager) recordChange(c Change) {
 	for _, f := range m.listeners {
 		f(c)
 	}
+}
+
+// Spec describes the snapshot to the public engine API: the built-in catalog,
+// the bundles and project layers in order, then the console layer. Layer names
+// are logical (pack/file), never host paths.
+func (s *Snapshot) Spec() engine.PolicySpec {
+	spec := engine.PolicySpec{Builtins: rules.FS}
+	for _, f := range slices.Concat(s.in.bundles, s.in.layers) {
+		name := f.Name
+		if f.Pack != "" {
+			name = f.Pack + "/" + f.Name
+		}
+		spec.Layers = append(spec.Layers, engine.Layer{Name: name, YAML: f.Data})
+	}
+	if s.in.console != nil {
+		spec.Layers = append(spec.Layers, engine.Layer{Name: RulesFile, YAML: s.in.console})
+	}
+	return spec
 }
 
 // build compiles a snapshot: the hand-written layers, then the console layer.

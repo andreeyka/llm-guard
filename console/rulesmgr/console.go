@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/andreeyka/llm-guard/engine"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
@@ -359,15 +359,15 @@ func (m *Manager) Source(id domain.RuleID) (RuleSource, error) {
 	return out, nil
 }
 
-// Draft is an unsaved rule compiled against the rest of the catalog.
+// Draft is an unsaved rule compiled against the rest of the catalog. Its
+// analyses run through the engine's public Evaluate on the policy specs below.
 type Draft struct {
 	Rule catalog.Rule
-	// Engine runs the whole catalog with the draft in place.
-	Engine *detect.Engine
-	// Alone runs only the draft, enforced, to see matches other rules take over.
-	Alone *detect.Engine
-	// Current is the engine in service now, for comparison.
-	Current *detect.Engine
+	// Candidate is the catalog with the draft in place; Current is in service.
+	Candidate, Current *Snapshot
+	// Alone holds only the draft, enforced, with the effective exceptions, to
+	// see matches that other rules take over.
+	Alone engine.PolicySpec
 
 	previous, next *Snapshot
 }
@@ -476,11 +476,16 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (
 	}
 	solo := rule
 	solo.Action = domain.Enforce
-	alone, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{solo}, Exceptions: next.Catalog.Exceptions})
+	layer, err := yaml.Marshal(struct {
+		Version    int                 `yaml:"version"`
+		Rules      []catalog.Rule      `yaml:"rules"`
+		Exceptions []catalog.Exception `yaml:"exceptions,omitempty"`
+	}{2, []catalog.Rule{solo}, next.Catalog.Exceptions})
 	if err != nil {
 		return nil, err
 	}
-	return &Draft{Rule: rule, Engine: next.Engine, Alone: alone, Current: snap.Engine, previous: snap, next: next}, nil
+	alone := engine.PolicySpec{Layers: []engine.Layer{{Name: "draft/" + string(rule.ID), YAML: layer}}}
+	return &Draft{Rule: rule, Candidate: next, Current: snap, Alone: alone, previous: snap, next: next}, nil
 }
 
 // writeAtomic replaces dir/name so a crash never leaves half a file.

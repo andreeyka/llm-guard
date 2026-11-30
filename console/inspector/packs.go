@@ -1,6 +1,8 @@
 package inspector
 
 import (
+	"github.com/andreeyka/llm-guard/console/evaluation"
+	"github.com/andreeyka/llm-guard/engine"
 	"maps"
 	"net/http"
 	"slices"
@@ -99,8 +101,8 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 		Replay:            packReplay{Rules: []packHitDelta{}},
 	}
 	type counts struct{ enforce, observe int }
-	current, candidate := map[domain.RuleID]counts{}, map[domain.RuleID]counts{}
-	add := func(totals map[domain.RuleID]counts, fs replayFindings) {
+	current, candidate := map[string]counts{}, map[string]counts{}
+	add := func(totals map[string]counts, fs replayFindings) {
 		for _, f := range fs.masked {
 			n := totals[f.RuleID]
 			n.enforce++
@@ -112,12 +114,20 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 			totals[f.RuleID] = n
 		}
 	}
-	out.Replay.replayCounts, err = h.replay(r.Context(), req.Flows, replayEngine{before.Engine, true}, replayEngine{after.Engine, true},
-		func(_, _, _ string, old, next replayFindings) {
-			add(current, old)
-			add(candidate, next)
-		})
-	if err != nil {
+	// The catalog diff stands on its own; replay counts need the engine.
+	beforePolicy, err := h.eval.Compile(r.Context(), before.Spec())
+	var afterPolicy *engine.Policy
+	if err == nil {
+		afterPolicy, err = h.eval.Compile(r.Context(), after.Spec())
+	}
+	if err == nil {
+		out.Replay.replayCounts, err = h.replay(r.Context(), req.Flows, beforePolicy, afterPolicy, true,
+			func(_, _, _ string, old, next replayFindings) {
+				add(current, old)
+				add(candidate, next)
+			})
+	}
+	if err != nil && !evaluation.NotImplemented(err) {
 		send(w, nil, err)
 		return
 	}
@@ -127,7 +137,7 @@ func (h handlers) packPreview(w http.ResponseWriter, r *http.Request) {
 		a, b := current[id], candidate[id]
 		if a != b {
 			out.Replay.Rules = append(out.Replay.Rules, packHitDelta{
-				Rule: id, Before: a.enforce, After: b.enforce,
+				Rule: domain.RuleID(id), Before: a.enforce, After: b.enforce,
 				ObservedBefore: a.observe, ObservedAfter: b.observe,
 			})
 		}

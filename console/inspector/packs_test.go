@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -64,6 +65,7 @@ func TestPackChangesRequireWriteAndAudit(t *testing.T) {
 }
 
 func TestPackPreviewEffectiveRulesAndJournal(t *testing.T) {
+	eval := WithEvaluation(evaluationtest.Service(t))
 	snapshot := func(file string) *rulesmgr.Snapshot {
 		t.Helper()
 		dir := t.TempDir()
@@ -98,7 +100,7 @@ func TestPackPreviewEffectiveRulesAndJournal(t *testing.T) {
 		{"analytics", store, false, []Option{WithAnalytics(nil, false, true)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewHandler(tc.reader, nil, append(tc.options, f)...)
+			h := NewHandler(tc.reader, nil, append(tc.options, f, eval)...)
 			w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team","rollback":true,"flows":1}`)
 			var got packPreview
 			if w.Code != 200 || strings.Contains(w.Body.String(), "INV-12345") {
@@ -131,6 +133,7 @@ func TestPackPreviewEffectiveRulesAndJournal(t *testing.T) {
 // Replay reads tool arguments as the proxy does: field rules by member name and
 // structure rules over numbers, with the same exceptions, whatever the style.
 func TestReplayToolArgumentFields(t *testing.T) {
+	eval := WithEvaluation(evaluationtest.Service(t))
 	manager, err := rulesmgr.New(t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +164,7 @@ func TestReplayToolArgumentFields(t *testing.T) {
 		}},
 		{PrivateView{store}, false, map[domain.RuleID]packHitDelta{}},
 	} {
-		h := NewHandler(tc.reader, nil, preview)
+		h := NewHandler(tc.reader, nil, preview, eval)
 		w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team"}`)
 		var got packPreview
 		if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil || got.Replay.Available != tc.available || got.Replay.Partial ||
@@ -180,7 +183,7 @@ func TestReplayToolArgumentFields(t *testing.T) {
 	// inside the arguments string.
 	source := before.RuleYAML["coordinates_bbox"] + "\nscope: {paths: ['/input/0/arguments/bbox']}\n"
 	request := `{"source":` + mustJSON(source) + `,"replaces":"coordinates_bbox"}`
-	h := NewHandler(store, nil, WithRuleControl(manager))
+	h := NewHandler(store, nil, WithRuleControl(manager), eval)
 	w := promotionRequest(h, "POST", "/api/v1/rule-drafts/backtest", request)
 	var draft backtestResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &draft); w.Code != 200 || err != nil || draft.Partial || draft.Rule.Before != 0 || draft.Rule.After != 1 || len(draft.Added) != 1 {

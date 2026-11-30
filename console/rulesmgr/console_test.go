@@ -17,7 +17,7 @@ const inventory = `{"id":"inventory","category":"PII","action":"enforce","patter
 
 func findings(t *testing.T, d *Draft, text string) []domain.Finding {
 	t.Helper()
-	res, err := d.Engine.Detect(context.Background(), text)
+	res, err := d.Candidate.Engine.Detect(context.Background(), text)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,10 +5,9 @@ import (
 	"context"
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
+	"github.com/andreeyka/llm-guard/engine"
 )
 
 type replayCounts struct {
@@ -19,78 +18,63 @@ type replayCounts struct {
 	Partial   bool `json:"partial"`
 }
 
-type replayEngine struct {
-	engine  *detect.Engine
-	observe bool
-}
-
 type replayFindings struct {
-	masked, observed []domain.Finding
+	masked, observed []engine.Finding
 }
 
-// Each catalog and its observer walk the same parsed body with their own
-// active rules, reading the same fields as the proxy.
-func scanReplayFields(ctx context.Context, doc protocol.RequestDocument, format domain.WireFormat, endpoint string, engine *detect.Engine,
-	record func(path, text string, findings []domain.Finding, err error)) error {
-	_, err := doc.RedactFields(format, func(f protocol.Field) ([]domain.BodyEdit, error) {
-		var budget domain.WorkBudget
-		res, err := engine.DetectField(ctx, f.Text, &budget, detect.FieldContext{Endpoint: endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure})
-		record(f.Path, f.Text, res.Findings, err)
-		return nil, ctx.Err()
-	})
-	return err
-}
-
-type replayField struct {
-	path, text string
-	failed     bool
-	result     [2]replayFindings
-}
-
-func (h handlers) compareReplay(ctx context.Context, doc protocol.RequestDocument, rec journal.Record, before, after replayEngine, counts *replayCounts,
-	visit func(flow, path, text string, old, next replayFindings)) {
-	fields := map[string]*replayField{}
-	var ordered []*replayField
-	for side, catalog := range []replayEngine{before, after} {
-		engines := []*detect.Engine{catalog.engine}
-		if catalog.observe && catalog.engine.Observer() != nil {
-			engines = append(engines, catalog.engine.Observer())
-		}
-		for i, engine := range engines {
-			err := scanReplayFields(ctx, doc, domain.WireFormat(rec.Format), cmp.Or(rec.Endpoint, endpoints.CompatibleID), engine,
-				func(path, text string, fs []domain.Finding, err error) {
-					field := fields[path]
-					if field == nil {
-						field = &replayField{path: path, text: text}
-						fields[path] = field
-						ordered = append(ordered, field)
-					}
-					if err != nil {
-						field.failed = true
-					} else if i == 0 {
-						field.result[side].masked = fs
-					} else {
-						field.result[side].observed = fs
-					}
-				})
-			if err != nil {
-				counts.Partial = true
-				return
-			}
+func split(fs []engine.Finding) replayFindings {
+	var out replayFindings
+	for _, f := range fs {
+		if f.Observed {
+			out.observed = append(out.observed, f)
+		} else {
+			out.masked = append(out.masked, f)
 		}
 	}
-	for _, f := range ordered {
-		if f.failed {
+	return out
+}
+
+// requestDocument is a journaled request as the engine walks it. The proxy
+// journals only generation requests: other operations are refused at admission.
+func requestDocument(rec journal.Record) (engine.Document, string) {
+	return engine.Document{Format: engine.Format(rec.Format), Operation: engine.Generate, Body: []byte(rec.OriginalRequest.Text)},
+		cmp.Or(rec.Endpoint, endpoints.CompatibleID)
+}
+
+// replayCapture lets replay return field text: backtest requires reveal.
+var replayCapture = engine.CapturePolicy{Mode: engine.CaptureOriginals, MaxBodyBytes: journal.BodyLimit, MaxFindings: journal.HitLimit, IncludeFindingValues: true}
+
+// compareReplay asks the engine to walk the saved request once and evaluate
+// both pinned policies on the same fields.
+func (h handlers) compareReplay(ctx context.Context, rec journal.Record, current, against *engine.Policy, observe bool, counts *replayCounts,
+	visit func(flow, path, text string, old, next replayFindings)) error {
+	doc, endpoint := requestDocument(rec)
+	res, err := h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateReplay, Capture: replayCapture,
+		Replay: &engine.ReplayRequest{Against: against, Document: doc, EndpointID: endpoint, IncludeObserve: observe}})
+	if err != nil {
+		return err
+	}
+	r := res.Replay
+	if len(r.Current) != len(r.Against) {
+		counts.Partial = true
+		return nil
+	}
+	for i, old := range r.Current {
+		next := r.Against[i]
+		if !old.Coverage.Complete || !next.Coverage.Complete || old.Field.Path != next.Field.Path {
 			counts.Partial = true
 			continue
 		}
 		counts.Fields++
-		visit(rec.ID, f.path, f.text, f.result[0], f.result[1])
+		visit(rec.ID, old.Field.Path, old.Field.Text, split(old.Findings), split(next.Findings))
 	}
+	return nil
 }
 
-// replay compares both catalogs on the same fields using the inspector's privacy-filtered reader.
-func (h handlers) replay(ctx context.Context, limit int, before, after replayEngine,
+// replay compares both policies on the saved requests using the inspector's
+// privacy-filtered reader. An evaluation failure other than a budget stop on
+// one flow ends the replay with that error.
+func (h handlers) replay(ctx context.Context, limit int, current, against *engine.Policy, observe bool,
 	visit func(flow, path, text string, old, next replayFindings)) (replayCounts, error) {
 	var out replayCounts
 	if h.hideReplay || h.reader == nil {
@@ -127,14 +111,20 @@ func (h handlers) replay(ctx context.Context, limit int, before, after replayEng
 				out.Skipped++
 				continue
 			}
-			doc, err := protocol.PrepareRequestDocument([]byte(body.Text))
-			if err != nil {
-				out.Skipped++
-				continue
+			if err := h.compareReplay(ctx, rec, current, against, observe, &out, visit); err != nil {
+				if f := evaluation.Fault(err); f != nil && f.Code != "not_implemented" && ctx.Err() == nil {
+					// A body the engine cannot parse or finish within budget.
+					out.Skipped++
+					continue
+				}
+				if ctx.Err() != nil {
+					out.Partial = true
+					return out, nil
+				}
+				return out, err
 			}
 			out.Available = true
 			out.Flows++
-			h.compareReplay(ctx, doc, rec, before, after, &out, visit)
 		}
 		if page.Next == "" {
 			break

@@ -5,6 +5,7 @@ package inspector
 import (
 	"context"
 	"embed"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -101,11 +102,15 @@ func WithExceptions(f func() []rulesmgr.ExceptionEntry) Option {
 	return func(h *handlers) { h.exceptions = f }
 }
 
+// WithEvaluation runs drafts, examples, snippets and backtests through the
+// engine's public Evaluate. Without it those analyses report not implemented.
+func WithEvaluation(s *evaluation.Service) Option { return func(h *handlers) { h.eval = s } }
+
 // WithRulePromotion controls project file writes when rule control is enabled.
 func WithRulePromotion(enabled bool) Option { return func(h *handlers) { h.promote = enabled } }
 
 func NewHandler(reader Reader, status func() Status, opts ...Option) http.Handler {
-	api := handlers{reader: reader, info: status, promote: true}
+	api := handlers{reader: reader, info: status, promote: true, eval: evaluation.New(nil, nil)}
 	for _, o := range opts {
 		o(&api)
 	}

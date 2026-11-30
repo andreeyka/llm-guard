@@ -1,20 +1,20 @@
 package inspector
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
-	"unicode"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/protocol"
 )
 
 const exampleByteLimit = 4096
@@ -76,21 +76,14 @@ func (h handlers) hitSnippet(w http.ResponseWriter, r *http.Request) {
 	whole := historical && layout.Format == "" && len(layout.Parts) == 1 && layout.Parts[0].Hide != nil && layout.Parts[0].Hide.Capture == catalog.CaptureValue
 	text := hit.Original
 	if !whole {
-		if !rec.OriginalRequest.Available || rec.OriginalRequest.Text == "" {
+		if !rec.OriginalRequest.Available || rec.OriginalRequest.Text == "" || rec.OriginalRequest.Truncated || hit.Path == "" || hit.DecodedEnd <= hit.DecodedStart {
 			unavailable(noOriginal)
 			return
 		}
-		// Resolve the selected hit and its neighbours together. Readers can
-		// share the record's backing slice, so keep all derived data local.
-		hits := slices.Clone(rec.Hits)
-		field := hitField(rec, hit.Path, hits)
-		text = ""
-		if field != "" {
-			if historical {
-				text = compoundExample(ctx, field, hits[idx], hits, rule)
-			} else {
-				text = fallbackExample(field, hits[idx], hits)
-			}
+		text, err = h.exampleAround(ctx, rec, hit, rule, historical)
+		if evaluation.NotImplemented(err) {
+			writeProblem(w, http.StatusNotImplemented, ruleProblem{Kind: "evaluation_unavailable", Message: "Фрагмент недоступен: движок пока не выполняет оценку правил."})
+			return
 		}
 	}
 	if text == "" || len(text) > exampleByteLimit || !utf8.ValidString(text) {
@@ -104,174 +97,30 @@ func (h handlers) hitSnippet(w http.ResponseWriter, r *http.Request) {
 	}{text, hit.RuleID, hit.Value}, nil)
 }
 
-// hitField uses the production protocol walker so nested JSON arguments,
-// escaped characters and byte offsets map the same way as in the guard.
-func hitField(rec journal.Record, path string, hits []journal.Hit) string {
-	if rec.OriginalRequest.Truncated || path == "" {
-		return ""
-	}
-	doc, err := protocol.PrepareRequestDocument([]byte(rec.OriginalRequest.Text))
+// exampleAround asks the engine for the smallest context around the decoded
+// hit that the rule still finds, without bytes of other findings. The engine
+// walks the saved request itself; a historical rule is evaluated in isolation.
+func (h handlers) exampleAround(ctx context.Context, rec journal.Record, hit journal.Hit, rule catalog.Rule, historical bool) (string, error) {
+	snap := h.control.Snapshot()
+	current, err := h.eval.Policy(ctx, snap.Revision, snap.Spec())
 	if err != nil {
-		return ""
+		return "", err
 	}
-	var field string
-	var points []int
-	res, err := doc.RedactFields(domain.WireFormat(rec.Format), func(f protocol.Field) ([]domain.BodyEdit, error) {
-		// A structure has no text of its own: its hits name its numbers.
-		if f.Path != path || f.Structure != "" {
-			return nil, nil
-		}
-		text := f.Text
-		field = text
-		for _, h := range hits {
-			if h.Path != path || h.Direction != "request" {
-				continue
-			}
-			if h.DecodedStart == 0 && h.DecodedEnd == 0 {
-				// Older records only know the raw offsets. Use every decoded
-				// rune boundary to recover all such hits in one projection.
-				points = points[:0]
-				for i := range text {
-					points = append(points, i)
-				}
-				points = append(points, len(text))
-				break
-			}
-			points = append(points, h.DecodedStart, h.DecodedEnd)
-		}
-		slices.Sort(points)
-		points = slices.Compact(points)
-		edits := make([]domain.BodyEdit, len(points))
-		for i, pos := range points {
-			if pos < 0 || pos > len(text) || (pos < len(text) && !utf8.RuneStart(text[pos])) {
-				return nil, nil
-			}
-			edits[i] = domain.BodyEdit{Start: pos, End: pos}
-		}
-		return edits, nil
-	})
-	if err != nil || len(points) == 0 || len(res.Edits) != len(points) {
-		return ""
-	}
-	local := func(wire int) int {
-		i, ok := slices.BinarySearchFunc(res.Edits, wire, func(e domain.BodyEdit, offset int) int { return cmp.Compare(e.Start, offset) })
-		if !ok {
-			return -1
-		}
-		return points[i]
-	}
-	for i := range hits {
-		h := &hits[i]
-		if h.Direction != "request" || h.Path != path {
-			continue
-		}
-		start, end := local(h.Start), local(h.End)
-		if start < 0 || end <= start || field[start:end] != h.Original {
-			return ""
-		}
-		if (h.DecodedStart != 0 || h.DecodedEnd != 0) && (h.DecodedStart != start || h.DecodedEnd != end) {
-			return ""
-		}
-		h.DecodedStart, h.DecodedEnd = start, end
-	}
-	return field
-}
-
-// If the historical pattern is gone, use only the word surrounding the
-// verified hit. Never include another rule's adjoining value.
-func fallbackExample(field string, hit journal.Hit, hits []journal.Hit) string {
-	left, right := hit.DecodedStart, hit.DecodedEnd
-	for left > 0 {
-		r, n := utf8.DecodeLastRuneInString(field[:left])
-		if unicode.IsSpace(r) || right-left+n > exampleByteLimit {
-			break
-		}
-		left -= n
-	}
-	for right < len(field) {
-		r, n := utf8.DecodeRuneInString(field[right:])
-		if unicode.IsSpace(r) || right-left+n > exampleByteLimit {
-			break
-		}
-		right += n
-	}
-	for _, other := range hits {
-		if other.Direction != "request" || other.Path != hit.Path || other.RuleID == hit.RuleID {
-			continue
-		}
-		switch {
-		case other.DecodedEnd <= hit.DecodedStart:
-			left = max(left, other.DecodedEnd)
-		case other.DecodedStart >= hit.DecodedEnd:
-			right = min(right, other.DecodedStart)
-		case other.DecodedStart < hit.DecodedStart || other.DecodedEnd > hit.DecodedEnd:
-			return ""
+	doc, endpoint := requestDocument(rec)
+	req := &engine.HitExampleRequest{Document: doc, EndpointID: endpoint, Path: hit.Path, RuleID: hit.RuleID,
+		Hit: engine.Span{Start: hit.DecodedStart, End: hit.DecodedEnd}, ContextBytes: exampleByteLimit}
+	if historical {
+		if req.RuleYAML, err = yaml.Marshal(rule); err != nil {
+			return "", err
 		}
 	}
-	return field[left:right]
-}
-
-// compoundExample starts with the historical regex match containing this
-// specific hidden part. Expand only when a context-sensitive rule needs it.
-func compoundExample(ctx context.Context, field string, hit journal.Hit, hits []journal.Hit, rule catalog.Rule) string {
-	re, err := detect.CompilePattern(rule)
+	res, err := h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Capture: replayCapture,
+		Examples: &engine.ExamplesRequest{RuleID: hit.RuleID, Hit: req}})
 	if err != nil {
-		return ""
+		return "", err
 	}
-	for _, span := range re.FindAllStringIndex(field, -1) {
-		if span[0] <= hit.DecodedStart && hit.DecodedEnd <= span[1] && span[1]-span[0] <= exampleByteLimit {
-			return matchingContext(ctx, field, hit, hits, span[0], span[1], rule)
-		}
+	if res.HitExample == nil || !res.HitExample.Available {
+		return "", nil
 	}
-	return ""
-}
-
-func matchingContext(ctx context.Context, field string, hit journal.Hit, hits []journal.Hit, start, end int, rule catalog.Rule) string {
-	lo, hi := 0, len(field)
-	for _, other := range hits {
-		if other.Direction != "request" || other.Path != hit.Path || other.ID == hit.ID {
-			continue
-		}
-		switch {
-		case other.DecodedEnd <= start:
-			lo = max(lo, other.DecodedEnd)
-		case other.DecodedStart >= end:
-			hi = min(hi, other.DecodedStart)
-		case other.RuleID != hit.RuleID && (other.DecodedStart < hit.DecodedStart || other.DecodedEnd > hit.DecodedEnd):
-			// A different finding would expose additional sensitive bytes.
-			return ""
-		}
-	}
-	rule.Action = domain.Enforce
-	engine, err := detect.New(catalog.Catalog{Rules: []catalog.Rule{rule}})
-	if err != nil {
-		return ""
-	}
-	remaining := exampleByteLimit - (end - start)
-	for _, radius := range []int{0, 16, 64, 256, 1024, exampleByteLimit} {
-		before := min(start-lo, radius, remaining/2)
-		after := min(hi-end, radius, remaining-before)
-		before = min(start-lo, radius, remaining-after)
-		left, right := start-before, end+after
-		for left < start && !utf8.RuneStart(field[left]) {
-			left++
-		}
-		for right < len(field) && !utf8.RuneStart(field[right]) {
-			right--
-		}
-		sample := field[left:right]
-		result, err := engine.DetectSample(ctx, sample, rule.Field)
-		if err != nil {
-			return ""
-		}
-		for _, finding := range result.Findings {
-			if int(finding.Span.Start)+left == hit.DecodedStart && int(finding.Span.End)+left == hit.DecodedEnd {
-				return sample
-			}
-		}
-		if left == lo && right == hi {
-			break
-		}
-	}
-	return ""
+	return res.HitExample.Text, nil
 }

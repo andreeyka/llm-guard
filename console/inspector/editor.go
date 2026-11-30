@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/evaluation"
+	"github.com/andreeyka/llm-guard/engine"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -248,6 +250,15 @@ func writeProblem(w http.ResponseWriter, code int, p ruleProblem) {
 	}{p})
 }
 
+// sendEvaluationError reports an analysis the engine refused or cannot run yet.
+func sendEvaluationError(w http.ResponseWriter, err error) {
+	code := http.StatusUnprocessableEntity
+	if evaluation.NotImplemented(err) {
+		code = http.StatusNotImplemented
+	}
+	writeProblem(w, code, evaluationProblem(err))
+}
+
 // ruleModel turns rule YAML into the JSON object the form edits.
 func ruleModel(source string) (any, error) {
 	var m any
@@ -260,21 +271,14 @@ func ruleModel(source string) (any, error) {
 	return m, nil
 }
 
-// captureNames lists the named groups of a pattern so the form can offer them.
-func captureNames(model any) []string {
-	m, _ := model.(map[string]any)
-	pattern, _ := m["pattern"].(string)
-	re, err := detect.CompilePattern(catalog.Rule{Pattern: pattern})
-	if err != nil {
-		return nil
+// captureNames lists the named groups of a rule so the form can offer them.
+// The engine's editor evaluation reports them; without it the list is empty.
+func (h handlers) captureNames(ctx context.Context, source string) []string {
+	res, err := h.eval.Evaluate(ctx, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(source)}})
+	if err != nil || res.Editor == nil {
+		return []string{}
 	}
-	names := []string{}
-	for i, n := range re.SubexpNames() {
-		if i > 0 && n != "" && !slices.Contains(names, n) {
-			names = append(names, n)
-		}
-	}
-	return names
+	return append([]string{}, res.Editor.CaptureNames...)
 }
 
 type segment struct {
@@ -308,19 +312,82 @@ type draftResponse struct {
 	Observed []match `json:"observed"`
 }
 
-func overlaps(a, b domain.Span) bool { return a.Start < b.End && b.Start < a.End }
+func overlaps(a, b engine.Span) bool { return a.Start < b.End && b.Start < a.End }
 
-func findingAt(fs []domain.Finding, span domain.Span) *domain.Finding {
+// sampleSpan is the finding's position in the evaluated field text.
+func sampleSpan(f engine.Finding) engine.Span {
+	switch {
+	case f.Decoded != nil:
+		return *f.Decoded
+	case f.Source != nil:
+		return *f.Source
+	}
+	return engine.Span{}
+}
+
+func findingAt(fs []engine.Finding, span engine.Span) *engine.Finding {
 	for i := range fs {
-		if overlaps(fs[i].Span, span) {
+		if overlaps(sampleSpan(fs[i]), span) {
 			return &fs[i]
 		}
 	}
 	return nil
 }
 
-func sameFinding(fs []domain.Finding, f domain.Finding) bool {
-	return slices.ContainsFunc(fs, func(g domain.Finding) bool { return g.Span == f.Span && g.RuleID == f.RuleID })
+func sameFinding(fs []engine.Finding, f engine.Finding) bool {
+	return slices.ContainsFunc(fs, func(g engine.Finding) bool { return sampleSpan(g) == sampleSpan(f) && g.RuleID == f.RuleID })
+}
+
+// evaluationProblem tells the editor why the engine could not evaluate.
+func evaluationProblem(err error) ruleProblem {
+	if evaluation.NotImplemented(err) {
+		return ruleProblem{Kind: "evaluation_unavailable", Message: "Проверка недоступна: движок пока не выполняет оценку правил (Evaluate)."}
+	}
+	return ruleProblem{Kind: "scan", Message: "the sample could not be scanned within the work budget"}
+}
+
+// draftPolicies compiles the catalog in service, the catalog with the draft
+// and the draft alone through the public engine API.
+func (h handlers) draftPolicies(ctx context.Context, d *rulesmgr.Draft) (current, candidate, alone *engine.Policy, err error) {
+	if current, err = h.eval.Policy(ctx, d.Current.Revision, d.Current.Spec()); err != nil {
+		return
+	}
+	if candidate, err = h.eval.Compile(ctx, d.Candidate.Spec()); err != nil {
+		return
+	}
+	alone, err = h.eval.Compile(ctx, d.Alone)
+	return
+}
+
+func selector(f *catalog.FieldSelector) *engine.SampleSelector {
+	if f == nil {
+		return nil
+	}
+	return &engine.SampleSelector{Keys: f.Keys, Structure: string(f.Structure)}
+}
+
+// sampleFindings evaluates the sample the legacy way: the rule's selector
+// applies, contextual scope does not, as DetectSample did.
+func (h handlers) sampleFindings(ctx context.Context, current, draft *engine.Policy, sample string, field *catalog.FieldSelector) (engine.BacktestResult, error) {
+	in := &engine.FieldSample{Text: sample, Mode: engine.SelectorOnlySample, Selector: selector(field)}
+	res, err := h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Capture: replayCapture,
+		Draft: &engine.DraftRequest{Draft: draft, Cases: []engine.EvaluationCase{{ID: "sample", Sample: in}}}})
+	if err != nil {
+		return engine.BacktestResult{}, err
+	}
+	if len(res.Draft) != 1 {
+		return engine.BacktestResult{}, &engine.Fault{Code: "refused", Stage: "evaluate"}
+	}
+	return res.Draft[0], nil
+}
+
+func findingsOf(fields []engine.FieldEvaluation) []engine.Finding {
+	var out []engine.Finding
+	for _, f := range fields {
+		out = append(out, f.Findings...)
+	}
+	slices.SortStableFunc(out, func(a, b engine.Finding) int { return sampleSpan(a).Start - sampleSpan(b).Start })
+	return out
 }
 
 func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
@@ -332,13 +399,15 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "draft too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	out := draftResponse{Segments: []segment{}, Shadowed: []match{}, Lost: []match{}, Observed: []match{}}
 	out.Model, _ = ruleModel(req.Source)
 	d, err := h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	if err != nil {
 		p, _ := problem(err)
 		out.Error = &p
-		out.Captures = captureNames(out.Model)
+		out.Captures = h.captureNames(ctx, req.Source)
 		if req.Sample != "" {
 			out.Segments = append(out.Segments, segment{Text: req.Sample})
 		}
@@ -352,64 +421,69 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	out.YAML = string(canonical)
 	out.Model, _ = ruleModel(out.YAML)
-	out.Captures = captureNames(out.Model)
+	out.Captures = h.captureNames(ctx, out.YAML)
 	if req.Sample == "" {
 		send(w, out, nil)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	results := make([][]domain.Finding, 3)
-	for i, e := range []*detect.Engine{d.Engine, d.Alone, d.Current} {
-		res, err := e.DetectSample(ctx, req.Sample, d.Rule.Field)
-		if err != nil {
-			p := ruleProblem{Kind: "scan", Message: "the sample could not be scanned within the work budget"}
-			out.Error = &p
-			send(w, out, nil)
-			return
-		}
-		results[i] = res.Findings
+	fail := func(err error) {
+		p := evaluationProblem(err)
+		out.Error = &p
+		out.Segments = append(out.Segments[:0], segment{Text: req.Sample})
+		send(w, out, nil)
 	}
-	drafted, alone, current := results[0], results[1], results[2]
+	current, candidate, solo, err := h.draftPolicies(ctx, d)
+	if err != nil {
+		fail(err)
+		return
+	}
+	withDraft, err := h.sampleFindings(ctx, current, candidate, req.Sample, d.Rule.Field)
+	if err != nil {
+		fail(err)
+		return
+	}
+	alone, err := h.sampleFindings(ctx, current, solo, req.Sample, d.Rule.Field)
+	if err != nil {
+		fail(err)
+		return
+	}
+	drafted, observed := split(findingsOf(withDraft.Draft)).masked, split(findingsOf(withDraft.Draft)).observed
 	at := 0
+	text := func(f engine.Finding) string { s := sampleSpan(f); return req.Sample[s.Start:s.End] }
 	for _, f := range drafted {
-		if int(f.Span.Start) > at {
-			out.Segments = append(out.Segments, segment{Text: req.Sample[at:f.Span.Start]})
+		s := sampleSpan(f)
+		if s.Start > at {
+			out.Segments = append(out.Segments, segment{Text: req.Sample[at:s.Start]})
 		}
-		out.Segments = append(out.Segments, segment{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type), Category: string(f.Category)})
-		at = int(f.Span.End)
+		out.Segments = append(out.Segments, segment{Text: text(f), Rule: f.RuleID, Type: f.EntityType, Category: string(domain.EntityType(f.EntityType).Category())})
+		at = s.End
 	}
 	if at < len(req.Sample) {
 		out.Segments = append(out.Segments, segment{Text: req.Sample[at:]})
 	}
 	if d.Rule.Action == domain.Enforce {
-		for _, f := range alone {
-			if g := findingAt(drafted, f.Span); g == nil || g.RuleID != d.Rule.ID {
-				m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}
+		for _, f := range split(findingsOf(alone.Draft)).masked {
+			if g := findingAt(drafted, sampleSpan(f)); g == nil || g.RuleID != string(d.Rule.ID) {
+				m := match{Text: text(f), Rule: f.RuleID, Type: f.EntityType}
 				if g != nil {
-					m.By = string(g.RuleID)
+					m.By = g.RuleID
 				}
 				out.Shadowed = append(out.Shadowed, m)
 			}
 		}
 	}
-	if obs := d.Engine.Observer(); obs != nil {
-		res, err := obs.DetectSample(ctx, req.Sample, d.Rule.Field)
-		if err == nil {
-			for _, f := range res.Findings {
-				m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}
-				if g := findingAt(drafted, f.Span); g != nil {
-					m.By = string(g.RuleID)
-				}
-				out.Observed = append(out.Observed, m)
-			}
+	for _, f := range observed {
+		m := match{Text: text(f), Rule: f.RuleID, Type: f.EntityType}
+		if g := findingAt(drafted, sampleSpan(f)); g != nil {
+			m.By = g.RuleID
 		}
+		out.Observed = append(out.Observed, m)
 	}
-	for _, f := range current {
+	for _, f := range split(findingsOf(withDraft.Current)).masked {
 		if !sameFinding(drafted, f) {
-			m := match{Text: req.Sample[f.Span.Start:f.Span.End], Rule: string(f.RuleID), Type: string(f.Type)}
-			if g := findingAt(drafted, f.Span); g != nil {
-				m.By = string(g.RuleID)
+			m := match{Text: text(f), Rule: f.RuleID, Type: f.EntityType}
+			if g := findingAt(drafted, sampleSpan(f)); g != nil {
+				m.By = g.RuleID
 			}
 			out.Lost = append(out.Lost, m)
 		}
@@ -443,9 +517,12 @@ type backtestResponse struct {
 	Gone   []example   `json:"gone"`
 }
 
-func snippet(text string, span domain.Span, flow, path string, rule domain.RuleID) example {
+func snippet(text string, span engine.Span, flow, path string, rule string) example {
 	const around = 40
-	start, end := int(span.Start), int(span.End)
+	start, end := span.Start, span.End
+	if start < 0 || end > len(text) || start > end {
+		return example{Flow: flow, Path: path, Rule: rule}
+	}
 	from, to := max(0, start-around), min(len(text), end+around)
 	for from > 0 && !utf8.RuneStart(text[from]) {
 		from--
@@ -453,7 +530,7 @@ func snippet(text string, span domain.Span, flow, path string, rule domain.RuleI
 	for to < len(text) && !utf8.RuneStart(text[to]) {
 		to++
 	}
-	return example{Flow: flow, Path: path, Rule: string(rule), Before: text[from:start], Text: text[start:end], After: text[end:to]}
+	return example{Flow: flow, Path: path, Rule: rule, Before: text[from:start], Text: text[start:end], After: text[end:to]}
 }
 
 // ruleBacktest replays the original requests of recent flows through the
@@ -474,40 +551,46 @@ func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := backtestResponse{Rule: ruleDelta{Rule: string(d.Rule.ID)}, Others: []ruleDelta{}, Added: []example{}, Gone: []example{}}
-	before, after := map[domain.RuleID]int{}, map[domain.RuleID]int{}
-	out.replayCounts, err = h.replay(r.Context(), req.Flows, replayEngine{engine: d.Current}, replayEngine{d.Engine, d.Rule.Action == domain.Observe},
+	current, candidate, _, err := h.draftPolicies(r.Context(), d)
+	if err != nil {
+		sendEvaluationError(w, err)
+		return
+	}
+	before, after := map[string]int{}, map[string]int{}
+	out.replayCounts, err = h.replay(r.Context(), req.Flows, current, candidate, d.Rule.Action == domain.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
 				before[f.RuleID]++
 				if len(out.Gone) < maxExamples && !sameFinding(now.masked, f) {
-					out.Gone = append(out.Gone, snippet(text, f.Span, flow, path, f.RuleID))
+					out.Gone = append(out.Gone, snippet(text, sampleSpan(f), flow, path, f.RuleID))
 				}
 			}
 			for _, f := range now.observed {
-				if f.RuleID == d.Rule.ID {
+				if f.RuleID == string(d.Rule.ID) {
 					out.Rule.Observed++
 				}
 			}
 			for _, f := range now.masked {
 				after[f.RuleID]++
 				if len(out.Added) < maxExamples && !sameFinding(old.masked, f) {
-					out.Added = append(out.Added, snippet(text, f.Span, flow, path, f.RuleID))
+					out.Added = append(out.Added, snippet(text, sampleSpan(f), flow, path, f.RuleID))
 				}
 			}
 		})
 	if err != nil {
-		send(w, nil, err)
+		sendEvaluationError(w, err)
 		return
 	}
-	out.Rule.Before, out.Rule.After = before[d.Rule.ID], after[d.Rule.ID]
-	for id := range before {
-		if _, ok := after[id]; !ok {
-			after[id] = 0
+	id := string(d.Rule.ID)
+	out.Rule.Before, out.Rule.After = before[id], after[id]
+	for rule := range before {
+		if _, ok := after[rule]; !ok {
+			after[rule] = 0
 		}
 	}
-	for id, n := range after {
-		if id != d.Rule.ID && n != before[id] {
-			out.Others = append(out.Others, ruleDelta{Rule: string(id), Before: before[id], After: n})
+	for rule, n := range after {
+		if rule != id && n != before[rule] {
+			out.Others = append(out.Others, ruleDelta{Rule: rule, Before: before[rule], After: n})
 		}
 	}
 	slices.SortFunc(out.Others, func(a, b ruleDelta) int { return strings.Compare(a.Rule, b.Rule) })

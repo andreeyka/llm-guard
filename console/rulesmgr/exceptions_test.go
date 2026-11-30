@@ -3,10 +3,12 @@ package rulesmgr
 import (
 	"context"
 	"errors"
+	"github.com/andreeyka/llm-guard/engine/ruleset"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine/catalog"
@@ -137,9 +139,21 @@ func TestIsolatedDraftAndExamplesApplyExceptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := draft.Alone.Detect(context.Background(), "see INV-1234")
-	if err != nil || len(result.Findings) != 0 {
-		t.Fatal(result, err)
+	// The alone policy is a self-contained layer: the draft, enforced, and
+	// the effective exceptions, with no built-in catalog. The internal loader
+	// needs at least one built-in rule, so the check adds an inert one.
+	if draft.Alone.Builtins != nil || len(draft.Alone.Layers) != 1 {
+		t.Fatalf("alone spec %+v", draft.Alone)
+	}
+	alone, err := ruleset.Compile(ruleset.Input{Builtins: placeholderBuiltins, Layers: []catalog.LayerFile{{Name: draft.Alone.Layers[0].Name, Data: draft.Alone.Layers[0].YAML}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]int{"see INV-1234": 0, "see INV-3333": 1} {
+		result, err := alone.Engine.Detect(context.Background(), text)
+		if err != nil || len(result.Findings) != want {
+			t.Fatal(text, result, err)
+		}
 	}
 }
 
@@ -195,3 +209,5 @@ func TestExceptionPreservesMultilineText(t *testing.T) {
 		t.Fatal("changed exception text")
 	}
 }
+
+var placeholderBuiltins = fstest.MapFS{"placeholder.yaml": {Data: []byte("version: 2\nrules:\n  - id: placeholder\n    category: PII\n    action: enforce\n    pattern: 'PLACEHOLDER-[0-9]{40}'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n")}}
