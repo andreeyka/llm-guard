@@ -6,8 +6,10 @@
 #   3. внешний модуль собирается без replace и без go.work: engine берётся как
 #      версия из файлового GOPROXY (git archive закоммиченного HEAD:engine),
 #      а его зависимости — из локального кеша модулей. Потребитель использует
-#      только engine и engine/rules; импорт engine/internal/... обязан
-#      провалиться.
+#      только engine и engine/rules: маскирует запрос и объявляет в Go правила
+#      со всеми типизированными значениями модели (флаги, границы,
+#      специфичность, проверки, примеры, структуры, раскладки). Импорт
+#      engine/internal/... обязан провалиться.
 #
 #   scripts/check-engine-module.sh [ревизия]   (по умолчанию HEAD)
 #
@@ -62,8 +64,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/rules"
@@ -101,8 +106,68 @@ func main() {
 	if r.Action != engine.ForwardProtected || bytes.Contains(r.Body, []byte(secret)) {
 		fail(fmt.Errorf("not masked: %v %v", r.Action, r.Fault))
 	}
-	fmt.Printf("masked with %d rules, revision %.12s\n", len(set.Catalog.Rules), p.Revision())
+	declared := declare()
+	fmt.Printf("masked with %d rules, revision %.12s; declared %d typed rules in Go\n", len(set.Catalog.Rules), p.Revision(), declared)
 }
+
+// declare builds rules with every typed value of the public model in Go,
+// writes them as a layer and compiles it on both sides: rules.Compile for
+// control and engine.Compile for data.
+func declare() int {
+	minimum := 3
+	doc := rules.Document{Version: rules.Version, Rules: []rules.Rule{{
+		ID: "check_ticket", Title: "Ticket", Tags: []string{"check"}, Category: rules.CategoryPII, Action: rules.Enforce,
+		Scope:   rules.Scope{Paths: []string{"/messages/*/content"}},
+		Pattern: `TCK-[0-9]{6}`, Flags: []rules.RegexFlag{rules.RegexFlagIgnoreCase, rules.RegexFlagMultiline},
+		Boundary: rules.BoundaryWord, Specificity: rules.SpecificityExplicitContext,
+		Layout: rules.Layout{Value: rules.CaptureMatch, Parts: []rules.LayoutPart{
+			{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: rules.EntityType("asset_id")}},
+		}},
+		Keywords:  []rules.Keyword{{Value: "ticket", Boundary: rules.KeywordBoth}},
+		MinLength: minimum,
+		Checks:    []rules.Check{{ID: rules.CheckID("mixed_chars")}},
+		Examples:  &rules.Examples{Match: []string{"ticket TCK-123456"}, Skip: []string{"ticket TCK-12"}},
+	}, {
+		ID: "check_point", Category: rules.CategoryPII, Action: rules.Observe,
+		Field:   &rules.FieldSelector{Structure: rules.GeoPoint},
+		Pattern: `.+`,
+		Layout: rules.Layout{Value: rules.CaptureMatch, Parts: []rules.LayoutPart{
+			{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: rules.EntityType("coordinates")}},
+		}},
+	}, {
+		ID: "check_assignment", Category: rules.CategorySecrets, Action: rules.Disabled,
+		Pattern: `key=([0-9a-f]{32,64})`, Boundary: rules.BoundaryNone,
+		Checks: []rules.Check{{ID: rules.CheckAssignmentValue, AssignmentValue: &rules.AssignmentValue{MinWidth: 32, MaxWidth: 64}}},
+		Layout: rules.Layout{Value: rules.Capture("$1"), Parts: []rules.LayoutPart{
+			{Literal: ptr(rules.Literal("key="))},
+			{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: rules.EntityType("secret")}},
+		}},
+	}}}
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		fail(err)
+	}
+	for _, r := range doc.Rules {
+		if err := r.Validate(); err != nil {
+			fail(fmt.Errorf("%s: %w", r.ID, err))
+		}
+	}
+	if _, err := rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "declared.yaml", Data: data}}}); err != nil {
+		fail(fmt.Errorf("declared rules: %w\n%s", err, data))
+	}
+	if _, err := engine.Compile(context.Background(), engine.PolicySpec{Budget: engine.DefaultBudget(),
+		Layers: []engine.Layer{{Name: "declared.yaml", YAML: data}}}); err != nil {
+		fail(fmt.Errorf("declared rules, policy: %w", err))
+	}
+	var e *rules.ConfigError
+	_, err = rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "bad.yaml", Data: []byte("version: 2\nrules:\n  - {id: x, category: PII, action: enforce, pattern: '([', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n")}}})
+	if !errors.As(err, &e) || e.Kind != rules.ConfigErrorInvalidRegex {
+		fail(fmt.Errorf("invalid rule: %v", err))
+	}
+	return len(doc.Rules)
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, err)
