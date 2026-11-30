@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime"
@@ -385,23 +387,42 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 	return RequestResult{Action: x.action, Body: bytes.Clone(x.body), Changed: !bytes.Equal(x.body, d.Body), Coverage: x.coverage}
 }
 
-// mask runs the whole request transaction; nothing is kept unless it succeeds.
+// revisionKey separates arbitrary scope parts, including embedded NUL bytes.
+func revisionKey(parts ...string) string {
+	h := sha256.New()
+	var size [8]byte
+	for _, part := range parts {
+		binary.BigEndian.PutUint64(size[:], uint64(len(part)))
+		h.Write(size[:])
+		h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// mask stages the request; process-cache memoization is not transactional.
 func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	p := x.p
 	body := d.Body
-	credentials := x.capture[stageOriginalRequest].addRequest(x.format, body)
-	switch {
-	case x.terminal != nil:
+	if x.terminal != nil {
 		return x.terminal
+	}
+	if err := ctx.Err(); err != nil {
+		return contextFault(StageMask, err)
+	}
+	if uint64(len(body)) > p.budget.MaxBodyBytes {
+		x.capture[stageOriginalRequest].measure(len(body))
+		return fault(CodeBodyLimit, StageMask)
+	}
+	capFormat := x.format
+	if d.Format != x.format {
+		capFormat = ""
+	}
+	credentials := x.capture[stageOriginalRequest].addRequest(capFormat, body)
+	switch {
 	case d.Format != x.format:
 		return fault(CodeFormatMismatch, StageMask)
 	case d.Operation != x.op:
 		return fault(CodeOperationMismatch, StageMask)
-	case uint64(len(d.Body)) > p.budget.MaxBodyBytes:
-		return fault(CodeBodyLimit, StageMask)
-	}
-	if err := ctx.Err(); err != nil {
-		return contextFault(StageMask, err)
 	}
 	meta, err := readMeta(x.format, body)
 	if err != nil {
@@ -444,7 +465,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	cached := x.e.cache != nil && p.mode == MaskMode && x.scope.Backend != ""
 	if cached {
 		turn.Cache = x.e.cache
-		turn.Revision = strings.Join([]string{string(p.revision), x.scope.Tenant, x.scope.Client, x.scope.Backend, x.keyID}, "\x00")
+		turn.Revision = revisionKey(string(p.revision), x.scope.Tenant, x.scope.Client, x.scope.Backend, x.keyID)
 	}
 	engine := p.set.Engine
 	var out []byte
@@ -465,6 +486,8 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 			turn.DiscardCache()
 			return x.budgetFault(coreFault(StageMask, err), budget)
 		}
+		// The process cache memoizes deterministic replacements, not exchange
+		// acceptance. Publish now to release pins before observation and host I/O.
 		turn.PublishCache()
 	}
 	x.coverage = Coverage{Complete: true, FieldsVisited: uint64(turn.Fields), Work: work(budget.Used())}
@@ -610,7 +633,6 @@ func (x *Exchange) Verify(ctx context.Context, d Document) VerificationResult {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	digest := sha256.Sum256(d.Body)
 	switch {
 	case x.terminal != nil:
 		return VerificationResult{Fault: x.terminal}
@@ -622,7 +644,9 @@ func (x *Exchange) Verify(ctx context.Context, d Document) VerificationResult {
 		return VerificationResult{Fault: fault(CodeFormatMismatch, StageVerify)}
 	case d.Operation != x.op:
 		return VerificationResult{Fault: fault(CodeOperationMismatch, StageVerify)}
-	case subtle.ConstantTimeCompare(digest[:], x.digest[:]) != 1:
+	}
+	digest := sha256.Sum256(d.Body)
+	if subtle.ConstantTimeCompare(digest[:], x.digest[:]) != 1 {
 		return VerificationResult{Fault: fault(CodeDigestMismatch, StageVerify)}
 	}
 	return VerificationResult{Verified: true}
@@ -682,6 +706,57 @@ func mediaOf(t string) media {
 	return mediaOther
 }
 
+// responseShape is shared by buffered and streaming response admission.
+type responseShape uint8
+
+const (
+	passResponse responseShape = iota
+	jsonResponse
+	sseResponse
+	pendingResponse
+)
+
+// classifyResponse admits JSON/SSE media, then honors explicit framing. Auto
+// sniffs the same prefix in both paths; only an empty clean EOF uses media as
+// a hint. A partial initial BOM is held without counting as progress.
+func classifyResponse(info ResponseInfo, prefix []byte, eof bool) responseShape {
+	kind := mediaOf(info.MediaType)
+	if info.StatusCode < 200 || info.StatusCode > 299 || kind == mediaOther {
+		return passResponse
+	}
+	switch info.Framing {
+	case RawSSE:
+		return sseResponse
+	case JSONDocument:
+		return jsonResponse
+	}
+	bom := []byte("\xef\xbb\xbf")
+	if len(prefix) > 0 && len(prefix) < len(bom) && bytes.HasPrefix(bom, prefix) {
+		if !eof {
+			return pendingResponse
+		}
+		return passResponse
+	}
+	trimmed := bytes.TrimLeft(bytes.TrimPrefix(prefix, bom), " \t\r\n")
+	if len(trimmed) == 0 {
+		if !eof {
+			return pendingResponse
+		}
+		if kind == mediaSSE {
+			return sseResponse
+		}
+		return jsonResponse
+	}
+	switch c := trimmed[0]; {
+	case c == '{' || c == '[':
+		return jsonResponse
+	case c == ':' || c >= 'a' && c <= 'z':
+		return sseResponse
+	default:
+		return passResponse
+	}
+}
+
 // respond validates the response metadata and claims the response path.
 func (x *Exchange) respond(ctx context.Context, info ResponseInfo, stage string) *Fault {
 	switch {
@@ -707,13 +782,14 @@ func (x *Exchange) respond(ctx context.Context, info ResponseInfo, stage string)
 func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op.restored() }
 
 // Restore processes one buffered response after a successful Mask, exclusively
-// of StartStream. Non-2xx or non-JSON media types pass upstream unchanged without
+// of StartStream. Non-2xx or media types outside JSON/SSE pass upstream unchanged without
 // restoration. Recoverable parse/restore failure also returns PassUpstream with a
 // diagnostic Fault. Invalid lifecycle/identity, cancellation and required-audit
 // failures Abort without bytes. Invalid/missing status or framing
 // refuses; the host must supply actual response metadata, never infer another body.
-// A buffered RawSSE body (or an SSE media type under Auto) is restored as a
-// complete stream. Responses of count_tokens, embed and store, redact and observe exchanges
+// Explicit framing selects JSON or SSE after media admission. Auto sniffs the
+// first significant byte, just like StartStream; buffered SSE is a complete stream.
+// Responses of count_tokens, embed and store, redact and observe exchanges
 // carry nothing to restore and are delivered unchanged.
 func (x *Exchange) Restore(ctx context.Context, info ResponseInfo, body []byte) ResponseResult {
 	if !x.usable() {
@@ -744,19 +820,28 @@ func (x *Exchange) restore(ctx context.Context, info ResponseInfo, body []byte) 
 		x.resp = response{done: true, partial: true}
 		return ResponseResult{Action: PassUpstream, Body: bytes.Clone(body), Partial: true, Fault: f}
 	}
-	kind := mediaOf(info.MediaType)
+	shape := classifyResponse(info, nil, false)
 	switch {
 	case info.StatusCode < 200 || info.StatusCode > 299:
 		return pass(nil)
 	case !x.restores():
 		x.resp = response{done: true, delivered: true}
 		return ResponseResult{Action: Deliver, Body: bytes.Clone(body)}
+	case shape == passResponse:
+		return pass(nil)
 	case uint64(len(body)) > x.p.budget.MaxBodyBytes:
 		return pass(fault(CodeBodyLimit, StageRestore))
-	case kind == mediaSSE && info.Framing != JSONDocument:
-		return x.restoreStream(ctx, body)
-	case kind != mediaJSON || info.Framing == RawSSE:
+	}
+	switch classifyResponse(info, body, true) {
+	case passResponse:
 		return pass(nil)
+	case sseResponse:
+		return x.restoreStream(ctx, body)
+	}
+	// Like a bare stream block, whitespace carries no JSON event to restore.
+	if len(body) > 0 && len(bytes.TrimSpace(body)) == 0 {
+		x.resp = response{done: true, delivered: true}
+		return ResponseResult{Action: Deliver, Body: bytes.Clone(body)}
 	}
 	out, hits, err := protocol.DemaskObserved(ctx, body, domain.WireFormat(x.format), &x.turn)
 	if err != nil {
@@ -894,6 +979,11 @@ func (x *Exchange) Finish(ctx context.Context, d Delivery) Completion {
 	x.completion = c
 	x.turn, x.body, x.ancestor, x.fingerprints = maskcore.Turn{}, nil, nil, nil
 	x.resp.hits, x.resp.confirmed = nil, nil
+	x.capture = [4]capturedStage{}
+	x.masked = false
+	if x.stream != nil {
+		x.stream.ws, x.stream.undecided = nil, nil
+	}
 	return c
 }
 
