@@ -1,0 +1,44 @@
+{
+  "id": "deepseek-fim",
+  "url": "https://api.deepseek.com/beta/completions",
+  "format": "openai-chat",
+  "operation": "complete",
+  "cases": [
+    {
+      "name": "prompt",
+      "request": {
+        "model": "fixture-model",
+        "prompt": "def f(): # ada@lab.test",
+        "suffix": "ada@lab.test"
+      },
+      "response": {
+        "choices": [
+          {
+            "index": 0,
+            "text": "done",
+            "finish_reason": "stop"
+          }
+        ]
+      }
+    },
+    {
+      "name": "prompt-list",
+      "request": {
+        "model": "fixture-model",
+        "prompt": [
+          "ada@lab.test",
+          "second"
+        ]
+      },
+      "response": {
+        "choices": [
+          {
+            "index": 0,
+            "text": "done",
+            "finish_reason": "stop"
+          }
+        ]
+      }
+    }
+  ]
+}

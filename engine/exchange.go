@@ -35,12 +35,35 @@ func (f Format) valid() bool {
 }
 
 // Operation identifies a protocol operation independently of URL routing.
+// Every operation masks its request the same way, by the format registry;
+// only Generate restores its response, the others carry no marker this
+// exchange issued back to the client: their responses are delivered as sent.
 type Operation string
 
 const (
-	Generate    Operation = "generate"
+	// Generate asks the model for an answer, restored in the response.
+	Generate Operation = "generate"
+	// CountTokens counts the tokens of a request (Claude count_tokens,
+	// Responses input_tokens, Gemini countTokens).
 	CountTokens Operation = "count_tokens"
+	// Complete is a legacy text completion (prompt, suffix): masked, its
+	// text answer is not restored.
+	Complete Operation = "complete"
+	// Embed turns input into vectors (embeddings, embedContent).
+	Embed Operation = "embed"
+	// Store hands the provider items to keep, such as the items of a
+	// Responses conversation.
+	Store Operation = "store"
 )
+
+// Valid reports whether the engine knows the operation.
+func (op Operation) Valid() bool {
+	switch op {
+	case Generate, CountTokens, Complete, Embed, Store:
+		return true
+	}
+	return false
+}
 
 // Scope identifies a trusted history namespace. Backend MUST include provider,
 // format and credential identity (a non-secret stable identifier), so two API
@@ -129,7 +152,7 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "tenant and client are required"})
 	case !r.Format.valid():
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown format"})
-	case r.Operation != Generate && r.Operation != CountTokens:
+	case !r.Operation.Valid():
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown operation"})
 	case !validEndpointID(r.EndpointID):
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "invalid endpoint id"})
@@ -381,7 +404,8 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	meta.parent = cmp.Or(meta.parent, x.continues)
 	x.meta = meta
 	wf := domain.WireFormat(x.format)
-	if (x.streaming || meta.stream) && p.mode == MaskMode {
+	// Only a generation is restored; another operation's stream passes as is.
+	if (x.streaming || meta.stream) && p.mode == MaskMode && x.op == Generate {
 		doc, err := protocol.PrepareRequestDocument(body)
 		if err != nil {
 			return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_document"}

@@ -140,9 +140,20 @@ func TestWebSocketTransport(t *testing.T) {
 			if n := provider.upgrades.Load(); n != 0 {
 				t.Fatalf("provider upgraded %d connections", n)
 			}
-			c, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+host+"/socket")
+			// Another operation of the provider host is not in the registry:
+			// refused like a request with a body (S17).
+			if _, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+host+"/socket"); err == nil || status != http.StatusUnprocessableEntity {
+				t.Fatalf("unregistered operation of the provider host: status %d, err %v", status, err)
+			}
+			if n := provider.upgrades.Load(); n != 0 {
+				t.Fatalf("provider upgraded %d connections", n)
+			}
+			// A host outside the registry is not a provider: its sessions are relayed.
+			other := newEchoProvider(t, secure)
+			otherHost := strings.TrimPrefix(strings.TrimPrefix(other.URL, "http://"), "https://")
+			c, status, err := dialThroughProxy(t, addr, roots, scheme+"://"+otherHost+"/socket")
 			if err != nil || status != http.StatusSwitchingProtocols {
-				t.Fatalf("unregistered upgrade: status %d, err %v", status, err)
+				t.Fatalf("upgrade to another host: status %d, err %v", status, err)
 			}
 			echoOnce(t, c)
 			passAddr, passRoots := websocketGuard(t, "on_unsupported: pass", provider)

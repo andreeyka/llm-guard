@@ -105,7 +105,8 @@ func (r *redaction) modelPayload(m map[string]any, path string) bool {
 			r.descriptions(format, joinPath(joinPath(path, "text"), "format"))
 		}
 		a := r.contentField(m, "instructions", path)
-		return r.itemsField(m, "input", path) || a
+		b := r.itemsField(m, "items", path)
+		return r.itemsField(m, "input", path) || a || b
 	case domain.WireFormatClaude:
 		a := r.contentField(m, "system", path)
 		return r.itemsField(m, "messages", path) || a

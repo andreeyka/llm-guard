@@ -1,0 +1,54 @@
+{
+  "id": "vertex-count-tokens",
+  "url": "https://us-east5-aiplatform.googleapis.com/v1/projects/fixture/locations/us-east5/publishers/google/models/fixture:countTokens",
+  "format": "gemini",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "contents",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "totalTokens": 5
+      }
+    },
+    {
+      "name": "generate-request",
+      "request": {
+        "generateContentRequest": {
+          "model": "models/fixture",
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            }
+          ],
+          "systemInstruction": {
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "totalTokens": 5
+      }
+    }
+  ]
+}

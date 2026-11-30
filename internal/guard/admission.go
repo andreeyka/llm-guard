@@ -51,6 +51,12 @@ func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (engin
 	if format == "auto" {
 		format = ""
 	}
+	// The body form is checked for a generation, whose answer is restored
+	// in the same format. Every other operation (count_tokens, complete,
+	// embed, store) has its own body form, read whole by the format registry.
+	if format != "" && entry.Operation != "" && entry.Operation != engine.Generate {
+		return format, ""
+	}
 	hasInput := len(m.Input) > 0 && (m.Input[0] == '"' || m.Input[0] == '[')
 	hasMessages := len(m.Messages) > 0
 	hasContents := len(m.Contents) > 0 && len(m.Contents[0].Parts) > 0

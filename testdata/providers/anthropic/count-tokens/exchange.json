@@ -1,0 +1,33 @@
+{
+  "id": "anthropic-count-tokens",
+  "url": "https://api.anthropic.com/v1/messages/count_tokens",
+  "format": "claude",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "messages",
+      "request": {
+        "model": "fixture-model",
+        "system": "ada@lab.test",
+        "messages": [
+          {
+            "role": "user",
+            "content": "ada@lab.test"
+          }
+        ],
+        "tools": [
+          {
+            "name": "t",
+            "description": "ada@lab.test",
+            "input_schema": {
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "response": {
+        "input_tokens": 12
+      }
+    }
+  ]
+}

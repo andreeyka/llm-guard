@@ -1,0 +1,52 @@
+{
+  "id": "openai-embeddings",
+  "url": "https://api.openai.com/v1/embeddings",
+  "format": "openai-chat",
+  "operation": "embed",
+  "cases": [
+    {
+      "name": "input",
+      "request": {
+        "model": "fixture-model",
+        "input": "ada@lab.test"
+      },
+      "response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.1,
+              0.2
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "input-list",
+      "request": {
+        "model": "fixture-model",
+        "input": [
+          "ada@lab.test",
+          "second"
+        ],
+        "encoding_format": "float"
+      },
+      "response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.1,
+              0.2
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 
@@ -32,10 +33,29 @@ type providerCase struct {
 	Request, Response json.RawMessage
 	Events            []json.RawMessage
 }
+
+// providerOperation is one registered operation. Format "unsupported"
+// marks an operation refused under on_unsupported, "files" one refused
+// under file_operations; Operation is generate when empty.
 type providerOperation struct {
-	ID, URL, Format string
-	Cases           []providerCase
+	ID, URL, Format, Operation string
+	Cases                      []providerCase
 }
+
+// refusal is the policy knob of an operation the proxy cannot mask, with
+// the reason its refusal carries; empty for a masked operation.
+func (op providerOperation) refusal() string {
+	switch op.Format {
+	case "unsupported":
+		return "unsupported_operation"
+	case "files":
+		return reasonFileOperation
+	}
+	return ""
+}
+
+// restored reports whether the operation's answer is restored.
+func (op providerOperation) restored() bool { return op.Operation == "" || op.Operation == "generate" }
 
 func matrixFixtures(t *testing.T) []providerOperation {
 	t.Helper()
@@ -109,13 +129,15 @@ func matrixReply(t *testing.T, c providerCase) string {
 }
 
 // The same synthetic provider handles the in-process and native transports.
-func matrixProvider(t *testing.T, c providerCase, unsupported bool, count *atomic.Int32) http.Handler {
+// A masked operation must receive every plain value as its marker; a
+// restored answer carries markers back, any other answer none.
+func matrixProvider(t *testing.T, op providerOperation, c providerCase, count *atomic.Int32) http.Handler {
 	t.Helper()
 	want := compactMatrixJSON(t, c.Request)
 	body := matrixReply(t, c)
-	if !unsupported {
-		if !strings.Contains(want, matrixPlain) || !strings.Contains(body, matrixPlain) {
-			t.Fatal("fixture must exercise both directions", c.Name)
+	if op.refusal() == "" {
+		if !strings.Contains(want, matrixPlain) || op.restored() != strings.Contains(body, matrixPlain) {
+			t.Fatal("fixture must exercise every direction its operation has", c.Name)
 		}
 		want = strings.ReplaceAll(want, matrixPlain, syntheticEmailMarker)
 		body = strings.ReplaceAll(body, matrixPlain, syntheticEmailMarker)
@@ -175,10 +197,10 @@ func localMatrixExchange(t *testing.T, a *Addon, op providerOperation, c provide
 	}
 	return res.StatusCode, string(data)
 }
-func checkMatrixResult(t *testing.T, c providerCase, blocked bool, calls int32, status int, body string) {
+func checkMatrixResult(t *testing.T, c providerCase, blocked string, calls int32, status int, body string) {
 	t.Helper()
-	if blocked {
-		if calls != 0 || status != 422 || body != `{"reason":"unsupported_operation"}` {
+	if blocked != "" {
+		if calls != 0 || status != 422 || body != `{"reason":"`+blocked+`"}` {
 			t.Fatal("block", calls, status, body)
 		}
 		return
@@ -219,21 +241,23 @@ func TestSyntheticProviderMatrix(t *testing.T) {
 				t.Fatal(e)
 			}
 			entry, ok := a.rules.Snapshot().Endpoints.Match(u)
-			if !ok || entry.ID != op.ID || (op.Format == "unsupported") != (entry.Support == "unsupported") || op.Format != "unsupported" && string(entry.Format) != op.Format {
+			support := map[string]string{"unsupported": "unsupported", "files": "files"}[op.Format]
+			if !ok || entry.ID != op.ID || cmp.Or(support, "supported") != entry.Support || support == "" && string(entry.Format) != op.Format ||
+				string(entry.Operation) != cmp.Or(op.Operation, "generate") {
 				t.Fatal("route mismatch", entry, op)
 			}
 			for _, c := range op.Cases {
 				policies := []string{"block"}
-				if op.Format == "unsupported" {
+				if op.refusal() != "" {
 					policies = []string{"block", "pass"}
 				}
 				for _, policy := range policies {
 					t.Run(c.Name+"/"+policy, func(t *testing.T) {
-						a.cfg.Unsupported = policy
+						a.cfg.Unsupported, a.cfg.FileOperations = policy, map[string]string{"block": "block", "pass": "allow"}[policy]
 						var count atomic.Int32
-						h := matrixProvider(t, c, op.Format == "unsupported", &count)
+						h := matrixProvider(t, op, c, &count)
 						status, body := localMatrixExchange(t, a, op, c, h)
-						checkMatrixResult(t, c, op.Format == "unsupported" && policy == "block", count.Load(), status, body)
+						checkMatrixResult(t, c, map[bool]string{true: op.refusal()}[policy == "block"], count.Load(), status, body)
 					})
 				}
 			}
@@ -266,8 +290,11 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 		// Keep the provider path, including Gemini's operation suffix for SSE admission.
 		path := "/" + op.ID + u.EscapedPath()
 		option := "format: " + op.Format
-		if op.Format == "unsupported" {
-			option = "support: unsupported"
+		if op.refusal() != "" {
+			option = "support: " + op.Format
+		}
+		if op.Operation != "" {
+			option += ", operation: " + op.Operation
 		}
 		fmt.Fprintf(&yaml, "  - {id: local-%s, url: '%s%s', %s}\n", op.ID, upstream.URL, path, option)
 	}
@@ -278,7 +305,9 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := matrixAddon(t, rules, func(c *config.Config) { c.Unsupported = policy })
+	a := matrixAddon(t, rules, func(c *config.Config) {
+		c.Unsupported, c.FileOperations = policy, map[string]string{"block": "block", "pass": "allow"}[policy]
+	})
 	// The upstream is a one-off httptest certificate. The client validates the
 	// downstream TLS certificate against the generated, test-only proxy CA.
 	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), SslInsecure: true, StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
@@ -306,7 +335,7 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 		for _, c := range op.Cases {
 			key := c.Name
 			counts[key] = new(atomic.Int32)
-			handlers[key] = matrixProvider(t, c, op.Format == "unsupported", counts[key])
+			handlers[key] = matrixProvider(t, op, c, counts[key])
 		}
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			h := handlers[r.URL.Query().Get("case")]
@@ -318,7 +347,7 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 			h.ServeHTTP(w, r)
 		})
 		for _, c := range op.Cases {
-			if op.Format != "unsupported" && policy == "pass" {
+			if op.refusal() == "" && policy == "pass" {
 				continue
 			}
 			t.Run(op.ID+"/"+c.Name+"/"+policy, func(t *testing.T) {
@@ -333,7 +362,7 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				checkMatrixResult(t, c, op.Format == "unsupported" && policy == "block", counts[c.Name].Load(), resp.StatusCode, string(body))
+				checkMatrixResult(t, c, map[bool]string{true: op.refusal()}[policy == "block"], counts[c.Name].Load(), resp.StatusCode, string(body))
 			})
 		}
 	}

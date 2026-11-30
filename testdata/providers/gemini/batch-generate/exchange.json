@@ -1,0 +1,37 @@
+{
+  "id": "gemini-batch-generate",
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/fixture:batchGenerateContent",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "batch": {
+          "input_config": {
+            "requests": {
+              "requests": [
+                {
+                  "request": {
+                    "contents": [
+                      {
+                        "parts": [
+                          {
+                            "text": "ada@lab.test"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

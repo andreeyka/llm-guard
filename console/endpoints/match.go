@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,6 +14,7 @@ type route struct {
 	scheme, port string
 	host, path   []string
 	wildcards    int
+	methods      []string // of an uninspected operation
 }
 
 func effectivePort(u *url.URL) string {
@@ -108,6 +110,37 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	return Entry{}, false
 }
 
+// Unregistered reports whether a request goes to an operation the registry
+// does not list on a provider host: the scheme, port and host of an
+// endpoints entry. Such a request is refused (unregistered_operation) when
+// it has a body or upgrades to WebSocket, unless uninspected_operations names
+// its path and method. Compatible paths make no host a provider host.
+func (c *Catalog) Unregistered(u *url.URL, method string) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	host, _ := splitURL(u)
+	port := effectivePort(u)
+	provider := false
+	for _, r := range c.routes {
+		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) {
+			provider = true
+			break
+		}
+	}
+	if !provider {
+		return false
+	}
+	segments, match := c.requestPath(u)
+	for _, r := range c.operations {
+		if u.Scheme == r.scheme && port == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) &&
+			slices.ContainsFunc(r.methods, func(m string) bool { return strings.EqualFold(m, method) }) {
+			return false
+		}
+	}
+	return true
+}
+
 // Inspects reports whether a request to a protected operation is inspected.
 // Every request with a body is. A request without one is not when the
 // uninspected_methods policy lists its method, compared without case.
@@ -193,7 +226,7 @@ func (c *Catalog) Compatible(u *url.URL) (Entry, bool) {
 	segments, match := c.requestPath(u)
 	for _, r := range c.compatible {
 		if compareParts(r.path, segments, match) {
-			return Entry{Format: r.entry.Format, Support: r.entry.Support, WebSocket: r.entry.WebSocket}, true
+			return Entry{Format: r.entry.Format, Operation: r.entry.Operation, Support: r.entry.Support, WebSocket: r.entry.WebSocket}, true
 		}
 	}
 	return Entry{}, false

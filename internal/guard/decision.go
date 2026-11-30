@@ -36,20 +36,43 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	f.Response = refusal(code, reason)
 }
 
+// Reasons of the proxy's own refusals.
+const (
+	// reasonUnregistered refuses an operation of a provider host that the
+	// endpoint registry does not list.
+	reasonUnregistered = "unregistered_operation"
+	// reasonFileOperation refuses an upload or a batch under file_operations: block.
+	reasonFileOperation = "file_operation"
+)
+
 // refuse applies on_unsupported to a request that cannot be masked and
 // reports whether it passes: pass forwards the original, unprotected and
 // journaled as passed; block refuses it.
 func (a *Addon) refuse(fl *flow, reason string) bool {
 	fl.reason, fl.forwarded = reason, false
-	// provider_credentials: block is a decision of its own, not a request
-	// the proxy cannot mask: on_unsupported: pass does not forward it.
-	if a.cfg.Unsupported == config.UnsupportedPass && reason != engine.CodeProviderCredential {
+	// provider_credentials: block and file_operations: block are decisions
+	// of their own, not requests the proxy cannot mask: on_unsupported: pass
+	// does not forward them.
+	policy := reason == engine.CodeProviderCredential || reason == reasonFileOperation
+	if a.cfg.Unsupported == config.UnsupportedPass && !policy {
 		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
 		return true
 	}
 	fl.status, fl.record.Sent = statusBlocked, journal.SentNothing
 	return false
+}
+
+// fileOperation applies the file_operations policy to an upload or a batch:
+// the proxy cannot read the files it carries or refers to. allow forwards it
+// unmasked and journals it as passed; block refuses it.
+func (a *Addon) fileOperation(f *proxy.Flow, fl *flow) {
+	if a.cfg.FileOperations != config.FileOperationsAllow {
+		a.unsupported(f, reasonFileOperation)
+		return
+	}
+	fl.reason, fl.status, fl.partial, fl.record.Sent = reasonFileOperation, statusPassed, true, journal.SentOriginal
+	slog.Warn("file operation forwarded unmasked", "path", f.Request.URL.Path, "file_operations", config.FileOperationsAllow)
 }
 
 // abort replaces a response the engine refused to deliver: nothing of it

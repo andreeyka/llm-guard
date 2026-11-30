@@ -1,0 +1,31 @@
+{
+  "id": "anthropic-batches",
+  "url": "https://api.anthropic.com/v1/messages/batches",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "requests": [
+          {
+            "custom_id": "a",
+            "params": {
+              "model": "fixture-model",
+              "max_tokens": 1,
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "ada@lab.test"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

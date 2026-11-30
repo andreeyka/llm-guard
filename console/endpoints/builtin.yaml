@@ -1,20 +1,82 @@
+# Every operation of a provider an agent may send user data to. The host of
+# any entry is a provider host: there, a request with a body or a WebSocket
+# upgrade to an operation this registry does not list is refused
+# (unregistered_operation), unless uninspected_operations below names it.
+#
+# operation (engine.Operation): generate (default) is masked and its answer
+# restored; count_tokens, complete (legacy completions), embed and store
+# (items the provider keeps) are masked and their responses delivered as sent.
+# support: files marks an upload or a batch: its file content cannot be read,
+# so it is refused unless the file_operations policy allows it.
 endpoints:
+  # OpenAI
   - {id: openai-chat, url: 'https://api.openai.com/v1/chat/completions', format: openai-chat}
   - {id: openai-responses, url: 'https://api.openai.com/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: openai-responses-compact, url: 'https://api.openai.com/v1/responses/compact', format: openai-responses}
+  - {id: openai-responses-input-tokens, url: 'https://api.openai.com/v1/responses/input_tokens', format: openai-responses, operation: count_tokens}
+  - {id: openai-conversations, url: 'https://api.openai.com/v1/conversations', format: openai-responses, operation: store}
+  - {id: openai-conversation-items, url: 'https://api.openai.com/v1/conversations/*/items', format: openai-responses, operation: store}
+  - {id: openai-completions, url: 'https://api.openai.com/v1/completions', format: openai-chat, operation: complete}
+  - {id: openai-embeddings, url: 'https://api.openai.com/v1/embeddings', format: openai-chat, operation: embed}
+  - {id: openai-files, url: 'https://api.openai.com/v1/files', support: files}
+  - {id: openai-uploads, url: 'https://api.openai.com/v1/uploads', support: files}
+  - {id: openai-upload-parts, url: 'https://api.openai.com/v1/uploads/*/parts', support: files}
+  - {id: openai-batches, url: 'https://api.openai.com/v1/batches', support: files}
+  # ChatGPT sign-in (Codex)
+  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
+  - {id: chatgpt-codex-compact, url: 'https://chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
+  # Anthropic
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
+  - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
+  - {id: anthropic-batches, url: 'https://api.anthropic.com/v1/messages/batches', support: files}
+  - {id: anthropic-files, url: 'https://api.anthropic.com/v1/files', support: files}
+  # Google Gemini API
   - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
   - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: gemini-count-tokens, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: gemini-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:embedContent', format: gemini, operation: embed}
+  - {id: gemini-batch-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchEmbedContents', format: gemini, operation: embed}
+  - {id: gemini-openai-chat, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', format: openai-chat}
+  - {id: gemini-batch-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchGenerateContent', support: files}
+  - {id: gemini-upload, url: 'https://generativelanguage.googleapis.com/upload/v1beta/files', support: files}
+  # Azure OpenAI
   - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: azure-completions, url: 'https://*.openai.azure.com/openai/deployments/*/completions', format: openai-chat, operation: complete}
+  - {id: azure-embeddings, url: 'https://*.openai.azure.com/openai/deployments/*/embeddings', format: openai-chat, operation: embed}
   - {id: azure-responses, url: 'https://*.openai.azure.com/openai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: azure-responses-compact, url: 'https://*.openai.azure.com/openai/v1/responses/compact', format: openai-responses}
+  # Google Vertex AI: Gemini, Claude (Claude Code on Vertex) and the OpenAI-compatible endpoint
   - {id: vertex-generate, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
+  - {id: vertex-claude, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
+  - {id: vertex-claude-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-claude-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
+  - {id: vertex-openai-chat, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
+  # Other providers
   - {id: deepseek-chat, url: 'https://api.deepseek.com/chat/completions', format: openai-chat}
+  - {id: deepseek-fim, url: 'https://api.deepseek.com/beta/completions', format: openai-chat, operation: complete}
+  - {id: deepseek-anthropic, url: 'https://api.deepseek.com/anthropic/v1/messages', format: claude}
   - {id: mistral-chat, url: 'https://api.mistral.ai/v1/chat/completions', format: openai-chat}
+  - {id: mistral-fim, url: 'https://api.mistral.ai/v1/fim/completions', format: openai-chat, operation: complete}
+  - {id: mistral-embeddings, url: 'https://api.mistral.ai/v1/embeddings', format: openai-chat, operation: embed}
+  - {id: xai-chat, url: 'https://api.x.ai/v1/chat/completions', format: openai-chat}
   - {id: xai-responses, url: 'https://api.x.ai/v1/responses', format: openai-responses, websocket: openai-responses}
-  - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
+  - {id: xai-messages, url: 'https://api.x.ai/v1/messages', format: claude}
   - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
   - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
   - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}
+# Operations of provider hosts that carry no user data and pass uninspected
+# with the methods named, with or without a body. Everything else with a
+# body on a provider host is either listed above or refused. A later layer
+# adds to the list.
+uninspected_operations:
+  - {id: openai-models, url: 'https://api.openai.com/v1/models', methods: [GET]}
+  - {id: openai-model, url: 'https://api.openai.com/v1/models/*', methods: [GET]}
+  - {id: anthropic-models, url: 'https://api.anthropic.com/v1/models', methods: [GET]}
+  - {id: anthropic-model, url: 'https://api.anthropic.com/v1/models/*', methods: [GET]}
+  - {id: gemini-models, url: 'https://generativelanguage.googleapis.com/v1beta/models', methods: [GET]}
+  - {id: gemini-model, url: 'https://generativelanguage.googleapis.com/v1beta/models/*', methods: [GET]}
 # Paths that OpenAI-, Anthropic- and Gemini-compatible gateways serve on any
 # host. A POST to such a path is protected before its body is read: it is
 # masked, or refused under on_unsupported when it cannot be masked. Hosts
@@ -23,13 +85,20 @@ compatible:
   - {id: compatible-openai-chat, path: '/v1/chat/completions', format: openai-chat}
   - {id: compatible-openai-chat-prefixed, path: '/openai/v1/chat/completions', format: openai-chat}
   - {id: compatible-azure-chat, path: '/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: compatible-openai-completions, path: '/v1/completions', format: openai-chat, operation: complete}
+  - {id: compatible-openai-embeddings, path: '/v1/embeddings', format: openai-chat, operation: embed}
   - {id: compatible-openai-responses, path: '/v1/responses', format: openai-responses, websocket: openai-responses}
   - {id: compatible-openai-responses-prefixed, path: '/openai/v1/responses', format: openai-responses, websocket: openai-responses}
+  - {id: compatible-openai-responses-compact, path: '/v1/responses/compact', format: openai-responses}
+  - {id: compatible-openai-responses-input-tokens, path: '/v1/responses/input_tokens', format: openai-responses, operation: count_tokens}
   - {id: compatible-anthropic-messages, path: '/v1/messages', format: claude}
+  - {id: compatible-anthropic-count-tokens, path: '/v1/messages/count_tokens', format: claude, operation: count_tokens}
   - {id: compatible-gemini-generate, path: '/v1/models/*:generateContent', format: gemini}
   - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-count-tokens, path: '/v1/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: compatible-gemini-beta-generate, path: '/v1beta/models/*:generateContent', format: gemini}
   - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-beta-count-tokens, path: '/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
   - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
 # WebSocket protocols. An endpoint or compatible path that names one with

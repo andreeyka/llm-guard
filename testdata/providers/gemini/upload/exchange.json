@@ -1,0 +1,19 @@
+{
+  "id": "gemini-upload",
+  "url": "https://generativelanguage.googleapis.com/upload/v1beta/files",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "file": {
+          "display_name": "ada@lab.test"
+        }
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

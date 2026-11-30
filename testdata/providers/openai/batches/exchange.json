@@ -1,0 +1,22 @@
+{
+  "id": "openai-batches",
+  "url": "https://api.openai.com/v1/batches",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "input_file_id": "file-fixture",
+        "endpoint": "/v1/responses",
+        "completion_window": "24h",
+        "metadata": {
+          "owner": "ada@lab.test"
+        }
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}
