@@ -1,9 +1,15 @@
 # Сверка S3 с engine e27c341
 
+> Архив S3. Все пункты «оставшегося списка» закрыты в S9/S8 (FieldSample,
+> Fingerprinter, Timing, TotalBytes, AttemptID/BindAttempt, Diagnostic).
+> Текущая граница — [контракт движка](../../../engine/contract.md) и
+> [контракт консоли](../../../console/contract.md).
+
+
 Проверены engine/*.go и docs/engine/contract.md рабочей копии
 `s2-engine-contract`, HEAD `e27c341` (интегрировано координатором в `f383502`).
-Это уточняет ранние эскизы [06](../research/engine-extraction/06-architect-design-v2.md)
-и [08](../research/engine-extraction/08-review-engine.md), а не предполагает
+Это уточняет ранние эскизы [06](../06-architect-design-v2.md)
+и [08](../08-review-engine.md), а не предполагает
 наличие ещё не реализованных методов. S3 не импортирует внутренние пакеты.
 
 ## Доступное соответствие
