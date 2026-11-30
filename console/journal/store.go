@@ -127,7 +127,7 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		if err == nil && version == 4 {
 			// Validate existing encryption keys before publishing the fingerprint key
 			// or changing schema 4. A mistyped key directory must remain untouched.
-			err = s.checkEncryptionKey(context.Background())
+			err = s.checkMigrationEncryptionKey(context.Background())
 			if err == nil {
 				err = s.migrateFingerprintKey()
 			}
@@ -175,6 +175,50 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		return nil, err
 	}
 	return s, nil
+}
+
+// checkMigrationEncryptionKey validates an existing journal epoch, not the
+// configured next epoch that Open may still need to provision. Check the small
+// lifetime ledger first so normal migrations do not scan retained ciphertext.
+func (s *Store) checkMigrationEncryptionKey(ctx context.Context) error {
+	found := false
+	for _, query := range []string{
+		"SELECT epoch FROM epoch_usage",
+		"SELECT DISTINCT epoch FROM secrets",
+		"SELECT DISTINCT epoch FROM versions",
+	} {
+		rows, err := s.db.QueryContext(ctx, query)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var epoch string
+			if err = rows.Scan(&epoch); err != nil {
+				rows.Close()
+				return err
+			}
+			found = true
+			key, lookupErr := s.keys.Lookup(ctx, epoch)
+			if lookupErr != nil {
+				continue
+			}
+			if _, err = aead(key); err == nil {
+				return rows.Close()
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	if !found {
+		if err := s.checkEncryptionKey(ctx); err != nil {
+			return fmt.Errorf("journal schema 4 has no recorded encryption epochs; supply an existing configured encryption key before migration: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: no recorded journal encryption epoch is available for migration", ErrKeyUnavailable)
 }
 
 func (s *Store) checkEncryptionKey(ctx context.Context) error {

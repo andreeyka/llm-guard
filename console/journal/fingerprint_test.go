@@ -283,3 +283,71 @@ func TestFingerprintKeyRetryAfterPublication(t *testing.T) {
 		t.Fatal("retry replaced published key")
 	}
 }
+
+func TestFingerprintMigrationWithNewEpoch(t *testing.T) {
+	dir, k, salt, fp := legacyFingerprintFixture(t)
+	k.Epoch = "2"
+	if _, err := k.Lookup(context.Background(), "2"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatal("new epoch already exists", err)
+	}
+	s, err := Open(dir, time.Hour, time.Now, k)
+	must(t, err)
+	defer s.Close()
+	_, err = k.Lookup(context.Background(), "2")
+	must(t, err)
+	if s.Fingerprint("ada") != fp {
+		t.Fatal("fingerprint changed")
+	}
+	var version int
+	must(t, s.db.QueryRow("PRAGMA user_version").Scan(&version))
+	if version != 5 {
+		t.Fatal(version)
+	}
+	must(t, s.Put(context.Background(), Record{ID: "new-epoch"}))
+	var epoch string
+	must(t, s.db.QueryRow("SELECT epoch FROM secrets WHERE owner='new-epoch' LIMIT 1").Scan(&epoch))
+	if epoch != "2" {
+		t.Fatal("new record used wrong epoch", epoch)
+	}
+	assertNoFingerprintOnDisk(t, dir, salt)
+}
+
+func TestFingerprintMigrationWithoutRecordedEpochs(t *testing.T) {
+	dir, k, _, fp := legacyFingerprintFixture(t)
+	path := filepath.Join(dir, "journal.db")
+	db, err := sql.Open(journalDriver, path)
+	must(t, err)
+	_, err = db.Exec("DELETE FROM hits; DELETE FROM secrets; DELETE FROM flows; DELETE FROM versions; DELETE FROM epoch_usage; DELETE FROM epoch_heads")
+	must(t, err)
+	must(t, db.Close())
+	before, err := os.ReadFile(path)
+	must(t, err)
+	k.Epoch = "2"
+	s, err := Open(dir, time.Hour, time.Now, k)
+	if s != nil {
+		s.Close()
+	}
+	if !errors.Is(err, ErrKeyUnavailable) || !strings.Contains(err.Error(), "no recorded encryption epochs") {
+		t.Errorf("expected explicit empty-journal migration error, got %v", err)
+	}
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("failed migration changed database")
+	}
+	if _, err = os.Stat(filepath.Join(k.Dir, "journal-2.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created an unverified epoch")
+	}
+	if _, err = os.Stat(filepath.Join(k.Dir, "fingerprint.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("published fingerprint key")
+	}
+	// Without recorded epochs, the operator must supply an existing configured
+	// key. This explicitly authorizes the directory before moving the salt.
+	must(t, k.Create())
+	s, err = Open(dir, time.Hour, time.Now, k)
+	must(t, err)
+	defer s.Close()
+	if s.Fingerprint("ada") != fp {
+		t.Fatal("fingerprint changed")
+	}
+}
