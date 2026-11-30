@@ -15,11 +15,14 @@ import (
 type anchorSide struct {
 	alphabet, first, last byteSet
 	width, minimum        int
+	// expr bounds an unbounded side by its expression (anchor_sides.go).
+	expr *regexp.Regexp
 }
 type anchorWitness struct {
 	key              string
 	class, threshold int
 	left, right      anchorSide
+	nodes            sideNodes
 }
 type anchorPlan struct {
 	id      int
@@ -135,7 +138,7 @@ func requiredWitnesses(n *syntax.Regexp) ([]anchorWitness, int) {
 	case syntax.OpLiteral:
 		a := literalRun(n)
 		if len(a.literals) > 0 {
-			return []anchorWitness{{key: a.literals[0]}}, a.score
+			return []anchorWitness{{key: a.literals[0], nodes: sideNodes{exact: true}}}, a.score
 		}
 	case syntax.OpRepeat:
 		if n.Min <= 0 {
@@ -151,8 +154,12 @@ func requiredWitnesses(n *syntax.Regexp) ([]anchorWitness, int) {
 		w, score := requiredWitnesses(n.Sub[0])
 		extra := surroundingBytes(n)
 		extra.minimum = 0
+		rest := repeatRest(n)
 		for j := range w {
 			w[j].right = w[j].right.plus(extra)
+			if rest != nil {
+				w[j].nodes.right = append(slices.Clip(w[j].nodes.right), rest)
+			}
 		}
 		return w, score
 	case syntax.OpConcat:
@@ -176,6 +183,9 @@ func requiredWitnesses(n *syntax.Regexp) ([]anchorWitness, int) {
 			for i := range chosen {
 				chosen[i].left = l.plus(chosen[i].left)
 				chosen[i].right = chosen[i].right.plus(r)
+				nodes := &chosen[i].nodes
+				nodes.left = append(slices.Clone(n.Sub[:idx]), nodes.left...)
+				nodes.right = append(slices.Clip(nodes.right), n.Sub[idx+1:]...)
 			}
 		}
 		return chosen, best
@@ -215,6 +225,11 @@ func (e *Engine) buildAnchor(p *regexp.Regexp, r *compiledRule, index func(strin
 	plan := &anchorPlan{id: e.anchorCount, pattern: p}
 	e.anchorCount++
 	for _, a := range w {
+		if a.nodes.exact {
+			a.left.expr = e.compileSide(a.nodes.left, true)
+			a.right.expr = e.compileSide(a.nodes.right, false)
+		}
+		a.nodes = sideNodes{}
 		dispatch := anchorDispatch{plan.id, a}
 		if a.class > 0 {
 			e.tokenPlans[a.class-1] = append(e.tokenPlans[a.class-1], dispatch)
@@ -261,6 +276,19 @@ func (e *Engine) indexTokens(text string, s *scratch, budget *domain.WorkBudget)
 
 const anchorSideCap = 4096
 const anchorWindowCap = 4096
+
+// sideBounds finds where one side of an anchor occurrence can end: by the
+// side's expression when it has one, otherwise by its alphabet and width.
+func sideBounds(text string, at int, side anchorSide, left bool, budget *domain.WorkBudget) (int, sideBound, error) {
+	if side.expr != nil {
+		return exprBound(text, at, side.expr, left, budget)
+	}
+	pos, ok, err := anchorBounds(text, at, side, left, budget)
+	if !ok {
+		return pos, sideUnprovable, err
+	}
+	return pos, sideFound, err
+}
 
 // Verifying a window can require looking past an unbounded side. When a
 // finite window cannot be proven within the cap, replay the original regexp.
@@ -330,19 +358,19 @@ func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget 
 		h.fallback = true
 		return nil
 	}
-	lo, ok, err := anchorBounds(text, start, w.left, true, budget)
-	if err != nil {
+	lo, bound, err := sideBounds(text, start, w.left, true, budget)
+	if err != nil || bound == sideImpossible {
 		return err
 	}
-	if !ok {
+	if bound == sideUnprovable {
 		h.fallback = true
 		return nil
 	}
-	hi, ok, err := anchorBounds(text, end, w.right, false, budget)
-	if err != nil {
+	hi, bound, err := sideBounds(text, end, w.right, false, budget)
+	if err != nil || bound == sideImpossible {
 		return err
 	}
-	if !ok {
+	if bound == sideUnprovable {
 		h.fallback = true
 		return nil
 	}
