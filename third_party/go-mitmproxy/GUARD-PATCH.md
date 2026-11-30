@@ -170,3 +170,8 @@ arrives before its sender closes the message writer.
 Validation: `go test -race github.com/lqqyt2423/go-mitmproxy/proxy -run
 'TestWebSocket|TestSession|TestCloseStopsAttacker' -count=1` and
 `go test -race ./internal/guard -run TestWebSocket -count=1` from the root module.
+
+Additional review coverage exercises absolute-form `ws://` and `wss://`
+request targets through the entry listener, both successful upgrades and
+sanitized upstream refusals. Timeout tests observe `Flow.Done` to verify that
+the handler finishes instead of relying on process-wide goroutine counts.

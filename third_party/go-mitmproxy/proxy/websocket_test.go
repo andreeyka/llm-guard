@@ -554,3 +554,57 @@ func TestWebSocketHandlerPanicReportsFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestWebSocketAbsoluteFormUpgrade(t *testing.T) {
+	for _, scheme := range []string{"ws", "wss"} {
+		for _, status := range []int{101, 403} {
+			t.Run(fmt.Sprintf("%s/%d", scheme, status), func(t *testing.T) {
+				upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if status != 101 {
+						w.Header().Set("X-Secret", "secret")
+						w.WriteHeader(status)
+						io.WriteString(w, "provider-secret")
+						return
+					}
+					c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer c.Close()
+					_, _, _ = c.ReadMessage()
+				}))
+				if scheme == "wss" {
+					upstream.StartTLS()
+				} else {
+					upstream.Start()
+				}
+				defer upstream.Close()
+				observe := &wsObserveFlow{flows: make(chan *Flow, 1)}
+				conn, response, err := wsAbsoluteUpgrade(t, wsTestProxy(t, observe), wsURL(upstream))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status == 101 {
+					if response.StatusCode != 101 || !strings.EqualFold(response.Header.Get("Upgrade"), "websocket") {
+						t.Fatalf("upgrade: %s", response.Status)
+					}
+					// A successful hijack must not inherit the refusal's Connection: close.
+					if !strings.EqualFold(response.Header.Get("Connection"), "upgrade") {
+						t.Fatalf("Connection: %q", response.Header.Get("Connection"))
+					}
+				} else {
+					body, _ := io.ReadAll(response.Body)
+					response.Body.Close()
+					if response.StatusCode != 502 || !response.Close || !strings.Contains(string(body), "upstream_refused_upgrade") {
+						t.Fatalf("%s: %s", response.Status, body)
+					}
+					if strings.Contains(string(body), "provider-secret") || response.Header.Get("X-Secret") != "" {
+						t.Fatal("upstream response leaked")
+					}
+				}
+				conn.Close()
+				wsWaitFlowDone(t, observe)
+			})
+		}
+	}
+}
