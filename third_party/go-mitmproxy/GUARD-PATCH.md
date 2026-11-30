@@ -143,6 +143,11 @@ Gorilla still owns closing failed handshake connections. An approved addition
 to the brief sets `closeAfterResponse` before dialing: the upstream wrapper
 must not close a TLS client before its error response is written. A successful
 upgrade leaves HTTP keep-alive and its WebSocket connection owns closure.
+Client upgrade validation also sets `Connection: close` before Gorilla runs:
+a rejected upgrade must deliver its 400/405 and close the TLS tunnel, rather
+than reuse a WebSocket-only server connection for a subsequent HTTP request.
+`TestWebSocketRejectedUpgradeClosesTLSTunnel` covers missing keys and non-GET
+methods followed by another request on the same TLS connection.
 
 DOS-MITM-19 (WebSocket): sessions without a relay copy messages with
 `NextReader`, `NextWriter` and `io.Copy`, retaining only transport buffers.

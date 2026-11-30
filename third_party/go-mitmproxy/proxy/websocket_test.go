@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -323,4 +325,73 @@ func TestWebSocketTLSUpstreamRefusesUpgrade(t *testing.T) {
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401); io.WriteString(w, "provider-secret") }))
 	defer s.Close()
 	wsFailure(t, wsTestProxy(t), wsURL(s), 502, "upstream_refused_upgrade")
+}
+
+func TestWebSocketRejectedUpgradeClosesTLSTunnel(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	defer upstream.Close()
+	for _, method := range []string{"GET", "POST"} {
+		t.Run(method, func(t *testing.T) {
+			d := wsTestProxy(t)
+			proxyURL, err := d.Proxy(&http.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.Dial("tcp", proxyURL.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+			target, _ := url.Parse(upstream.URL)
+			fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target.Host, target.Host)
+			response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "CONNECT"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != 200 {
+				t.Fatalf("CONNECT: %s", response.Status)
+			}
+			client := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+			if err := client.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(client)
+			fmt.Fprintf(client, "%s /socket HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n", method, target.Host)
+			response, err = http.ReadResponse(reader, &http.Request{Method: method})
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.Copy(io.Discard, response.Body)
+			response.Body.Close()
+			want := 400
+			if method == "POST" {
+				want = 405
+			}
+			if response.StatusCode != want {
+				t.Fatalf("upgrade: %s", response.Status)
+			}
+			if !response.Close {
+				t.Error("upgrade refusal permits keep-alive")
+			}
+			if _, err = fmt.Fprintf(client, "GET /next HTTP/1.1\r\nHost: %s\r\n\r\n", target.Host); err != nil {
+				return
+			}
+			response, err = http.ReadResponse(reader, &http.Request{Method: "GET"})
+			if err == nil {
+				response.Body.Close()
+				t.Fatalf("second request received %s, want closed connection", response.Status)
+			}
+			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+				t.Fatalf("connection remained open: %v", err)
+			}
+		})
+	}
 }

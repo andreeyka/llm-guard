@@ -281,6 +281,8 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 		},
 	}
 
+	// A rejected upgrade must not reuse the WebSocket-only upstream as HTTP.
+	res.Header().Set("Connection", "close")
 	clientWS, err := upgrader.Upgrade(res, req, nil)
 	if err != nil {
 		log.Errorf("Failed to upgrade client connection: %v", err)
