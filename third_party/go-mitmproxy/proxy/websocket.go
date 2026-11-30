@@ -197,7 +197,14 @@ func (h *webSocketHandler) serve(res http.ResponseWriter, req *http.Request) {
 	}
 	var err error
 	if relay != nil {
-		defer func() { relay.End(err) }()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				// Preserve net/http's panic handling, but report a failed relay session.
+				relay.End(&WebSocketClose{Code: websocket.CloseInternalServerErr, Reason: "internal_error"})
+				panic(recovered)
+			}
+			relay.End(err)
+		}()
 	}
 	err = h.handleWSS(res, req, f, relay)
 	if err != nil {

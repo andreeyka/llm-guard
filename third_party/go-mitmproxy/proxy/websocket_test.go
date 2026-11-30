@@ -511,3 +511,46 @@ func TestWebSocketUpstreamProxyHandshakeTimeout(t *testing.T) {
 		})
 	}
 }
+
+type wsHandlerPanicAddon struct {
+	wsPanicAddon
+	stage string
+}
+
+func (a *wsHandlerPanicAddon) WebSocketStart(*Flow) {
+	if a.stage == "start" {
+		panic("handler start boom")
+	}
+}
+func (a *wsHandlerPanicAddon) WebSocketEnd(*Flow) {
+	if a.stage == "end" {
+		panic("handler end boom")
+	}
+}
+func TestWebSocketHandlerPanicReportsFailure(t *testing.T) {
+	for _, stage := range []string{"start", "end"} {
+		t.Run(stage, func(t *testing.T) {
+			addon := &wsHandlerPanicAddon{stage: stage, wsPanicAddon: wsPanicAddon{ends: make(chan error, 1)}}
+			d := wsTestProxy(t, addon)
+			c, _, err := d.Dial(wsURL(wsEcho(t)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if stage == "end" {
+				if err := c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1000, ""), time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-addon.ends:
+				var closed *WebSocketClose
+				if !errors.As(err, &closed) || closed.Code != 1011 || closed.Reason != "internal_error" {
+					t.Fatalf("relay.End got %v, want internal failure", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("relay.End was not called")
+			}
+		})
+	}
+}

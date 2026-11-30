@@ -133,6 +133,9 @@ address from that copy. It does not replace the incoming request URL. The dead
 REL-PROXY-09: each message pump recovers panics, logs the stack and returns a
 1011 `internal_error` close to the client and relay. Both pumps finish before
 `End`, which is now deferred so handler panics also release relay resources.
+Handler panics report a 1011 `internal_error` to `End` before being rethrown
+for `net/http` to recover; they must not be journaled as normal cancellation.
+`TestWebSocketHandlerPanicReportsFailure` covers start and end addon panics.
 
 REL-PROXY-10: upstream handshakes use the request context, a shared 30-second timeout
 and TLS 1.2 minimum. The deadline covers `getUpstreamConn` as well as the
