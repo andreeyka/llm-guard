@@ -1,7 +1,7 @@
 From aee3348135e6a5c1af0ea1efd2d2fb1bad6c50f3 Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:33:25 +0400
-Subject: [PATCH 3/8] feat(plugins): skip the whole caller chain in nested
+Subject: [PATCH 3/9] feat(plugins): skip the whole caller chain in nested
  model execution
 
 A plugin executor that calls host.model.execute* used to skip only its own

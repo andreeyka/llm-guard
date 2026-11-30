@@ -1,7 +1,7 @@
 From a7e56f67a3fe76915a987c662c68966db9ff08cb Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:45:48 +0400
-Subject: [PATCH 6/8] fix(plugins): never route a nested execution back into a
+Subject: [PATCH 6/9] fix(plugins): never route a nested execution back into a
  caller executor
 
 Skipping the routers of the caller chain is not enough: a third plugin's
