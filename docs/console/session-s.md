@@ -1,9 +1,10 @@
 # Модель S: listener L + одноразовый билет MC
 
-Актуальный профиль S5: **первый ticket передаётся во фрагменте URL** по прямому
-заданию координатора, которое заменяет первоначальный запрет fragment и первый
-ready/ticket handshake S3. Продление идёт postMessage. Контракт L/M:
-[contract.md](contract.md). Патч MC и проверки: [отчёт S5](../research/engine-extraction/impl/S5-mc-bridge.md).
+Актуальный профиль после рецензии S5: **первый ticket и renewal передаются
+только postMessage после проверки origin/source**. URL iframe не содержит ticket,
+включая fragment; первоначальная fragment-доставка отменена координатором.
+Контракт L/M: [contract.md](contract.md). Патч и проверки:
+[отчёт S5](../research/engine-extraction/impl/S5-mc-bridge.md).
 
 ## Размещение и metadata
 
@@ -12,8 +13,9 @@ M остаётся на management routes с полным ключом. Limited 
 Management issuer и listener используют общее внутреннее хранилище tickets/sessions.
 Новый gateway либо патч CPA для S не требуется.
 
-В текущем CPA menu имеет только path/menu/description. Признак S задаётся
-**точным description = `llmguard.portal_s.v1`** у resource-menu плагина.
+В текущем CPA menu имеет только path/menu/description.
+ID плагина должен быть llm-guard; признак —
+**точный description = `llmguard.portal_s.v1`** у resource-menu плагина.
 Menu — человекочитаемое название, path — зарегистрированный обычный GET resource
 с публичной инструкцией обновить MC для старых клиентов. Патч MC перехватывает
 этот menu до resource iframe; arbitrary metadata поля CPA не добавляются.
@@ -25,8 +27,10 @@ Menu — человекочитаемое название, path — зарег�
 | POST | /v0/management/llm-guard/ticket | management key MC |
 | POST | /v0/management/llm-guard/ticket/revoke | management key MC |
 
+Префикс пути настроенного apiBase (например /cpa) сохраняется перед /v0.
 Путь не берётся из iframe или descriptor. MC использует in-memory captured API
-client, pinned к connection revision. Перед выбором S rememberPassword переводится
+client, pinned к connection revision. После явного нажатия Open (с пояснением об удалении сохранённого ключа)
+rememberPassword переводится
 в false через existing auth-store: persisted объект перезаписывается без ключа.
 Ключ, ранее сохранённый пользователем до S, не объявляется «никогда не хранившимся»;
 сам bridge не читает storage и не пишет туда credential/ticket. На logout и смене
@@ -42,37 +46,37 @@ MC показывает destination перед кнопкой Open portal S. Sco
 подмножество read/reveal/edit/promote, обязательно read; server всё равно сверяет
 grants и зависимости прав. Descriptor не содержит токенов или ключей.
 
-## Первый вход через fragment
+## Первый вход через ready/ticket postMessage
 
-1. После выбора menu MC получает descriptor, показывает listener URL.
-   Нажатие Open генерирует 32 random bytes nonce, base64url без padding.
-2. POST ticket: TicketIssueRequest schema/instance_id/binding/scopes, где
-   binding = {audience:"llm-guard-console", instance_id, origin:listenerOrigin, nonce}.
-   Subject берётся только из authenticated management principal. Server проверяет
-   настроенные instance/origin/grants, запрос повышения scopes отклоняется.
-3. TicketWire: {schema,instance_id,id,ticket,binding,expires_at}. Ticket — opaque
-   32 random bytes base64url (43 символа), TTL 60 секунд по часам сервера.
-   Server хранит hash, subject/grants/binding/expiry/status. MC проверяет schema,
-   instance, audience, origin, nonce, формат token и expiry (локальная проверка
-   upper bound 65 s допускает небольшой skew, server grace не добавляет).
-4. MC открывает прямой iframe listener_url с
-   `#llmguard_portal_s=<URLSearchParams-encoded JSON TicketWire>`.
-   Ключ отсутствует в URL, fragment не отправляется HTTP-серверу и в Referer.
-   iframe имеет referrerPolicy=no-referrer и sandbox
-   allow-scripts/allow-same-origin/allow-forms. Никаких промежуточных CPA frames.
-5. **S13 bootstrap** немедленно читает fragment, удаляет его через
-   history.replaceState и держит ticket только в памяти. Не хранить fragment
-   в telemetry, router state, localStorage или sessionStorage; не копировать
-   iframe.src в логи. Listener не должен редиректить на другой origin.
-6. Portal сверяет binding со своим origin и instance, затем POST на свой
-   base_path+ticket/exchange: {schema,instance_id,ticket,binding}.
-   Listener проверяет фактический Origin, hash/audience/instance/nonce/expiry/
-   revocation. Неверный binding не поглощает билет. Consume и создание session
-   атомарны, concurrency double exchange даёт ровно одну session.
-7. SessionWire {schema,instance_id,principal,session,expires_at}: независимый
-   opaque 256-bit bearer, TTL 15 минут. В UI только память, на сервере hash/claims.
-   Все scoped API-запросы идут same-origin на listener, с Authorization: Bearer,
-   проверкой instance/origin/scopes/expiry/revocation. Не на management API CPA.
+1. MC получает descriptor, показывает plugin ID llm-guard, destination и scopes.
+   Нажатие Open загружает чистый listener_url в iframe: без ticket в query/fragment
+   или DOM src. Никакой ticket не выпускается, пока listener не готов.
+2. Portal генерирует nonce из 32 random bytes (base64url без padding) и посылает
+   настроенному parent MC с точным targetOrigin:
+   `{type:"llmguard.console.ready",schema:1,instance_id,nonce}`. MC сверяет
+   event.source===iframe.contentWindow, event.origin===listenerOrigin, schema,
+   instance и формат nonce. Ready от соседнего frame или origin MC отвергается.
+   На одно открытие принимается ровно один ready; повтор не выпускает билет.
+3. MC делает POST ticket с binding {audience:"llm-guard-console", instance_id,
+   origin:listenerOrigin, nonce}. Subject определяется проверенным management
+   principal; grants и origin проверяет issuer. TicketWire содержит opaque
+   256-bit ticket, ID, binding и expires_at. TTL 60 s отсчитывает только server.
+   MC проверяет форму expires_at и показывает server timestamp, но не сравнивает
+   его с Date.now и не принимает решение о действительности по часам браузера.
+4. MC пересылает `{type:"llmguard.console.ticket", ...TicketWire}` только в
+   проверенное окно с точным listener targetOrigin. Ticket живёт в памяти,
+   не в view.src, URL, HTML attributes, storage, telemetry или browser history.
+   Ключ отсутствует в payload. Portal сверяет source===parent, allowlisted MC
+   origin и ожидаемый nonce/binding, затем вызывает свой /ticket/exchange.
+5. Listener проверяет фактический Origin/hash/audience/instance/nonce/expiry/
+   revocation; consume и создание session атомарны. Серверное expired —
+   окончательный отказ, независимо от часов MC. SessionWire содержит отдельный
+   256-bit bearer, TTL 15 min по серверу; UI хранит его только в памяти.
+   Scoped API идёт на listener с bearer, никогда на CPA management routes.
+
+Iframe: referrerPolicy=no-referrer, sandbox allow-scripts/allow-same-origin/
+allow-forms; listener не перенаправляет на другой origin. MC не меняет src
+после ack и не хранит в нём токен даже временно.
 
 ## Подтверждение, ошибки и продление
 
@@ -86,7 +90,8 @@ allowlist/config; не из URL клиента. MC принимает событ
 event.source===iframe.contentWindow, event.origin===listenerOrigin, schema,
 instance и текущего nonce. Соседний iframe и wildcard не допускаются.
 
-MC ожидает ack 15 s, затем удаляет frame и показывает ошибку listener/TLS/
+При первом входе MC ожидает ready 15 s, выдачу до 15 s и затем ack 15 s.
+При отказе удаляет frame и показывает ошибку listener/TLS/
 frame-ancestors. Различить сетевой отказ и CSP denial из cross-origin iframe
 надёжно нельзя; сообщение об этом честно общее. Expired и origin_mismatch дают
 отдельные понятные тексты. На 401 выдачи опрос/автоповторы прекращаются, MC
@@ -97,33 +102,41 @@ frame-ancestors. Различить сетевой отказ и CSP denial из
 `{type:"llmguard.console.ticket", ...TicketWire}`, с точным listener targetOrigin.
 S13 принимает renewal только от parent с настроенным MC origin, проверяет
 binding и одноразовый nonce, обменивает ticket и отвечает status с новым nonce.
-До успешной замены bearer не продлевается; старую session отзывает портал.
+До успешной замены bearer не продлевается; после ack MC отзывает предыдущий
+ticket с каскадом на старую session.
 Повторные ready не сдвигают таймер MC. Renewal требует нового ack за 15 s;
-ошибка снимает iframe. Hidden-tab timer может сработать поздно: listener
+при ошибке фрейм сохраняется с предупреждением, pending ticket отзывается.
+Действующая сессия не продлевается и не отзывается этим UI; дальнейшую
+авторизацию решает listener. Автоповтора credential после ошибки нет. Hidden-tab timer может сработать поздно: listener
 обязан отклонять expired session, новый ticket лишь создаёт новую.
 
 ## Отзыв и жизненный цикл
 
 RevokeRequest: ровно одно ticket_id, session_id, all_for_subject=true.
-AllForSubject — bool, subject и instance выводит server из principal. Нельзя
-выбрать чужой subject/instance. Полный отзыв только через management authority;
-logout scoped session — на listener. MC на cleanup (также уход с menu), logout,
-смену credentials/server и ошибку bridge делает best-effort management revoke
-all_for_subject с captured credential, timeout 5 s. Это отзывает также другие
-вкладки того же subject в instance — сознательное ограничение v1.
-При сети/потерянном ответе expiry остаётся гарантированным пределом; нельзя
-обещать подтверждённый revoke. In-flight responses старого connection не открывают
-frame. Server обязан закрыть race revoke/issue и отменять jobs перед commit.
+TicketID отзывает также сессию, выданную из этого билета. Server хранит связь
+ticket → session до конца жизни сессии, даже после consume и expiry билета;
+удалить запись только по 60 s TTL нельзя. Revocation/consume/session creation
+сериализованы: отозванный ticket уже не сможет создать новую session.
 
-Disable/restart/смена grants отзывают sessions; bounded store очищает expired
-entries. Tickets, поглощённые до потерянного ответа, не переиспользуются.
-Replay/expiry/nonce обязательно проверяет listener, MC — дополнительная проверка.
+MC на cleanup/navigation/logout/смене connection/error отзывает **только IDs
+этого портала**, никогда не all_for_subject. После успешного renewal отзывается
+предыдущий ticket с его session. На failed renewal отзывается только pending
+ticket; фрейм с правками остаётся. AllForSubject — отдельное явное admin-действие
+(глобальная кнопка в этом патче не добавляется), subject/instance выводит server.
+
+Issuance не abort-ится при закрытии: короткий timeout 15 s позволяет получить
+late response ID и сразу отозвать его pinned client, не отправляя ticket во frame.
+ID записывается только после успешной проверки ответа. Если ответ потерян или
+невалиден, без ID нельзя делать blanket revoke; server TTL остаётся fallback.
+Отзыв best-effort с timeout 5 s: сеть не позволяет обещать durable подтверждение.
+Disable/restart/grant changes отзывают sessions на server. Bounded store очищает
+expired записи лишь после истечения всех связанных session obligations.
 
 ## Обязанности S13 и ограничения
 
 - Реализовать menu marker и три management endpoints выше, negotiated schema >= 6,
   descriptor из trusted config, issuer с grants и shared ticket store.
-- Реализовать bootstrap fragment → erase → exchange на listener, SessionWire,
+- Реализовать bootstrap ready → ticket postMessage → exchange на listener, SessionWire,
   status/renewal postMessage и все scoped API без management key.
 - Listener задаёт CSP frame-ancestors с allowlist origin MC, no-store/no-referrer,
   TLS и собственную Origin/CORS policy. MC deployment должен разрешить listener

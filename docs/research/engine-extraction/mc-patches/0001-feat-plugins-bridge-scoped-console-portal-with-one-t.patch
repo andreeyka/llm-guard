@@ -1,4 +1,4 @@
-From 51df7f4dd72743f4419415b8b41bd73d2a4ddfeb Mon Sep 17 00:00:00 2001
+From b51a175dac5bd65427c0ab03148574c025814e36 Mon Sep 17 00:00:00 2001
 From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:45:18 +0400
 Subject: [PATCH] feat(plugins): bridge scoped console portal with one-time
@@ -6,17 +6,17 @@ Subject: [PATCH] feat(plugins): bridge scoped console portal with one-time
 
 ---
  package.json                                |   7 +-
+ portal-checks/portalSBridge.checks.ts       | 149 +++++++++++
+ portal-checks/portalSPage.checks.tsx        | 234 ++++++++++++++++++
  src/features/plugins/PluginResourcePage.tsx |   8 +
- src/features/plugins/PortalSPage.tsx        | 217 ++++++++++++++++++++
- src/features/plugins/portalSBridge.ts       | 181 ++++++++++++++++
- tests/portalSBridge.test.ts                 | 138 +++++++++++++
- tests/portalSPage.test.tsx                  | 184 +++++++++++++++++
+ src/features/plugins/PortalSPage.tsx        | 259 ++++++++++++++++++++
+ src/features/plugins/portalSBridge.ts       | 199 +++++++++++++++
  vitest.portal-s.config.ts                   |  10 +
- 7 files changed, 743 insertions(+), 2 deletions(-)
+ 7 files changed, 864 insertions(+), 2 deletions(-)
+ create mode 100644 portal-checks/portalSBridge.checks.ts
+ create mode 100644 portal-checks/portalSPage.checks.tsx
  create mode 100644 src/features/plugins/PortalSPage.tsx
  create mode 100644 src/features/plugins/portalSBridge.ts
- create mode 100644 tests/portalSBridge.test.ts
- create mode 100644 tests/portalSPage.test.tsx
  create mode 100644 vitest.portal-s.config.ts
 
 diff --git a/package.json b/package.json
@@ -49,8 +49,403 @@ index b2d5b3f..eefc3dd 100644
    },
    "overrides": {
      "form-data": "4.0.6"
+diff --git a/portal-checks/portalSBridge.checks.ts b/portal-checks/portalSBridge.checks.ts
+new file mode 100644
+index 0000000..9c5c05f
+--- /dev/null
++++ b/portal-checks/portalSBridge.checks.ts
+@@ -0,0 +1,149 @@
++import { describe, expect, it } from 'vitest';
++import {
++  isPortalSMenu,
++  PORTAL_S_MARKER,
++  managementURL,
++  newNonce,
++  parseDescriptor,
++  parseTicket,
++  portalStatus,
++  portalReady,
++  ticketRequest,
++  type PortalDescriptor,
++} from '../src/features/plugins/portalSBridge';
++
++const descriptor: PortalDescriptor = {
++  schema: 1,
++  instance_id: 'one',
++  listener_url: 'https://listener.example/console/',
++  scopes: ['read'],
++};
++const nonce = 'n'.repeat(43);
++const now = Date.now();
++const ticket = {
++  schema: 1,
++  instance_id: 'one',
++  id: 'ticket-id',
++  ticket: 't'.repeat(43),
++  binding: ticketRequest(descriptor, nonce).binding,
++  expires_at: new Date(now + 60_000).toISOString(),
++};
++
++describe('portal S boundary', () => {
++  it('requires both llm-guard ID and the exact marker', () => {
++    expect(isPortalSMenu('llm-guard', PORTAL_S_MARKER)).toBe(true);
++    expect(isPortalSMenu('other-plugin', PORTAL_S_MARKER)).toBe(false);
++    expect(isPortalSMenu('llm-guard', PORTAL_S_MARKER + '-other')).toBe(false);
++  });
++  it('preserves a configured reverse-proxy prefix', () => {
++    expect(managementURL('https://cpa.example/cpa', 'ticket')).toBe(
++      'https://cpa.example/cpa/v0/management/llm-guard/ticket'
++    );
++  });
++  it('accepts only a separate HTTPS listener with no URL credentials/query/fragment', () => {
++    expect(parseDescriptor(descriptor, 'https://mc.example', 'https://cpa.example')).toEqual(
++      descriptor
++    );
++    for (const listener_url of [
++      'http://listener.example',
++      'https://mc.example/',
++      'https://cpa.example/',
++      'https://user:secret@listener.example/',
++      'https://listener.example/?key=x',
++      'https://listener.example/#x',
++      'javascript:alert(1)',
++    ]) {
++      expect(() =>
++        parseDescriptor(
++          { ...descriptor, listener_url },
++          'https://mc.example',
++          'https://cpa.example'
++        )
++      ).toThrow();
++    }
++    expect(() =>
++      parseDescriptor(
++        { ...descriptor, scopes: ['admin'] },
++        'https://mc.example',
++        'https://cpa.example'
++      )
++    ).toThrow();
++  });
++  it('pins management requests to CPA, never the listener', () => {
++    expect(managementURL('https://cpa.example:9000/', 'ticket')).toBe(
++      'https://cpa.example:9000/v0/management/llm-guard/ticket'
++    );
++    expect(() => managementURL('https://user:key@cpa.example', 'ticket')).toThrow();
++  });
++  it('creates unpredictable 256-bit nonces and sends no credential in the body', () => {
++    expect(newNonce()).toMatch(/^[A-Za-z0-9_-]{43}$/);
++    expect(newNonce()).not.toBe(newNonce());
++    expect(Object.keys(ticketRequest(descriptor, nonce)).sort()).toEqual([
++      'binding',
++      'instance_id',
++      'schema',
++      'scopes',
++    ]);
++  });
++  it('rejects rebound/oversized tickets and strips extra response properties', () => {
++    expect(parseTicket(ticket, descriptor, nonce)).toEqual(ticket);
++    for (const binding of [
++      { ...ticket.binding, origin: 'https://evil.example' },
++      { ...ticket.binding, nonce: 'other' },
++      { ...ticket.binding, audience: 'cpa-admin' },
++      { ...ticket.binding, instance_id: 'two' },
++    ]) {
++      expect(() => parseTicket({ ...ticket, binding }, descriptor, nonce)).toThrow();
++    }
++    expect(() =>
++      parseTicket({ ...ticket, ticket: 'x'.repeat(10000) }, descriptor, nonce)
++    ).toThrow();
++    expect(
++      parseTicket({ ...ticket, management_key: 'never-forward' }, descriptor, nonce)
++    ).not.toHaveProperty('management_key');
++  });
++  it('ignores client clock skew and validates only timestamp syntax', () => {
++    for (const expires_at of ['2000-01-01T00:00:00Z', '2099-01-01T00:00:00Z']) {
++      expect(parseTicket({ ...ticket, expires_at }, descriptor, nonce).expires_at).toBe(expires_at);
++    }
++    expect(() => parseTicket({ ...ticket, expires_at: 'bad' }, descriptor, nonce)).toThrow();
++  });
++  it('requires exact ready origin/source and a full nonce', () => {
++    const event = {
++      source: window,
++      origin: 'https://listener.example',
++      data: { type: 'llmguard.console.ready', schema: 1, instance_id: 'one', nonce },
++    };
++    expect(portalReady(event, window, descriptor)).toBe(nonce);
++    expect(portalReady({ ...event, source: null }, window, descriptor)).toBeNull();
++    expect(portalReady({ ...event, origin: 'https://mc.example' }, window, descriptor)).toBeNull();
++  });
++  it('accepts status only from the exact window, origin, instance and nonce', () => {
++    const source = window;
++    const event = {
++      source,
++      origin: 'https://listener.example',
++      data: {
++        type: 'llmguard.console.status',
++        schema: 1,
++        instance_id: 'one',
++        nonce,
++        status: 'expired',
++      },
++    };
++    expect(portalStatus(event, source, descriptor, nonce)).toBe('expired');
++    expect(portalStatus({ ...event, source: null }, source, descriptor, nonce)).toBeNull();
++    expect(
++      portalStatus({ ...event, origin: 'https://listener.example.evil' }, source, descriptor, nonce)
++    ).toBeNull();
++    expect(portalStatus(event, source, descriptor, 'different')).toBeNull();
++    expect(
++      portalStatus(
++        { ...event, data: { ...event.data, instance_id: 'two' } },
++        source,
++        descriptor,
++        nonce
++      )
++    ).toBeNull();
++  });
++});
+diff --git a/portal-checks/portalSPage.checks.tsx b/portal-checks/portalSPage.checks.tsx
+new file mode 100644
+index 0000000..390b9fa
+--- /dev/null
++++ b/portal-checks/portalSPage.checks.tsx
+@@ -0,0 +1,234 @@
++import { act } from 'react';
++import { createRoot, type Root } from 'react-dom/client';
++import { afterEach, beforeEach, expect, it, vi } from 'vitest';
++import { PortalSPage } from '../src/features/plugins/PortalSPage';
++
++const mocks = vi.hoisted(() => ({
++  get: vi.fn(),
++  post: vi.fn(),
++  setState: vi.fn(),
++  subscribe: vi.fn(),
++  revision: 1,
++}));
++vi.mock('@/stores', () => ({
++  useAuthStore: { setState: mocks.setState, subscribe: mocks.subscribe },
++}));
++vi.mock('@/services/api/client', () => ({
++  apiClient: {
++    getConnectionRevision: () => mocks.revision,
++    captureConnection: () => ({ get: mocks.get, post: mocks.post }),
++  },
++}));
++let container: HTMLDivElement;
++let root: Root;
++let sequence: number;
++const descriptor = {
++  schema: 1,
++  instance_id: 'one',
++  listener_url: 'https://listener.example/console/',
++  scopes: ['read'],
++};
++const nonce = 'n'.repeat(43);
++beforeEach(() => {
++  vi.useFakeTimers();
++  vi.clearAllMocks();
++  sequence = 0;
++  mocks.revision = 1;
++  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
++  mocks.subscribe.mockReturnValue(vi.fn());
++  mocks.get.mockResolvedValue(descriptor);
++  mocks.post.mockImplementation(async (url, data) =>
++    url.endsWith('/ticket')
++      ? {
++          schema: 1,
++          instance_id: 'one',
++          id: 'id-' + ++sequence,
++          ticket: 't'.repeat(43),
++          binding: data.binding,
++          expires_at: '2000-01-01T00:00:00Z',
++        }
++      : {}
++  );
++  container = document.createElement('div');
++  document.body.append(container);
++  root = createRoot(container);
++});
++afterEach(async () => {
++  await act(async () => root.unmount());
++  container.remove();
++  vi.restoreAllMocks();
++  vi.useRealTimers();
++});
++async function mountAndOpen() {
++  await act(async () => root.render(<PortalSPage apiBase="https://cpa.example" title="Console" />));
++  expect(mocks.setState).not.toHaveBeenCalled();
++  await act(async () => container.querySelector('button')!.click());
++  return container.querySelector('iframe')!;
++}
++function ready(
++  frame: HTMLIFrameElement,
++  origin = 'https://listener.example',
++  source = frame.contentWindow
++) {
++  window.dispatchEvent(
++    new MessageEvent('message', {
++      source,
++      origin,
++      data: { type: 'llmguard.console.ready', schema: 1, instance_id: 'one', nonce },
++    })
++  );
++}
++function status(frame: HTMLIFrameElement, n = nonce, value = 'ready') {
++  window.dispatchEvent(
++    new MessageEvent('message', {
++      source: frame.contentWindow,
++      origin: 'https://listener.example',
++      data: {
++        type: 'llmguard.console.status',
++        schema: 1,
++        instance_id: 'one',
++        nonce: n,
++        status: value,
++      },
++    })
++  );
++}
++const issues = () => mocks.post.mock.calls.filter(([url]) => url.endsWith('/ticket'));
++const revocations = () => mocks.post.mock.calls.filter(([url]) => url.endsWith('/ticket/revoke'));
++
++it('opens a clean URL and issues only after exact ready; no secret is stored in DOM or storage', async () => {
++  const storage = vi.spyOn(Storage.prototype, 'setItem');
++  const frame = await mountAndOpen();
++  expect(mocks.setState).toHaveBeenCalledWith({ rememberPassword: false });
++  expect(frame.src).toBe(descriptor.listener_url);
++  expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
++  expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
++  expect(issues()).toHaveLength(0);
++  const post = vi.spyOn(frame.contentWindow!, 'postMessage');
++  await act(async () => {
++    ready(frame, 'https://mc.example');
++    ready(frame, 'https://listener.example', window);
++  });
++  expect(issues()).toHaveLength(0);
++  await act(async () => ready(frame));
++  expect(post).toHaveBeenCalledWith(
++    expect.objectContaining({ type: 'llmguard.console.ticket', ticket: 't'.repeat(43) }),
++    'https://listener.example'
++  );
++  expect(issues()).toHaveLength(1);
++  expect(JSON.stringify(issues())).not.toContain('memory-only-management-key');
++  expect(JSON.stringify(post.mock.calls)).not.toContain('memory-only-management-key');
++  await act(async () => {
++    status(frame);
++    ready(frame);
++  });
++  expect(issues()).toHaveLength(1);
++  expect(frame.src).toBe(descriptor.listener_url);
++  expect(container.innerHTML).not.toContain('t'.repeat(43));
++  expect(storage).not.toHaveBeenCalled();
++});
++it('times out an unreachable listener without issuing or revoking another portal', async () => {
++  await mountAndOpen();
++  await act(async () => vi.advanceTimersByTime(15_000));
++  expect(container.textContent).toContain('listener did not respond');
++  expect(container.querySelector('iframe')).toBeNull();
++  expect(mocks.post).not.toHaveBeenCalled();
++});
++it('revokes only this ticket on server-reported expiry', async () => {
++  const frame = await mountAndOpen();
++  await act(async () => ready(frame));
++  await act(async () => status(frame, nonce, 'expired'));
++  expect(container.textContent).toContain('ticket has expired');
++  expect(revocations()[0][1]).toEqual({ schema: 1, instance_id: 'one', ticket_id: 'id-1' });
++  await act(async () => vi.advanceTimersByTime(900_000));
++  expect(issues()).toHaveLength(1);
++});
++it('revokes a late issued ticket after a connection switch instead of displaying it', async () => {
++  let resolve: (v: unknown) => void = () => {};
++  mocks.post.mockImplementation((url) =>
++    url.endsWith('/ticket')
++      ? new Promise((r) => {
++          resolve = r;
++        })
++      : Promise.resolve({})
++  );
++  const frame = await mountAndOpen();
++  const post = vi.spyOn(frame.contentWindow!, 'postMessage');
++  await act(async () => ready(frame));
++  mocks.revision = 2;
++  await act(async () =>
++    resolve({
++      schema: 1,
++      instance_id: 'one',
++      id: 'late-id',
++      ticket: 't'.repeat(43),
++      binding: issues()[0][1].binding,
++      expires_at: '2099-01-01T00:00:00Z',
++    })
++  );
++  expect(post).not.toHaveBeenCalled();
++  expect(revocations()[0][1].ticket_id).toBe('late-id');
++});
++it('renews with a new nonce, then revokes only the superseded ticket', async () => {
++  const frame = await mountAndOpen();
++  await act(async () => ready(frame));
++  await act(async () => status(frame));
++  const post = vi.spyOn(frame.contentWindow!, 'postMessage');
++  await act(async () => vi.advanceTimersByTime(14 * 60_000));
++  const nextNonce = issues()[1][1].binding.nonce;
++  expect(nextNonce).not.toBe(nonce);
++  expect(post).toHaveBeenCalledWith(
++    expect.objectContaining({ id: 'id-2' }),
++    'https://listener.example'
++  );
++  expect(revocations()).toHaveLength(0);
++  await act(async () => status(frame, nextNonce));
++  expect(revocations()[0][1].ticket_id).toBe('id-1');
++});
++it('preserves the active frame on renewal ack timeout and revokes only pending ticket', async () => {
++  const frame = await mountAndOpen();
++  await act(async () => ready(frame));
++  await act(async () => status(frame));
++  await act(async () => vi.advanceTimersByTime(14 * 60_000));
++  await act(async () => vi.advanceTimersByTime(15_000));
++  expect(container.querySelector('iframe')).toBe(frame);
++  expect(container.querySelector('[role=alert]')?.textContent).toContain(
++    'listener did not respond'
++  );
++  expect(revocations()[0][1].ticket_id).toBe('id-2');
++});
++it('rejects same-origin configuration without a ticket request', async () => {
++  mocks.get.mockResolvedValue({ ...descriptor, listener_url: 'https://mc.example/' });
++  await act(async () => root.render(<PortalSPage apiBase="https://cpa.example" title="Console" />));
++  expect(container.textContent).toContain('Invalid portal origin');
++  expect(mocks.post).not.toHaveBeenCalled();
++});
++it('logout removes the frame and revokes this ticket, never all_for_subject', async () => {
++  const frame = await mountAndOpen();
++  await act(async () => ready(frame));
++  const notify = mocks.subscribe.mock.calls[0][0];
++  await act(async () =>
++    notify(
++      { managementKey: '', apiBase: '', isAuthenticated: false },
++      {
++        managementKey: 'memory-only-management-key',
++        apiBase: 'https://cpa.example',
++        isAuthenticated: true,
++      }
++    )
++  );
++  expect(container.querySelector('iframe')).toBeNull();
++  expect(revocations()[0][1]).toEqual({ schema: 1, instance_id: 'one', ticket_id: 'id-1' });
++});
++it('does not echo or retry issuer errors and does not revoke other sessions', async () => {
++  mocks.post.mockRejectedValue(
++    Object.assign(new Error('management-key-or-ticket-secret'), { status: 401 })
++  );
++  const frame = await mountAndOpen();
++  await act(async () => ready(frame));
++  expect(container.textContent).toContain('Could not issue');
++  expect(container.textContent).not.toContain('management-key-or-ticket-secret');
++  await act(async () => vi.advanceTimersByTime(900_000));
++  expect(issues()).toHaveLength(1);
++  expect(revocations()).toHaveLength(0);
++});
 diff --git a/src/features/plugins/PluginResourcePage.tsx b/src/features/plugins/PluginResourcePage.tsx
-index 051f035..9478c3c 100644
+index 051f035..44c3235 100644
 --- a/src/features/plugins/PluginResourcePage.tsx
 +++ b/src/features/plugins/PluginResourcePage.tsx
 @@ -13,6 +13,8 @@ import {
@@ -58,7 +453,7 @@ index 051f035..9478c3c 100644
  } from './pluginResources';
  import styles from './PluginResourcePage.module.scss';
 +import { PortalSPage } from './PortalSPage';
-+import { PORTAL_S_MARKER } from './portalSBridge';
++import { isPortalSMenu } from './portalSBridge';
  
  const hasStatus = (error: unknown, status: number) => isRecord(error) && error.status === status;
  
@@ -66,7 +461,7 @@ index 051f035..9478c3c 100644
              description={t('plugin_resource.not_found_desc')}
            />
          </div>
-+      ) : resource.menu.description === PORTAL_S_MARKER ? (
++      ) : isPortalSMenu(resource.pluginID, resource.menu.description) ? (
 +        <PortalSPage
 +          key={`${apiBase}:${resource.pluginID}:${resource.menuIndex}`}
 +          apiBase={apiBase}
@@ -77,10 +472,10 @@ index 051f035..9478c3c 100644
            <EmptyState
 diff --git a/src/features/plugins/PortalSPage.tsx b/src/features/plugins/PortalSPage.tsx
 new file mode 100644
-index 0000000..ac08243
+index 0000000..bb0f3bf
 --- /dev/null
 +++ b/src/features/plugins/PortalSPage.tsx
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,259 @@
 +import { useEffect, useRef, useState } from 'react';
 +import { Button } from '@/components/ui/Button';
 +import { apiClient } from '@/services/api/client';
@@ -90,8 +485,8 @@ index 0000000..ac08243
 +  newNonce,
 +  parseDescriptor,
 +  parseTicket,
++  portalReady,
 +  portalStatus,
-+  portalURL,
 +  statusErrors,
 +  ticketRequest,
 +  type PortalDescriptor,
@@ -99,120 +494,161 @@ index 0000000..ac08243
 +import styles from './PluginResourcePage.module.scss';
 +
 +type View = {
-+  phase: 'loading' | 'configured' | 'issuing' | 'connecting' | 'ready' | 'error';
++  phase: 'loading' | 'configured' | 'connecting' | 'ready' | 'error';
 +  descriptor?: PortalDescriptor;
 +  src?: string;
 +  error?: string;
++  warning?: string;
++  serverExpiry?: string;
 +};
 +
 +export function PortalSPage({ apiBase, title }: { apiBase: string; title: string }) {
 +  const [view, setView] = useState<View>({ phase: 'loading' });
 +  const frame = useRef<HTMLIFrameElement>(null);
 +  const open = useRef<() => void>(() => {});
-+  const failed = useRef<() => void>(() => {});
 +
 +  useEffect(() => {
-+    // Reuse the already authenticated in-memory client, but stop persisting its
-+    // credential when S is selected. This also overwrites an old remembered key.
-+    useAuthStore.setState({ rememberPassword: false });
 +    let active = true;
 +    const revision = apiClient.getConnectionRevision();
 +    const client = apiClient.captureConnection(() => active);
 +    const abort = new AbortController();
 +    let descriptor: PortalDescriptor | undefined;
 +    let nonce = '';
++    let sessionNonce = '';
++    let awaitingReady = false;
 +    let pending = false;
-+    let issued = false;
++    let sessionTicket = '';
++    let pendingTicket = '';
++    const tickets = new Set<string>();
 +    let timer: ReturnType<typeof setTimeout> | undefined;
 +    const current = () => active && apiClient.getConnectionRevision() === revision;
 +    const clearTimer = () => {
 +      if (timer) clearTimeout(timer);
 +    };
-+    const fail = (message: string) => {
-+      if (!current()) return;
-+      clearTimer();
-+      pending = false;
-+      setView({ phase: 'error', error: message }); // Remove the frame and fragment.
-+      revoke();
-+    };
-+    const revoke = () => {
-+      if (!issued || !descriptor) return;
-+      issued = false;
-+      // Captured client is pinned to the issuing connection even after logout.
++    const revoke = (id: string) => {
++      if (!id || !descriptor) return;
++      tickets.delete(id);
++      // ticket_id cascades to its derived session on the server. Never revoke
++      // a shared management subject merely because this view closes.
 +      void client
 +        .post(
 +          managementURL(apiBase, 'ticket/revoke'),
 +          {
 +            schema: 1,
 +            instance_id: descriptor.instance_id,
-+            all_for_subject: true,
++            ticket_id: id,
 +          },
 +          { timeout: 5000 }
 +        )
 +        .catch(() => {
-+          /* Server expiry remains the fallback. */
++          /* Server TTL remains the fallback. */
 +        });
 +    };
-+    const issue = async (renew = false) => {
++    const revokeAllOwned = () => {
++      for (const id of [...tickets]) revoke(id);
++    };
++    const fail = (message: string) => {
++      if (!current()) return;
++      clearTimer();
++      pending = false;
++      awaitingReady = false;
++      if (sessionTicket) {
++        // Keep edits visible. Only the listener decides whether the session
++        // still authorizes requests; do not infer expiry from the browser clock.
++        revoke(pendingTicket);
++        pendingTicket = '';
++        nonce = sessionNonce;
++        setView((v) => ({ ...v, phase: 'ready', warning: message }));
++      } else {
++        revokeAllOwned();
++        setView({ phase: 'error', error: message });
++      }
++    };
++    const waitForAck = () => {
++      clearTimer();
++      timer = setTimeout(
++        () =>
++          fail(
++            'The listener did not respond. Check its TLS certificate and frame-ancestors allowlist. If renewal failed, your edits remain visible; the listener controls session expiry.'
++          ),
++        15_000
++      );
++    };
++    const issue = async (requestedNonce: string) => {
 +      if (!current() || !descriptor || pending) return;
 +      pending = true;
-+      issued = true;
-+      setView((v) => ({ ...v, phase: renew ? 'ready' : 'issuing' }));
++      nonce = requestedNonce;
 +      try {
-+        nonce = newNonce();
++        // Do not abort this short issuance on cleanup: retain the late response
++        // ID so it can be revoked precisely. Never deliver a stale response.
 +        const response = await client.post(
 +          managementURL(apiBase, 'ticket'),
 +          ticketRequest(descriptor, nonce),
-+          { signal: abort.signal }
++          { timeout: 15_000 }
 +        );
-+        if (!current()) return;
-+        const ticket = parseTicket(response, descriptor, nonce);
-+        if (renew) {
-+          frame.current?.contentWindow?.postMessage(
-+            { type: 'llmguard.console.ticket', ...ticket },
-+            new URL(descriptor.listener_url).origin
-+          );
-+        } else {
-+          setView({ phase: 'connecting', descriptor, src: portalURL(descriptor, ticket) });
++        const ticket = parseTicket(response, descriptor, requestedNonce);
++        tickets.add(ticket.id);
++        if (!current()) {
++          revoke(ticket.id);
++          return;
 +        }
-+        clearTimer();
-+        timer = setTimeout(
-+          () =>
-+            fail(
-+              'The listener did not respond. Check that it is running, its TLS certificate and frame-ancestors allowlist.'
-+            ),
-+          15_000
++        pendingTicket = ticket.id;
++        const target = frame.current?.contentWindow;
++        if (!target) {
++          fail('The portal window closed before the ticket could be delivered.');
++          return;
++        }
++        target.postMessage(
++          { type: 'llmguard.console.ticket', ...ticket },
++          new URL(descriptor.listener_url).origin
 +        );
++        setView((v) => ({ ...v, serverExpiry: ticket.expires_at, warning: undefined }));
++        waitForAck();
 +      } catch (error) {
-+        if (abort.signal.aborted || !current()) return;
-+        // Never display arbitrary server error bodies (they may echo secrets).
++        if (!current()) return;
 +        fail(
 +          error instanceof Error && /^(Ticket origin|The portal ticket)/.test(error.message)
 +            ? error.message
-+            : 'Could not issue a portal ticket. Check the plugin and your MC login, then reopen the menu.'
++            : 'Could not issue a portal ticket. Check your MC login. No credential will be retried automatically.'
 +        );
 +      }
 +    };
 +    open.current = () => {
-+      void issue();
++      if (!current() || !descriptor || awaitingReady || pending) return;
++      // Explicit confirmation explains this global preference change first.
++      useAuthStore.setState({ rememberPassword: false });
++      awaitingReady = true;
++      setView({ phase: 'connecting', descriptor, src: descriptor.listener_url });
++      waitForAck();
 +    };
-+    failed.current = () =>
-+      fail('The portal listener could not be loaded. Check its address and TLS certificate.');
 +    const message = (event: MessageEvent) => {
 +      if (!current() || !descriptor) return;
-+      const status = portalStatus(event, frame.current?.contentWindow ?? null, descriptor, nonce);
++      const target = frame.current?.contentWindow ?? null;
++      if (awaitingReady) {
++        const readyNonce = portalReady(event, target, descriptor);
++        if (!readyNonce) return;
++        awaitingReady = false; // One issuance per opening; repeated ready is ignored.
++        clearTimer();
++        void issue(readyNonce);
++        return;
++      }
++      const status = portalStatus(event, target, descriptor, nonce);
 +      if (!status) return;
 +      if (status !== 'ready') {
 +        fail(statusErrors[status]);
 +        return;
 +      }
-+      // Ignore duplicate acknowledgements; only a pending exchange may renew.
-+      if (!pending) return;
++      if (!pending || !pendingTicket) return;
 +      pending = false;
 +      clearTimer();
-+      setView((v) => ({ ...v, phase: 'ready' }));
++      const previous = sessionTicket;
++      sessionTicket = pendingTicket;
++      sessionNonce = nonce;
++      pendingTicket = '';
++      if (previous && previous !== sessionTicket) revoke(previous);
++      setView((v) => ({ ...v, phase: 'ready', warning: undefined }));
 +      timer = setTimeout(() => {
-+        void issue(true);
++        void issue(newNonce());
 +      }, 14 * 60_000);
 +    };
 +    window.addEventListener('message', message);
@@ -225,7 +661,7 @@ index 0000000..ac08243
 +        active = false;
 +        abort.abort();
 +        clearTimer();
-+        revoke();
++        revokeAllOwned();
 +        setView({ phase: 'error', error: 'MC login changed. Reopen the portal after signing in.' });
 +      }
 +    });
@@ -243,25 +679,23 @@ index 0000000..ac08243
 +        }
 +      })
 +      .catch(() =>
-+        fail(
-+          'Portal S is unavailable. Check the plugin listener configuration and management routes.'
-+        )
++        fail('Portal S is unavailable. Check listener configuration and management routes.')
 +      );
 +
 +    return () => {
 +      active = false;
 +      open.current = () => {};
-+      failed.current = () => {};
 +      abort.abort();
 +      clearTimer();
 +      unsubscribe();
 +      window.removeEventListener('message', message);
-+      revoke();
++      revokeAllOwned();
 +    };
 +  }, [apiBase]);
 +
 +  return (
 +    <>
++      {view.warning && <div role="alert">{view.warning}</div>}
 +      {view.phase !== 'ready' && (
 +        <div className={styles.stateShell} role="status">
 +          <div className={styles.statusPanel}>
@@ -269,9 +703,12 @@ index 0000000..ac08243
 +              view.error
 +            ) : view.phase === 'configured' ? (
 +              <>
++                <p>Plugin: llm-guard</p>
 +                <p>Portal S: {view.descriptor?.listener_url}</p>
++                <p>Permissions: {view.descriptor?.scopes.join(', ')}</p>
 +                <p>
-+                  The portal receives a one-time ticket. Your management key stays in MC memory.
++                  Opening removes your remembered management key from MC storage. The key stays in
++                  MC memory and is never sent to the portal.
 +                </p>
 +                <Button onClick={() => open.current()}>Open portal S</Button>
 +              </>
@@ -280,6 +717,7 @@ index 0000000..ac08243
 +            ) : (
 +              'Preparing portal S…'
 +            )}
++            {view.serverExpiry && <p>Ticket expiry (server timestamp): {view.serverExpiry}</p>}
 +          </div>
 +        </div>
 +      )}
@@ -292,7 +730,6 @@ index 0000000..ac08243
 +          referrerPolicy="no-referrer"
 +          sandbox="allow-scripts allow-same-origin allow-forms"
 +          style={{ display: view.phase === 'ready' ? 'block' : 'none' }}
-+          onError={() => failed.current()}
 +        />
 +      )}
 +    </>
@@ -300,14 +737,16 @@ index 0000000..ac08243
 +}
 diff --git a/src/features/plugins/portalSBridge.ts b/src/features/plugins/portalSBridge.ts
 new file mode 100644
-index 0000000..15f2bda
+index 0000000..f7e212d
 --- /dev/null
 +++ b/src/features/plugins/portalSBridge.ts
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,199 @@
 +// This marker fits CPA's existing resource-menu metadata without a host patch.
 +export const PORTAL_S_MARKER = 'llmguard.portal_s.v1';
 +export const PORTAL_S_PATH = '/v0/management/llm-guard/';
 +export const PORTAL_S_AUDIENCE = 'llm-guard-console';
++export const isPortalSMenu = (pluginID: string, description: string) =>
++  pluginID === 'llm-guard' && description === PORTAL_S_MARKER;
 +const scopes = ['read', 'reveal', 'edit', 'promote'];
 +
 +export interface PortalDescriptor {
@@ -337,10 +776,17 @@ index 0000000..15f2bda
 +// Never use a URL supplied by the frame for an authenticated API call.
 +export function managementURL(apiBase: string, operation: 'portal-s' | 'ticket' | 'ticket/revoke') {
 +  const base = new URL(apiBase);
-+  if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password) {
++  if (
++    !['https:', 'http:'].includes(base.protocol) ||
++    base.username ||
++    base.password ||
++    base.search ||
++    base.hash
++  ) {
 +    throw new Error('Invalid management server address.');
 +  }
-+  return new URL(PORTAL_S_PATH + operation, base.origin).href;
++  base.pathname = base.pathname.replace(/\/$/, '') + PORTAL_S_PATH + operation;
++  return base.href;
 +}
 +
 +export function parseDescriptor(
@@ -410,8 +856,7 @@ index 0000000..15f2bda
 +export function parseTicket(
 +  value: unknown,
 +  descriptor: PortalDescriptor,
-+  nonce: string,
-+  now = Date.now()
++  nonce: string
 +): PortalTicket {
 +  if (
 +    !record(value) ||
@@ -430,11 +875,9 @@ index 0000000..15f2bda
 +  ) {
 +    throw new Error('Ticket origin, instance or nonce does not match the selected portal.');
 +  }
-+  const expires = typeof value.expires_at === 'string' ? Date.parse(value.expires_at) : NaN;
-+  if (!Number.isFinite(expires) || expires <= now || expires > now + 65_000) {
-+    throw new Error(
-+      'The portal ticket has expired or has an invalid lifetime. Open the portal again.'
-+    );
++  // The server is authoritative for expiry; browser clock skew must not reject tickets.
++  if (typeof value.expires_at !== 'string' || !Number.isFinite(Date.parse(value.expires_at))) {
++    throw new Error('The portal ticket has an invalid server timestamp.');
 +  }
 +  // Copy only the protocol fields. Never forward arbitrary response properties.
 +  return {
@@ -447,12 +890,24 @@ index 0000000..15f2bda
 +  };
 +}
 +
-+export function portalURL(descriptor: PortalDescriptor, ticket: PortalTicket): string {
-+  const url = new URL(descriptor.listener_url);
-+  // The listener must remove this fragment with history.replaceState before
-+  // loading subresources, then exchange it exactly once. No key is included.
-+  url.hash = new URLSearchParams({ llmguard_portal_s: JSON.stringify(ticket) }).toString();
-+  return url.href;
++export function portalReady(
++  event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
++  expectedWindow: Window | null,
++  descriptor: PortalDescriptor
++): string | null {
++  if (
++    !expectedWindow ||
++    event.source !== expectedWindow ||
++    event.origin !== new URL(descriptor.listener_url).origin ||
++    !record(event.data) ||
++    event.data.type !== 'llmguard.console.ready' ||
++    event.data.schema !== 1 ||
++    event.data.instance_id !== descriptor.instance_id ||
++    typeof event.data.nonce !== 'string' ||
++    !/^[A-Za-z0-9_-]{43}$/.test(event.data.nonce)
++  )
++    return null;
++  return event.data.nonce;
 +}
 +
 +export type PortalStatus = 'ready' | 'expired' | 'origin_mismatch' | 'exchange_failed';
@@ -485,343 +940,9 @@ index 0000000..15f2bda
 +  exchange_failed:
 +    'The listener could not exchange the ticket. Check the console service and open it again.',
 +};
-diff --git a/tests/portalSBridge.test.ts b/tests/portalSBridge.test.ts
-new file mode 100644
-index 0000000..8b579b3
---- /dev/null
-+++ b/tests/portalSBridge.test.ts
-@@ -0,0 +1,138 @@
-+import { describe, expect, it } from 'vitest';
-+import {
-+  managementURL,
-+  newNonce,
-+  parseDescriptor,
-+  parseTicket,
-+  portalStatus,
-+  portalURL,
-+  ticketRequest,
-+  type PortalDescriptor,
-+} from '../src/features/plugins/portalSBridge';
-+
-+const descriptor: PortalDescriptor = {
-+  schema: 1,
-+  instance_id: 'one',
-+  listener_url: 'https://listener.example/console/',
-+  scopes: ['read'],
-+};
-+const nonce = 'n'.repeat(43);
-+const now = Date.now();
-+const ticket = {
-+  schema: 1,
-+  instance_id: 'one',
-+  id: 'ticket-id',
-+  ticket: 't'.repeat(43),
-+  binding: ticketRequest(descriptor, nonce).binding,
-+  expires_at: new Date(now + 60_000).toISOString(),
-+};
-+
-+describe('portal S boundary', () => {
-+  it('accepts only a separate HTTPS listener with no URL credentials/query/fragment', () => {
-+    expect(parseDescriptor(descriptor, 'https://mc.example', 'https://cpa.example')).toEqual(
-+      descriptor
-+    );
-+    for (const listener_url of [
-+      'http://listener.example',
-+      'https://mc.example/',
-+      'https://cpa.example/',
-+      'https://user:secret@listener.example/',
-+      'https://listener.example/?key=x',
-+      'https://listener.example/#x',
-+      'javascript:alert(1)',
-+    ]) {
-+      expect(() =>
-+        parseDescriptor(
-+          { ...descriptor, listener_url },
-+          'https://mc.example',
-+          'https://cpa.example'
-+        )
-+      ).toThrow();
-+    }
-+    expect(() =>
-+      parseDescriptor(
-+        { ...descriptor, scopes: ['admin'] },
-+        'https://mc.example',
-+        'https://cpa.example'
-+      )
-+    ).toThrow();
-+  });
-+  it('pins management requests to CPA, never the listener', () => {
-+    expect(managementURL('https://cpa.example:9000/', 'ticket')).toBe(
-+      'https://cpa.example:9000/v0/management/llm-guard/ticket'
-+    );
-+    expect(() => managementURL('https://user:key@cpa.example', 'ticket')).toThrow();
-+  });
-+  it('creates unpredictable 256-bit nonces and sends no credential in the body', () => {
-+    expect(newNonce()).toMatch(/^[A-Za-z0-9_-]{43}$/);
-+    expect(newNonce()).not.toBe(newNonce());
-+    expect(Object.keys(ticketRequest(descriptor, nonce)).sort()).toEqual([
-+      'binding',
-+      'instance_id',
-+      'schema',
-+      'scopes',
-+    ]);
-+  });
-+  it('rejects expired/rebound/oversized tickets and strips extra response properties', () => {
-+    expect(parseTicket(ticket, descriptor, nonce, now)).toEqual(ticket);
-+    for (const binding of [
-+      { ...ticket.binding, origin: 'https://evil.example' },
-+      { ...ticket.binding, nonce: 'other' },
-+      { ...ticket.binding, audience: 'cpa-admin' },
-+      { ...ticket.binding, instance_id: 'two' },
-+    ]) {
-+      expect(() => parseTicket({ ...ticket, binding }, descriptor, nonce, now)).toThrow();
-+    }
-+    for (const expires_at of [
-+      new Date(now).toISOString(),
-+      new Date(now + 120_000).toISOString(),
-+      'bad',
-+    ]) {
-+      expect(() => parseTicket({ ...ticket, expires_at }, descriptor, nonce, now)).toThrow(
-+        /expired|lifetime/
-+      );
-+    }
-+    expect(() =>
-+      parseTicket({ ...ticket, ticket: 'x'.repeat(10000) }, descriptor, nonce, now)
-+    ).toThrow();
-+    expect(
-+      parseTicket({ ...ticket, management_key: 'never-forward' }, descriptor, nonce, now)
-+    ).not.toHaveProperty('management_key');
-+  });
-+  it('puts only the ticket in the fragment, not the server request or query', () => {
-+    const url = new URL(portalURL(descriptor, parseTicket(ticket, descriptor, nonce, now)));
-+    expect(url.search).toBe('');
-+    expect(url.origin + url.pathname).toBe(descriptor.listener_url);
-+    expect(JSON.parse(new URLSearchParams(url.hash.slice(1)).get('llmguard_portal_s')!)).toEqual(
-+      ticket
-+    );
-+  });
-+  it('accepts status only from the exact window, origin, instance and nonce', () => {
-+    const source = window;
-+    const event = {
-+      source,
-+      origin: 'https://listener.example',
-+      data: {
-+        type: 'llmguard.console.status',
-+        schema: 1,
-+        instance_id: 'one',
-+        nonce,
-+        status: 'expired',
-+      },
-+    };
-+    expect(portalStatus(event, source, descriptor, nonce)).toBe('expired');
-+    expect(portalStatus({ ...event, source: null }, source, descriptor, nonce)).toBeNull();
-+    expect(
-+      portalStatus({ ...event, origin: 'https://listener.example.evil' }, source, descriptor, nonce)
-+    ).toBeNull();
-+    expect(portalStatus(event, source, descriptor, 'different')).toBeNull();
-+    expect(
-+      portalStatus(
-+        { ...event, data: { ...event.data, instance_id: 'two' } },
-+        source,
-+        descriptor,
-+        nonce
-+      )
-+    ).toBeNull();
-+  });
-+});
-diff --git a/tests/portalSPage.test.tsx b/tests/portalSPage.test.tsx
-new file mode 100644
-index 0000000..8312f78
---- /dev/null
-+++ b/tests/portalSPage.test.tsx
-@@ -0,0 +1,184 @@
-+import { act } from 'react';
-+import { createRoot, type Root } from 'react-dom/client';
-+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-+import { PortalSPage } from '../src/features/plugins/PortalSPage';
-+
-+const mocks = vi.hoisted(() => ({
-+  get: vi.fn(),
-+  post: vi.fn(),
-+  setState: vi.fn(),
-+  subscribe: vi.fn(),
-+  revision: 1,
-+}));
-+vi.mock('@/stores', () => ({
-+  useAuthStore: { setState: mocks.setState, subscribe: mocks.subscribe },
-+}));
-+vi.mock('@/services/api/client', () => ({
-+  apiClient: {
-+    getConnectionRevision: () => mocks.revision,
-+    captureConnection: () => ({ get: mocks.get, post: mocks.post }),
-+  },
-+}));
-+
-+let container: HTMLDivElement;
-+let root: Root;
-+let unsubscribe: ReturnType<typeof vi.fn>;
-+const descriptor = {
-+  schema: 1,
-+  instance_id: 'one',
-+  listener_url: 'https://listener.example/console/',
-+  scopes: ['read'],
-+};
-+
-+beforeEach(() => {
-+  vi.useFakeTimers();
-+  vi.clearAllMocks();
-+  mocks.revision = 1;
-+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-+  unsubscribe = vi.fn();
-+  mocks.subscribe.mockReturnValue(unsubscribe);
-+  mocks.get.mockResolvedValue(descriptor);
-+  mocks.post.mockImplementation(async (url, data) =>
-+    url.endsWith('/ticket')
-+      ? {
-+          schema: 1,
-+          instance_id: 'one',
-+          id: 'id',
-+          ticket: 't'.repeat(43),
-+          binding: data.binding,
-+          expires_at: new Date(Date.now() + 60_000).toISOString(),
-+        }
-+      : {}
-+  );
-+  container = document.createElement('div');
-+  document.body.append(container);
-+  root = createRoot(container);
-+});
-+afterEach(async () => {
-+  await act(async () => root.unmount());
-+  container.remove();
-+  vi.useRealTimers();
-+});
-+async function mountAndOpen() {
-+  await act(async () => root.render(<PortalSPage apiBase="https://cpa.example" title="Console" />));
-+  await act(async () => container.querySelector('button')!.click());
-+}
-+function status(
-+  frame: HTMLIFrameElement,
-+  nonce: string,
-+  value = 'ready',
-+  origin = 'https://listener.example'
-+) {
-+  window.dispatchEvent(
-+    new MessageEvent('message', {
-+      source: frame.contentWindow,
-+      origin,
-+      data: {
-+        type: 'llmguard.console.status',
-+        schema: 1,
-+        instance_id: 'one',
-+        nonce,
-+        status: value,
-+      },
-+    })
-+  );
-+}
-+it('disables persistence, issues through CPA and opens an isolated frame without a key', async () => {
-+  await mountAndOpen();
-+  expect(mocks.setState).toHaveBeenCalledWith({ rememberPassword: false });
-+  expect(mocks.post.mock.calls[0][0]).toBe('https://cpa.example/v0/management/llm-guard/ticket');
-+  const frame = container.querySelector('iframe')!;
-+  expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer');
-+  const wire = JSON.parse(
-+    new URLSearchParams(new URL(frame.src).hash.slice(1)).get('llmguard_portal_s')!
-+  );
-+  expect(wire).not.toHaveProperty('management_key');
-+  await act(async () => status(frame, wire.binding.nonce, 'ready', 'https://evil.example'));
-+  expect(container.textContent).toContain('Connecting');
-+  await act(async () => status(frame, wire.binding.nonce));
-+  expect(container.textContent).not.toContain('Connecting');
-+});
-+it('reports a silent/unreachable listener and revokes on cleanup', async () => {
-+  await mountAndOpen();
-+  await act(async () => vi.advanceTimersByTime(15_000));
-+  expect(container.textContent).toContain('listener did not respond');
-+  expect(container.querySelector('iframe')).toBeNull();
-+  expect(mocks.post).toHaveBeenCalledWith(
-+    'https://cpa.example/v0/management/llm-guard/ticket/revoke',
-+    { schema: 1, instance_id: 'one', all_for_subject: true },
-+    { timeout: 5000 }
-+  );
-+});
-+it('shows listener expiry and never retries the credential automatically', async () => {
-+  await mountAndOpen();
-+  const frame = container.querySelector('iframe')!;
-+  const nonce = mocks.post.mock.calls[0][1].binding.nonce;
-+  await act(async () => status(frame, nonce, 'expired'));
-+  expect(container.textContent).toContain('ticket has expired');
-+  await act(async () => vi.advanceTimersByTime(900_000));
-+  expect(mocks.post.mock.calls.filter(([url]) => url.endsWith('/ticket'))).toHaveLength(1);
-+});
-+it('does not display a ticket that arrives after a connection switch', async () => {
-+  let resolve: (v: unknown) => void = () => {};
-+  mocks.post.mockImplementation(
-+    () =>
-+      new Promise((r) => {
-+        resolve = r;
-+      })
-+  );
-+  await mountAndOpen();
-+  mocks.revision = 2;
-+  await act(async () => resolve({ ticket: 'stale' }));
-+  expect(container.querySelector('iframe')).toBeNull();
-+});
-+it('renews only after acknowledgement, using the exact listener origin', async () => {
-+  await mountAndOpen();
-+  const frame = container.querySelector('iframe')!;
-+  const post = vi.spyOn(frame.contentWindow!, 'postMessage');
-+  await act(async () => status(frame, mocks.post.mock.calls[0][1].binding.nonce));
-+  await act(async () => vi.advanceTimersByTime(14 * 60_000));
-+  expect(post).toHaveBeenCalledWith(
-+    expect.objectContaining({ type: 'llmguard.console.ticket' }),
-+    'https://listener.example'
-+  );
-+  expect(mocks.post.mock.calls[1][1].binding.nonce).not.toBe(
-+    mocks.post.mock.calls[0][1].binding.nonce
-+  );
-+});
-+
-+it('rejects same-origin configuration before any ticket request', async () => {
-+  mocks.get.mockResolvedValue({ ...descriptor, listener_url: 'https://mc.example/' });
-+  await act(async () => root.render(<PortalSPage apiBase="https://cpa.example" title="Console" />));
-+  expect(container.textContent).toContain('Invalid portal origin');
-+  expect(container.querySelector('button')).toBeNull();
-+  expect(mocks.post).not.toHaveBeenCalled();
-+});
-+
-+it('removes the portal and revokes the issuing subject on logout', async () => {
-+  await mountAndOpen();
-+  const notify = mocks.subscribe.mock.calls[0][0];
-+  await act(async () =>
-+    notify(
-+      { managementKey: '', apiBase: '', isAuthenticated: false },
-+      { managementKey: 'memory-only', apiBase: 'https://cpa.example', isAuthenticated: true }
-+    )
-+  );
-+  expect(container.querySelector('iframe')).toBeNull();
-+  expect(container.textContent).toContain('MC login changed');
-+  expect(mocks.post.mock.calls.at(-1)![1]).toEqual({
-+    schema: 1,
-+    instance_id: 'one',
-+    all_for_subject: true,
-+  });
-+});
-+
-+it('does not echo issuer error bodies or retry an unauthorized issuance', async () => {
-+  mocks.post.mockRejectedValue(
-+    Object.assign(new Error('management-key-or-ticket-secret'), { status: 401 })
-+  );
-+  await mountAndOpen();
-+  expect(container.textContent).toContain('Could not issue');
-+  expect(container.textContent).not.toContain('management-key-or-ticket-secret');
-+  await act(async () => vi.advanceTimersByTime(900_000));
-+  expect(mocks.post.mock.calls.filter(([url]) => url.endsWith('/ticket'))).toHaveLength(1);
-+});
 diff --git a/vitest.portal-s.config.ts b/vitest.portal-s.config.ts
 new file mode 100644
-index 0000000..20851c1
+index 0000000..d38086c
 --- /dev/null
 +++ b/vitest.portal-s.config.ts
 @@ -0,0 +1,10 @@
@@ -831,7 +952,7 @@ index 0000000..20851c1
 +  resolve: { alias: { '@': new URL('./src', import.meta.url).pathname } },
 +  test: {
 +    environment: 'jsdom',
-+    include: ['tests/portalS*.test.ts', 'tests/portalS*.test.tsx'],
++    include: ['portal-checks/portalS*.checks.ts', 'portal-checks/portalS*.checks.tsx'],
 +    environmentOptions: { jsdom: { url: 'https://mc.example/' } },
 +  },
 +});

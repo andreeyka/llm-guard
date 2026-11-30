@@ -3,178 +3,192 @@
 Дата: 2026-11-30. Ветка llm-guard: `andreeyka/s3-console-contract`.
 Постоянный клон MC: `/home/user/llmguard-research/mc-patches`.
 База MC: `3866a16`, ветка `llmguard/portal-s-bridge`, коммит
-`51df7f4dd72743f4419415b8b41bd73d2a4ddfeb`.
+`b51a175dac5bd65427c0ab03148574c025814e36`.
 
 ## Результат
 
-Сделан точечный patch existing PluginResourcePage: menu с точным metadata
-`description: "llmguard.portal_s.v1"` открывает компонент PortalSPage вместо
-CPA resource iframe. Выбран прямой iframe на HTTPS listener; новая вкладка
-не реализована, задание допускает один из способов.
+Точечный патч PluginResourcePage открывает PortalSPage для plugin ID `llm-guard`
+и точного menu description `llmguard.portal_s.v1`. CPA dbe641f экспортирует
+RegisteredPluginMenu только с Path/Menu/Description, поэтому новое metadata-поле
+и патч CPA не нужны. Обычные menus не меняются. Выбран iframe на отдельном HTTPS
+listener; новая вкладка не реализована. Протокол: [session-s.md](../../../console/session-s.md).
 
-Почему marker в description: CPA dbe641f экспортирует RegisteredPluginMenu
-только с Path/Menu/Description. Дополнительное поле portal_s потребовало бы
-патча CPA, который для S не предусмотрен. Признак согласован в обновлённом
-[session-s.md](../../../console/session-s.md); description marker не содержит URL
-или secrets. Название menu остаётся человекочитаемым, обычные menus не меняются.
+MC получает trusted descriptor и показывает plugin ID, listener URL и scopes.
+После явного Open auth-store получает rememberPassword=false; пояснение перед
+кнопкой предупреждает об удалении ранее сохранённого ключа. Ключ остаётся в
+captured API client, pinned к connection revision. Bridge не читает storage и
+не записывает туда credentials/tickets; ключ не передаётся listener.
 
-MC получает server-configured listener URL и scopes защищённым GET descriptor,
-показывает destination, по Open portal S генерирует случайный nonce и выпускает
-ticket с существующим captured API client. В iframe передаётся только TicketWire
-во фрагменте URL, как требует новое задание координатора. Первоначальный запрет
-fragment из S3 заменён этим профилем; изменён только первый handshake.
-Фрагмент не передаётся HTTP-серверу и в Referer; listener должен сразу удалить
-его через history.replaceState. Management key не передаётся listener.
+Iframe загружается с чистым URL. Первый ticket выпускается только после
+`llmguard.console.ready` с nonce от listener, точными event.origin и event.source.
+Как первый ticket, так и renewal передаются postMessage с точным targetOrigin.
+Ticket отсутствует в src/DOM/URL, а expires_at проверяется только синтаксически
+и показывается как серверная метка: действительность определяет сервер.
+Management URL фиксирован под v0 и сохраняет reverse-proxy prefix apiBase.
 
-Bridge проверяет отдельный HTTPS origin, отсутствие URL credentials/query/
-fragment в descriptor, schema/instance/audience/nonce/expiry ticket, точный
-event.source и event.origin. Он не использует URL от iframe для API-вызовов.
-Все credential-bearing requests идут на фиксированные endpoints origin CPA.
-CaptureConnection и revision guard закрывают late response после смены login.
+При уходе, logout, ошибке и смене connection отзываются только ticket_id этого
+портала. Сервер обязан каскадно отзывать полученную сессию и сохранять связь
+после consume. Late issuance response отзывается по ID без доставки во frame.
+AllForSubject остаётся явным административным действием с server-derived
+subject; такой кнопки этот патч не добавляет. При потере ответа/сетевом отказе
+TTL сервера остаётся fallback, durable revoke не обещается.
 
-При выборе S existing auth-store получает rememberPassword=false: persisted
-объект перезаписывается без management key. Bridge не читает storage и не
-добавляет туда ticket/credential. Если пользователь сохранял ключ до открытия
-S, нельзя утверждать, что он никогда не был на диске; новый путь отключает это
-сохранение, оставляя in-memory ключ для management API. Общий экран входа не
-переписан, состояние rememberPassword меняется только при входе в S.
+Renewal через 14 минут после ready использует новый nonce; после ack старый
+билет отзывается с каскадом. Ошибка renewal сохраняет iframe и правки, показывает
+предупреждение, отзывает только pending ticket. Listener определяет дальнейшую
+авторизацию; автоматических повторов credential после ошибки нет. Первый вход
+при timeout/error удаляет frame. Ошибки origin/expiry имеют понятные тексты;
+TLS, сеть и frame-ancestors различить из cross-origin frame нельзя, поэтому
+сообщение об отсутствии ответа общее. Raw server errors не показываются.
 
-Есть понятные сообщения для invalid origin/config, expired ticket, отказа
-exchange и недоступного listener/TLS/CSP. Cross-origin iframe не даёт надёжно
-различить сеть и frame-ancestors denial: после 15 s без status ack показывается
-общее честное сообщение. На ошибку выдачи, включая 401, нет автоповтора ключа;
-raw server error bodies не показываются. Frame удаляется при ошибке/logout.
+## Находка → решение
 
-После ready через 14 минут выпускается новый билет с новым nonce и передаётся
-postMessage с точным targetOrigin. Повторные ready не отодвигают таймер.
-На cleanup/navigation/logout/error выполняется best-effort revoke текущего
-server-derived subject, pinned к issuing connection. Это может отозвать другие
-вкладки этого subject; серверные TTL остаются fallback при сетевом отказе.
+Рецензия сохранена без изменения: [S5-review-claude.md](S5-review-claude.md).
+
+| Находка | Решение | Место |
+|---|---|---|
+| Ticket остаётся в iframe.src | Чистый URL, ready от точного origin/source, затем postMessage; повтор ready не выпускает ticket | PortalSPage, portalSBridge, session-s.md |
+| Cleanup отзывает все вкладки/администраторов | Только собственные ticket_id, каскад на session; late response тоже отзывается по ID | PortalSPage; console/identity.go; session-s.md |
+| Expiry зависит от часов клиента | Удалены Date.now и локальное решение expiry; тесты принимают даты 2000 и 2099, серверный expired даёт отказ | parseTicket, component checks, session-s.md |
+| Vitest/jsdom отсутствуют в bun.lock; конфликт bun test | Сохранены необходимые DOM-тестам devDependencies; тесты переименованы в portal-checks/*.checks.ts[x], Vitest запускается явно; bun.lock требует обновления Bun | package.json, vitest.portal-s.config.ts; ограничения ниже |
+| Marker без plugin ID | Требуется llm-guard + точный marker; ID показан перед Open | isPortalSMenu, PluginResourcePage, unit checks |
+| RememberPassword меняется при монтировании | Только после Open и видимого пояснения | PortalSPage, component checks |
+| Failed renewal теряет правки | Frame остаётся с warning, только pending ticket отзывается; retry не добавлен, чтобы не повторять credential после отказа | PortalSPage, component checks |
+| Теряется префикс reverse proxy | Сохранён pathname apiBase; добавлен тест /cpa/ | managementURL, unit checks |
+| Ненадёжный iframe.onError | Удалён; используется ready/ack timeout | PortalSPage |
+| Английские строки без i18n | Отложено: текущий патч оставляет фиксированные английские сообщения; потребуется перенос в locale keys при upstream-интеграции | PortalSPage, statusErrors |
+| Scopes не показаны | Показываются перед Open; набор всё ещё задаёт trusted server | PortalSPage |
+| Недостающие проверки границы | Добавлены sandbox/referrerpolicy, чистый src после ack, storage spies, неверный ready/source, renewal timeout и точный revoke | portal-checks |
 
 ## Патч
 
 - Экспорт: `/home/user/llmguard-research/mc-patches-export/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`.
 - Копия: [0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch](../mc-patches/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch).
-- Размер после поправки координатора: **29545 bytes**, 7 файлов,
-  **743 additions / 2 deletions**; package-lock.json исключён из MC-коммита.
-- Dev dependencies jsdom/vitest и скрипт test:portal-s сохранены.
-- SHA-256: `1192cdb695f75a1907afac6a1fcc4c053042c6087df5337c0f877a9ee808c4e2`.
+- Размер: **34507 bytes / 961 строк**, **7 файлов, 864 additions / 2 deletions**.
+- SHA-256: `936c546c34a96a29fdbce2d3a7c1edf6827334f1945784d8836b258941091f29`.
+- Единственный MC-коммит пересобран через commit --amend; package-lock.json и dist отсутствуют в патче.
 
-Затронутые файлы MC:
-
-| Файл | Изменение |
+| Файл MC | Изменение |
 |---|---|
-| src/features/plugins/PluginResourcePage.tsx | Переключение по metadata marker, 8 строк |
-| src/features/plugins/PortalSPage.tsx | Компонент, lifecycle, ticket issuance, iframe/status/renewal/revoke |
-| src/features/plugins/portalSBridge.ts | Валидация descriptor/ticket/origin, nonce, fixed URLs, fragment serialization |
-| tests/portalSBridge.test.ts | 6 unit-тестов protocol boundary |
-| tests/portalSPage.test.tsx | 8 React/jsdom component-тестов |
-| vitest.portal-s.config.ts | Изолированный runner без bun |
-| package.json | test:portal-s, dev dependencies vitest/jsdom |
-
-Build output dist и npm lockfile не коммитились. MC использует bun.lock;
-он не обновлён для новых devDependencies, потому что bun недоступен.
-Перед frozen-lockfile установкой через bun потребуется обновить bun.lock
-в среде с bun. Существующие экраны/сервисы auth не переписывались. Снимки в общих каталогах не изменялись и не удалялись.
+| src/features/plugins/PluginResourcePage.tsx | Выбор S по ID и metadata marker, 8 строк |
+| src/features/plugins/PortalSPage.tsx | Handshake, iframe, issuance, renewal, точный revoke и UI |
+| src/features/plugins/portalSBridge.ts | Descriptor/ticket validation, origin/source/nonce, fixed endpoints |
+| portal-checks/portalSBridge.checks.ts | 9 unit-тестов границы протокола |
+| portal-checks/portalSPage.checks.tsx | 9 React/jsdom component-тестов |
+| vitest.portal-s.config.ts | Явный изолированный runner |
+| package.json | test:portal-s, devDependencies vitest/jsdom |
 
 ## Проверки
 
-Node `v26.13.1`, npm `12.2.3`; bun не установлен и не устанавливался.
-Установка через `npm install --cache /home/user/llmguard-research/npm-cache-s5`,
-затем `npm install --save-dev vitest jsdom --cache /home/user/llmguard-research/npm-cache-s5`.
-Все dependency downloads и npx использовали дисковый npm cache.
-
-Из постоянного клона MC:
+Node `v26.13.1`, npm `12.2.3`. Bun не установлен и не устанавливался.
+Зависимости были установлены через npm с дисковым cache; в этой итерации новых
+зависимостей не добавлялось. Из постоянного клона MC выполнены:
 
 ```sh
-npm run type-check
 npm run test:portal-s
 npm run build
-npx --cache /home/user/llmguard-research/npm-cache-s5 eslint src/features/plugins/PortalSPage.tsx src/features/plugins/portalSBridge.ts src/features/plugins/PluginResourcePage.tsx tests/portalSBridge.test.ts tests/portalSPage.test.tsx vitest.portal-s.config.ts
-git diff --cached --check
+npx --cache /home/user/llmguard-research/npm-cache-s5 eslint src/features/plugins/PortalSPage.tsx src/features/plugins/portalSBridge.ts src/features/plugins/PluginResourcePage.tsx portal-checks/portalSBridge.checks.ts portal-checks/portalSPage.checks.tsx vitest.portal-s.config.ts
+git diff 3866a16 HEAD --check
 ```
 
-Результаты:
+- Vitest: **2 files / 18 tests passed**, 6.28 s, exit 0.
+- Build (tsc && vite build): exit 0, 1047 modules, Vite build 4.63 s;
+  dist/index.html 4026.89 kB, gzip 1307.61 kB.
+- Прежнее предупреждение Vite: __dirname в vite.config.ts несовместим с будущим
+  default native config loader; конфигурация upstream не менялась.
+- ESLint и source diff --check: exit 0.
+- Prettier применён ко всем изменённым TS/TSX/config/checks.
 
-- TypeScript: exit 0; production build повторно включает tsc для финального кода.
-- Vitest: **2 files / 14 tests passed**, 2.56 s, exit 0.
-- ESLint изменённых TS/TSX/config/tests: exit 0.
-- Vite 8.4.0: 1047 modules, built 10.04 s; dist/index.html 4026.08 kB,
-  gzip 1307.36 kB; exit 0. Есть прежнее предупреждение про __dirname в
-  vite.config.ts при будущем native config loader.
-- npm install сообщил 2 moderate audit findings и blocked optional install
-  script @parcel/watcher; build прошёл, массовые dependency upgrades не делались.
-- git diff --cached --check в MC: чисто.
+Покрыты чужие origin/source/instance/nonce, недоступный listener, серверный expired,
+неверный descriptor, отсутствие автоматического retry/echo, logout, late ticket
+после connection switch, точный renewal и его timeout, отсутствие ticket в DOM,
+атрибуты sandbox/referrerpolicy, отсутствие прямых записей bridge в storage.
+Auth-store в component checks замокан: переписывание настоящего persist и полная
+интеграция меню не проверены в браузере. isPortalSMenu проверен отдельно.
 
-Первый component test выявил ограничение jsdom: iframe.referrerPolicy property
-не реализовано, хотя HTML referrerpolicy attribute присутствует. Это отдельно
-воспроизведено на чистом JSDOM; тест проверяет реальный attribute.
+Из рабочей копии llm-guard выполнены:
 
-Проверяемые отрицательные сценарии: чужие origin/window/instance/nonce,
-просрочка/неверный TTL, неверный token, credential URL, extra response properties,
-недоступный listener, отказ issuer без retry/echo, logout, late ticket после
-connection switch, renewal с новым nonce/точным targetOrigin.
+```sh
+cd console
+gofmt -l .
+GOCACHE=/home/user/llmguard-research/gocache-s3 GOTMPDIR=/home/user/llmguard-research/gotmp-s3 go vet ./...
+GOCACHE=/home/user/llmguard-research/gocache-s3 GOTMPDIR=/home/user/llmguard-research/gotmp-s3 go test ./...
+```
 
-Экспорт проверен на исходном снимке без его изменения:
+Gofmt пуст, vet exit 0, tests: `ok github.com/andreeyka/llm-guard/console 0.011s`.
+В Go изменён только комментарий RevokeRequest, фиксирующий каскадный отзыв.
+
+Экспорт проверен без изменения исходного снимка:
 
 ```sh
 git -C /home/user/llmguard-research/Cli-Proxy-API-Management-Center apply --check /home/user/llmguard-research/mc-patches-export/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch
+cmp /home/user/llmguard-research/mc-patches-export/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch docs/research/engine-extraction/mc-patches/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch
 ```
 
-База подтверждена `3866a16`, apply --check exit 0. Копия патча побайтно совпадает
-с экспортом (cmp exit 0). Root git diff --check для самого .patch отмечает
-пробелы строк контекста и стандартную подпись format-patch: это синтаксис
-артефакта, сохранённый без изменения; документация и исходники проходят check. Обычный `npm test` всё ещё
-запускает upstream bun:test suite; он не запускался, не выдаётся за проверенный.
-Реальные браузерные/CSP/TLS/CPA end-to-end тесты требуют listener S13 и здесь
-не запускались. Go-модули не менялись, Go-тесты не требовались.
+Обе команды exit 0; apply проверен на базе 3866a16. Whitespace контекстных строк
+самого format-patch сохранён без изменения; source/docs diff --check чистый.
+
+### Тестовый стек и lockfile
+
+Штатные npm test и verify вызывают Bun, существующие тесты используют bun:test.
+Готового DOM harness в MC нет, а Bun недоступен. Поэтому оставлены Vitest/jsdom
+для реально выполненных React lifecycle/component checks; перенос только unit
+части на bun:test не устранил бы нужду в DOM и сделал бы её непроверенной здесь.
+Файлы *.checks.ts[x] не соответствуют стандартным *.test/spec маскам Bun и
+подключаются только explicit Vitest include. Это предотвращает захват Vitest API
+обычным bun test, но сам Bun/verify здесь не запускался.
+
+Для воспроизведения доступным npm:
+
+```sh
+npm install --package-lock=false --cache /home/user/llmguard-research/npm-cache-s5
+npm run test:portal-s
+npm run build
+```
+
+**bun.lock не обновлён, потому что Bun недоступен.** Перед frozen-lockfile CI
+в среде с проектной версией Bun нужно выполнить `bun install`, закоммитить
+изменённый bun.lock и проверить `bun run verify` и `bun run test:portal-s`.
+Frozen install с текущим патчем не объявляется рабочим. Установка Bun из сети
+не выполнялась; npm-lock не подменяет lockfile проекта.
 
 ## Что реализовать стороне консоли (S13)
 
-1. Resource menu с marker, публичным safe fallback и человекочитаемым Menu.
-2. GET `/v0/management/llm-guard/portal-s`: `{schema:1, instance_id,
-   listener_url, scopes}` из trusted config; management authentication.
-   Это MC-specific bootstrap, не новая общая операция UITransport.
-3. POST `/v0/management/llm-guard/ticket`: TicketIssueRequest → TicketWire,
-   management authority, grants, binding и одноразовый store TTL 60 s.
-4. POST `/v0/management/llm-guard/ticket/revoke`: boolean all_for_subject,
-   subject/instance выводятся сервером; атомарный отзыв с учётом in-flight issue.
-5. Listener bootstrap читает `#llmguard_portal_s=...`, стирает fragment,
-   обменивает на own-origin `/ticket/exchange` и ограниченную сессию 15 min.
-   Ticket не попадает в telemetry/storage, full management key отсутствует.
-6. Status protocol и postMessage renewal из session-s.md: exact parent/MC origin,
-   schema/instance/nonce, bounded ack, обновление/отзыв старой сессии.
-7. HTTPS listener, no-store/no-referrer, CSP frame-ancestors allowlist MC;
-   deployment MC разрешает listener в frame-src. Нельзя редиректить listener
-   на другой origin. Bearer API S не обслуживается public CPA resources.
+1. Resource menu plugin ID llm-guard с точным description marker и safe fallback.
+2. GET `/v0/management/llm-guard/portal-s`: schema/instance/listener_url/scopes
+   из trusted config, management auth, negotiated plugin schema >= 6.
+3. POST `/v0/management/llm-guard/ticket`: binding, grants, server TTL 60 s,
+   TicketWire, атомарный одноразовый store общий с listener.
+4. POST `/v0/management/llm-guard/ticket/revoke`: ticket_id каскадно отзывает
+   derived session даже после consume/expiry ticket; связь хранится до session
+   expiry. AllForSubject только явное admin-действие, subject определяет server.
+5. Listener с чистым URL отправляет ready/nonce точному parent origin; принимает
+   ticket postMessage только от parent с allowlisted MC origin, выполняет
+   own-origin exchange на session TTL 15 min. Никакого fragment bootstrap.
+6. Status/renewal с точными schema/instance/nonce; server проверяет expiry,
+   origin и revocation; API используют scoped bearer без management key.
+7. HTTPS, no-store/no-referrer, frame-ancestors allowlist MC; deployment MC
+   разрешает listener в frame-src, redirect на иной origin запрещён.
 
 ## Интеграционные ограничения и риск обновления
 
-Прежний вывод о несовместимости v8/v0 был ошибочным и снят после повторной
-проверки снимка CPA dbe641f. internal/api/server_management.go:24 вызывает
-registerManagementV8Routes; internal/api/server_management_v8.go:13 задаёт
-/v8/management, строки 21–27 регистрируют config, строки 65–71 — plugins.
-Одновременно существуют v0-маршруты. Поэтому login/config/list MC 3866a16
-имеют соответствующие v8 endpoints на этой паре снимков; compatibility-слой
-для них не требуется. Plugin-owned management routes остаются только под
-/v0/management (internal/pluginhost/management.go:19,121–147), и fixed v0 URL
-моста корректны. Это проверка исходного кода, не новый runtime e2e тест: для
-полного SSO всё ещё необходим listener S13 и браузерные проверки TLS/CSP.
+Прежний вывод о несовместимости v8/v0 был ошибочным и снят после проверки
+CPA dbe641f: internal/api/server_management.go:24 вызывает registerManagementV8Routes;
+server_management_v8.go:13 задаёт /v8/management, строки 21–27 регистрируют config,
+65–71 — plugins. Одновременно существуют v0-маршруты. Login/config/list MC
+3866a16 имеют соответствующие v8 endpoints, compatibility-слой им не требуется.
+Plugin-owned routes остаются только под /v0/management (pluginhost/management.go),
+поэтому bridge использует v0. Это проверка исходников, не runtime e2e.
 
-Риск при обновлении MC: hooks PluginResourcePage, API captureConnection/revision,
-auth-store persist/subscribe и формат menus могут измениться; rebase сопровождается
-повторным выполнением 14 тестов, tsc/build и проверкой actual routes.
-Metadata marker использует существующее description поле; если CPA введёт native
-portal metadata, migration требует явного protocol version. Этот patch проверен
-через npm; bun.lock не обновлён из-за отсутствия bun, frozen bun install для
-новых devDependencies не проверен. Новый dev runner не попадает в production bundle.
+Полный browser/CPA/MC e2e, TLS/CSP и настоящий auth persist требуют listener S13
+и здесь не выполнены. Отдельно остаются Bun lockfile/verify и локализация строк.
+Риск обновления MC: PluginResourcePage, captureConnection/revision, auth-store
+persist/subscribe, styles и menus могут измениться; rebase требует 18 checks,
+tsc/build, Bun verify после lockfile update и browser e2e. Патч не меняет общие
+экраны auth и не добавляет test runner в production bundle.
 
+Ломающее изменение протокола: первоначальный fragment handshake заменён ready →
+ticket postMessage; cleanup требует ticket_id cascade вместо all_for_subject.
+S13 должен реализовать актуальный session-s.md до совместного запуска.
 Коммиты локальные с идентичностью владельца; push, fork и PR не выполнялись.
-
-## Повторная сдача после поправок координатора
-
-MC-коммит пересобран через commit --amend, экспорт и копия заменены.
-Повторный git apply --check на 3866a16 прошёл; размеры, SHA-256 и состав
-файлов выше относятся к новому экспорту. Production-код, tests и package.json
-не менялись относительно проверенной версии; повторная сборка не требовалась.
-Ошибочный блокер также удалён из docs/console/session-s.md.
+Общие снимки и стенды не удалялись и не изменялись.
