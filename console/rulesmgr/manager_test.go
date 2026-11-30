@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/rules"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 const added = `{id: local-foo, action: enforce, category: PII, pattern: 'FOO[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}`
@@ -238,5 +240,52 @@ func TestEveryRuleCanBeEnabled(t *testing.T) {
 	again, e := New(dir, false)
 	if e != nil || again.Snapshot().Revision != m.Snapshot().Revision {
 		t.Fatal("migration not persisted", e)
+	}
+}
+
+// Guard is compare-and-apply: while f runs no catalog change can be
+// published, and a stale expected revision refuses f.
+func TestGuardHoldsCatalogChanges(t *testing.T) {
+	m, err := New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := m.Snapshot().Revision
+	if err := m.Guard("stale", func(string) error { t.Fatal("ran on a stale revision"); return nil }); !errors.Is(err, ErrRevisionChanged) {
+		t.Fatal(err)
+	}
+	inside, release, switched := make(chan struct{}), make(chan struct{}), make(chan string)
+	go func() {
+		_ = m.Guard(rev, func(seen string) error {
+			close(inside)
+			<-release
+			if seen != rev || m.Snapshot().Revision != rev {
+				t.Error("catalog changed under the guard")
+			}
+			return nil
+		})
+	}()
+	<-inside
+	go func() {
+		var applied string
+		_ = m.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, 0, Audit{ExpectedRevision: rev, Applied: &applied})
+		switched <- applied
+	}()
+	select {
+	case <-switched:
+		t.Fatal("a change was published while the guard held the catalog")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if applied := <-switched; applied == "" || applied == rev || applied != m.Snapshot().Revision {
+		t.Fatalf("applied revision %q, current %q", applied, m.Snapshot().Revision)
+	}
+	// The reload compares and reloads under one lock.
+	if err := m.ReloadAudited(Audit{ExpectedRevision: rev}); !errors.Is(err, ErrRevisionChanged) {
+		t.Fatal("stale reload:", err)
+	}
+	var applied string
+	if err := m.ReloadAudited(Audit{ExpectedRevision: m.Snapshot().Revision, Applied: &applied}); err != nil || applied != m.Snapshot().Revision {
+		t.Fatal(err, applied)
 	}
 }

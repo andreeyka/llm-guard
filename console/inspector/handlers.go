@@ -36,6 +36,7 @@ type handlers struct {
 	analytics   analyticsView
 	costs       func() rulesmgr.Costs
 	eval        *evaluation.Service
+	snapshot    func() *rulesmgr.Snapshot
 	transport   console.UITransportConfig
 }
 
@@ -297,7 +298,13 @@ func (n changeNote) audit(w http.ResponseWriter, r *http.Request) (rulesmgr.Audi
 		http.Error(w, "reason too long", http.StatusBadRequest)
 		return rulesmgr.Audit{}, false
 	}
-	return rulesmgr.Audit{Actor: actor, Reason: strings.TrimSpace(n.Reason), Remote: r.RemoteAddr}, true
+	// The header is a caller label; the verified identity is the principal
+	// RequireKey installed for the console key.
+	audit := rulesmgr.Audit{Actor: actor, Reason: strings.TrimSpace(n.Reason), Remote: r.RemoteAddr}
+	if p, err := console.PrincipalFromContext(r.Context()); err == nil {
+		audit.Principal = principalName(p)
+	}
+	return audit, true
 }
 
 // Zero means the client omitted "for". Every supplied value must be a positive duration.
@@ -375,10 +382,11 @@ func (h handlers) reloadRules(w http.ResponseWriter, r *http.Request) {
 	if !readChange(w, r, maxAuditBody, &body) {
 		return
 	}
-	if _, ok := body.audit(w, r); !ok {
+	audit, ok := body.audit(w, r)
+	if !ok {
 		return
 	}
-	err := h.control.ReloadBy(rulesmgr.TriggerManual)
+	err := h.control.ReloadAudited(audit)
 	slog.Info("rules reload requested from console", "ok", err == nil, "remote", r.RemoteAddr)
 	if h.ruleStatus == nil {
 		send(w, struct {

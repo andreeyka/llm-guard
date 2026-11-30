@@ -76,8 +76,13 @@ func limitBody(b Body) Body {
 		b.Text = strings.Clone(b.Text)
 		return b
 	}
-	return LimitedBody(b.Text)
+	out := LimitedBody(b.Text)
+	out.TotalBytes = b.TotalBytes
+	return out
 }
+
+// omitted keeps only the measured size of a body the policy does not store.
+func omitted(b Body) Body { return Body{TotalBytes: b.TotalBytes} }
 
 // TryRecord takes ownership of r. Capture and queue limits bound pending memory.
 // A saturated or stopped writer never prevents the exchange from finishing.
@@ -90,15 +95,15 @@ func (w *Writer) TryRecord(r Record) bool {
 	}
 	if !w.originals {
 		r.OriginalsOmitted = true
-		r.OriginalRequest, r.ReceivedResponse, r.ClientResponse = Body{}, Body{}, Body{}
+		r.OriginalRequest, r.ReceivedResponse, r.ClientResponse = omitted(r.OriginalRequest), omitted(r.ReceivedResponse), omitted(r.ClientResponse)
 		if r.Status != "masked" && r.Status != "redacted" && r.Status != "clean" {
-			r.SentRequest = Body{}
+			r.SentRequest = omitted(r.SentRequest)
 		}
 		r.Path = "" // A custom URL can contain credentials or user-defined path segments.
 	}
 	if !w.bodies {
 		r.BodiesOmitted = true
-		r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = Body{}, Body{}, Body{}, Body{}
+		r.OriginalRequest, r.SentRequest, r.ReceivedResponse, r.ClientResponse = omitted(r.OriginalRequest), omitted(r.SentRequest), omitted(r.ReceivedResponse), omitted(r.ClientResponse)
 	}
 	r.OriginalRequest = limitBody(r.OriginalRequest)
 	r.SentRequest = limitBody(r.SentRequest)

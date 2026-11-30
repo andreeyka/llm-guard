@@ -111,7 +111,7 @@ func (m *Manager) expire() error {
 	if m.retryExpiryReload != "" {
 		// Retry the disk candidate independently: it must not hold running rules
 		// in their temporary modes after a safe console write becomes possible.
-		if reloadErr := m.reloadLocked(m.retryExpiryReload); reloadErr != nil {
+		if reloadErr := m.reloadLocked(m.retryExpiryReload, Audit{}); reloadErr != nil {
 			if m.retryExpiryReload == "" { // The retry failed while reading the disk layers.
 				m.setExpiryError(err, nil)
 			}

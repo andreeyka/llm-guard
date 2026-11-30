@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"maps"
 	"slices"
 	"strconv"
@@ -80,38 +81,63 @@ func (s *Services) requireControl() error {
 }
 
 func (s *Services) revision() string {
-	if s.h.control == nil {
+	if s.h.snapshot == nil {
 		return ""
 	}
-	return s.h.control.Snapshot().Revision
+	return s.h.snapshot().Revision
+}
+
+// policy is the compiled catalog in service, or nil (the engine's own) when
+// the wiring has no catalog.
+func (s *Services) policy(ctx context.Context) (*engine.Policy, error) {
+	if s.h.snapshot == nil {
+		return nil, nil
+	}
+	snap := s.h.snapshot()
+	return s.h.eval.Policy(ctx, snap.Revision, snap.Spec())
 }
 
 // mutation checks a change request and returns the audit for rule control:
 // the authenticated subject, the caller's reason and the CAS revision.
-func (s *Services) mutation(ctx context.Context, m console.Mutation, op console.Operation, extra ...console.Scope) (rulesmgr.Audit, string, error) {
-	p, err := s.authorize(ctx, m.Meta, op, extra...)
-	if err != nil {
-		return rulesmgr.Audit{}, "", err
-	}
-	if err := s.requireControl(); err != nil {
-		return rulesmgr.Audit{}, "", err
-	}
-	if m.ExpectedRevision == "" {
-		return rulesmgr.Audit{}, "", &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_revision", Message: "expected_revision is required"}
-	}
-	if utf8.RuneCountInString(m.Note.Reason) > 500 || utf8.RuneCountInString(m.Note.Label) > 64 {
-		return rulesmgr.Audit{}, "", &console.ServiceError{Kind: console.ErrInvalid, Field: "note", Message: "note too long"}
-	}
-	reason := strings.TrimSpace(m.Note.Reason)
-	if label := strings.TrimSpace(m.Note.Label); label != "" {
-		// The label is caller text, kept apart from the verified subject.
-		reason = strings.TrimSpace("[" + label + "] " + reason)
-	}
-	return rulesmgr.Audit{Actor: string(p.Model) + ":" + p.Subject, Reason: reason, ExpectedRevision: m.ExpectedRevision}, auditID(), nil
+// applied is what a mutation actually did: the audit ID recorded with it and
+// the revision it published, reported by rule control under its lock.
+type applied struct {
+	id, revision string
 }
 
-func (s *Services) changed(id string) console.ChangeResult {
-	return console.ChangeResult{Meta: s.meta(), Revision: s.revision(), AuditID: id}
+// mutation checks a change request and returns the audit for rule control:
+// the authenticated principal, the caller's label and reason kept apart from
+// it, the operation, the audit ID and the CAS revision.
+func (s *Services) mutation(ctx context.Context, m console.Mutation, op console.Operation, extra ...console.Scope) (rulesmgr.Audit, *applied, error) {
+	p, err := s.authorize(ctx, m.Meta, op, extra...)
+	if err != nil {
+		return rulesmgr.Audit{}, nil, err
+	}
+	if err := s.requireControl(); err != nil {
+		return rulesmgr.Audit{}, nil, err
+	}
+	if m.ExpectedRevision == "" {
+		return rulesmgr.Audit{}, nil, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_revision", Message: "expected_revision is required"}
+	}
+	if utf8.RuneCountInString(m.Note.Reason) > 500 || utf8.RuneCountInString(m.Note.Label) > 64 {
+		return rulesmgr.Audit{}, nil, &console.ServiceError{Kind: console.ErrInvalid, Field: "note", Message: "note too long"}
+	}
+	a := &applied{id: auditID()}
+	return rulesmgr.Audit{Principal: principalName(p), Actor: strings.TrimSpace(m.Note.Label), Reason: strings.TrimSpace(m.Note.Reason),
+		ID: a.id, Operation: string(op), ExpectedRevision: m.ExpectedRevision, Applied: &a.revision}, a, nil
+}
+
+// principalName is how a verified identity is stored: "model:subject".
+func principalName(p console.Principal) string { return string(p.Model) + ":" + p.Subject }
+
+func (s *Services) changed(a *applied) console.ChangeResult {
+	rev := a.revision
+	if rev == "" {
+		// The operation published no new catalog (a no-op or a change kept
+		// outside it); the catalog in service is the one it was checked against.
+		rev = s.revision()
+	}
+	return console.ChangeResult{Meta: s.meta(), Revision: rev, AuditID: a.id}
 }
 
 func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Catalog, error) {
@@ -222,7 +248,12 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 	out := console.Validation{Meta: s.meta(), Problems: []console.Problem{}, Captures: []string{}}
 	_, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
 	out.Problems = problemsOf(err)
-	res, err := s.h.eval.Evaluate(ctx, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(req.Source)}})
+	// The editor checks the rule's examples with the exceptions of the catalog in service.
+	policy, err := s.policy(ctx)
+	if err != nil {
+		return console.Validation{}, mapped(err)
+	}
+	res, err := s.h.eval.Evaluate(ctx, policy, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(req.Source)}})
 	if err != nil {
 		// Without the engine's editor the catalog compile still decides validity.
 		out.Valid = len(out.Problems) == 0
@@ -617,10 +648,7 @@ func (s *Services) Reload(ctx context.Context, req console.Mutation) (console.Ch
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	if audit.ExpectedRevision != s.revision() {
-		return console.ChangeResult{}, mapped(rulesmgr.ErrRevisionChanged)
-	}
-	if err := s.h.control.ReloadBy(rulesmgr.TriggerManual); err != nil {
+	if err := s.h.control.ReloadAudited(audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
 	}
 	return s.changed(id), nil
@@ -828,25 +856,29 @@ func (s *Services) History(ctx context.Context, req console.HistoryRequest) (con
 	return out, nil
 }
 
-// Audit lists who changed the catalog, from the rule history. Subjects of
-// changes made through the services are the authenticated model:subject.
+// Audit lists recorded catalog changes, filtered in the store by verified
+// subject and operation. A subject filter matches the authenticated identity
+// only, never a caller label.
 func (s *Services) Audit(ctx context.Context, req console.AuditRequest) (console.Page[console.Audit], error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpRulesAudit); err != nil {
+	p, err := s.authorize(ctx, req.Meta, console.OpRulesAudit)
+	if err != nil {
 		return console.Page[console.Audit]{}, err
 	}
-	if req.Operation != "" {
-		return console.Page[console.Audit]{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "operation", Message: "the rule history does not record operations yet"}
+	filter := rulehistory.Filter{Operation: string(req.Operation)}
+	if req.Subject != "" {
+		// Subjects belong to the caller's access model unless it is spelled "model:subject".
+		filter.Principal = req.Subject
+		if _, _, ok := cutModel(req.Subject); !ok {
+			filter.Principal = string(p.Model) + ":" + req.Subject
+		}
 	}
-	page, _, err := s.historyPage(ctx, "", req.PageQuery)
+	page, _, err := s.historyFind(ctx, filter, req.PageQuery)
 	if err != nil {
 		return console.Page[console.Audit]{}, err
 	}
 	out := console.Page[console.Audit]{Meta: s.meta(), Items: []console.Audit{}, Next: page.next}
 	for _, e := range page.items {
-		a := auditOf(e)
-		if req.Subject == "" || a.Subject == req.Subject {
-			out.Items = append(out.Items, a)
-		}
+		out.Items = append(out.Items, auditOf(e))
 	}
 	return out, nil
 }

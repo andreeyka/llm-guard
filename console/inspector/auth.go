@@ -1,6 +1,7 @@
 package inspector
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -17,6 +18,9 @@ import (
 
 const sessionCookie = "__Host-llmguard"
 
+// KeySubject is the audited subject of changes made with the console key.
+const KeySubject = "console-key"
+
 // RequireKey puts the console behind key: model L of the console contract.
 // The viewer's assets stay public so the browser can draw the sign-in screen;
 // they hold no journal data. Everything else needs a session cookie from
@@ -29,12 +33,23 @@ func RequireKey(h *Handler, key Key, now func() time.Time, policy console.Sessio
 	}
 	a := consoleAuth{key: key, mac: key.Derive("llm-guard/console-cookie/v1"), now: now, ttl: ttl}
 	session := h.Transport().BasePath + "session"
+	// The console key is one shared administrator credential: it vouches for
+	// "the holder of the console key", with every scope of the L console.
+	principal := console.Principal{Subject: KeySubject, Model: console.ModelL, InstanceID: cmp.Or(h.Transport().InstanceID, "local"),
+		Scopes: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit, console.ScopePromote}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		switch {
 		case r.URL.Path == session:
 			a.session(w, r)
-		case a.authorized(r) || h.Public(r):
+		case a.authorized(r):
+			ctx, err := console.WithPrincipal(r.Context(), principal)
+			if err != nil {
+				unauthorized(w)
+				return
+			}
+			h.ServeHTTP(w, r.WithContext(ctx))
+		case h.Public(r):
 			h.ServeHTTP(w, r)
 		default:
 			unauthorized(w)

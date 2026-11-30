@@ -111,12 +111,22 @@ func decodeOperation(r console.Route, query map[string][]string, body json.RawMe
 		if err := dec.Decode(into); err != nil {
 			return console.Fail(console.ErrInvalid, "invalid JSON body")
 		}
-		if dec.More() {
+		var extra json.RawMessage
+		if err := dec.Decode(&extra); err != io.EOF {
 			return console.Fail(console.ErrInvalid, "one JSON document expected")
 		}
 	}
 	v := reflect.ValueOf(into).Elem()
 	for name, values := range query {
+		if adapt, ok := pathAdapters[r.Operation]; ok && name == adapt.param {
+			if len(values) != 1 || values[0] == "" {
+				return &console.ServiceError{Kind: console.ErrInvalid, Field: name, Message: "one nonempty value expected"}
+			}
+			if err := adapt.set(into, values[0]); err != nil {
+				return &console.ServiceError{Kind: console.ErrInvalid, Field: name, Message: err.Error()}
+			}
+			continue
+		}
 		f, ok := fieldByJSON(v, name)
 		if !ok {
 			return &console.ServiceError{Kind: console.ErrInvalid, Field: name, Message: "unknown query parameter"}
@@ -126,6 +136,36 @@ func decodeOperation(r console.Route, query map[string][]string, body json.RawMe
 		}
 	}
 	return nil
+}
+
+// pathAdapter maps a former path identifier whose DTO field is not a
+// top-level field of the same name: a single-rule action is a list of one,
+// a verdict names its rule inside the verdict. A body value that differs from
+// the query is a conflict, never silently overridden.
+type pathAdapter struct {
+	param string
+	set   func(into any, value string) error
+}
+
+var errConflict = errors.New("given in query and body with different values")
+
+var pathAdapters = map[console.Operation]pathAdapter{
+	console.OpRulesAction: {param: "rule", set: func(into any, rule string) error {
+		req := into.(*console.ActionsRequest)
+		if len(req.Rules) > 0 && (len(req.Rules) != 1 || req.Rules[0] != rule) {
+			return errConflict
+		}
+		req.Rules = []string{rule}
+		return nil
+	}},
+	console.OpVerdictsSet: {param: "rule", set: func(into any, rule string) error {
+		req := into.(*console.VerdictRequest)
+		if req.Verdict.Rule != "" && req.Verdict.Rule != rule {
+			return errConflict
+		}
+		req.Verdict.Rule = rule
+		return nil
+	}},
 }
 
 func fieldByJSON(v reflect.Value, name string) (reflect.Value, bool) {
@@ -161,7 +201,7 @@ func setQuery(f reflect.Value, values []string, merge bool) error {
 		if f.Kind() == reflect.String && f.String() == raw {
 			return nil
 		}
-		return errors.New("given in query and body with different values")
+		return errConflict
 	}
 	switch f.Kind() {
 	case reflect.String:

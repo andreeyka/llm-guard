@@ -59,6 +59,8 @@ type RuleControl interface {
 	Snapshot() *rulesmgr.Snapshot
 	SetActionsFor([]domain.RuleID, domain.RuleAction, time.Duration, rulesmgr.Audit) error
 	ReloadBy(rulesmgr.Trigger) error
+	ReloadAudited(rulesmgr.Audit) error
+	Guard(expected string, f func(revision string) error) error
 	Source(domain.RuleID) (rulesmgr.RuleSource, error)
 	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
 	SaveRule(source []byte, replaces domain.RuleID, audit ...rulesmgr.Audit) (domain.RuleID, error)
@@ -74,6 +76,7 @@ type RuleControl interface {
 // RuleHistory lists recorded rule changes. *rulehistory.Store implements it.
 type RuleHistory interface {
 	List(ctx context.Context, rule string, limit int, before int64) (rulehistory.Page, error)
+	Find(ctx context.Context, f rulehistory.Filter, limit int, before int64) (rulehistory.Page, error)
 	Since(context.Context) (time.Time, error)
 }
 
@@ -97,8 +100,13 @@ func WithRuleControl(c RuleControl) Option {
 	return func(h *handlers) {
 		h.control = c
 		h.exceptions = c.Exceptions
+		h.snapshot = c.Snapshot
 	}
 }
+
+// WithSnapshots gives a read-only console the catalog in service: its
+// revision and the policy that evaluations (privateCopy) run against.
+func WithSnapshots(f func() *rulesmgr.Snapshot) Option { return func(h *handlers) { h.snapshot = f } }
 
 // WithExceptions exposes the effective list in a read-only console.
 func WithExceptions(f func() []rulesmgr.ExceptionEntry) Option {

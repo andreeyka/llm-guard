@@ -72,8 +72,15 @@ func Translate(ev engine.Event, x *Exchange) Record {
 		MaskStyle: x.MaskStyle, RuleYAML: x.RuleSources,
 		ObserveSkipped: ev.Coverage.ObserveSkipped > 0,
 	}
-	if ev.Timing.Processing != nil {
-		r.RequestProcessingNS = new(ev.Timing.Processing.Nanoseconds())
+	r.RequestID, r.AttemptID = ev.Correlation.HostRequestID, ev.Correlation.AttemptID
+	r.RequestProcessingNS = nanos(ev.Timing.Processing)
+	r.MaskNS, r.ObserveNS, r.CacheNS, r.CacheHit = nanos(ev.Timing.Mask), nanos(ev.Timing.Observe), nanos(ev.Timing.Cache), ev.Timing.CacheHit
+	c := ev.Coverage
+	r.Coverage = &Coverage{Complete: c.Complete, Reason: c.Reason, FieldsVisited: c.FieldsVisited, FieldsProtected: c.FieldsProtected,
+		FieldsSkipped: c.FieldsSkipped, ObserveSkipped: c.ObserveSkipped, Work: WorkCounters(c.Work)}
+	r.ShadowedTruncated = ev.ShadowedTruncated
+	if ev.ConfirmationKnown {
+		r.ConfirmedThrough = new(saturate(ev.ConfirmedThrough))
 	}
 	if scanned(ev) {
 		r.RequestFindings = new(saturate(ev.RequestFindings))
@@ -110,22 +117,33 @@ func scanned(ev engine.Event) bool {
 
 func saturate(n uint64) int64 { return int64(min(n, uint64(1<<63-1))) }
 
-func body(b engine.CapturedBody) Body {
-	if !b.Available {
-		return Body{}
+func nanos(d *time.Duration) *int64 {
+	if d == nil {
+		return nil
 	}
-	return Body{Text: string(b.Body), Available: true, Truncated: b.Truncated}
+	return new(d.Nanoseconds())
+}
+
+func body(b engine.CapturedBody) Body {
+	var out Body
+	if b.TotalBytesKnown {
+		out.TotalBytes = new(saturate(b.TotalBytes))
+	}
+	if b.Available {
+		out.Text, out.Available, out.Truncated = string(b.Body), true, b.Truncated
+	}
+	return out
 }
 
 func hit(f engine.Finding) Hit {
 	h := Hit{
 		ID: f.ID, Direction: f.Direction, Path: f.Path, RuleID: f.RuleID, Revision: string(f.Revision),
 		Type: f.EntityType, Original: f.Original, Replacement: f.Replacement,
-		SourceID: f.SourceID, SourceFlowID: f.SourceExchangeID,
+		SourceID: f.SourceID, SourceFlowID: f.SourceExchangeID, SourceRevision: string(f.SourceRevision),
 		Frame: f.Frame, Frames: f.Frames, Observed: f.Observed, CoveredBy: f.CoveredBy,
 	}
 	if f.FingerprintKnown {
-		h.Value = f.Fingerprint
+		h.Value, h.FingerprintKeyID = f.Fingerprint, f.FingerprintKeyID
 	}
 	h.Start, h.End = span(f.Source)
 	h.OutputStart, h.OutputEnd = span(f.Output)

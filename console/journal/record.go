@@ -11,6 +11,30 @@ type Body struct {
 	Text      string `json:"text"`
 	Available bool   `json:"available"`
 	Truncated bool   `json:"truncated"`
+	// TotalBytes is the stage size before truncation or omission; nil when unmeasured.
+	TotalBytes *int64 `json:"total_bytes,omitempty"`
+}
+
+// Coverage is the engine's account of a request scan, kept as reported.
+type Coverage struct {
+	Complete        bool         `json:"complete"`
+	Reason          string       `json:"reason,omitempty"`
+	FieldsVisited   uint64       `json:"fields_visited"`
+	FieldsProtected uint64       `json:"fields_protected"`
+	FieldsSkipped   uint64       `json:"fields_skipped"`
+	ObserveSkipped  uint64       `json:"observe_skipped"`
+	Work            WorkCounters `json:"work"`
+}
+
+type WorkCounters struct {
+	Candidates     uint64 `json:"candidates"`
+	ScanBytes      uint64 `json:"scan_bytes"`
+	InputMarkers   uint64 `json:"input_markers"`
+	ItemHashBytes  uint64 `json:"item_hash_bytes"`
+	FieldHashBytes uint64 `json:"field_hash_bytes"`
+	NewTextBytes   uint64 `json:"new_text_bytes"`
+	Occurrences    uint64 `json:"occurrences"`
+	OutputBytes    uint64 `json:"output_bytes"`
 }
 
 type Hit struct {
@@ -38,8 +62,12 @@ type Hit struct {
 	// CoveredBy is the rule whose masking already hid an observed value.
 	CoveredBy string `json:"covered_by,omitempty"`
 	// Value is a keyed fingerprint of the original, the same for equal values.
-	Value       string `json:"value,omitempty"`
-	SourceParts []Span `json:"source_parts"`
+	Value string `json:"value,omitempty"`
+	// FingerprintKeyID names the key namespace Value compares in.
+	FingerprintKeyID string `json:"fingerprint_key_id,omitempty"`
+	// SourceRevision is the revision of the rule that found the original.
+	SourceRevision string `json:"source_revision,omitempty"`
+	SourceParts    []Span `json:"source_parts"`
 }
 
 type Span struct {
@@ -104,11 +132,22 @@ type Record struct {
 	RequestBodyBytes    *int64    `json:"request_body_bytes"`    // Full decoded input before masking, when known.
 	RequestProcessingNS *int64    `json:"request_processing_ns"` // Local guard time for the incoming request body.
 	RequestFindings     *int64    `json:"request_findings"`      // Request occurrences before journal truncation.
-	OriginalRequest     Body      `json:"original_request"`
-	SentRequest         Body      `json:"sent_request"`
-	ReceivedResponse    Body      `json:"received_response"`
-	ClientResponse      Body      `json:"client_response"`
-	Partial             bool      `json:"partial"`
+	// Engine data kept as reported; nil means unknown, not zero.
+	RequestID         string    `json:"request_id,omitempty"`
+	AttemptID         string    `json:"attempt_id,omitempty"`
+	Coverage          *Coverage `json:"coverage,omitempty"`
+	MaskNS            *int64    `json:"mask_ns,omitempty"`
+	ObserveNS         *int64    `json:"observe_ns,omitempty"`
+	CacheNS           *int64    `json:"cache_ns,omitempty"`
+	CacheHit          *bool     `json:"cache_hit,omitempty"`
+	ShadowedTruncated bool      `json:"shadowed_truncated,omitempty"`
+	// ConfirmedThrough is the confirmed delivered prefix of the engine output.
+	ConfirmedThrough *int64 `json:"confirmed_through,omitempty"`
+	OriginalRequest  Body   `json:"original_request"`
+	SentRequest      Body   `json:"sent_request"`
+	ReceivedResponse Body   `json:"received_response"`
+	ClientResponse   Body   `json:"client_response"`
+	Partial          bool   `json:"partial"`
 	// ObservedFindings counts matches of rules in observe mode; nil when none ran.
 	ObservedFindings *int64            `json:"observed_findings,omitempty"`
 	Shadowed         []domain.Shadowed `json:"shadowed,omitempty"`

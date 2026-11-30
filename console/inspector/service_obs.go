@@ -3,6 +3,7 @@ package inspector
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
@@ -17,6 +18,10 @@ type historyItems struct {
 }
 
 func (s *Services) historyPage(ctx context.Context, rule string, q console.PageQuery) (historyItems, time.Time, error) {
+	return s.historyFind(ctx, rulehistory.Filter{Rule: rule}, q)
+}
+
+func (s *Services) historyFind(ctx context.Context, f rulehistory.Filter, q console.PageQuery) (historyItems, time.Time, error) {
 	if s.h.history == nil {
 		return historyItems{}, time.Time{}, console.Fail(console.ErrNotFound, "rule history is not recorded")
 	}
@@ -24,7 +29,7 @@ func (s *Services) historyPage(ctx context.Context, rule string, q console.PageQ
 	if err != nil {
 		return historyItems{}, time.Time{}, err
 	}
-	scope := "history\x00" + rule
+	scope := "history\x00" + f.Rule + "\x00" + f.Principal + "\x00" + f.Operation
 	var before int64
 	if inner, err := s.uncursor(scope, q.Cursor); err != nil {
 		return historyItems{}, time.Time{}, err
@@ -33,7 +38,7 @@ func (s *Services) historyPage(ctx context.Context, rule string, q console.PageQ
 			return historyItems{}, time.Time{}, console.Fail(console.ErrInvalid, "invalid cursor")
 		}
 	}
-	page, err := s.h.history.List(ctx, rule, limit, before)
+	page, err := s.h.history.Find(ctx, f, limit, before)
 	if err != nil {
 		return historyItems{}, time.Time{}, mapped(err)
 	}
@@ -44,24 +49,26 @@ func (s *Services) historyPage(ctx context.Context, rule string, q console.PageQ
 	return historyItems{items: page.Items, next: s.cursor(scope, historyCursor(page.Next))}, since.UTC(), nil
 }
 
-// auditOf reads an audit record from a history event. Changes made through
-// the services carry the authenticated "model:subject"; older and file-based
-// changes carry a caller label, reported as such and never as a verified ID.
+// auditOf reads an audit record from a history event. Provider and Subject
+// come only from the verified principal recorded with the change; a caller
+// label (the legacy actor header or ChangeNote.Label) stays a label, whatever
+// it looks like.
 func auditOf(e rulehistory.Event) console.Audit {
-	a := console.Audit{ID: strconv.FormatInt(e.Seq, 10), At: e.At.UTC(), Subject: e.Actor, Note: console.ChangeNote{Reason: e.Reason},
-		Remote: e.Remote, Outcome: "applied"}
-	if model, subject, ok := cutModel(e.Actor); ok {
+	a := console.Audit{ID: e.AuditID, At: e.At.UTC(), Note: console.ChangeNote{Reason: e.Reason, Label: e.Actor},
+		Operation: console.Operation(e.Operation), Remote: e.Remote, Outcome: "applied"}
+	if a.ID == "" {
+		a.ID = "seq-" + strconv.FormatInt(e.Seq, 10)
+	}
+	if model, subject, ok := cutModel(e.Principal); ok {
 		a.Provider, a.Subject = model, subject
-	} else if e.Actor != "" {
-		a.Subject, a.Note.Label = "", e.Actor
 	}
 	return a
 }
 
-func cutModel(actor string) (console.AccessModel, string, bool) {
+func cutModel(principal string) (console.AccessModel, string, bool) {
 	for _, m := range []console.AccessModel{console.ModelL, console.ModelM, console.ModelS} {
-		if len(actor) > 2 && actor[:2] == string(m)+":" {
-			return m, actor[2:], true
+		if subject, ok := strings.CutPrefix(principal, string(m)+":"); ok && subject != "" {
+			return m, subject, true
 		}
 	}
 	return "", "", false
@@ -183,15 +190,21 @@ func (s *Services) SetVerdict(ctx context.Context, req console.VerdictRequest) (
 	if err := s.analyticsOn(); err != nil {
 		return console.ChangeResult{}, err
 	}
-	if req.ExpectedRevision != s.revision() {
-		return console.ChangeResult{}, mapped(rulesmgr.ErrRevisionChanged)
-	}
 	v := req.Verdict
 	if len(v.Fingerprint) != 16 || len(v.FlowID) > 64 || len(v.HitID) > 16 || v.Rule == "" {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
 	}
-	if err := s.h.analytics.SetVerdict(ctx, journal.Verdict{Rule: v.Rule, Value: v.Fingerprint, Verdict: string(v.Verdict), FlowID: v.FlowID, HitID: v.HitID}); err != nil {
-		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
+	// The verdict is written while no catalog change can be published, so the
+	// revision it was checked against is the one it applies to.
+	err = s.h.control.Guard(req.ExpectedRevision, func(revision string) error {
+		if err := s.h.analytics.SetVerdict(ctx, journal.Verdict{Rule: v.Rule, Value: v.Fingerprint, Verdict: string(v.Verdict), FlowID: v.FlowID, HitID: v.HitID}); err != nil {
+			return &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
+		}
+		id.revision = revision
+		return nil
+	})
+	if err != nil {
+		return console.ChangeResult{}, mapped(err)
 	}
 	return s.changed(id), nil
 }

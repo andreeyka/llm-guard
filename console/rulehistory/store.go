@@ -26,7 +26,7 @@ const MaxEvents = 20000
 // ExceptionsID is reserved for the catalog-wide list. Every rule has a nonempty ID.
 const ExceptionsID = ""
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schemaV1 = `
 CREATE TABLE IF NOT EXISTS state(rule_id TEXT PRIMARY KEY, yaml TEXT NOT NULL);
@@ -43,12 +43,26 @@ ALTER TABLE events ADD COLUMN before_expires DATETIME;
 ALTER TABLE events ADD COLUMN after_expires DATETIME;
 ALTER TABLE state ADD COLUMN expires DATETIME;`
 
+// migrateV2ToV3 separates the verified identity of a change from the caller's
+// label (Actor), and records the audit ID and operation of console changes.
+const migrateV2ToV3 = `
+ALTER TABLE events ADD COLUMN principal TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN audit_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN operation TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS events_principal ON events(principal, seq DESC);`
+
 // Attribution describes the source of a catalog change.
 type Attribution struct {
 	BundleBefore, BundleAfter string
-	Actor                     string
-	Reason                    string
-	Remote                    string
+	// Actor is a caller-supplied label and never an authenticated identity.
+	Actor string
+	// Principal is the identity authentication verified ("model:subject");
+	// empty for changes without one, such as file reloads.
+	Principal string
+	// AuditID and Operation tie the change to the console operation.
+	AuditID, Operation string
+	Reason             string
+	Remote             string
 	// Expires holds the active console override deadlines for the entire catalog.
 	Expires map[string]time.Time
 	// ExceptionsYAML is the effective exception list, empty when none are configured.
@@ -63,6 +77,9 @@ type Event struct {
 	At            time.Time  `json:"at"`
 	Trigger       string     `json:"trigger"`
 	Actor         string     `json:"actor"`
+	Principal     string     `json:"principal,omitempty"`
+	AuditID       string     `json:"audit_id,omitempty"`
+	Operation     string     `json:"operation,omitempty"`
 	Reason        string     `json:"reason"`
 	Remote        string     `json:"remote"`
 	Rule          string     `json:"rule"`
@@ -120,6 +137,11 @@ func migrate(db *sql.DB) error {
 		fallthrough
 	case 1:
 		if _, err := tx.Exec(migrateV1ToV2); err != nil {
+			return err
+		}
+		fallthrough
+	case 2:
+		if _, err := tx.Exec(migrateV2ToV3); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("PRAGMA user_version = " + strconv.Itoa(schemaVersion)); err != nil {
@@ -209,9 +231,9 @@ func (s *Store) Record(ctx context.Context, at time.Time, trigger string, rules 
 	if started > 0 {
 		for _, c := range events {
 			if _, err = tx.ExecContext(ctx, `INSERT INTO events
-				(at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, at.UnixNano(), trigger, c.id, c.kind, c.before.yaml, c.after.yaml,
-				source.Actor, source.Reason, source.Remote, c.before.expires, c.after.expires); err != nil {
+				(at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires,principal,audit_id,operation)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, at.UnixNano(), trigger, c.id, c.kind, c.before.yaml, c.after.yaml,
+				source.Actor, source.Reason, source.Remote, c.before.expires, c.after.expires, source.Principal, source.AuditID, source.Operation); err != nil {
 				return 0, err
 			}
 		}
@@ -263,11 +285,22 @@ type Page struct {
 
 // List returns events older than before (0: the newest), for one rule or all.
 func (s *Store) List(ctx context.Context, rule string, limit int, before int64) (Page, error) {
+	return s.Find(ctx, Filter{Rule: rule}, limit, before)
+}
+
+// Filter selects events; empty fields match everything.
+type Filter struct {
+	Rule, Principal, Operation string
+}
+
+// Find returns events matching f older than before (0: the newest).
+func (s *Store) Find(ctx context.Context, f Filter, limit int, before int64) (Page, error) {
 	if before <= 0 {
 		before = 1<<63 - 1
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires FROM events
- WHERE seq < ? AND (? = '' OR rule_id = ?) ORDER BY seq DESC LIMIT ?`, before, rule, rule, limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,at,trigger,rule_id,change,before,after,actor,reason,remote,before_expires,after_expires,principal,audit_id,operation FROM events
+ WHERE seq < ? AND (? = '' OR rule_id = ?) AND (? = '' OR principal = ?) AND (? = '' OR operation = ?) ORDER BY seq DESC LIMIT ?`,
+		before, f.Rule, f.Rule, f.Principal, f.Principal, f.Operation, f.Operation, limit+1)
 	if err != nil {
 		return Page{}, err
 	}
@@ -277,7 +310,7 @@ func (s *Store) List(ctx context.Context, rule string, limit int, before int64) 
 		var e Event
 		var at int64
 		if err = rows.Scan(&e.Seq, &at, &e.Trigger, &e.Rule, &e.Change, &e.Before, &e.After,
-			&e.Actor, &e.Reason, &e.Remote, &e.BeforeExpires, &e.AfterExpires); err != nil {
+			&e.Actor, &e.Reason, &e.Remote, &e.BeforeExpires, &e.AfterExpires, &e.Principal, &e.AuditID, &e.Operation); err != nil {
 			return Page{}, err
 		}
 		e.At = time.Unix(0, at).UTC()

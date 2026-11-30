@@ -71,9 +71,17 @@ const (
 
 // Audit describes the origin and purpose of an administrative change.
 type Audit struct {
-	Actor  string
-	Reason string
-	Remote string
+	// Actor is a caller-supplied label, never an authenticated identity.
+	Actor string
+	// Principal is the verified identity ("model:subject") of the caller.
+	Principal string
+	// ID and Operation name the console operation in the audit trail.
+	ID, Operation string
+	Reason        string
+	Remote        string
+	// Applied, when set, receives the revision the change published, under
+	// the manager's lock, so the caller reports exactly what it applied.
+	Applied *string
 	// ExpectedRevision, when set, makes the change compare-and-set: it is
 	// refused with ErrRevisionChanged unless the catalog still has it.
 	ExpectedRevision string
@@ -372,10 +380,35 @@ func (m *Manager) Reload() error { return m.ReloadBy(TriggerSignal) }
 func (m *Manager) ReloadBy(trigger Trigger) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.reloadLocked(trigger)
+	return m.reloadLocked(trigger, Audit{})
 }
 
-func (m *Manager) reloadLocked(trigger Trigger) error {
+// ReloadAudited rereads the rule files on behalf of an authenticated caller.
+// With audit.ExpectedRevision the comparison and the reload happen under one
+// lock, so a concurrent change refuses the reload instead of racing it.
+func (m *Manager) ReloadAudited(audit Audit) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := audit.expect(m.Snapshot()); err != nil {
+		return err
+	}
+	return m.reloadLocked(TriggerManual, audit)
+}
+
+// Guard runs f while no catalog change can be published, after checking the
+// expected revision: a compare-and-apply for changes kept outside the catalog,
+// such as verdicts.
+func (m *Manager) Guard(expected string, f func(revision string) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snap := m.Snapshot()
+	if err := (Audit{ExpectedRevision: expected}).expect(snap); err != nil {
+		return err
+	}
+	return f(snap.Revision)
+}
+
+func (m *Manager) reloadLocked(trigger Trigger, audit Audit) error {
 	m.retryExpiryReload = ""
 	in, legacy, err := m.readInputs()
 	var next *Snapshot
@@ -423,10 +456,13 @@ func (m *Manager) reloadLocked(trigger Trigger) error {
 	}
 	m.setExpiryError(nil, nil)
 	previous := m.Snapshot()
-	change := Change{Trigger: trigger, Previous: previous, Next: loaded}
+	change := Change{Trigger: trigger, Previous: previous, Next: loaded, Audit: audit}
 	if next == loaded {
 		m.publish(change)
 	} else {
+		if audit.Applied != nil {
+			*audit.Applied = next.Revision
+		}
 		// Only the cleaned snapshot enters service. History still records the
 		// loaded files followed by the expiry that changed them.
 		expiry := expiryChange(loaded, next)
@@ -468,6 +504,9 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 
 func (m *Manager) publish(c Change) {
 	m.current.Store(c.Next)
+	if c.Audit.Applied != nil {
+		*c.Audit.Applied = c.Next.Revision
+	}
 	m.recordChange(c)
 }
 

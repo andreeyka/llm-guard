@@ -27,7 +27,9 @@ func recordBody(r journal.Record, kind console.BodyKind) journal.Body {
 // maskedView reports whether the sent request is safe to show without reveal:
 // only a completely scanned request the engine protected is a masked view.
 func maskedView(r journal.Record) bool {
-	return !r.Partial && r.RequestFindings != nil && (r.Status == "masked" || r.Status == "redacted" || r.Status == "clean")
+	observed := r.ObservedFindings != nil && *r.ObservedFindings > 0
+	incomplete := r.Coverage != nil && !r.Coverage.Complete
+	return !r.Partial && !r.ObserveSkipped && !observed && !incomplete && r.RequestFindings != nil && (r.Status == "masked" || r.Status == "redacted" || r.Status == "clean")
 }
 
 // needsReveal reports whether a body may contain originals.
@@ -38,8 +40,14 @@ func needsReveal(r journal.Record, kind console.BodyKind) bool {
 func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool) console.Capture {
 	b := recordBody(r, kind)
 	c := console.Capture{Kind: kind, Stage: captureStages[kind], Format: r.Format, Available: b.Available, Truncated: b.Truncated, Complete: b.Available && !b.Truncated}
-	if kind == console.OriginalRequest && r.RequestBodyBytes != nil {
+	switch {
+	case b.TotalBytes != nil:
+		c.TotalBytes = new(*b.TotalBytes)
+	case kind == console.OriginalRequest && r.RequestBodyBytes != nil:
 		c.TotalBytes = new(*r.RequestBodyBytes)
+	}
+	if kind == console.ClientResponse && r.ConfirmedThrough != nil {
+		c.ConfirmedThrough = new(*r.ConfirmedThrough)
 	}
 	switch {
 	case !b.Available && r.BodiesOmitted:
@@ -56,10 +64,11 @@ func captureOf(r journal.Record, kind console.BodyKind, text bool, revealed bool
 	return c
 }
 
-// capture applies the privacy policy to a body. A masked sent request shown
-// without reveal must also pass the engine's all-member privateCopy check:
-// the status alone does not prove that nothing sensitive remained (metadata,
-// unknown members, enhanced aliases that look real). A failed check hides it.
+// capture applies the privacy policy to a body. Without reveal only a sent
+// request may be shown, and only when it is a complete masked view that also
+// passes the engine's all-member privateCopy check under the catalog in
+// service: observe rules do not replace their values, so a masked status does
+// not prove that nothing sensitive remained. Any doubt hides the body.
 func (s *Services) capture(ctx context.Context, r journal.Record, kind console.BodyKind, text, revealed bool) console.Capture {
 	c := captureOf(r, kind, true, revealed)
 	if c.Available && kind == console.SentRequest && !revealed && !s.privateCopyClean(ctx, r, c.Text) {
@@ -72,9 +81,13 @@ func (s *Services) capture(ctx context.Context, r journal.Record, kind console.B
 }
 
 func (s *Services) privateCopyClean(ctx context.Context, r journal.Record, body string) bool {
+	policy, err := s.policy(ctx)
+	if err != nil {
+		return false
+	}
 	doc, endpoint := requestDocument(r)
 	doc.Body = []byte(body)
-	res, err := s.h.eval.Evaluate(ctx, nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy,
+	res, err := s.h.eval.Evaluate(ctx, policy, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy,
 		PrivateCopy: &engine.PrivateCopyRequest{Document: doc, EndpointID: endpoint, ContainsOnly: true}})
 	return err == nil && res.PrivateCopy != nil && !res.PrivateCopy.Contains
 }
@@ -92,7 +105,7 @@ func hitOf(flow string, h journal.Hit, revealed bool) console.Hit {
 		Input:   spanOf(h.Start, h.End, h.Start != 0 || h.End != 0),
 		Output:  spanOf(h.OutputStart, h.OutputEnd, !h.Observed && (h.OutputStart != 0 || h.OutputEnd != 0)),
 		Decoded: spanOf(h.DecodedStart, h.DecodedEnd, h.DecodedStart != 0 || h.DecodedEnd != 0),
-		Frame:   h.Frame, Frames: slices.Clone(h.Frames), Observed: h.Observed, CoveredBy: h.CoveredBy, Fingerprint: h.Value}
+		Frame:   h.Frame, Frames: slices.Clone(h.Frames), Observed: h.Observed, CoveredBy: h.CoveredBy, Fingerprint: h.Value, SourceRevision: h.SourceRevision}
 	if revealed {
 		out.Original, out.Path = h.Original, h.Path
 		for _, p := range h.SourceParts {
@@ -110,15 +123,21 @@ func cmpOr(a, b string) string {
 }
 
 func summaryOf(r journal.Record) console.FlowSummary {
-	s := console.FlowSummary{ID: r.ID, Endpoint: r.Endpoint, Format: r.Format, Method: r.Method, Status: r.Status, Reason: r.Reason,
-		Revision: r.Revision, Mode: r.Mode, MaskStyle: r.MaskStyle, Started: r.Started.UTC(), Finished: r.Finished.UTC(),
+	s := console.FlowSummary{ID: r.ID, RequestID: r.RequestID, AttemptID: r.AttemptID, Endpoint: r.Endpoint, Format: r.Format, Method: r.Method,
+		Status: r.Status, Reason: r.Reason, Revision: r.Revision, Mode: r.Mode, MaskStyle: r.MaskStyle, Started: r.Started.UTC(), Finished: r.Finished.UTC(),
 		RequestBodyBytes: r.RequestBodyBytes, RequestFindings: r.RequestFindings, ObservedFindings: r.ObservedFindings,
-		Timing: console.Timing{ProcessingNS: r.RequestProcessingNS}, Partial: r.Partial}
-	// The journal keeps only whether scanning completed and whether observers
-	// were skipped; other coverage counters are unknown, not zero.
-	s.Coverage.Complete = r.RequestFindings != nil && !r.Partial
-	if r.ObserveSkipped {
-		s.Coverage.ObserveSkipped, s.Coverage.Reason = 1, "observe_skipped"
+		Timing:  console.Timing{ProcessingNS: r.RequestProcessingNS, MaskNS: r.MaskNS, ObserveNS: r.ObserveNS, CacheNS: r.CacheNS, CacheHit: r.CacheHit},
+		Partial: r.Partial}
+	// Coverage is what the engine reported. Records written before it was
+	// kept carry none: their coverage is unknown and never claimed complete.
+	if c := r.Coverage; c != nil {
+		s.Coverage = console.Coverage{Complete: c.Complete, Reason: c.Reason, FieldsVisited: c.FieldsVisited, FieldsProtected: c.FieldsProtected,
+			FieldsSkipped: c.FieldsSkipped, ObserveSkipped: c.ObserveSkipped, Work: console.WorkCounters(c.Work)}
+	} else {
+		s.Coverage.Reason = "coverage_unknown"
+		if r.ObserveSkipped {
+			s.Coverage.ObserveSkipped = 1
+		}
 	}
 	return s
 }
@@ -209,7 +228,7 @@ func (s *Services) Flow(ctx context.Context, req console.FlowRequest) (console.F
 	for _, sh := range r.Shadowed {
 		d.Shadowed = append(d.Shadowed, console.ShadowedFinding{Rule: string(sh.Rule), CoveredBy: string(sh.By), Count: uint64(max(sh.Count, 0))})
 	}
-	d.ShadowedTruncated = len(r.Shadowed) >= journal.ShadowedLimit
+	d.ShadowedTruncated = r.ShadowedTruncated || len(r.Shadowed) >= journal.ShadowedLimit
 	return d, nil
 }
 
