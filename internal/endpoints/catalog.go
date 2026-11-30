@@ -40,6 +40,9 @@ type Compatible struct {
 type Catalog struct {
 	routes     []route
 	compatible []route
+	// normalize is the compatible_normalize policy: the steps a request
+	// path goes through before it is compared with the compatible paths.
+	normalize []string
 }
 
 func (c *Catalog) Entries() []Entry {
@@ -72,14 +75,24 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 			var doc struct {
 				Endpoints  []Entry      `yaml:"endpoints"`
 				Compatible []Compatible `yaml:"compatible"`
+				Normalize  []string     `yaml:"compatible_normalize"`
 			}
 			d := yaml.NewDecoder(bytes.NewReader(raw))
 			d.KnownFields(true)
 			if err = d.Decode(&doc); err != nil {
 				return nil, fmt.Errorf("%s: %w", file.Name(), err)
 			}
-			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil {
+			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil {
 				return nil, fmt.Errorf("%s: expected one endpoints document", file.Name())
+			}
+			if doc.Normalize != nil {
+				for _, step := range doc.Normalize {
+					if _, ok := pathSteps[step]; !ok {
+						return nil, fmt.Errorf("%s: unknown compatible_normalize step %q", file.Name(), step)
+					}
+				}
+				// A later layer states the whole policy, never a part of it.
+				c.normalize = doc.Normalize
 			}
 			for _, p := range doc.Compatible {
 				if p.ID == "" || ids[p.ID] {

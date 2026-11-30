@@ -79,3 +79,41 @@ func TestCompatiblePaths(t *testing.T) {
 		}
 	}
 }
+
+// The compatible_normalize policy keeps spelling variants of a protected
+// path protected; a layer may restate the policy, and unknown steps fail.
+func TestCompatibleNormalization(t *testing.T) {
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"/v1/chat/completions/", "/v1//chat/completions", "//v1/chat/completions", "/V1/Chat/Completions",
+		"/v1/chat/./completions", "/x/../v1/chat/completions", "/v1/chat%2Fcompletions", "/v1/%63hat/completions",
+		"/v1/chat/completions//", "/V1BETA/models/gemini:GENERATECONTENT",
+	} {
+		u := &url.URL{Scheme: "https", Host: "gw.test"}
+		u.RawPath, u.Path = p, p
+		if d, err := url.PathUnescape(p); err == nil {
+			u.Path = d
+		}
+		if _, ok := c.Compatible(u); !ok {
+			t.Errorf("%s left protection", p)
+		}
+	}
+	for _, p := range []string{"/v1/chat", "/api/v1/chat/completions", "/v1/chat/completionsx"} {
+		if _, ok := c.Compatible(&url.URL{Scheme: "https", Host: "gw.test", Path: p}); ok {
+			t.Errorf("%s matched", p)
+		}
+	}
+	strict, err := Load(Builtin, fstest.MapFS{"strict.yaml": {Data: []byte("compatible_normalize: []\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := strict.Compatible(&url.URL{Scheme: "https", Host: "gw.test", Path: "/v1/chat/completions/"}); ok {
+		t.Error("an empty policy still normalized")
+	}
+	if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte("compatible_normalize: [strip_everything]\n")}}); err == nil {
+		t.Error("accepted an unknown step")
+	}
+}
