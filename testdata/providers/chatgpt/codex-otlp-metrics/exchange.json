@@ -1,0 +1,31 @@
+{
+  "id": "chatgpt-codex-otlp-metrics",
+  "url": "https://ab.chatgpt.com/otlp/v1/metrics",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceMetrics": [
+          {
+            "resource": {
+              "attributes": [
+                {
+                  "key": "user.email",
+                  "value": {
+                    "stringValue": "ada@lab.test"
+                  }
+                }
+              ]
+            },
+            "scopeMetrics": []
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-claude-code-referral",
+  "url": "https://api.anthropic.com/api/oauth/organizations/org_fixture/referral/redemptions",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "code": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -210,6 +210,13 @@ uninspected_operations:
 JSON-документы (формат `json`: каждое строковое значение проверяется
 правилами). Ответы устаревших completions и FIM восстанавливаются.
 
+Так же объявлены остальные вызовы Codex: `record` (транскрипт realtime),
+`runtime`, `plugins`, `api.chatgpt.com` turn-costs, OTLP на `ab.chatgpt.com`,
+Codex для ChatGPT Gov на `gov.chatgpt.com`. Также объявлены вызовы аккаунта
+Claude Code (`oauth/*`, onboarding, `privacy-consents`). OTLP в protobuf
+прочитать нельзя, и он отклоняется (`unsupported_media_type`). Телеметрию Codex
+можно выключить в `~/.codex/config.toml`: `[analytics] enabled = false`.
+
 Остальной веб ChatGPT на `chatgpt.com` получает отказ. `intercept.bypass:
 ['chatgpt.com']` снимает защиту со всего хоста, включая Codex. Чтобы
 пользоваться вебом ChatGPT без прокси, исключите `chatgpt.com` в настройках

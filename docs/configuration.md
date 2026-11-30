@@ -1139,8 +1139,8 @@ alerts:
 | Провайдер | Операции |
 |---|---|
 | OpenAI | Chat Completions, Responses (и `compact`, `input_tokens`), Conversations (создание, элементы), Completions, Embeddings |
-| ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/tasks`, usage, настройки, кредиты, memories, аналитика) как JSON-документы; остальной веб ChatGPT — отказ |
-| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики и отзывы Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`) как JSON-документы |
+| ChatGPT (вход в Codex через аккаунт, в том числе ChatGPT Gov) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/*`, `record`, `runtime`, `plugins`, memories, аналитика, `api.chatgpt.com` turn-costs, OTLP на `ab.chatgpt.com`) как JSON-документы; остальной веб ChatGPT — отказ |
+| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики, отзывы и вызовы аккаунта Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`, `oauth/*`, onboarding, `privacy-consents`) как JSON-документы |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
 | Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
@@ -1221,6 +1221,23 @@ endpoints:
 uninspected_operations:
   - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
 ```
+
+**Телеметрия Codex (OTLP).** Codex отправляет метрики OpenTelemetry на
+`ab.chatgpt.com/otlp/v1/*`. Если тело — JSON (`application/json`), оно
+маскируется как любой JSON-документ. Protobuf (`application/x-protobuf`)
+прочитать нельзя, поэтому такой запрос отклоняется с причиной
+`unsupported_media_type`, и провайдер не получает ни байта. На работу Codex
+это не влияет. Чтобы отказов не было, телеметрию можно выключить в
+`~/.codex/config.toml`:
+
+```toml
+[analytics]
+enabled = false
+```
+
+Собственный экспорт OpenTelemetry (`[otel]`, `exporter`,
+`metrics_exporter`, `trace_exporter`) идёт на коллектор пользователя, а не к
+провайдеру, и прокси его не касается, если коллектор не на хосте провайдера.
 
 **ChatGPT в браузере.** `chatgpt.com` — хост провайдера: на нём работает
 Codex с входом через аккаунт ChatGPT. Описаны все операции Codex CLI на этом
@@ -1690,6 +1707,25 @@ rules:
    сравнивается без учёта регистра, запрос с телом к защищаемой операции
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+
+### Миграция: оставшиеся вызовы Codex и Claude Code (S19)
+
+Объявлены как JSON-документы:
+- Codex: `chatgpt.com/backend-api/record` (фрагменты транскрипта realtime),
+  `runtime` и `runtime/*`, `plugins/*`, `wham/remote/control/environments`,
+  `api.chatgpt.com/v1/analytics/codex/turn-costs`, OTLP
+  `ab.chatgpt.com/otlp/v1/{metrics,traces,logs}`;
+- Codex для ChatGPT Gov: Responses, `compact` и `runtime` на
+  `gov.chatgpt.com`;
+- Claude Code: `api/oauth/claude_cli/create_api_key`, `oauth/account/settings`,
+  `oauth/local_pairing`, onboarding организации, `overage_credit_grant`,
+  `referral/redemptions`, `admin_requests`, `plugin_ratings`,
+  `v1/privacy-consents`.
+
+`ab.chatgpt.com`, `api.chatgpt.com` и `gov.chatgpt.com` стали хостами
+провайдера: прочие их операции с телом отклоняются. OTLP в protobuf
+отклоняется (`unsupported_media_type`); телеметрию Codex можно выключить
+(`[analytics] enabled = false`).
 
 ### Миграция: операции Codex, телеметрия Claude Code, ответы completions (S18)
 

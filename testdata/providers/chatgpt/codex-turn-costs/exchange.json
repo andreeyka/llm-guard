@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-codex-turn-costs",
+  "url": "https://api.chatgpt.com/v1/analytics/codex/turn-costs",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "turns": [
+          {
+            "cost": 1,
+            "cwd": "/home/ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

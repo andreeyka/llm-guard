@@ -46,6 +46,25 @@ endpoints:
   - {id: chatgpt-codex-analytics, url: 'https://chatgpt.com/backend-api/codex/analytics-events/events', format: json, operation: store}
   - {id: chatgpt-codex-connector-history, url: 'https://chatgpt.com/backend-api/connector_openaisupplied_history', format: json, operation: store}
   - {id: chatgpt-codex-agent-identity, url: 'https://chatgpt.com/codex-backend/agent-identity', format: json, operation: store}
+  - {id: chatgpt-codex-record, url: 'https://chatgpt.com/backend-api/record', format: json, operation: store}
+  - {id: chatgpt-codex-runtime, url: 'https://chatgpt.com/backend-api/runtime', format: json, operation: store}
+  - {id: chatgpt-codex-runtime-action, url: 'https://chatgpt.com/backend-api/runtime/*', format: json, operation: store}
+  - {id: chatgpt-codex-plugins, url: 'https://chatgpt.com/backend-api/plugins/*', format: json, operation: store}
+  - {id: chatgpt-codex-plugins-action, url: 'https://chatgpt.com/backend-api/plugins/*/*', format: json, operation: store}
+  - {id: chatgpt-codex-remote-control, url: 'https://chatgpt.com/backend-api/wham/remote/control/environments', format: json, operation: store}
+  # Codex for ChatGPT Gov: the same operations on gov.chatgpt.com.
+  - {id: chatgpt-gov-codex, url: 'https://gov.chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
+  - {id: chatgpt-gov-codex-compact, url: 'https://gov.chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
+  - {id: chatgpt-gov-codex-runtime, url: 'https://gov.chatgpt.com/backend-api/runtime', format: json, operation: store}
+  - {id: chatgpt-gov-codex-runtime-action, url: 'https://gov.chatgpt.com/backend-api/runtime/*', format: json, operation: store}
+  # Codex usage analytics and its OpenTelemetry export. OTLP is read when it
+  # is JSON (application/json); protobuf (application/x-protobuf) cannot be
+  # read and is refused (unsupported_media_type): Codex telemetry can be
+  # turned off instead, see docs/configuration.md.
+  - {id: chatgpt-codex-turn-costs, url: 'https://api.chatgpt.com/v1/analytics/codex/turn-costs', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: json, operation: store}
   # Anthropic
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
   - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
@@ -60,6 +79,18 @@ endpoints:
   - {id: anthropic-feature-flags-authed, url: 'https://api.anthropic.com/api/eval-authed/*', format: json, operation: store}
   - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store}
   - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store}
+  # Other Claude Code calls with a body (sign-in, account and organization
+  # settings, onboarding, consents): JSON documents as well.
+  - {id: anthropic-claude-code-api-key, url: 'https://api.anthropic.com/api/oauth/claude_cli/create_api_key', format: json, operation: store}
+  - {id: anthropic-claude-code-account-settings, url: 'https://api.anthropic.com/api/oauth/account/settings', format: json, operation: store}
+  - {id: anthropic-claude-code-local-pairing, url: 'https://api.anthropic.com/api/oauth/local_pairing', format: json, operation: store}
+  - {id: anthropic-claude-code-onboarding, url: 'https://api.anthropic.com/api/organizations/*/claude_code/onboarding', format: json, operation: store}
+  - {id: anthropic-claude-code-onboarding-step, url: 'https://api.anthropic.com/api/organizations/*/claude_code/onboarding/*', format: json, operation: store}
+  - {id: anthropic-claude-code-overage, url: 'https://api.anthropic.com/api/oauth/organizations/*/overage_credit_grant', format: json, operation: store}
+  - {id: anthropic-claude-code-referral, url: 'https://api.anthropic.com/api/oauth/organizations/*/referral/redemptions', format: json, operation: store}
+  - {id: anthropic-claude-code-admin-requests, url: 'https://api.anthropic.com/api/oauth/organizations/*/admin_requests', format: json, operation: store}
+  - {id: anthropic-claude-code-plugin-ratings, url: 'https://api.anthropic.com/api/oauth/organizations/*/plugin_ratings', format: json, operation: store}
+  - {id: anthropic-privacy-consents, url: 'https://api.anthropic.com/v1/privacy-consents', format: json, operation: store}
   # Google Gemini API
   - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
   - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}

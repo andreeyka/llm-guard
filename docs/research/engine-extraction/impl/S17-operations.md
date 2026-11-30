@@ -165,3 +165,30 @@
 - `scripts/check-engine-module.sh` ok.
 
 `-race` не гонялся.
+
+## Продолжение 2: оставшиеся вызовы Codex и Claude Code
+
+Интеграционная ветка влита (`19af6c8`). Точные адреса — по строкам бинарника Codex CLI на машине.
+
+| Адрес | Что | Решение |
+|---|---|---|
+| `https://chatgpt.com/backend-api/record` | фрагменты транскрипта realtime («realtime transcript chunk») | json |
+| `https://chatgpt.com/backend-api/runtime`, `runtime/*` | регистрация и авторизация runtime | json |
+| `https://chatgpt.com/backend-api/plugins/*`, `plugins/*/*` | маркетплейс и экспорт плагинов (`plugins/export/curated`) | json |
+| `https://chatgpt.com/backend-api/wham/remote/control/environments` | удалённое управление | json |
+| `https://api.chatgpt.com/v1/analytics/codex/turn-costs` | стоимость ходов | json; `api.chatgpt.com` стал хостом провайдера |
+| `https://ab.chatgpt.com/otlp/v1/metrics` (и `traces`, `logs`) | встроенный экспорт OTLP Codex | json при `application/json`; protobuf — отказ `unsupported_media_type` общим правилом `jsonMedia`, без частного случая |
+| `https://gov.chatgpt.com/backend-api/runtime` | Codex для ChatGPT Gov | json. Хост стал хостом провайдера, поэтому объявлены и его `codex/responses` (с WS) и `compact`, иначе Codex Gov получил бы отказ |
+
+Claude Code: вызовы с телом в обычной работе по строкам его бинарника — `api/oauth/claude_cli/create_api_key`, `oauth/account/settings`, `oauth/local_pairing`, `organizations/*/claude_code/onboarding` и `/*`, `oauth/organizations/*/overage_credit_grant`, `referral/redemptions`, `admin_requests`, `plugin_ratings`, `v1/privacy-consents`. Все с форматом json. `GET`-вызовы (`hello`, `claude_code/settings`, `policy_limits`, `oauth/usage`, `profile`, …) проходят без тела, как и прежде. Обмен OAuth-токенов идёт на `console.anthropic.com` и `claude.ai`; это не хосты провайдера, прокси их не меняет.
+
+Телеметрию Codex можно выключить: `[analytics] enabled = false` в `~/.codex/config.toml` (строка из справки бинарника). Описано в `configuration.md` («Телеметрия Codex (OTLP)»).
+
+Тесты:
+- `TestCodexRecordAndOTLP` (настоящий прокси): транскрипт `record` и OTLP в JSON уходят без канарейки, OTLP в protobuf с канарейкой — 422 `unsupported_media_type`, 0 запросов у провайдера;
+- матрица — все 103 записи каталога, 24 новые фикстуры, локально и через TLS.
+
+Проверки (`checks.sh`, `-p 1`, `internal/guard` с `-timeout 40m`):
+- `gofmt` пуст, `go vet` чисто;
+- `go test ./...` ok в engine (12), console (11), корне (6), plugins/cliproxy (4);
+- acceptance ok, `scripts/check-engine-module.sh` ok.

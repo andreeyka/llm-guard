@@ -1,0 +1,18 @@
+{
+  "id": "chatgpt-codex-plugins",
+  "url": "https://chatgpt.com/backend-api/plugins/install",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "plugin": "p",
+        "note": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}
