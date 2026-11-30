@@ -1,0 +1,17 @@
+{
+  "id": "openai-upload-parts",
+  "url": "https://api.openai.com/v1/uploads/upload_fixture/parts",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "data": "ada@lab.test"
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

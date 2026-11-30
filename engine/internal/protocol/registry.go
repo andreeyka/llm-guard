@@ -278,72 +278,93 @@ func geminiMember(member, field string) partHandler {
 //
 // A member the registry does not list is read whole, keys and values, so a
 // new or misspelled member never carries text past the rules.
-var requestMembers = map[domain.WireFormat]map[string]partHandler{
-	domain.WireFormatOpenAIResponses: {
-		"input": nil, "instructions": nil, "tools": nil, "text": nil,
+//
+// It is set in init because a member may hold a nested request of its format
+// (Gemini countTokens, batchEmbedContents), walked by the same registry.
+var requestMembers map[domain.WireFormat]map[string]partHandler
 
-		"metadata":          stringMapOf("metadata"),
-		"client_metadata":   everyString("client_metadata"),
-		"user":              stringOf("user"),
-		"safety_identifier": stringOf("safety_identifier"),
-		"prompt_cache_key":  stringOf("prompt_cache_key"),
-		"prompt":            promptOf("prompt"),
+func init() { requestMembers = requestMemberRegistry() }
 
-		"previous_response_id": identifierOf("previous_response_id"),
-		"conversation":         conversationOf("conversation"),
+func requestMemberRegistry() map[domain.WireFormat]map[string]partHandler {
+	return map[domain.WireFormat]map[string]partHandler{
+		domain.WireFormatOpenAIResponses: {
+			"input": nil, "instructions": nil, "tools": nil, "text": nil,
+			// The items of a conversation (POST /v1/conversations and its
+			// /items) are input items.
+			"items": nil,
 
-		"model": option, "stream": option, "store": option, "background": option, "include": option,
-		"max_output_tokens": option, "max_tool_calls": option, "parallel_tool_calls": option,
-		"prompt_cache_retention": option, "reasoning": option, "service_tier": option, "stream_options": option,
-		"temperature": option, "tool_choice": option, "top_logprobs": option, "top_p": option, "truncation": option,
-	},
-	domain.WireFormatOpenAIChat: {
-		"messages": nil, "tools": nil,
+			"metadata":          stringMapOf("metadata"),
+			"client_metadata":   everyString("client_metadata"),
+			"user":              stringOf("user"),
+			"safety_identifier": stringOf("safety_identifier"),
+			"prompt_cache_key":  stringOf("prompt_cache_key"),
+			"prompt":            promptOf("prompt"),
 
-		"metadata":           stringMapOf("metadata"),
-		"user":               stringOf("user"),
-		"safety_identifier":  stringOf("safety_identifier"),
-		"prompt_cache_key":   stringOf("prompt_cache_key"),
-		"stop":               stopOf("stop"),
-		"prediction":         predictionOf("prediction"),
-		"web_search_options": everyString("web_search_options"),
-		"response_format":    descriptionsOf("response_format"),
-		"functions":          descriptionsOf("functions"),
+			"previous_response_id": identifierOf("previous_response_id"),
+			"conversation":         conversationOf("conversation"),
 
-		"model": option, "audio": option, "frequency_penalty": option, "function_call": option, "logit_bias": option,
-		"logprobs": option, "max_completion_tokens": option, "max_tokens": option, "modalities": option, "n": option,
-		"parallel_tool_calls": option, "presence_penalty": option, "prompt_cache_retention": option,
-		"reasoning_effort": option, "seed": option, "service_tier": option, "store": option, "stream": option,
-		"stream_options": option, "temperature": option, "tool_choice": option, "top_logprobs": option,
-		"top_p": option, "verbosity": option,
-	},
-	domain.WireFormatClaude: {
-		"messages": nil, "system": nil, "tools": nil,
+			"model": option, "stream": option, "store": option, "background": option, "include": option,
+			"max_output_tokens": option, "max_tool_calls": option, "parallel_tool_calls": option,
+			"prompt_cache_retention": option, "reasoning": option, "service_tier": option, "stream_options": option,
+			"temperature": option, "tool_choice": option, "top_logprobs": option, "top_p": option, "truncation": option,
+		},
+		domain.WireFormatOpenAIChat: {
+			"messages": nil, "tools": nil,
 
-		"metadata":       stringMapOf("metadata"),
-		"stop_sequences": stopOf("stop_sequences"),
-		"mcp_servers":    exceptCredentials(everyString("mcp_servers")),
-		"output_format":  descriptionsOf("output_format"),
-		"output_config":  descriptionsOf("output_config"),
+			// Legacy completions (prompt, suffix) and embeddings (input) share
+			// the members of this format.
+			"prompt": promptTextOf("prompt"),
+			"suffix": stringOf("suffix"),
+			"input":  promptTextOf("input"),
+			"echo":   option, "best_of": option, "dimensions": option, "encoding_format": option,
 
-		"container": identifiersOf("container"),
-		"thread":    identifiersOf("thread"),
+			"metadata":           stringMapOf("metadata"),
+			"user":               stringOf("user"),
+			"safety_identifier":  stringOf("safety_identifier"),
+			"prompt_cache_key":   stringOf("prompt_cache_key"),
+			"stop":               stopOf("stop"),
+			"prediction":         predictionOf("prediction"),
+			"web_search_options": everyString("web_search_options"),
+			"response_format":    descriptionsOf("response_format"),
+			"functions":          descriptionsOf("functions"),
 
-		"model": option, "max_tokens": option, "stream": option, "temperature": option, "top_k": option,
-		"top_p": option, "tool_choice": option, "thinking": option, "service_tier": option,
-		"context_management": option, "cache_control": option, "inference_geo": option, "anthropic_version": option,
-	},
-	domain.WireFormatGemini: geminiRequestMembers(),
+			"model": option, "audio": option, "frequency_penalty": option, "function_call": option, "logit_bias": option,
+			"logprobs": option, "max_completion_tokens": option, "max_tokens": option, "modalities": option, "n": option,
+			"parallel_tool_calls": option, "presence_penalty": option, "prompt_cache_retention": option,
+			"reasoning_effort": option, "seed": option, "service_tier": option, "store": option, "stream": option,
+			"stream_options": option, "temperature": option, "tool_choice": option, "top_logprobs": option,
+			"top_p": option, "verbosity": option,
+		},
+		domain.WireFormatClaude: {
+			"messages": nil, "system": nil, "tools": nil,
+
+			"metadata":       stringMapOf("metadata"),
+			"stop_sequences": stopOf("stop_sequences"),
+			"mcp_servers":    exceptCredentials(everyString("mcp_servers")),
+			"output_format":  descriptionsOf("output_format"),
+			"output_config":  descriptionsOf("output_config"),
+
+			"container": identifiersOf("container"),
+			"thread":    identifiersOf("thread"),
+
+			"model": option, "max_tokens": option, "stream": option, "temperature": option, "top_k": option,
+			"top_p": option, "tool_choice": option, "thinking": option, "service_tier": option,
+			"context_management": option, "cache_control": option, "inference_geo": option, "anthropic_version": option,
+		},
+		domain.WireFormatGemini: geminiRequestMembers(),
+	}
 }
 
 // geminiRequestMembers lists the top-level members of a Gemini or Vertex AI request in both
 // spellings the JSON mapping of its protocol accepts.
 func geminiRequestMembers() map[string]partHandler {
-	m := map[string]partHandler{"contents": nil, "tools": nil, "model": option}
+	m := map[string]partHandler{"contents": nil, "tools": nil, "model": option, "title": stringOf("title")}
 	for _, names := range [][2]string{
 		{"systemInstruction", "system_instruction"}, {"generationConfig", "generation_config"},
 		{"cachedContent", "cached_content"}, {"labels", "labels"}, {"toolConfig", "tool_config"},
 		{"safetySettings", "safety_settings"}, {"modelArmorConfig", "model_armor_config"},
+		{"generateContentRequest", "generate_content_request"}, {"content", "content"}, {"requests", "requests"},
+		{"taskType", "task_type"}, {"outputDimensionality", "output_dimensionality"},
 	} {
 		for _, name := range names {
 			switch names[0] {
@@ -357,12 +378,94 @@ func geminiRequestMembers() map[string]partHandler {
 				m[name] = stringMapOf(name)
 			case "modelArmorConfig":
 				m[name] = identifiersOf(name)
+			case "generateContentRequest":
+				// countTokens may wrap a whole generate request.
+				m[name] = nestedRequest(name)
+			case "content":
+				// embedContent embeds one content.
+				m[name] = contentItemOf(name)
+			case "requests":
+				// batchEmbedContents: a list of embedContent requests.
+				m[name] = nestedRequests(name)
 			default:
 				m[name] = option
 			}
 		}
 	}
 	return m
+}
+
+// promptTextOf reads a legacy completion prompt or an embedding input: one
+// string or a list of strings. Token arrays carry text the rules cannot
+// read, so they are refused.
+func promptTextOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case jsonNull:
+			return false
+		case *jsonString:
+			return r.text(v, joinPath(path, key))
+		case *jsonArray:
+			changed := false
+			for i, item := range v.items {
+				s, ok := item.(*jsonString)
+				if !ok {
+					r.invalid()
+					return false
+				}
+				changed = r.text(s, indexPath(joinPath(path, key), i)) || changed
+			}
+			return changed
+		}
+		r.invalid()
+		return false
+	}
+}
+
+// nestedRequest walks a member holding a whole request of the format.
+func nestedRequest(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		o, ok := m[key].(*jsonObject)
+		if !ok {
+			r.invalid()
+			return false
+		}
+		return r.payload(o.fields, joinPath(path, key))
+	}
+}
+
+// nestedRequests walks a member holding a list of requests of the format.
+func nestedRequests(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		items, ok := jsonArrayItems(m[key])
+		if !ok {
+			r.invalid()
+			return false
+		}
+		changed := false
+		for i, item := range items {
+			o, ok := item.(*jsonObject)
+			if !ok {
+				r.invalid()
+				return false
+			}
+			changed = r.payload(o.fields, indexPath(joinPath(path, key), i)) || changed
+		}
+		return changed
+	}
+}
+
+// contentItemOf walks a member holding one conversation entry of the
+// format, such as the content of a Gemini embedContent request.
+func contentItemOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		o, ok := m[key].(*jsonObject)
+		if !ok {
+			r.invalid()
+			return false
+		}
+		return r.item(o.fields, joinPath(path, key))
+	}
 }
 
 // generationConfigOf walks a Gemini generation config: stop sequences are

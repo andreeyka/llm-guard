@@ -1,0 +1,25 @@
+{
+  "id": "openai-responses-input-tokens",
+  "url": "https://api.openai.com/v1/responses/input_tokens",
+  "format": "openai-responses",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "input",
+      "request": {
+        "model": "fixture-model",
+        "instructions": "ada@lab.test",
+        "input": [
+          {
+            "role": "user",
+            "content": "ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "object": "response.input_tokens",
+        "input_tokens": 12
+      }
+    }
+  ]
+}

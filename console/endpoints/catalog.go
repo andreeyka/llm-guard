@@ -23,11 +23,23 @@ var Builtin embed.FS
 // CompatibleID identifies accepted requests without a catalog endpoint.
 const CompatibleID = "compatible"
 
+// Entry is a registered operation of a provider. Its host becomes a
+// provider host: there, a request with a body or a WebSocket upgrade to an
+// operation the registry does not list is refused (unregistered_operation)
+// unless uninspected_operations names it.
 type Entry struct {
-	ID      string        `yaml:"id"`
-	URL     string        `yaml:"url"`
-	Format  engine.Format `yaml:"format,omitempty"`
-	Support string        `yaml:"support,omitempty"`
+	ID     string        `yaml:"id"`
+	URL    string        `yaml:"url"`
+	Format engine.Format `yaml:"format,omitempty"`
+	// Operation is what the request asks of the provider (engine.Operation):
+	// generate (default) is masked and its response restored; count_tokens,
+	// complete, embed and store are masked and their responses delivered as
+	// sent.
+	Operation engine.Operation `yaml:"operation,omitempty"`
+	// Support is supported (default), unsupported (refused under
+	// on_unsupported) or files: an upload or batch whose file content the
+	// proxy cannot read, refused unless the file_operations policy allows it.
+	Support string `yaml:"support,omitempty"`
 	// WebSocket names the protocol of the registry's websocket section that
 	// a WebSocket session to this operation speaks. Without it an upgrade is
 	// refused (websocket_unsupported) under on_unsupported.
@@ -38,11 +50,32 @@ type Entry struct {
 // OpenAI-compatible /v1/chat/completions. A POST to it is protected like a
 // registered endpoint: it is masked, or refused under on_unsupported.
 type Compatible struct {
-	ID        string        `yaml:"id"`
-	Path      string        `yaml:"path"`
-	Format    engine.Format `yaml:"format"`
-	WebSocket string        `yaml:"websocket,omitempty"`
+	ID        string           `yaml:"id"`
+	Path      string           `yaml:"path"`
+	Format    engine.Format    `yaml:"format"`
+	Operation engine.Operation `yaml:"operation,omitempty"`
+	WebSocket string           `yaml:"websocket,omitempty"`
 }
+
+// Uninspected is an operation on a provider host that carries no user data,
+// such as listing models: it passes uninspected with one of its methods,
+// with or without a body, instead of being refused as unregistered.
+type Uninspected struct {
+	ID      string   `yaml:"id"`
+	URL     string   `yaml:"url"`
+	Methods []string `yaml:"methods"`
+}
+
+// UnregisteredID is the journal endpoint of a refused operation on a provider
+// host that the registry does not list.
+const UnregisteredID = "unregistered"
+
+// Values of Entry.Support.
+const (
+	SupportSupported   = "supported"
+	SupportUnsupported = "unsupported"
+	SupportFiles       = "files"
+)
 
 // WebSocket describes a message protocol carried by WebSocket sessions to
 // registered operations: which client messages are masked, which pass and
@@ -164,6 +197,8 @@ type Catalog struct {
 	credentials CredentialPolicy
 	// websockets are the WebSocket protocols by ID.
 	websockets map[string]WebSocket
+	// operations are the uninspected_operations of provider hosts.
+	operations []route
 }
 
 // WebSocket returns the protocol an entry's WebSocket sessions speak.
@@ -200,11 +235,12 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				return nil, err
 			}
 			var doc struct {
-				Endpoints  []Entry      `yaml:"endpoints"`
-				Compatible []Compatible `yaml:"compatible"`
-				Normalize  []string     `yaml:"path_normalize"`
-				Methods    []string     `yaml:"uninspected_methods"`
-				WebSocket  []WebSocket  `yaml:"websocket"`
+				Endpoints  []Entry       `yaml:"endpoints"`
+				Operations []Uninspected `yaml:"uninspected_operations"`
+				Compatible []Compatible  `yaml:"compatible"`
+				Normalize  []string      `yaml:"path_normalize"`
+				Methods    []string      `yaml:"uninspected_methods"`
+				WebSocket  []WebSocket   `yaml:"websocket"`
 				// Credentials names the sources of the provider credential.
 				Credentials *CredentialPolicy `yaml:"credentials"`
 			}
@@ -213,7 +249,7 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 			if err = d.Decode(&doc); err != nil {
 				return nil, fmt.Errorf("%s: %w", file.Name(), err)
 			}
-			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil && doc.Methods == nil && doc.WebSocket == nil && doc.Credentials == nil {
+			if !errors.Is(d.Decode(new(any)), io.EOF) || doc.Endpoints == nil && doc.Compatible == nil && doc.Normalize == nil && doc.Methods == nil && doc.WebSocket == nil && doc.Credentials == nil && doc.Operations == nil {
 				return nil, fmt.Errorf("%s: expected one endpoints document", file.Name())
 			}
 			if doc.Normalize != nil {
@@ -261,7 +297,13 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				if !strings.HasPrefix(p.Path, "/") || strings.ContainsAny(p.Path, "?#") {
 					return nil, fmt.Errorf("%s: expected an absolute path without query or fragment", p.ID)
 				}
-				r, err := compile(Entry{ID: p.ID, URL: "http://compatible.invalid" + p.Path, Format: p.Format, Support: "supported", WebSocket: p.WebSocket})
+				if p.Operation == "" {
+					p.Operation = engine.Generate
+				}
+				if !p.Operation.Valid() {
+					return nil, fmt.Errorf("%s: unknown operation %q", p.ID, p.Operation)
+				}
+				r, err := compile(Entry{ID: p.ID, URL: "http://compatible.invalid" + p.Path, Format: p.Format, Operation: p.Operation, Support: SupportSupported, WebSocket: p.WebSocket})
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", p.ID, err)
 				}
@@ -272,6 +314,26 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				}
 				c.compatible = append(c.compatible, r)
 			}
+			for _, o := range doc.Operations {
+				if o.ID == "" || ids[o.ID] {
+					return nil, fmt.Errorf("missing or duplicate endpoint id %q", o.ID)
+				}
+				ids[o.ID] = true
+				if len(o.Methods) == 0 {
+					return nil, fmt.Errorf("%s: an uninspected operation names its methods", o.ID)
+				}
+				for _, m := range o.Methods {
+					if m == "" || strings.ContainsFunc(m, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+						return nil, fmt.Errorf("%s: invalid method %q", o.ID, m)
+					}
+				}
+				r, err := compile(Entry{ID: o.ID, URL: o.URL})
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", o.ID, err)
+				}
+				r.methods = o.Methods
+				c.operations = append(c.operations, r)
+			}
 			for _, e := range doc.Endpoints {
 				if e.ID == "" || ids[e.ID] {
 					return nil, fmt.Errorf("missing or duplicate endpoint id %q", e.ID)
@@ -281,14 +343,20 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 					e.Format = "auto"
 				}
 				if e.Support == "" {
-					e.Support = "supported"
+					e.Support = SupportSupported
+				}
+				if e.Operation == "" {
+					e.Operation = engine.Generate
+				}
+				if !e.Operation.Valid() {
+					return nil, fmt.Errorf("%s: unknown operation %q", e.ID, e.Operation)
 				}
 				switch e.Format {
 				case "auto", engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini:
 				default:
 					return nil, fmt.Errorf("%s: unknown endpoint format %q", e.ID, e.Format)
 				}
-				if e.Support != "supported" && e.Support != "unsupported" {
+				if e.Support != SupportSupported && e.Support != SupportUnsupported && e.Support != SupportFiles {
 					return nil, fmt.Errorf("%s: invalid operation support", e.ID)
 				}
 				r, err := compile(e)

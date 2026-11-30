@@ -1,0 +1,20 @@
+{
+  "id": "openai-uploads",
+  "url": "https://api.openai.com/v1/uploads",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "purpose": "batch",
+        "filename": "ada@lab.test",
+        "bytes": 10,
+        "mime_type": "text/jsonl"
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

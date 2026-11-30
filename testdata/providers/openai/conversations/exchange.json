@@ -1,0 +1,29 @@
+{
+  "id": "openai-conversations",
+  "url": "https://api.openai.com/v1/conversations",
+  "format": "openai-responses",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "items",
+      "request": {
+        "items": [
+          {
+            "type": "message",
+            "role": "user",
+            "content": "ada@lab.test"
+          }
+        ],
+        "metadata": {
+          "owner": "ada@lab.test"
+        }
+      },
+      "response": {
+        "id": "conv_fixture",
+        "object": "conversation",
+        "created_at": 1,
+        "metadata": {}
+      }
+    }
+  ]
+}

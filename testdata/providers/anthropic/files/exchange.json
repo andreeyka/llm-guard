@@ -1,0 +1,17 @@
+{
+  "id": "anthropic-files",
+  "url": "https://api.anthropic.com/v1/files",
+  "format": "files",
+  "cases": [
+    {
+      "name": "file-operation",
+      "request": {
+        "file": "ada@lab.test"
+      },
+      "response": {
+        "id": "fixture",
+        "object": "fixture"
+      }
+    }
+  ]
+}

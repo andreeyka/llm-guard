@@ -1,0 +1,54 @@
+{
+  "id": "vertex-global-count-tokens",
+  "url": "https://aiplatform.googleapis.com/v1/projects/fixture/locations/global/publishers/google/models/fixture:countTokens",
+  "format": "gemini",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "contents",
+      "request": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "totalTokens": 5
+      }
+    },
+    {
+      "name": "generate-request",
+      "request": {
+        "generateContentRequest": {
+          "model": "models/fixture",
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            }
+          ],
+          "systemInstruction": {
+            "parts": [
+              {
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "totalTokens": 5
+      }
+    }
+  ]
+}

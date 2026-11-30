@@ -266,7 +266,8 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 				{"fixed_size", "/team/ask", "application/json", "", "", large, false, 413, "body_limit"},
 				{"clean", "/team/ask", "application/json", "", sig, []byte(`{"input":"hello"}`), false, 204, ""},
 				{"chunked_clean", "/team/ask", "application/json", "", "", []byte(`{"input":"hello"}`), true, 204, ""},
-				{"tracker", "/tasks", "application/json", "", "", []byte(`{"model":"fixture","messages":[{"role":"user","content":"ada@lab.test"}]}`), false, 204, ""},
+				// Another operation of the provider host is not in the registry (S17).
+				{"tracker", "/tasks", "application/json", "", "", []byte(`{"model":"fixture","messages":[{"role":"user","content":"ada@lab.test"}]}`), false, 422, "unregistered_operation"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					mu.Lock()

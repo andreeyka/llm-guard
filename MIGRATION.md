@@ -172,6 +172,37 @@ provider_credentials: allow   # по умолчанию; block — отказ з
 Coverage обмена получает `observe_skipped: <код>`, маскирование остаётся в силе.
 Строгий режим есть только в плагине CPA: `failure.observe_strict: true` (см. 4.1).
 
+### 1.9. Операции вне каталога: отказ по умолчанию
+
+**Было.** Защищались только операции из каталога. Любой другой запрос с телом
+на хост провайдера уходил как есть: `/v1/messages/count_tokens` (Claude Code),
+`/v1/responses/compact` (Codex), `conversations`, `completions`, `embeddings`,
+Gemini `:countTokens`, WebSocket `/v1/realtime`.
+
+**Стало.** Хост любой записи `endpoints` — хост провайдера. Запрос к нему с
+телом или WebSocket-upgrade к операции вне каталога отклоняется
+(`unregistered_operation`, HTTP 422 при `on_unsupported: block`). Операции, которыми
+пользуются агенты, внесены в каталог и маскируются: `count_tokens`,
+`responses/compact` и `input_tokens`, Codex `compact`, conversations,
+completions и FIM, embeddings, Gemini `countTokens`/`embedContent`, Claude на
+Vertex AI. Их ответы, кроме генерации, не восстанавливаются. Файлы и пакеты
+(загрузки, batches) отклоняются (`file_operation`).
+
+```yaml
+# стало
+file_operations: block        # по умолчанию; allow — пропускать загрузки и пакеты без маскирования
+```
+
+```yaml
+# endpoints.d/local.yaml: операция без пользовательских данных на хосте провайдера
+uninspected_operations:
+  - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
+```
+
+Хост, на котором рядом с AI API работают другие сервисы, после добавления
+записи в `endpoints.d/` защищается целиком. Подробнее —
+[Операции провайдера](docs/configuration.md#операции-провайдера-и-отказ-по-умолчанию).
+
 ## 2. Прокси: история продолжений
 
 ### 2.1. Scope истории: `state.tenant`, `trusted_client`, бэкенд

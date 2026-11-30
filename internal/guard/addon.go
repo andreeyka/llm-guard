@@ -158,6 +158,13 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	} else if known && endpoint.Format == "auto" && compatible {
 		endpoint.Format = path.Format
 	}
+	// On a provider host, an operation the registry does not list is
+	// refused when it carries a body or opens a WebSocket session, unless
+	// the registry names it among the uninspected operations.
+	unregistered := !known && (upgrade || requestHasBody(r)) && catalog.Unregistered(r.URL, r.Method)
+	if unregistered {
+		endpoint, known = endpoints.Entry{ID: endpoints.UnregisteredID}, true
+	}
 	if !known || !upgrade && !catalog.Inspects(r.Method, requestHasBody(r)) {
 		return
 	}
@@ -180,7 +187,21 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 			}
 		}()
 	}
+	switch {
+	case unregistered:
+		a.unsupported(f, reasonUnregistered)
+	case endpoint.Support == endpoints.SupportFiles:
+		a.fileOperation(f, fl)
+	case !upgrade:
+		return
+	}
 	if !upgrade {
+		// A refusal is answered now; a request passed by policy goes on
+		// without masking. FlowFinished journals either.
+		return
+	}
+	if unregistered || endpoint.Support == endpoints.SupportFiles {
+		a.finish(f, engine.Delivery{Outcome: engine.DeliveryRejected})
 		return
 	}
 	// A WebSocket session to an operation whose registry entry names a
@@ -208,7 +229,10 @@ func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	if fl == nil || !f.Stream {
 		return r
 	}
-	a.unsupported(f, "body_limit")
+	if fl.status == "" {
+		// A request already decided at its headers keeps its reason.
+		a.unsupported(f, "body_limit")
+	}
 	if fl.status == statusBlocked || r == nil || a.journal == nil {
 		return r
 	}
@@ -281,7 +305,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	}
 	// The exchange captures the request from now on.
 	fl.original = nil
-	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: engine.Generate, Body: body})
+	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate), Body: body})
 	if reason, ok := a.masked(fl, res); !ok {
 		a.unsupported(f, reason)
 		return
@@ -350,7 +374,7 @@ func (a *Addon) forwardable(r engine.RequestResult) bool {
 // begin opens the exchange on the current generation: scope, endpoint and
 // declared streaming come from HTTP, never from the body.
 func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
-	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, fl.gen.snap.Endpoints), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
+	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, fl.gen.snap.Endpoints), Correlation: fl.corr, Format: fl.format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate),
 		EndpointID: fl.record.Endpoint, Streaming: streaming}
 	return a.beginWith(flowContext(f), fl, r)
 }

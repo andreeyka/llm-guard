@@ -56,11 +56,14 @@ type Config struct {
 	// ProviderCredentials is allow (default) or block: whether a request may
 	// hand the provider a credential of its own to use, such as the token of
 	// an MCP server. Either way the credential never reaches the journal.
-	ProviderCredentials string      `yaml:"provider_credentials"`
-	CADir               string      `yaml:"ca_dir"`
-	TrustedClient       string      `yaml:"trusted_client"`
-	State               StateConfig `yaml:"state"`
-	Endpoints           struct {
+	ProviderCredentials string `yaml:"provider_credentials"`
+	// FileOperations is block (default) or allow: whether an upload or a
+	// batch (support: files in the endpoint registry) may pass unmasked.
+	FileOperations string      `yaml:"file_operations"`
+	CADir          string      `yaml:"ca_dir"`
+	TrustedClient  string      `yaml:"trusted_client"`
+	State          StateConfig `yaml:"state"`
+	Endpoints      struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
 	Rules struct {
@@ -81,6 +84,12 @@ type Config struct {
 	} `yaml:"intercept"`
 }
 
+// Values of file_operations.
+const (
+	FileOperationsBlock = "block"
+	FileOperationsAllow = "allow"
+)
+
 // Values of mask_style. Classic replaces text with markers, enhanced with
 // fictional values of the same kind where a generator exists.
 const (
@@ -91,7 +100,7 @@ const (
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, ProviderCredentials: "allow", CADir: ".llm-guard-ca"}
+	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock, CADir: ".llm-guard-ca"}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -152,6 +161,9 @@ func Read(r io.Reader) (Config, error) {
 	}
 	if c.ProviderCredentials != "allow" && c.ProviderCredentials != "block" {
 		return c, errors.New("provider_credentials must be allow or block")
+	}
+	if c.FileOperations != FileOperationsAllow && c.FileOperations != FileOperationsBlock {
+		return c, errors.New("file_operations must be allow or block")
 	}
 	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
 		return c, errors.New("rules.console must be read or write")

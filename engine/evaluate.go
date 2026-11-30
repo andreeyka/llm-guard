@@ -323,7 +323,7 @@ func (ev evaluation) document(d Document, endpoint string) (input, *Fault) {
 	switch {
 	case !d.Format.valid():
 		return input{}, invalid("document format")
-	case d.Operation != Generate && d.Operation != CountTokens:
+	case !d.Operation.Valid():
 		return input{}, invalid("document operation")
 	case !validEndpointID(endpoint):
 		return input{}, invalid("endpoint id")

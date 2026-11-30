@@ -1130,14 +1130,17 @@ alerts:
 
 | Провайдер | Операции |
 |---|---|
-| OpenAI | Chat Completions, Responses |
-| ChatGPT (вход в Codex через аккаунт) | Codex Responses |
-| Anthropic | Messages |
-| Google | Gemini generateContent и streamGenerateContent, Vertex AI |
-| Azure OpenAI | Chat (deployments), Responses |
-| DeepSeek, Mistral | Chat Completions |
-| xAI | Responses |
+| OpenAI | Chat Completions, Responses (и `compact`, `input_tokens`), Conversations (создание, элементы), Completions, Embeddings |
+| ChatGPT (вход в Codex через аккаунт) | Codex Responses и `compact` |
+| Anthropic | Messages, `count_tokens` |
+| Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
+| Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
+| Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
+| DeepSeek | Chat Completions, FIM (`/beta/completions`), Anthropic-совместимый Messages |
+| Mistral | Chat Completions, FIM, Embeddings |
+| xAI | Chat Completions, Responses, Messages |
 | Amazon Bedrock, Cohere | распознаются, но не маскируются: к ним применяется `on_unsupported` |
+| Файлы и пакеты: OpenAI files, uploads, batches; Anthropic files, message batches; Gemini upload, batchGenerateContent | отказ `file_operation`; разрешаются `file_operations: allow` |
 
 Поддерживаются JSON и потоковые ответы (SSE), вызовы инструментов
 и их результаты.
@@ -1153,6 +1156,62 @@ endpoints:
 
 Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini`. Каталог
 тоже перечитывается по `SIGHUP`.
+
+### Операции провайдера и отказ по умолчанию
+
+Хост любой записи `endpoints` — **хост провайдера**. Запрос к нему с телом или
+WebSocket-upgrade к операции, которой нет в каталоге, отклоняется с причиной
+`unregistered_operation` через общий `on_unsupported`: HTTP 422 при `block`,
+провайдер не получает ни байта. Так операции вроде `/v1/realtime`,
+`/v1/vector_stores` или новый путь провайдера не уходят немаскированными
+только потому, что их забыли внести в каталог. Хост определяется схемой,
+хостом и портом записи, путь не важен. Запрос без тела (`GET /v1/models`)
+проходит, как раньше, по `uninspected_methods`. Совместимые пути
+(`compatible`) никакой хост провайдером не делают.
+
+Каждая запись называет операцию (`operation`):
+
+| `operation` | Что это | Запрос | Ответ |
+|---|---|---|---|
+| `generate` (по умолчанию) | генерация | маскируется | восстанавливается |
+| `count_tokens` | подсчёт токенов: Claude `count_tokens`, Responses `input_tokens`, Gemini `countTokens` | маскируется | доставляется как есть |
+| `complete` | устаревшие completions и FIM (`prompt`, `suffix`) | маскируется | доставляется как есть: маркеры в ответе клиент увидит маркерами |
+| `embed` | эмбеддинги (`input`; Gemini `content`, `requests`) | маскируется | векторы, как есть |
+| `store` | элементы, которые провайдер хранит: Responses conversations | маскируется | как есть |
+
+Тело каждой операции читает реестр членов своего формата, как и тело
+генерации. `prompt` и `input` — строка или список строк. Список токенов
+(`[1, 2, 3]`) правила прочитать не могут, поэтому он отклоняется
+(`unsupported_input`). Проверка формы тела (`format_conflict`) действует только
+для `generate`.
+
+Операция, чьи данные прокси прочитать не может — загрузка файла (multipart)
+или пакет со ссылками на загруженные файлы, — помечается `support: files`:
+
+```yaml
+file_operations: block   # block (по умолчанию) | allow
+```
+
+`block` отклоняет такие запросы с причиной `file_operation`, и
+`on_unsupported: pass` их не пропускает. `allow` пропускает их без
+маскирования, журнал отмечает их как «passed».
+
+Операции хоста провайдера без пользовательских данных перечисляет
+`uninspected_operations`. Они проходят без проверки с названными методами, с
+телом или без него. Встроенный список — получение моделей (`GET`) у OpenAI,
+Anthropic и Gemini. Свои операции добавляются слоем:
+
+```yaml
+# endpoints.d/gateway.yaml
+endpoints:
+  - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
+uninspected_operations:
+  - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
+```
+
+Хост, где наряду с AI API работают другие сервисы, после добавления записи
+становится хостом провайдера целиком. Его прочие операции с телом нужно либо
+перечислить в `uninspected_operations`, либо оставить под отказом.
 
 ### Совместимые пути
 
@@ -1602,6 +1661,29 @@ rules:
    сравнивается без учёта регистра, запрос с телом к защищаемой операции
    проверяется всегда, а без тела пропускаются только методы из политики
    `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+
+### Миграция: операции вне каталога (S17)
+
+1. **На хосте провайдера операция вне каталога отклоняется**
+   (`unregistered_operation`, HTTP 422 при `block`, закрытие upgrade для
+   WebSocket). Раньше любой POST на операцию, которой нет в каталоге
+   (`count_tokens`, `responses/compact`, `conversations`, `completions`,
+   `embeddings`, `/v1/realtime`, …), уходил провайдеру как есть. Хост
+   провайдера — хост любой записи `endpoints`, встроенной или своей.
+   Операции без пользовательских данных добавляются в `uninspected_operations`.
+2. **Новые маскируемые операции**: Claude `count_tokens`, Responses `compact`
+   и `input_tokens`, Codex `compact`, Conversations, Completions и FIM,
+   Embeddings, Gemini `countTokens`, `embedContent`, `batchEmbedContents`, Claude
+   и OpenAI-совместимый Chat на Vertex AI, Chat и Messages у xAI, Messages у
+   DeepSeek. Их ответы, кроме `generate`, не восстанавливаются.
+3. **Файлы и пакеты отклоняются** (`file_operation`). Вернуть прежнее
+   поведение без маскирования можно ключом `file_operations: allow`.
+4. **Каталог.** Новые ключи `operation` и `support: files` у записей, новые
+   разделы `uninspected_operations` и `operation` у `compatible`.
+5. **Движок.** Новые операции `engine.Complete`, `engine.Embed`,
+   `engine.Store` и `Operation.Valid`. Проверка восстановимости потока
+   (`unsupported_stream`) действует только для `Generate`: поток другой
+   операции проходит как есть.
 
 ### Миграция: WebSocket Responses
 
