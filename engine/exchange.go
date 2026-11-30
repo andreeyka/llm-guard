@@ -299,10 +299,22 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.maskCalled || x.finished {
+		// A repeated Mask ends the exchange: the protected body it holds is
+		// no longer handed over, verified or restored.
+		if !x.finished {
+			x.masked, x.body = false, nil
+			x.terminal = fault(CodeInvalidState, StageMask)
+		}
 		return RequestResult{Fault: fault(CodeInvalidState, StageMask)}
 	}
 	x.maskCalled = true
 	start := time.Now()
+	// MaskTimeout bounds the whole call, host callbacks and events included.
+	if t := x.p.budget.MaskTimeout; t > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t)
+		defer cancel()
+	}
 	if f := x.mask(ctx, d); f != nil {
 		x.action, x.reason, x.body = Reject, f.Code, nil
 		x.turn = maskcore.Turn{Occurrences: x.turn.Occurrences, Observed: x.turn.Observed, Shadowed: x.turn.Shadowed}
@@ -313,6 +325,13 @@ func (x *Exchange) Mask(ctx context.Context, d Document) RequestResult {
 		x.action, x.reason, x.body, x.masked = Reject, CodeAuditFailed, nil, false
 		x.coverage.Complete = false
 		return RequestResult{Fault: fault(CodeAuditFailed, StageMask)}
+	}
+	// Host callbacks ran during the event; a context they saw canceled or
+	// expired refuses the request even though masking itself succeeded.
+	if err := ctx.Err(); err != nil {
+		x.action, x.reason, x.body, x.masked = Reject, contextFault(StageMask, err).Code, nil, false
+		x.coverage.Complete = false
+		return RequestResult{Fault: contextFault(StageMask, err)}
 	}
 	return RequestResult{Action: x.action, Body: bytes.Clone(x.body), Changed: !bytes.Equal(x.body, d.Body), Coverage: x.coverage}
 }
@@ -331,11 +350,6 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		return fault(CodeOperationMismatch, StageMask)
 	case uint64(len(d.Body)) > p.budget.MaxBodyBytes:
 		return fault(CodeBodyLimit, StageMask)
-	}
-	if p.budget.MaskTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, p.budget.MaskTimeout)
-		defer cancel()
 	}
 	if err := ctx.Err(); err != nil {
 		return contextFault(StageMask, err)
@@ -409,7 +423,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 			turn.Observed = observed
 		case ctx.Err() != nil:
 			return contextFault(StageMask, ctx.Err())
-		case !p.failure.ObserveBestEffort:
+		case p.failure.ObserveStrict:
 			x.turn.Occurrences, x.turn.Shadowed = turn.Occurrences, turn.Shadowed
 			return &Fault{Code: CodeObserveFailed, Stage: StageMask, Reason: coreFault(StageMask, err).Code}
 		default:
@@ -711,8 +725,9 @@ func (x *Exchange) restoreStream(ctx context.Context, body []byte) ResponseResul
 		return ResponseResult{Fault: contextFault(StageRestore, ctx.Err())}
 	}
 	if ws.PassThrough() {
+		// Nothing was handed to the host yet: the whole body passes as is.
 		x.resp = response{done: true, partial: true}
-		return ResponseResult{Action: PassUpstream, Body: out, Partial: true, Fault: fault(CodeRestoreFailed, StageRestore)}
+		return ResponseResult{Action: PassUpstream, Body: bytes.Clone(body), Partial: true, Fault: fault(CodeRestoreFailed, StageRestore)}
 	}
 	x.resp = response{done: true, delivered: true, hits: ws.Restored(), truncated: ws.Truncated(), completedID: ws.CompletedID(),
 		confirmed: func(written int) []domain.Occurrence { return ws.ConfirmedThrough(written) }}
@@ -789,8 +804,7 @@ func (x *Exchange) Finish(ctx context.Context, d Delivery) Completion {
 	x.finished = true
 	defer x.e.active.Add(-1)
 	if s := x.stream; s != nil && !s.finished {
-		s.finished, s.final = true, StreamResult{Fault: fault(CodeClientCanceled, StageStream)}
-		x.resp = response{done: true, partial: true}
+		s.abort(fault(CodeClientCanceled, StageStream))
 	}
 	c := Completion{Done: true}
 	if d.Outcome > DeliveryCanceled {

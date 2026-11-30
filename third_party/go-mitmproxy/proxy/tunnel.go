@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -103,4 +104,33 @@ func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.
 		Conn:    cconn,
 		connCtx: f.ConnContext,
 	})
+}
+
+// misdirected reports a request inside a CONNECT tunnel whose Host or
+// absolute URL names another authority than the tunnel. The request would be
+// delivered to the tunnel's target while addons judged it by its Host, so it
+// is answered 421 and never forwarded.
+func misdirected(req *http.Request) bool {
+	connCtx, _ := req.Context().Value(connContextKey).(*ConnContext)
+	if connCtx == nil || connCtx.Authority == "" {
+		return false
+	}
+	target := canonicalAuthority(connCtx.Authority, req.URL.Scheme)
+	return canonicalAuthority(req.Host, req.URL.Scheme) != target || canonicalAuthority(req.URL.Host, req.URL.Scheme) != target
+}
+
+// canonicalAuthority lowercases the host, drops a final dot and adds the
+// default port of the scheme when the authority has none.
+func canonicalAuthority(authority, scheme string) string {
+	host, port, err := net.SplitHostPort(authority)
+	if err != nil {
+		host, port = strings.TrimSuffix(strings.TrimPrefix(authority, "["), "]"), ""
+	}
+	if port == "" {
+		port = "80"
+		if scheme == "https" {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(strings.TrimSuffix(strings.ToLower(host), "."), port)
 }

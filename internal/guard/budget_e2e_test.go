@@ -5,10 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,17 +14,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 // recordingProvider stands for the model provider and keeps every byte and
@@ -68,42 +65,13 @@ func startGuardProxy(t *testing.T, addon proxy.Addon, maxBody int64) string {
 // startGuardProxyCA keeps the MITM CA in caDir, for clients that verify it.
 func startGuardProxyCA(t *testing.T, addon proxy.Addon, maxBody int64, caDir string) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-		t.Skipf("loopback unavailable: %v", err)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
-	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: caDir, StreamLargeBodies: maxBody + 1})
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: caDir, StreamLargeBodies: maxBody + 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.AddAddon(addon)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
-	done := make(chan error, 1)
-	go func() { done <- p.Start() }()
-	t.Cleanup(func() {
-		p.Close()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("proxy did not stop")
-		}
-	})
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			c.Close()
-			return addr
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	return serveTestProxy(t, p)
 }
 
 // guardWithEndpoint builds the factory configuration with an extra
@@ -131,7 +99,7 @@ func postThroughProxy(t *testing.T, proxyAddr, target string, body []byte) (int,
 	u, _ := url.Parse("http://" + proxyAddr)
 	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
 	t.Cleanup(tr.CloseIdleConnections)
-	client := &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	client := testClient(t, tr)
 	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -196,12 +164,7 @@ func TestTwoMiBHistoriesMaskedByDefault(t *testing.T) {
 // the proxy in absolute form and returns the status and body.
 func rawUpgrade(t *testing.T, proxyAddr, target, headers string) (int, string) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	conn := dialTest(t, proxyAddr)
 	u, _ := url.Parse(target)
 	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n%sSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", target, u.Host, headers)
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -242,7 +205,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := withJournal(a, w, true, true)
 	u, _ := url.Parse(provider.URL + "/v1/responses")
 	f := &proxy.Flow{Id: uuid.New(), StartTime: time.Now(), Request: &proxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"}}}}
 	audit.Requestheaders(f)

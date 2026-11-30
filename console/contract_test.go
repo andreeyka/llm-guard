@@ -68,7 +68,7 @@ func TestExactRoutesAndServiceBindings(t *testing.T) {
 func TestStubsFailClosed(t *testing.T) {
 	for _, implementation := range []any{
 		console.UnimplementedServices{}, console.UnimplementedTransport{},
-		console.UnimplementedTicketBroker{}, console.LocalIdentity{},
+		console.UnimplementedTicketBroker{},
 		console.ManagementIdentity{}, console.ScopedIdentity{},
 	} {
 		value := reflect.ValueOf(implementation)
@@ -90,10 +90,17 @@ func TestStubsFailClosed(t *testing.T) {
 			}
 		}
 	}
-	if _, err := console.WithPrincipal(context.Background(), console.Principal{}); !errors.Is(err, console.ErrNotImplemented) {
+	// The zero local identity and an empty context authenticate nobody.
+	if _, err := (console.LocalIdentity{}).Authenticate(context.Background(), console.Credentials{Model: console.ModelL, Credential: "x"}); !errors.Is(err, console.ErrUnauthenticated) {
 		t.Fatal(err)
 	}
-	if _, err := console.PrincipalFromContext(context.Background()); !errors.Is(err, console.ErrNotImplemented) {
+	if err := (console.LocalIdentity{}).Authorize(context.Background(), console.Principal{}, console.Authorization{}); !errors.Is(err, console.ErrForbidden) {
+		t.Fatal(err)
+	}
+	if _, err := console.WithPrincipal(context.Background(), console.Principal{}); !errors.Is(err, console.ErrUnauthenticated) {
+		t.Fatal(err)
+	}
+	if _, err := console.PrincipalFromContext(context.Background()); !errors.Is(err, console.ErrUnauthenticated) {
 		t.Fatal(err)
 	}
 }

@@ -22,13 +22,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 const acceptanceWorkProfile = `
@@ -87,7 +87,7 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 	must(t, err)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
-	p.AddAddon(guard.WithJournal(a, w, originals, true))
+	p.AddAddon(guard.WithEvents(a, journal.NewSink(w), w.Fingerprinter(), originals, true))
 	done := make(chan error, 1)
 	go func() { done <- p.Start() }()
 	t.Cleanup(func() {

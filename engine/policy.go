@@ -47,10 +47,12 @@ type Layer struct {
 // FailurePolicy never turns a request failure into forwarding. Explicit ObserveMode
 // is an inspection mode, not fail-open, and yields ForwardObserved only on success.
 type FailurePolicy struct {
-	// ObserveBestEffort skips exhausted observe-only work, recording the reason in
-	// Coverage.ObserveSkipped/Reason. Without it an observer failure rejects.
-	ObserveBestEffort bool
-	AuditRequired     bool // Require synchronous acceptance by a durable EventSink.
+	// ObserveStrict rejects a request whose observe-only rules fail (budget,
+	// error). By default observe work is best-effort: a failure is recorded in
+	// Coverage.ObserveSkipped/Reason and never undoes completed masking.
+	// Cancellation of the request context always rejects.
+	ObserveStrict bool
+	AuditRequired bool // Require synchronous acceptance by a durable EventSink.
 }
 
 // ScalingLimit is min(HardCap, Base + PerKiB*ceil(decodedBodyBytes/1024)).

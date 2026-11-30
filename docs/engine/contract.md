@@ -437,6 +437,9 @@ ID реестра совпадают со встроенной таблицей 
    републикует ровно тот снимок родителя, который обмен загрузил, и не сохраняет
    пары потомка. Повторный Renew того же completedID — no-op без продления.
 
+Load, Publish и Renew с пустым компонентом Scope или пустым ID возвращают
+ошибку, а не промах: это ошибка хоста, а не отсутствие истории.
+
 `engine.NewMemoryStore` теперь возвращает `(*MemoryStore, error)` с методом Prune
 (было: `(StateStore, error)`); `*MemoryStore` реализует StateStore. Память
 реализована над `engine/state.MemoryHistory` (Scope → Project=Tenant,
@@ -454,10 +457,12 @@ Upstream=Backend, Client=Client).
   AuditRequired без Events, кеш без положительного TTL.
 - Close идемпотентен: останавливает приём, сбрасывает кеш; начатые обмены
   доживают без кеша.
-- `FailurePolicy.ObserveBestEffort=false`: сбой observe-правил (бюджет, ошибка)
-  **отклоняет** запрос (`observe_failed`). С `true` — запрос проходит,
-  `Coverage.ObserveSkipped=1`, `Coverage.Reason="observe_skipped: <код>"`.
-  Прежнее поведение прокси соответствует `true`; хосты задают это явно.
+- Observe-правила по умолчанию **best-effort** (решение координатора): сбой
+  observe-прохода (бюджет, ошибка) не отменяет готовое маскирование — запрос
+  проходит, `Coverage.ObserveSkipped=1`, `Coverage.Reason="observe_skipped: <код>"`.
+  Строгий режим — явный opt-in `FailurePolicy.ObserveStrict=true`: тогда сбой
+  отклоняет запрос (`observe_failed`). Отмена контекста запроса отклоняет всегда.
+  Поле `ObserveBestEffort` из S2/v1-черновика заменено на `ObserveStrict`.
 
 ### Коды отказа
 
@@ -492,13 +497,39 @@ Reason — безопасная деталь (имя счётчика бюдже
   не был заявлен, отказывает `unsupported_stream`.
 - Coverage: FieldsVisited — поля, прочитанные правилами (включая поля фрагментов из
   кеша); FieldsProtected — число различных путей полей с заменой; FieldsSkipped — 0
-  (walker отказывает вместо пропуска). Неизвестный тип части содержимого (content
-  part) — отказ, кроме именованного реестра медиа-частей без текста
-  (`image_url`, `image`, `input_image`, `input_audio`, `input_file`, `file`,
-  `redacted_thinking`); часть `refusal` читается как текст.
+  (walker отказывает вместо пропуска). **Complete ставится только если обойдено всё
+  текстовое в формате**; см. «Реестр форматов» ниже.
 - Кеш используется только в mask-режиме и только при привязанном Backend; ключ
   записи включает ревизию, Tenant, Client, Backend и ID ключа маркеров.
+- MaskTimeout покрывает **весь** вызов Mask, включая fingerprint-callback, захват
+  и событие. После host-callback проверяется контекст: отменённый или истёкший
+  контекст даёт Reject (`canceled`/`deadline_exceeded`), даже если маскирование
+  успело завершиться. Ошибка Fingerprinter без отмены контекста — по-прежнему
+  только `FingerprintKnown=false`.
+- Повторный Mask — **терминальный** `invalid_state`: обмен больше не отдаёт Body и
+  Digest, Verify/Restore/StartStream отказывают; Finish выполняет очистку.
 
+### Реестр форматов
+
+Обходчик запроса (`engine/protocol/registry.go`) знает каждый тип элемента и части
+каждого формата. Каждая запись либо **текстовая** — обходит все места, где тип несёт
+текст для модели, — либо **медиа/opaque** — явно объявляет, что текста нет. Всё
+незарегистрированное отклоняется (`unsupported_input`). Что именно чувствительно в
+обойдённом тексте, по-прежнему решают YAML-правила.
+
+| Формат | Контейнер | Текстовые | Медиа/opaque |
+|---|---|---|---|
+| Chat | `messages[].content` части (`type`) | `text`, `refusal` | `image_url`, `input_audio`, `file` |
+| Chat | поля сообщения | `content`, `refusal`, `tool_calls[].function.arguments` (JSON), `tool_calls[].custom.input`, устаревший `function_call.arguments` (JSON) | — |
+| Responses | части (`type`) в `content`, `instructions`, `output`, `summary` | `input_text`, `output_text`, `summary_text`, `reasoning_text`, `refusal` | `input_image`, `input_file`, `input_audio` |
+| Responses | элементы `input[]` (`type`) | без type / `message`; `function_call` (arguments JSON); `function_call_output`, `custom_tool_call`(_output); `reasoning` (summary, content); `mcp_call`, `mcp_approval_request` (arguments JSON + строки); `mcp_approval_response` (reason); `mcp_list_tools`, `additional_tools` (описания); `web_search_call`, `computer_call`, `local_shell_call`(_output), `shell_call`(_output), `apply_patch_call`(_output), `file_search_call`, `code_interpreter_call` — все строки элемента, кроме технических (`id`, `type`, `call_id`, `status`, `name`, `server_label`, `container_id`, `encrypted_content`, …); семейство `*_call` с объектом `action` — так же все строки | `image_generation_call`, `computer_call_output`, `item_reference`, `compaction`, `configuration_update` |
+| Claude | части (`type`) в `system`, `content`, `tool_result.content` | `text`, `thinking`, `tool_use`/`server_tool_use`/`mcp_tool_use` (input), `tool_result`/`mcp_tool_result` (content рекурсивно), `document` (title, context; source `text` → data, `content` → части рекурсивно), `search_result` (title, source, content), `web_search_tool_result` (строки, кроме url и encrypted_content) | `image`, `redacted_thinking`, `container_upload`; `document` с source `base64`/`url`/`file` |
+| Gemini | части `parts[]` — union по имени члена | `text`, `functionCall`/`function_call` (args), `functionResponse`/`function_response` (response), `executableCode`/`executable_code` (code), `codeExecutionResult`/`code_execution_result` (output) | `inlineData`, `fileData`, `videoMetadata`, `thought`, `thoughtSignature`, `partMetadata` (и snake_case) |
+
+Подписанные части (thought/thoughtSignature/signature) читаются, но не
+переписываются: находка в них — `invalid_opaque_component`. Тест
+`TestRegistryCoversEveryFormat` требует фикстуру на каждую запись реестра и
+проверяет, что ни один текст зарегистрированного типа не уходит немаскированным.
 ### Ответ
 
 - Restore: count_tokens, redact и observe не восстанавливаются — Deliver без
@@ -514,9 +545,19 @@ Reason — безопасная деталь (имя счётчика бюдже
 - Чистый EOF с незавершённым маркером или JSON-аргументом в незакрытой полосе —
   PassUpstream с точными удержанными байтами. Это поведение общее с прокси
   (`protocol.WireStream`), см. отчёт S9.
-- Idle: прогрессом считается chunk, в котором есть что-то кроме SSE-комментариев
-  (`:`) и пустых строк. Проверка — при Push по `Dependencies.Clock`; таймера у
-  движка нет. Истёкший idle, отмена контекста — Abort навсегда.
+- **Граница отката — то, что API уже вернул хосту.** Выход, ещё не возвращённый
+  вызовом (тот же Push или буферный Restore), при откате заменяется исходными
+  байтами апстрима; восстановления в нём забываются. Буферный Restore с откатом
+  возвращает точную копию всего тела. Push, в котором хороший кадр и затем
+  испорченный, отдаёт оба кадра как байты апстрима.
+- Idle: прогрессом считается байт строки, которая не комментарий (`:`) и не пустая;
+  состояние строки SSE переносится между Push, поэтому разрезанный комментарий
+  (`: keep-` + `alive\n\n`) — не прогресс. Для JSONDocument прогресс — любой
+  непробельный байт. Проверка — при Push по `Dependencies.Clock`; таймера у движка
+  нет. Истёкший idle, отмена контекста — Abort навсегда.
+- Уже выданные восстановления сохраняются в событиях при любом исходе потока
+  (PassUpstream, UpstreamFailure, ClientCanceled, незакрытый поток при
+  Exchange.Finish). Partial по-прежнему запрещает Publish/Renew.
 - Exchange.Finish, если поток не завершён, закрывает его без вывода и без
   публикации. После Finish Body() возвращает nil: пары и тело освобождены.
 
@@ -555,9 +596,10 @@ Reason — безопасная деталь (имя счётчика бюдже
   и т. д.). Контекст расширяется от совпадения правила, содержащего Hit, пока
   правило находит ровно этот span; чужая находка, перекрывающая совпадение за
   пределами Hit, — отказ. Правило с непарсящимся шаблоном — слово вокруг Hit.
-- SelectorOnlySample использует `detect.DetectSample` с потолками бюджета по
-  умолчанию (`DefaultWorkLimits`), а не бюджетом политики: минимальное отклонение,
-  чтобы не трогать detect параллельно с S1. Contextual — бюджет политики.
+- Оба режима FieldSample, hit-сниппет и examples редактора тратят **бюджет
+  политики** (`Limits` от размера образца; examples — потолки политики), а
+  `Coverage.Work` образца сообщает фактическую работу. Для этого в detect добавлен
+  `DetectSampleWithBudget`, в ruleset — `RunExamplesWithin`.
 - Editor: пустой RuleYAML — только реестры, `Valid=false` без диагностик.
   Проверка правила: декодирование, компиляция в одиночку и его examples с
   исключениями основной политики. `RegistryEntry.Group` (добавлено) — группа
@@ -572,7 +614,10 @@ Reason — безопасная деталь (имя счётчика бюдже
 | `DefaultBudget()` | добавлено |
 | `Exchange.BindAttempt` | добавлено |
 | `Endpoints()`, `DefaultEndpoint()`, `CompatibleEndpoint`, `Endpoint` | добавлено |
-| `NewMemoryStore` → `(*MemoryStore, error)`, `MemoryStore.Prune` | ломающее (тип результата) |
+| `NewMemoryStore` → `(*MemoryStore, error)`, `MemoryStore.Prune`; Load отклоняет пустой Scope/ID | ломающее (тип результата) |
+| `FailurePolicy.ObserveBestEffort` → `ObserveStrict` (best-effort по умолчанию) | ломающее (имя и умолчание) |
+| Повторный Mask терминален | уточнение |
+| Реестр форматов: неизвестный тип элемента/части — отказ | ломающее (поведение) |
 | `Event.ResponseFindings`, `EventRequest/EventResponse/EventFinish`, `EventSchema` | добавлено |
 | `RegistryEntry.Group` | добавлено |
 | `Code*`, `Stage*`, `Policy.Mode()` | добавлено |

@@ -8,12 +8,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/state"
+	"llm-guard/internal/config"
 )
 
 // tunnelProvider records every request and every WebSocket upgrade it sees,
@@ -81,12 +88,8 @@ func (p *tunnelProvider) seen() (int, int, [][]byte) {
 // tunnel with a pause between them, as separate TCP writes.
 func throughTunnel(t *testing.T, proxyAddr, host string, pieces ...string) (int, string) {
 	t.Helper()
-	c, err := net.Dial("tcp", proxyAddr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := dialTest(t, proxyAddr)
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(15 * time.Second))
 	io.WriteString(c, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
 	br := bufio.NewReader(c)
 	res, err := http.ReadResponse(br, nil)
@@ -173,12 +176,7 @@ func TestTunnelKeepsOtherProtocols(t *testing.T) {
 	}()
 	a, _ := fixtureAddon(t)
 	addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
-	c, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
+	c := dialTest(t, addr)
 	host := ln.Addr().String()
 	io.WriteString(c, "CONNECT "+host+" HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
 	br := bufio.NewReader(c)
@@ -209,7 +207,7 @@ func TestCompatiblePathVariantsStayProtected(t *testing.T) {
 		}
 		req.URL.Opaque = "//" + req.URL.Host + p
 		req.Header.Set("Content-Type", "application/json")
-		res, err := (&http.Client{Transport: tr, Timeout: 15 * time.Second}).Do(req)
+		res, err := testClient(t, tr).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +237,7 @@ func TestMethodsAndRegisteredPathsStayProtected(t *testing.T) {
 		}
 		req.URL.Opaque = "//" + req.URL.Host + path
 		req.Header.Set("Content-Type", "application/json")
-		res, err := (&http.Client{Transport: tr, Timeout: 15 * time.Second}).Do(req)
+		res, err := testClient(t, tr).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +258,7 @@ func TestMethodsAndRegisteredPathsStayProtected(t *testing.T) {
 	}
 	// Without a body, the methods of the uninspected_methods policy pass.
 	req, _ := http.NewRequest(http.MethodGet, provider.URL+"/v1/responses", nil)
-	res, err := (&http.Client{Transport: tr, Timeout: 15 * time.Second}).Do(req)
+	res, err := testClient(t, tr).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,5 +285,56 @@ func TestTunnelLenientRequestLines(t *testing.T) {
 		if n, upgrades, _ := provider.seen(); n != 0 || upgrades != 0 || provider.wire.Load() != 0 || status == http.StatusOK {
 			t.Fatalf("%q: client %d %s, provider received %d requests, %d bytes", line, status, body, n, provider.wire.Load())
 		}
+	}
+}
+
+// Inside a CONNECT tunnel the target is the CONNECT authority: a request is
+// delivered there whatever its Host says. A Host or absolute URL naming
+// another authority is answered 421 and the provider reads nothing.
+func TestTunnelHostMustMatchAuthority(t *testing.T) {
+	provider := newTunnelProvider(t)
+	host := strings.TrimPrefix(provider.URL, "http://")
+	cfg, err := config.Read(strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// A registered path outside compatible: protected on this host only.
+	entry := "endpoints:\n  - {id: custom, url: '" + provider.URL + "/custom/generate', format: openai-responses}\n"
+	if err := os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
+	body := `{"input":"contact ` + canaryEmail + `"}`
+	request := func(target, hostHeader string) string {
+		return "POST " + target + " HTTP/1.1\r\nHost: " + hostHeader + "\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+	}
+	_, port, _ := net.SplitHostPort(host)
+	for _, tc := range []struct{ name, target, host string }{
+		{"other host", "/custom/generate", "other.example"},
+		{"other port", "/custom/generate", "127.0.0.1:1"},
+		{"default port", "/custom/generate", "127.0.0.1"},
+		{"absolute URL to another host", "http://other.example/custom/generate", host},
+	} {
+		status, reply := throughTunnel(t, addr, host, request(tc.target, tc.host))
+		if n, _, _ := provider.seen(); status != http.StatusMisdirectedRequest || !strings.Contains(reply, "misdirected_request") || n != 0 || provider.wire.Load() != 0 {
+			t.Fatalf("%s: client %d %s, provider received %d requests, %d bytes", tc.name, status, reply, n, provider.wire.Load())
+		}
+	}
+	// localhost names the same machine but not the CONNECT authority.
+	if status, _ := throughTunnel(t, addr, host, request("/custom/generate", "localhost:"+port)); status != http.StatusMisdirectedRequest {
+		t.Fatalf("localhost: %d", status)
+	}
+	// The tunnel's own authority is protected and masked.
+	if status, reply := throughTunnel(t, addr, host, request("/custom/generate", host)); status != http.StatusOK {
+		t.Fatalf("own host: %d %s", status, reply)
+	}
+	if n, _, bodies := provider.seen(); n != 1 || bytes.Contains(bodies[0], []byte(canaryEmail)) {
+		t.Fatalf("provider received %d requests or the canary", n)
 	}
 }

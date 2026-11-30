@@ -90,6 +90,7 @@ type WireStream struct {
 	framer                  *sseFramer
 	buf                     []byte
 	out                     [][]byte
+	raw                     [][]byte // upstream bytes of each out chunk
 	head                    []byte
 	queue                   []*heldFrame
 	lanes                   map[string]*wireLane
@@ -214,7 +215,7 @@ func (s *WireStream) Read(p []byte) (int, error) {
 		}
 	}
 	if len(s.head) == 0 {
-		s.head, s.out = s.out[0], s.out[1:]
+		s.head, s.out, s.raw = s.out[0], s.out[1:], s.raw[1:]
 	}
 	n := copy(p, s.head)
 	s.head = s.head[n:]
@@ -253,7 +254,7 @@ func (s *WireStream) End(ctx context.Context, err error) {
 // Take returns the output produced since the last call; the caller owns it.
 func (s *WireStream) Take() [][]byte {
 	out := s.out
-	s.out = nil
+	s.out, s.raw = nil, nil
 	for _, b := range out {
 		s.readBytes += len(b)
 	}
@@ -305,9 +306,11 @@ func (s *WireStream) flushOrFail() {
 	}
 }
 
+// emit queues upstream bytes that pass unchanged.
 func (s *WireStream) emit(b []byte) {
 	if len(b) > 0 {
 		s.out = append(s.out, b)
+		s.raw = append(s.raw, b)
 	}
 }
 
@@ -366,10 +369,23 @@ func (s *WireStream) frames(frames []sseFrame) {
 }
 
 // fail rolls back to pass-through: held frames leave as upstream sent them.
+// Output not yet handed to the caller (by Take or Read) reverts to its
+// upstream bytes too, so pass-through never starts with restored text, and
+// restorations in reverted output are forgotten: they were never delivered.
 func (s *WireStream) fail(cause error) {
 	if s.cause == nil {
 		s.cause = cause
 	}
+	copy(s.out, s.raw)
+	delivered := s.readBytes + len(s.head)
+	kept := s.hits[:0]
+	for _, h := range s.hits {
+		if h.through <= delivered {
+			kept = append(kept, h)
+		}
+	}
+	clear(s.hits[len(kept):])
+	s.hits = kept
 	for _, f := range s.queue {
 		s.emit(f.raw)
 	}
@@ -384,7 +400,7 @@ func (s *WireStream) flush() error {
 			return e
 		}
 	}
-	var batch [][]byte
+	var batch, raws [][]byte
 	batchLen := 0
 	srcOffset := s.srcBytes
 	var observed []*streamHit
@@ -429,6 +445,7 @@ func (s *WireStream) flush() error {
 		}
 		srcOffset += len(f.raw)
 		batch = append(batch, b)
+		raws = append(raws, f.raw)
 		batchLen += len(b)
 	}
 	for _, h := range observed {
@@ -446,6 +463,7 @@ func (s *WireStream) flush() error {
 	s.srcBytes = srcOffset
 	s.outBytes += batchLen
 	s.out = append(s.out, batch...)
+	s.raw = append(s.raw, raws...)
 	s.queue = nil
 	s.groups = nil
 	for key, l := range s.lanes {

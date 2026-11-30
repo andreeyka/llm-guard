@@ -139,7 +139,62 @@ FieldSample поддерживает оба режима. Contextual работ�
 1. **`BenchmarkExchangeOverhead`.** Изолированно измерена вся детерминированная работа, которую API добавляет к ядру: скан метаданных, копия тела, SHA-256, вторая копия для результата, сравнение. Результат: 0.22 мс на 100 KiB (≈0.5 % от 44 мс маскирования кода и ≈0.25 % от логов) и 4.1 мс на 1.6 MiB (≈0.6 % кода, ≈0.3 % логов).
 2. **CPU-профиль** `api/logs/1600KiB`. `engine.(*Exchange).mask` занимает 5.76 с, `maskcore.(*Turn).Mask` внутри него — 5.72 с, остальное — ядро (detect). Собственная доля API — 0.7 % CPU. SHA-256 — 1 %, но эти 1 % входят в разницу 5.76 − 5.72.
 
-Аллокации совпадают (±0.1 %), памяти на операцию больше на 2–3 MB. Это две копии тела: внутренняя и отдаваемая вызывающему, как требует «returned data is detached». Вывод: надбавка API — около 1 %, требование «не больше 5 %» выполнено. На 100 KiB кода прогоны S1 и S6 давали 42–47 мс, на 1.6 MiB логов — 1.43–1.48 с; движок через API укладывается в тот же диапазон.
+Аллокации совпадают (±0.1 %), памяти на операцию больше на 2–3 MB. Это две копии тела: внутренняя и отдаваемая вызывающему, как требует «returned data is detached».
+
+**Повторное измерение после рецензии (I9).** Прежний вывод «≈1 %, порог выполнен» снят: разность CPU дочерних функций не включает Begin, внешний Mask и Finish, а короткие серии на занятой машине его не подтверждают. Серия 3 — после всех исправлений рецензии, 10 чередующихся раундов (api, core, prod), каждый подтест — отдельный процесс, `-benchtime 5x`; load average во время серии 7–28 на 4 CPU. Варианты:
+- `api` — Begin, Mask, Finish без sink и кеша;
+- `core` — эквивалентная работа ядра (`Turn.Mask` и `ObserveRules`);
+- `prod` — API с EventSink, Fingerprinter и metadata-capture (MaxFindings 1000).
+
+| Корпус | core, медиана | api, медиана | api/core по раундам: медиана [25 %; 75 %] | min api / min core | prod/core, медиана |
+|---|---:|---:|---:|---:|---:|
+| code 100 KiB | 43.3 мс | 45.4 мс | +1.2 % [−8.6; +9.9] | +4.6 % | −0.2 % |
+| code 1600 KiB | 664.1 мс | 664.7 мс | −0.1 % [−1.2; +38.6] | −0.3 % | +2.2 % |
+| logs 100 KiB | 91.4 мс | 91.8 мс | +2.9 % [−4.0; +4.8] | +3.8 % | +4.9 % |
+| logs 1600 KiB | 1558.6 мс | 1516.2 мс | +0.2 % [−9.4; +13.2] | −0.3 % | +0.4 % |
+
+Сырые данные: `/home/user/llmguard-research/s9-bench/raw3.txt`.
+
+Вывод: медианы парных отношений от −0.1 до +2.9 %, production-профиль — от −0.2 до +4.9 %. Превышения 5 % данные не показывают, **но разброс между раундами (до ±10 %, выброс +39 %) шире самого порога, поэтому соблюдение «не больше 5 %» этой машиной не доказано**. Объяснение затрат (детерминированная работа 0.3–0.6 %, профиль 0.7 % CPU) согласуется с малой надбавкой, но порог не заменяет. Нужна повторная серия на тихом CPU с benchstat (предлагаю в S15).
+
+## Рецензия Codex: находка → решение → тест
+
+Рецензия — [S9-review-codex.md](S9-review-codex.md) (коммит 9dcff89). Перед исправлениями влита интеграционная ветка (`6f79b17`, правки S1); слияние прошло fast-forward. Принцип исправлений блокеров: всё, что в формате несёт текст, обходится и маскируется; это задаёт реестр форматов (текстовые / медиа / неизвестное — отказ); Complete не ставится, если поле не обойдено.
+
+| ID | Находка | Решение | Тест |
+|---|---|---|---|
+| B1 | Неизвестный элемент Responses `input` проходил с Complete | Реестр элементов `responsesItems`: message, function_call(_output), custom_tool_call(_output), reasoning, MCP, shell/patch/code-interpreter/file-search/computer/web-search; медиа — image_generation_call, computer_call_output, item_reference, compaction, configuration_update; семейство `*_call` с `action` обходит все строки; иное — отказ | `TestRegistryCoversEveryFormat`, `TestReviewRegressions/B1_B2_B3_I1_text_is_masked`, `…/B1_B2_unknown_is_refused`, conformance `coverage_unknown_fields` |
+| B2 | Gemini `executableCode`, `codeExecutionResult`, неизвестный union-член проходили с Complete | Реестр членов Gemini Part по имени (`geminiMembers`), camel и snake case: code/output обходятся; inlineData/fileData/videoMetadata/thought* — медиа; неизвестный член — отказ | те же |
+| B3 | Устаревший Chat `function_call.arguments` не обходился | `chatMessage`: `function_call.arguments` как JSON-аргументы (как tool_calls); заодно `refusal` сообщения | те же |
+| I1 | Claude `document` всегда отказ | `claudeDocument`: source `text` → data, `content` → части рекурсивно, title, context; base64/url/file — медиа; неизвестный source — отказ. Документ внутри `tool_result` работает через ту же рекурсию; добавлены `search_result`, `server_tool_use`, `mcp_tool_use/result`, `web_search_tool_result` | те же (`claude_document_*`) |
+| I2 | ObserveBestEffort=false по умолчанию отвергал замаскированный запрос | `FailurePolicy.ObserveStrict` (opt-in); по умолчанию best-effort с ObserveSkipped/Reason | `TestReviewRegressions/I2_observe_best_effort_by_default` (нулевая FailurePolicy), conformance `observe_best_effort` |
+| I3 | Откат отдавал восстановленный, но ещё не выданный текст (буферный SSE, один Push) | `WireStream` хранит `raw` каждого выходного кадра; при откате невыданный выход заменяется исходными байтами, его восстановления забываются; буферный Restore при откате отдаёт копию тела | `…/I3_buffered_sse_rollback_is_exact`, `…/I3_single_push_rollback_is_exact`, `FuzzStreamRollback` |
+| I4 | При partial/abort терялись выданные восстановления | `Stream.keepDelivered` при любом исходе (PassUpstream, UpstreamFailure, ClientCanceled, незакрытый поток при Exchange.Finish); Partial по-прежнему запрещает Publish/Renew | `…/I4_partial_and_aborted_streams_keep_delivered_findings` (четыре исхода, отмена до Stream.Finish) |
+| I5 | Образцы и examples редактора не тратили бюджет политики | `detect.DetectSampleWithBudget`, `ruleset.RunExamplesWithin`; оба режима FieldSample и hit-сниппет — бюджет политики; `Coverage.Work` образца | `…/I5_samples_spend_the_policy_budget` (одинаковый отказ в обоих режимах) |
+| I6 | Разрезанный keep-alive считался прогрессом | Состояние строки SSE (`lines`) переносится между Push; JSONDocument — любой непробельный байт | `…/I6_split_keep_alive_is_no_progress` (LF и CRLF) |
+| I7 | Повторный Mask не делал обмен терминальным | `x.terminal` при повторе; Body/Digest сброшены; Verify/Restore/StartStream отказывают, Finish убирает | conformance `second_mask_forbidden` (расширен) |
+| I8 | MaskTimeout не покрывал callbacks/события; отмена в callback не отклоняла | MaskTimeout на весь Mask; проверка контекста после событий перед положительным ответом | `…/I8_canceled_by_a_callback_refuses` (отмена в callback, дедлайн во время fingerprint) |
+| I9 | Вывод «≈1 %, ≤5 % выполнено» не следовал из измерений | Перемерено (раздел «Скорость»): серии длиннее, добавлен production-профиль; вывод о пороге сформулирован по данным | `BenchmarkMaskingCorpus/{api,core,prod}` |
+| M1 | `MemoryStore.Load` с пустым ключом давал промах | Валидация ключа в Load, как в Publish/Renew | `…/M1_memory_store_rejects_empty_keys` |
+| M2 | Названия сценариев шире проверок; fuzz одного формата | Отрицательные фикстуры всех форматов в `coverage_unknown_fields`; `FuzzStreamCuts` для Chat и Claude; новый `FuzzStreamRollback` (испорченный кадр в любой позиции, любые разрезы: выход = восстановленный выданный префикс + точный остаток) | см. слева |
+
+Пробы рецензента (`review_test.go` через overlay) стали тестами `engine/review_test.go`; общий тест по четырём форматам — `engine/protocol/registry_test.go`.
+
+### Пробелы до S9
+
+Проверено пробой того же обходчика на коммите до S9 (`56ea3d2`, `engine/protocol`) и на main (`2069500`, `internal/protocol`) во временных рабочих копиях (удалены):
+
+| Пробел | до S9 (56ea3d2) | main (2069500) | в S9 9dcff89 | сейчас |
+|---|---|---|---|---|
+| B1 неизвестный элемент Responses (и code_interpreter_call) | утечка | утечка | утечка | обход / отказ |
+| B2 Gemini executableCode / codeExecutionResult / неизвестный член | утечка | утечка | утечка | обход / отказ |
+| B3 Chat `function_call.arguments` | утечка | утечка | утечка | обход |
+| Chat `refusal` сообщения | утечка | утечка | утечка | обход |
+| I1 Claude `document` с текстом | утечка | утечка | отказ | обход |
+| Неизвестный тип части (Chat/Claude/Responses) | утечка | утечка | отказ | отказ |
+| I3 откат с невыданным восстановленным текстом | — (pull-путь прокси) | — | дефект | исправлено |
+
+«Утечка» — обходчик принимал запрос, текст уходил немаскированным, а прокси считал его обработанным. Все пробелы обхода существуют в работающем прокси main.
 
 ## Изменения ядра (каждое меняет или открывает поведение)
 
@@ -148,21 +203,26 @@ FieldSample поддерживает оба режима. Contextual работ�
 | `protocol/wire_stream.go` | Push-режим `NewPushStream`, `Feed`, `End`, `Take`; вывод — список целых кадров вместо `bytes.Buffer`; `StreamOptions{MaxPendingBytes, MaxPendingFrames, Bare, JSONOutput}`; `PassThrough`, `Cause`, `Pending`, `Restored`, `Truncated`, `Terminal`, `Frames`. `Read` остался для прокси и работает поверх того же механизма | Контракт Push/Finish/`Output [][]byte`; лимит кадров был константой |
 | `protocol/wire_stream.go` | **Поведение:** при чистом EOF с незакрытой полосой, которая ждёт продолжения маркера или JSON-аргумента, поток откатывается на точные удержанные байты. Раньше удержанные кадры сбрасывались через restore, и незавершённый маркер уходил как есть, а JSON-аргумент давал откат | Сценарий `finish_incomplete_marker`. Прокси получает то же; секреты не раскрываются |
 | `protocol/stream_sse.go` | `parseBareEvent` — одно JSON-событие без SSE-обёртки | Framing JSONDocument (CPA chat и gemini) |
-| `protocol/request.go` | **Поведение:** неизвестный тип части содержимого — отказ walker (`invalid_input`). Исключение — именованный реестр медиа-частей `mediaParts` (`image_url`, `image`, `input_image`, `input_audio`, `input_file`, `file`, `redacted_thinking`). Часть `refusal` теперь читается | Раньше такие части пропускались молча, их текст уходил к провайдеру непрочитанным при Coverage=Complete. Это утечка, которую закрывает сценарий `coverage_unknown_fields`. Claude `document` (с текстовым `source`) теперь отказывает |
+| `protocol/registry.go`, `protocol/request.go` | **Поведение (после рецензии):** реестр форматов. Типы частей Chat, Responses и Claude (по `type`), члены union-части Gemini и типы элементов Responses `input` перечислены по форматам: каждая запись либо текстовая (обходит все свои текстовые места), либо медиа/opaque. Неизвестное — отказ `invalid_input`. Новые обходы: Responses hosted/MCP/shell/patch/code-interpreter элементы, Gemini `executableCode`/`codeExecutionResult`, Chat `function_call.arguments` и `refusal`, Claude `document` (text/content source, title, context), `search_result`, `server_tool_use`, `mcp_tool_*`, `web_search_tool_result` | Раньше неизвестные части и элементы пропускались молча, и их текст уходил провайдеру непрочитанным при Coverage=Complete (утечки B1–B3, I1 рецензии; существовали и до S9, и в main) |
 | `protocol/field.go` | `Field.PartSpans()` | `EvaluationField.SourceParts` для числовых структур |
 | `maskcore` | `Turn.Fields` (вместе с полями фрагментов из кеша, `fragmentRecord.fields`); `CacheUse` (lookups, hits, время) в `cacheBatch` | Coverage.FieldsVisited, Timing.Cache/CacheHit |
 | `maskcore/private_copy.go` | `Reveals(...) (bool, error)`; `RevealsNothing` — обёртка над ним, `ErrRevealLimit` | PrivateCopy: ошибка не должна выглядеть как «чисто» |
 | `state/pairs.go` | `Entry`, `Pairs.Entries`, `PairsFromEntries`, `SameMappings`, `Len` | Типизированный StateSnapshot ↔ Pairs |
 | `catalog/registry.go` | `Checks()` с группами, `Boundaries()`, `Specificities()`, `RegexFlags()`, `KeywordBoundaries()` | Реестры редактора. Раньше список checks жил только в консоли (`inspector.allChecks`) |
+| `protocol/wire_stream.go` | **Поведение (после рецензии):** выход хранит исходные байты каждого кадра (`raw`). При откате ещё не возвращённый вызывающему выход (`Take`/`Read`) заменяется исходными байтами, а восстановления в нём забываются | I3: PassUpstream не начинается с восстановленного текста, который хост не получал; прокси через `Read` получает ту же границу |
+| `detect/engine.go` | `DetectSampleWithBudget`; `DetectSample` — обёртка с нулевым бюджетом | I5: образцы тратят бюджет политики. Поведение detect не меняется |
+| `ruleset/examples.go` | `RunExamplesWithin(ctx, rule, limits, …)`; `RunExamples` — обёртка с `DefaultWorkLimits` | I5: examples редактора в бюджете политики |
 
-`detect` и `matcher` не тронуты (их правит S1).
+`matcher` не тронут. В `detect` добавлена одна обёртка (I5); правки S1 уже влиты из интеграционной ветки (6f79b17).
 
 ## Ломающие изменения и миграция
 
 1. `engine.NewMemoryStore` возвращает `(*MemoryStore, error)` вместо `(StateStore, error)`. `*MemoryStore` реализует StateStore. Хост периодически вызывает `Prune()`.
 2. Плагин и любой хост должны передавать полный бюджет. Конфигурация без бюджета даёт отказ `Compile` (`invalid_policy`), то есть отказ во всём трафике. Миграция: начать с `engine.DefaultBudget()`.
-3. Walker отклоняет неизвестные типы частей содержимого. Прокси получит 422 `unsupported_or_mask_failed` или `invalid_input` там, где раньше текст уходил непрочитанным. Если появится новый медиа-тип без текста, его добавляют в реестр `protocol.mediaParts`.
-4. `FailurePolicy.ObserveBestEffort=false` (нулевое значение) отклоняет запрос при сбое observe-правил. Прокси, чтобы сохранить поведение, задаёт `true`.
+3. Walker отклоняет неизвестные типы частей **и элементов** (реестр форматов, `engine/protocol/registry.go`). Прокси получит 422 там, где раньше текст уходил непрочитанным. Новый тип добавляют в реестр: текстовый — с обходом его текстовых мест, медиа — явной записью; `TestRegistryCoversEveryFormat` требует фикстуру на каждую запись. Обычный Chat-part без `type` теперь тоже отказ.
+4. `FailurePolicy.ObserveBestEffort` заменено на `ObserveStrict` (после рецензии, решение координатора): по умолчанию observe best-effort, строгость — явный opt-in. Хостам, задававшим `ObserveBestEffort: true`, достаточно удалить поле.
+8. Повторный Mask делает обмен терминальным (после рецензии): Body/Digest пусты, Verify/Restore/StartStream отказывают.
+9. `MemoryStore.Load` с пустым Scope/ID возвращает ошибку (после рецензии).
 5. Поток с незавершённым маркером на чистом EOF отдаётся как точные байты апстрима (PassUpstream, Partial). Это касается и прокси.
 6. EndpointID обязателен и проверяется по синтаксису. Шаблоны gin из S7 (`/v1beta/models/*action`) содержат `*` и отклоняются: S12 переходит на `engine.DefaultEndpoint`.
 7. Удалён `engine/stub_test.go` (тест заглушек); его утверждения о нулевых значениях перенесены в сценарий `zero_and_unknown_actions`.
@@ -205,16 +265,35 @@ $ gofmt -l . && go vet ./... && go test ./...          # ok
 
 Сводная выдача — `/home/user/llmguard-research/s9-bench/checks.txt`.
 
+### Проверки после исправлений рецензии
+
+После слияния `6f79b17` и всех исправлений:
+
+```
+# engine
+$ gofmt -l . ; go vet ./...                      # пусто
+$ go test ./...                                  # ok, все 11 пакетов (engine 12.5s)
+$ go test -race ./...                            # ok, все пакеты (engine 129.8s, detect 72.2s, maskcore 59.3s)
+$ go test -run '^$' -fuzz FuzzStreamRollback -fuzztime 45s .   # PASS, 107 332 execs
+$ go test -run '^$' -fuzz FuzzStreamCuts -fuzztime 45s .       # PASS, 49 395 execs (Chat и Claude)
+
+# корень (после всех правок ядра; дальше менялись только тесты движка, бенчмарк и документы)
+$ gofmt -l cmd internal test engine; go vet ./...   # пусто
+$ go test ./...                                  # ok, все пакеты (guard 36.9s, rulesmgr 47.2s)
+$ go test -tags acceptance ./test/acceptance/    # ok 5.5s
+```
+
+**Не выполнено после исправлений рецензии: console и plugins/cliproxy.** Сводный прогон (`final-checks.txt`) остановлен системой из-за нехватки памяти на машине: после `-race` движка, во время fuzz. Повторно он не запускался. Console не импортирует изменённый публичный API. Плагин не использует `FailurePolicy` (проверено grep). Но `go test` в этих модулях после правок не выполнен — его нужно прогнать до слияния.
+
 ## Не сделано
 
 - **Перевод прокси и консоли на API** — потоки S11 и S8. Прокси по-прежнему ходит в ядро напрямую. Значения по умолчанию в `internal/config` пока дублируют `DefaultBudget` до S11.
-- **Цельный Responses item-реестр.** Отказ на неизвестный тип введён для частей содержимого (content parts). Верхнеуровневые элементы Responses `input` с неизвестным `type` walker по-прежнему пропускает, если у них нет `content`/`parts`. Это тот же класс пробела; его стоит закрыть отдельным шагом вместе с фикстурами провайдеров (вопрос 2).
-- **SelectorOnlySample и бюджет политики.** `DetectSample` берёт потолки `DefaultWorkLimits`, а не бюджет политики: правка detect отложена из-за параллельной работы S1. Отклонение описано в контракте.
+- **Потоковый preflight** (`MaskedStreamSupport`) не переписан на реестр форматов: он остаётся отдельным, более узким allowlist (что можно восстановить в потоке). Для буферного пути покрытие задаёт реестр; потоковый путь из-за узкости даёт отказ, а не утечку.
+- **Фикстуры реальных клиентов** (Claude Code, Codex, Gemini CLI) для новых типов взяты из схем провайдеров, а не из записанного трафика. Перед переносом в main стоит прогнать записанные сессии.
 - **`docs/console/engine-boundary.md`** не обновлён: это зона консоли. Для S8 нужные изменения — в разделе контракта «Реализация S9».
 
 ## Открытые вопросы
 
-1. **Шаблоны EndpointID у плагина.** Реестр движка повторяет встроенную таблицу прокси. Нужно ли плагину различать ещё и пути CPA (например, отдельный ID для `/v1/messages/count_tokens`)? Сейчас count_tokens получает `compatible`, как в прокси.
-2. **Неизвестные элементы Responses `input`** (см. «Не сделано»). Закрывать ли их сразу отказом (возможна поломка клиентов с новыми типами элементов) или с реестром известных элементов без текста?
-3. **ObserveBestEffort по умолчанию.** Нулевое значение строже прежнего поведения прокси: сбой observe-правила отклоняет запрос. Оставить строгий ноль (fail-closed) или инвертировать поле (`ObserveStrict`)?
-4. **Копия генератора корпусов** в `engine/corpus_test.go` (вопрос 2 из S6). Когда прокси перейдёт на API (S11), копию в `internal/guard` можно удалить. Нужно ли до этого общее место?
+1. **Шаблоны EndpointID у плагина.** Реестр движка повторяет встроенную таблицу прокси. Нужно ли плагину различать ещё и пути CPA (например, отдельный ID для `/v1/messages/count_tokens`)? Сейчас count_tokens получает `compatible`, как в прокси. Рецензия блокера здесь не нашла.
+2. **Копия генератора корпусов** в `engine/corpus_test.go` (вопрос 2 из S6). Когда прокси перейдёт на API (S11), копию в `internal/guard` можно удалить. Нужно ли до этого общее место?
+3. **Перенос в main.** Пробелы обхода B1–B3, I1, Chat `refusal` и молчаливый пропуск неизвестных частей есть в main (раздел «Пробелы до S9»). Исправление — реестр форматов в общем обходчике; переносить ли его в main до S11 — решение координатора.

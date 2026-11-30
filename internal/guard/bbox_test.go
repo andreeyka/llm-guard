@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"llm-guard/internal/journal"
 )
 
 func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
@@ -47,7 +45,7 @@ func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
 		if !strings.Contains(out, args) {
 			t.Fatalf("unable to restore %s to %s", out, args)
 		}
-		if copy := privateCopy(t.Context(), a.rules.Engine(), journal.LimitedBody(args), nil); copy.Available {
+		if copy := privateCopy(t.Context(), a.rules.Engine(), textBody([]byte(args), false), nil); copy.Available {
 			t.Fatal("private journal retained raw extent")
 		}
 	}

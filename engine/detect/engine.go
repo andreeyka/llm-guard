@@ -130,6 +130,12 @@ func (e *Engine) DetectField(ctx context.Context, text string, budget *domain.Wo
 // first key, or the structure. A nil selector reads it as text. Scopes are
 // not applied, since a sample stands for any place the rule may read.
 func (e *Engine) DetectSample(ctx context.Context, text string, selector *catalog.FieldSelector) (domain.ScanResult, error) {
+	var budget domain.WorkBudget
+	return e.DetectSampleWithBudget(ctx, text, selector, &budget)
+}
+
+// DetectSampleWithBudget is DetectSample spending the given budget.
+func (e *Engine) DetectSampleWithBudget(ctx context.Context, text string, selector *catalog.FieldSelector, budget *domain.WorkBudget) (domain.ScanResult, error) {
 	field := FieldContext{sample: true}
 	if selector != nil {
 		field.Structure = selector.Structure
@@ -137,8 +143,7 @@ func (e *Engine) DetectSample(ctx context.Context, text string, selector *catalo
 			field.Key = selector.Keys[0]
 		}
 	}
-	var budget domain.WorkBudget
-	return e.detect(ctx, text, &budget, &field)
+	return e.detect(ctx, text, budget, &field)
 }
 
 func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBudget, field *FieldContext) (domain.ScanResult, error) {

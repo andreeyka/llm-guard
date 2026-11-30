@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"llm-guard/internal/rulebundle"
-	"llm-guard/internal/rulesmgr"
 )
 
 func buildBundle(args []string, stderr io.Writer) int {

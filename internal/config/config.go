@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"gopkg.in/yaml.v3"
 	"io"
@@ -39,7 +41,7 @@ type EgressConfig struct {
 }
 
 type Config struct {
-	Alerts        AlertsConfig      `yaml:"alerts"`
+	Alerts        alerts.Config     `yaml:"alerts"`
 	TLS           *TLSConfig        `yaml:"tls"`
 	Egress        *EgressConfig     `yaml:"egress"`
 	Work          domain.WorkPolicy `yaml:"work"`
@@ -61,9 +63,9 @@ type Config struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
 	Rules struct {
-		Packs    []PackConfig  `yaml:"packs"`
-		Remote   *RemoteConfig `yaml:"remote"`
-		ExtraDir *string       `yaml:"extra_dir"`
+		Packs    []rulebundle.Pack  `yaml:"packs"`
+		Remote   *rulebundle.Remote `yaml:"remote"`
+		ExtraDir *string            `yaml:"extra_dir"`
 		// Console is "read" (switches shown locked) or "write" (switches work).
 		Console string `yaml:"console"`
 		// Promote allows the write console to move changes into project files.
@@ -89,7 +91,7 @@ var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-
 
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: domain.DefaultWorkPolicy(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, CADir: ".llm-guard-ca"}
-	c.Alerts = DefaultAlerts()
+	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State.TTL = 24 * time.Hour
@@ -116,7 +118,7 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.validateRuleSources(); err != nil {
 		return c, err
 	}
-	if err := c.Alerts.validate(); err != nil {
+	if err := c.Alerts.Validate(); err != nil {
 		return c, err
 	}
 	if c.MaskStyle != MaskStyleClassic && c.MaskStyle != MaskStyleEnhanced {

@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 
+	"github.com/andreeyka/llm-guard/console/journal"
 	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
 )
 
 func TestObserveRulesRecordWithoutMasking(t *testing.T) {
@@ -32,7 +32,7 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := withJournal(a, w, true, true)
 	f := flowFor("/v1/responses", `{"input":"ada@lab.test asks about INV-1234"}`)
 	f.Id = uuid.New()
 	audit.Requestheaders(f)

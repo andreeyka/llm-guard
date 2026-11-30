@@ -266,26 +266,57 @@ type ExceptionRequest struct {
 	Mutation
 	Exception Exception `json:"exception"`
 }
+
+// Flows bounds the journal replay of the preview (0: server default, at most 500).
 type PackPreviewRequest struct {
 	Meta
 	Source   string `json:"source"`
 	Rollback bool   `json:"rollback"`
+	Flows    int    `json:"flows"`
 }
+
+// RuleChange is one effective rule difference. Fields names the changed rule
+// fields; Before/After are the actions. JournalHits counts retained hits.
 type RuleChange struct {
-	Rule        string `json:"rule"`
-	Change      string `json:"change"`
-	Before      string `json:"before"`
-	After       string `json:"after"`
-	JournalHits int64  `json:"journal_hits"`
+	Rule        string   `json:"rule"`
+	Change      string   `json:"change"`
+	Fields      []string `json:"fields"`
+	Before      string   `json:"before"`
+	After       string   `json:"after"`
+	JournalHits int64    `json:"journal_hits"`
+}
+
+// PackRuleDelta compares masked and observed findings of a rule on replayed flows.
+type PackRuleDelta struct {
+	Rule           string `json:"rule"`
+	Before         int64  `json:"before"`
+	After          int64  `json:"after"`
+	ObservedBefore int64  `json:"observed_before"`
+	ObservedAfter  int64  `json:"observed_after"`
+}
+
+// PackReplay is the journal replay of a preview. Available=false means no
+// retained originals or no evaluation engine, not "no differences".
+type PackReplay struct {
+	Available   bool            `json:"available"`
+	Flows       int             `json:"flows"`
+	Fields      int             `json:"fields"`
+	Skipped     int             `json:"skipped"`
+	SkipReasons map[string]int  `json:"skip_reasons"`
+	Partial     bool            `json:"partial"`
+	Reason      string          `json:"reason,omitempty"`
+	Rules       []PackRuleDelta `json:"rules"`
 }
 type PackPreview struct {
 	Meta
-	Source   string       `json:"source"`
-	Revision string       `json:"revision"`
-	Digest   string       `json:"digest"`
-	Rollback bool         `json:"rollback"`
-	Changes  []RuleChange `json:"changes"`
-	Problems []Problem    `json:"problems"`
+	Source            string       `json:"source"`
+	Revision          string       `json:"revision"`
+	Digest            string       `json:"digest"`
+	Rollback          bool         `json:"rollback"`
+	Changes           []RuleChange `json:"changes"`
+	ExceptionsChanged bool         `json:"exceptions_changed"`
+	Replay            PackReplay   `json:"replay"`
+	Problems          []Problem    `json:"problems"`
 }
 type PackChangeRequest struct {
 	Mutation

@@ -27,8 +27,15 @@ func checkExamples(c catalog.Catalog) error {
 	return nil
 }
 
-// RunExamples checks the examples of one rule, run on its own and enforced.
+// RunExamples checks the examples of one rule, run on its own and enforced,
+// each within the default work limits.
 func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
+	return RunExamplesWithin(context.Background(), r, domain.DefaultWorkLimits(), exceptions...)
+}
+
+// RunExamplesWithin checks the examples of one rule, each example spending
+// its own budget of the given limits.
+func RunExamplesWithin(ctx context.Context, r catalog.Rule, limits domain.WorkLimits, exceptions ...catalog.Exception) error {
 	if r.Examples == nil {
 		return nil
 	}
@@ -41,7 +48,11 @@ func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
 	}
 	run := func(list string, texts []string, want bool) error {
 		for i, text := range texts {
-			res, err := engine.DetectSample(context.Background(), text, r.Field)
+			budget, err := domain.NewWorkBudget(limits)
+			if err != nil {
+				return err
+			}
+			res, err := engine.DetectSampleWithBudget(ctx, text, r.Field, budget)
 			if err != nil {
 				return err
 			}

@@ -148,7 +148,7 @@ func newWorld(t testing.TB, opts ...option) *world {
 		t.Fatal(err)
 	}
 	w.store = &countingStore{StateStore: mem}
-	w.spec = engine.PolicySpec{Budget: engine.DefaultBudget(), Failure: engine.FailurePolicy{ObserveBestEffort: true},
+	w.spec = engine.PolicySpec{Budget: engine.DefaultBudget(),
 		Capture: engine.CapturePolicy{Mode: engine.CaptureOriginals, MaxBodyBytes: 128 << 10, MaxFindings: 1000, IncludeFindingValues: true}}
 	deps := engine.Dependencies{State: w.store, Events: w.sink, Keys: w.keys, Clock: w.clock}
 	var o engine.Options

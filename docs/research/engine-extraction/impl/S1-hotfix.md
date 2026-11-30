@@ -283,6 +283,30 @@ go test -race ./internal/endpoints                              # ok
 
 Расхождения в пределах шума нагруженной машины.
 
+## Исправления по финальной проверке (Claude)
+
+Раздел «Финальная проверка (Claude)» в `S1-review-codex.md` закоммичен вместе с исправлениями.
+
+| Находка | Исправление | Регрессионный тест |
+|---|---|---|
+| **H1** (важно, унаследовано): внутри CONNECT аддон решал о защите по `Host`, а запрос уходил на цель CONNECT. `Host: other.example` к зарегистрированному незащищённому пути доставлял канарейку | `ConnContext.Authority` хранит authority из CONNECT. `attacker.ServeHTTP` до аддонов и до любой записи апстриму отвечает 421 Misdirected Request `{"reason":"misdirected_request"}`, если `Host` или URL в абсолютной форме называют другой authority. Сравнение без регистра, без завершающей точки и с портом по умолчанию для схемы (`canonicalAuthority`). Описано в `GUARD-PATCH.md` и `docs/configuration.md`. Воспроизводитель рецензента (`final_test.go`): оба вектора H1 — 421 и 0 запросов; заодно h2c prior knowledge (`PRI *` без `Host`) получает 421 вместо лишнего запроса к провайдеру | `TestTunnelHostMustMatchAuthority` (настоящий прокси, зарегистрированный путь вне `compatible:`): другой хост, другой порт, порт по умолчанию вместо порта CONNECT, абсолютный URL на другой хост, `localhost` вместо `127.0.0.1` — 421, провайдер прочитал **0 байт из сокета**; свой хост — 200, тело замаскировано. `TestCanonicalAuthority` (third_party) |
+| **Нестабильный тест в `internal/guard`** | Найдено прогоном `-count=3` под искусственной нагрузкой на CPU (6 циклов на 4 CPU поверх load average ~40 от соседних исполнителей). Падали `TestSyntheticProviderMatrixNative` (13 из 57 подтестов) и `TestProxyEndToEnd`: `Client.Timeout exceeded while awaiting headers`. Изолированно под той же нагрузкой подтест идёт ≤ 0.4 с, а в общем прогоне — секунды. Причина — ожидания по настенным часам (клиентские таймауты 5–10 с, дедлайны соединений и опроса), а не зависание. Вторая недетерминированность — выбор порта: тесты закрывали слушатель и отдавали адрес прокси, а между закрытием и повторным прослушиванием порт мог занять параллельный процесс. Исправление: (1) в `third_party` добавлен `Proxy.Serve(ln)`, и тесты держат слушатель открытым с самого начала (`serveTestProxy`), без опроса готовности; (2) все ожидания ограничены контекстом теста (`testClient`, `dialTest`, `DialContext(t.Context())`), а не часами. Настоящее зависание по-прежнему ловит `go test -timeout` с дампом горутин. Таймауты не увеличены, а убраны | Те же тесты: `TestProxyEndToEnd`, `TestUnsupportedNeverReachesUpstream`, `TestSyntheticProviderMatrixNative`, e2e-тесты S1 и `TestCacheExpiresWhileIdle` переведены на `serveTestProxy`/`testClient`/контекст теста |
+| Мелочь: GET с данными в query не проверяется | Записано в `docs/configuration.md` как осознанное решение: маскируются тела, провайдеры принимают промпт в теле, а GET без тела к защищаемой операции читает сохранённое. Если нужно, `GET` убирается из `uninspected_methods` | — |
+| Мелочь: баннер SSH с пробелом распознаётся как HTTP | Оставлено, как решил координатор: это безопасная сторона (fail-closed), SSH через CONNECT на перехватываемый хост в этом случае ломается | — |
+
+Нагрузочная проверка исправления: повторный прогон `guard.test -test.count=3` с той же искусственной нагрузкой примерно через 3 минуты остановила система (на машине кончилась память, процесс снят средой, а не тестом). До остановки падений не было; повторно в фоне я его не запускал. Без искусственной нагрузки, но на общей загруженной машине:
+
+```
+go test -p 1 ./... -count=3                                     # все пакеты ok (guard 86.8 s за три прогона)
+go vet ./... ; go vet -tags 'acceptance loadtest' ./test/acceptance/ ; (cd third_party/go-mitmproxy && go vet ./...)   # ok
+go test -tags acceptance ./test/acceptance/ -skip TestMaskingLoadTLS -count=1   # ok
+(cd third_party/go-mitmproxy && go test -race ./proxy/)         # ok
+go test -race ./internal/guard -run 'TestTunnel|TestMethodsAndRegistered|TestCompatible|TestWebSocket|TestProxyEndToEnd|TestUnsupportedNeverReachesUpstream|TestSyntheticProviderMatrixNative|TestCacheExpiresWhileIdle'   # ok
+gofmt -l internal cmd test + изменённые файлы third_party      # пусто
+```
+
+Бенчмарк «до» (12701f7) / «после», по одному прогону, в мс: код 100 KiB — 46.7 / 48.6; код 1.6 MiB — 775 / 762; логи 100 KiB — 207 / 166; логи 1.6 MiB — 1672 / 1699. Маскирование эти правки не затрагивают, расхождения — шум. Сырые строки — в `/home/user/llmguard-research/s1-bench/h1-interleaved.txt`.
+
 ## Ломающие изменения и миграционная заметка
 
 1. **`on_unsupported` по умолчанию — `block`.** Раньше запрос сверх бюджета (около 70 KB логов или 850 KB кода) уходил провайдеру немаскированным с ответом 200. Прежнее поведение — только явным `on_unsupported: pass`; прокси предупреждает о каждом таком запросе.
@@ -299,6 +323,7 @@ go test -race ./internal/endpoints                              # ok
    - Responses без `input`, но с `previous_response_id`, `prompt` или `conversation`, и Gemini с одним `cachedContent` не считаются конфликтом формы.
 7. **Обычный HTTP внутри CONNECT** всегда проходит через проверки прокси, какого бы размера ни был заголовок и как бы клиент его ни разбил. Сырым туннелем идёт только поток, который не может быть HTTP. Нешифрованный WebSocket внутри CONNECT обслуживается тем же HTTP-сервером прокси.
    Пробел перед методом и табуляция (VT, FF, голый CR) после него тоже считаются HTTP.
+   Запрос внутри туннеля, чей `Host` или абсолютный URL называет другой адрес, чем цель `CONNECT`, получает HTTP 421 `misdirected_request` и провайдеру не уходит.
 8. **Политика сопоставления общая для всего реестра.** Ключ `compatible_normalize` переименован в `path_normalize`, и он действует и для `endpoints`, и для `compatible`: `/Backend-api/codex/responses/` — это `chatgpt-codex`.
 9. **Защищается любой метод с телом.** Раньше проверялся только точный `POST`. Теперь метод сравнивается без учёта регистра, запрос с телом к защищаемой операции проверяется всегда, а без тела пропускаются только методы из `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
 10. Для кода: удалены `domain.WorkLimits.Accounting`, `WorkBudget.Measured`, `WorkBudget.ChargeScans`, `domain.DefaultMaxScanBytes`, `domain.DefaultMaxCandidates`. `config.Config.Work` теперь `domain.WorkPolicy`. `domain.DefaultMaxTokens` оставлен: им же ограничено восстановление ответа в `payload`.

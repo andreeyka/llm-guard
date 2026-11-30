@@ -3,6 +3,8 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 )
 
 // Operation identifies a transport-neutral service call.
@@ -158,6 +160,29 @@ type UITransportConfig struct {
 	Model          AccessModel `json:"model"`
 	Updates        UpdateMode  `json:"updates"`
 	PollIntervalMS int64       `json:"poll_interval_ms"`
+}
+
+// Validate checks the mount paths: same-origin absolute paths ending in "/",
+// without scheme, host, query, fragment, dot segments or escapes.
+func (c UITransportConfig) Validate() error {
+	for _, p := range []string{c.BasePath, c.AssetBasePath} {
+		if !validMountPath(p) {
+			return fmt.Errorf("console: invalid mount path %q: want an absolute path ending in /", p)
+		}
+	}
+	return nil
+}
+
+func validMountPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || !strings.HasSuffix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "?#%\\") {
+		return false
+	}
+	for _, seg := range strings.Split(strings.Trim(p, "/"), "/") {
+		if seg == "." || seg == ".." || (seg == "" && p != "/") {
+			return false
+		}
+	}
+	return true
 }
 
 // UITransport describes the common client seam, including a future JS adapter.

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 // A compatible AI path on a host outside the catalog is protected before
@@ -50,7 +50,7 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := journal.NewWriter(store, true, true)
-			addr := startGuardProxy(t, WithJournal(a, w, true, true), a.cfg.MaxBodyBytes)
+			addr := startGuardProxy(t, withJournal(a, w, true, true), a.cfg.MaxBodyBytes)
 			pu, _ := url.Parse("http://" + addr)
 			tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()
@@ -69,7 +69,7 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 			if tc.chunked {
 				req.ContentLength = -1
 			}
-			res, err := (&http.Client{Transport: tr, Timeout: 30 * time.Second}).Do(req)
+			res, err := testClient(t, tr).Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,8 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 			if res.StatusCode != tc.status || !strings.Contains(string(reply), `"reason":"`+tc.reason+`"`) || n != 0 {
 				t.Fatalf("client %d %s, provider received %d requests", res.StatusCode, reply, n)
 			}
-			deadline := time.Now().Add(5 * time.Second)
+			// The record is written after delivery; wait for it as long as
+			// the test may run.
 			for {
 				list, err := store.Flows(context.Background(), journal.FlowQuery{Limit: 10})
 				if err == nil && len(list.Items) == 1 {
@@ -95,10 +96,11 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 					}
 					break
 				}
-				if time.Now().After(deadline) {
+				select {
+				case <-t.Context().Done():
 					t.Fatalf("refusal not journaled: %v", err)
+				case <-time.After(20 * time.Millisecond):
 				}
-				time.Sleep(20 * time.Millisecond)
 			}
 		})
 	}
