@@ -28,15 +28,17 @@ type RuleCost struct {
 
 // Engine is a compiled catalog safe for concurrent Detect calls.
 type Engine struct {
-	exceptions   *exceptions
-	anchorCount  int
-	tokenPlans   [2][]anchorDispatch
-	rules        []compiledRule
-	disabled     int
-	hasScope     bool
-	hasRuneLimit bool
-	prefilter    prefilter
-	pool         sync.Pool
+	exceptions  *exceptions
+	anchorCount int
+	// sideExpressions shares compiled anchor side expressions while building.
+	sideExpressions map[string]*sideExpr
+	tokenPlans      [2][]anchorDispatch
+	rules           []compiledRule
+	disabled        int
+	hasScope        bool
+	hasRuneLimit    bool
+	prefilter       prefilter
+	pool            sync.Pool
 	// observer runs the rules in observe mode on their own, so they never
 	// change what the enforced rules find.
 	observer    *Engine

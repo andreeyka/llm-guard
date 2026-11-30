@@ -51,7 +51,7 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
+	for _, kind := range []corpusKind{corpusCode, corpusLogs, corpusRussian} {
 		for _, kib := range []int{100, 1600} {
 			body := corpusRequest(kind, kib<<10)
 			b.Run(fmt.Sprintf("api/%s/%dKiB", kind, kib), func(b *testing.B) {

@@ -13,8 +13,9 @@ import (
 // work below on the same body. Measured on 2026-11-30 (S14, Xeon Gold
 // 6448H): code 5.1-6.3 and logs 11.8-13.1, while the matcher before S14
 // gave 10-11.3 and 20.3-20.6. The limits leave about 1.4 times the room
-// for noise and other machines, and still fail on the old matcher.
-var maskingSpeedLimits = map[corpusKind]float64{corpusCode: 8.5, corpusLogs: 18}
+// for noise and other machines, and still fail on the old matcher. Russian
+// text (S14b, same machine): 14.5-15.1, 46.1-47.4 before the side DFA.
+var maskingSpeedLimits = map[corpusKind]float64{corpusCode: 8.5, corpusLogs: 18, corpusRussian: 21}
 
 // speedReference is plain Go regexp work: the detector spends most of its
 // time in the same package, so the ratio follows the machine, not the load.

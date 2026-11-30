@@ -23,13 +23,18 @@ import (
 // a shared machine.
 //
 //	LLMGUARD_RULE_PROFILE=5 go test . -run TestRuleCostProfile -v -count=1
+//
+// LLMGUARD_RULE_PROFILE_KIND=ru profiles one corpus.
 func TestRuleCostProfile(t *testing.T) {
 	rounds, _ := strconv.Atoi(os.Getenv("LLMGUARD_RULE_PROFILE"))
 	if rounds <= 0 {
 		t.Skip("set LLMGUARD_RULE_PROFILE to a number of rounds to profile rule costs")
 	}
 	ctx := context.Background()
-	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
+	for _, kind := range []corpusKind{corpusCode, corpusLogs, corpusRussian} {
+		if only := os.Getenv("LLMGUARD_RULE_PROFILE_KIND"); only != "" && only != string(kind) {
+			continue
+		}
 		for _, kib := range []int{100, 1600} {
 			body := corpusRequest(kind, kib<<10)
 			for _, role := range []string{"enforce", "observe"} {

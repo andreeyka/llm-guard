@@ -72,7 +72,7 @@ func TestDumpFindings(t *testing.T) {
 		dump("prose-ru/400KiB", fmt.Sprintf("%d", i), prose[:n], detect.FieldContext{Endpoint: "anthropic-messages", Path: "messages.0.content"}, nil)
 		prose = prose[n:]
 	}
-	for _, kind := range []corpusKind{corpusCode, corpusLogs} {
+	for _, kind := range []corpusKind{corpusCode, corpusLogs, corpusRussian} {
 		for _, kib := range []int{100, 1600} {
 			source := fmt.Sprintf("%s/%dKiB", kind, kib)
 			body := corpusRequest(kind, kib<<10)

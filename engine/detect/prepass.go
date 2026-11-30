@@ -58,6 +58,7 @@ type scratch struct {
 	windows     []searchWindow
 	runeStarts  []runeHit
 	reader      matchReader
+	side        sideMachine
 	examined    int
 	scan        scanMeter
 }
@@ -122,6 +123,7 @@ func (e *Engine) compilePrepass() {
 		rule.keywords = indexKeywords(rule.rule.Keywords)
 		rule.negativeIDs = indexKeywords(rule.negative)
 	}
+	e.sideExpressions = nil
 	e.prefilter.automaton = buildAutomaton(keys)
 	e.prefilter.keywordCount = len(keywordIDs)
 	e.pool.New = func() any {
