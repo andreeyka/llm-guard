@@ -103,3 +103,54 @@ $ go build -buildmode=c-shared -o llm-guard.so .   # 7.5 MB, около 43 с б
 1. Нужен ли режим `on_unsupported: pass` для протоколов вне реестра (images, interactions, gemini-cli)? Сейчас они получают 415. Это строже прокси, но соответствует принципу «block по умолчанию».
 2. Сбой ответного хука в запасном пути пропускает ответ с маркерами — это вопрос 3 из 09 §5. Плагин делает так же, как CPA без строгого режима.
 3. Ветка патчей за время работы ушла с `e47e1c0a` на `a7e56f67`: S4 добавил `route_operation`, `EndOfStream`/`Bodies` и защиту от рекурсии. Плагин сверен с ними: значения `execute`, `stream`, `count`; `response_stream_interceptor_end`; `Bodies`. Стенд собран на `a7e56f67`. Сценарии G1 и G2 с двумя роутерами на стенде пока не прогонялись (см. «Что не сделано»).
+
+## Исправления по рецензии Codex
+
+Рецензия — [S7-review-codex.md](S7-review-codex.md), закоммичена вместе с исправлениями. Перед работой в ветку влита интеграционная ветка (`7375110`: S6 и `go.work` с `plugins/cliproxy`). Четыре пробы рецензента (Go overlay) теперь живут в `internal/guard/review_test.go` под своими именами и проходят.
+
+| Находка | Решение | Тест |
+|---|---|---|
+| **B1** Дедлайн терял владение операцией; поздняя panic теряла слот; panic в Begin без отката | `bounded()` передаёт результат ровно один раз: вызывающему или воркеру (атомарный hand-off), поздняя очистка выполняется и после panic. Все операции над обменом идут через `entryOp`: операция держит собственную ссылку на обмен до фактического возврата, поэтому `Exchange.Finish` и слот её ждут. Begin под дедлайном: слот переходит к обмену или освобождается ровно один раз, здесь или в воркере. Финализация асинхронная и не блокирует RPC; слот освобождается после `Exchange.Finish`. Фоновая работа ограничена слотами, по одной операции на обмен | `TestReviewLatePanicLeaksSlot`, `TestReviewStrictLateMaskFinishedEarly`, `TestLateOperationsKeepOwnership` (before Mask, Verify, Restore), `TestBeginLateAndPanic` (поздний успех, panic, поздняя panic), `fakeExchange.finishedDuringOp` |
+| **B2** quiesce отвечал успехом при живых обменах; admission и drain были раздельны; shutdown и retire закрывали движок под работой | Единый шлюз `admit()`: флаг дренажа и захват слота под одним замком. `drain` считает слоты текущего и выведенных runtime. Неудачный quiesce возвращает `quiesce_timeout`, и CPA не продолжает замену. Shutdown после неудачного дренажа завершает обмены как failed, отменяет потоки, ждёт `cleanup_timeout` и закрывает движок только после реального дренажа, иначе возвращает false. Retire закрывает движок без дедлайна, после завершения закреплённой работы. WaitGroup потоков убран: его заменяют ссылки и слоты, гонки Add/Wait больше нет | `TestReviewQuiesceReportsSuccessWithLiveEntry`, `TestQuiesceAdmissionRace`, `TestShutdownEndsLiveExchangesAndClosesEngine`, `TestShutdownKeepsEngineOpenUnderLiveOperation`, `TestRetiredRuntimeClosesAfterPinnedWork` |
+| **V1** Deliver/Hold с Fault выдавали байты | Один валидатор `results.go` для Push, Finish, fallback и буферного Restore. Deliver и Hold допустимы только без Fault, Hold — без байтов и не для Finish, PassUpstream — единственное исключение, неизвестное действие — Abort | `TestReviewDeliverFaultStillEmits`, `TestResultValidators`, `TestStreamInvalidResultsAbort` |
+| **V2** Отмена терялась при открытии потока | Функция отмены ставится через `entry.setCancel` до `host.model.execute_stream`; уже записанный failed/canceled отменяет сразу. После открытия при отмене вложенный поток закрывается и исполнитель отказывает | `TestCancelWhileOpeningStream` |
+| **V3** recover не на всех асинхронных границах | `closeNested` (в том числе из `context.AfterFunc` и defer) и `closeOut` защищены `guarded`; в обработчике panic пересылки — тоже. Горутина-ожидатель WaitGroup удалена вместе с WaitGroup. В документации больше не обещается защита от сбоев нативной памяти | `TestPanickingNestedCloseIsContained` (паникующий `stream_close` в процессе теста: если panic выйдет наружу, упадёт весь тестовый бинарь), `TestStreamPanicRecovered` |
+| **V4** Последний барьер отдавал error-конверт и request-хукам | Отказ каждого метода рендерится заранее, при регистрации (`route.lastResort`). Сбой построителя во время вызова и recover в `cliproxyPluginCall` отдают его, то есть `Terminate` для before/after. Построители отказов стали чистыми, счётчики вынесены в `OnRefusal` | `TestLastResortTerminatesRequestHooks`, `TestRefusalBuilderPanicAtCallTimeStillTerminates`, `TestDispatcherRefusalPanicDegradesToError` |
+| **V5** Граница доверия запасного и вложенного путей | Описана в docs/plugins/cliproxy.md («Граница доверия») и в комментарии к `interceptBefore`. Строгая гарантия — только `strict` плюс запрет изменяющих плагинов на хосте. Стенд с изменяющим чужим after-хуком — работа S12 (нужен плагин-наблюдатель) | — (граница модели; digest своего исполнителя: `TestExecutorRefusals/digest mismatch`) |
+| **V6** EndOfStream превращался в CleanEOF | Движку сообщается `UpstreamFailure{end_cause_unknown}`: удержанные байты апстрима отдаются как есть, чистый конец не заявляется. Просьба к S4: добавить причину конца в патч (в) | `TestFallbackStreamChunks` (ожидает UpstreamFailure), `TestFallbackStreamWithoutEndIsFinishedAtCompletion` |
+| **V7** Неверный oracle EXPECT=mask | Валидаторы по типу случая: `gen:<proto>` собирает текст ответа по протоколу (buffered, SSE, bare JSON) и сравнивает точно с отправленным; `count` требует число токенов и рост счётчика `masked_before`; `cut:<proto>` — фейковый апстрим (`CUT:n`) обрывает поток внутри маркера и пишет отправленный текст, ожидается точный хвост (полные маркеры восстановлены, неполный — как есть). `openai-frag` теперь честно называется фрагментацией. `e2e.sh selftest` проверяет сборщики на образцах всех 8 форм без CPA | `scripts/e2e.sh selftest` (10/10); запуск `EXPECT=mask` — после S9 |
+| **V8** Неполные дедлайны; idle продлевался keep-alive | Дедлайны на Begin, StartStream (исполнитель и fallback), fallback Push/Finish; финализация не держит RPC. Idle сбрасывается только при непустом payload. Жёсткого прерывания движка нет, это описано в документации | `TestKeepAliveDoesNotExtendIdle`, `TestBeginLateAndPanic`, `TestLateOperationsKeepOwnership` |
+| **V9** ForwardObserved без проверки режима | `forwardable(result, pinnedMode)`: ForwardObserved только в `observe`, ForwardProtected только в `mask` и `redact`; в before и в строгом исполнителе | `TestForwardActionMustMatchMode` (3 случая, включая строгий исполнитель) |
+| **M1** Длины ABI и освобождение буфера хоста | Длины выше `MaxInt32` отклоняются до `C.GoBytes`; буфер хоста освобождается через `defer` сразу после получения указателя | проверено чтением и сборкой `.so`; юнит-тест cgo в пакете `main` не добавлялся |
+| **M2** Fallback читался из текущего runtime | Решение принимается в `table.claim` по `e.rt.cfg` закреплённого runtime | `TestFallbackSettingIsPinned` |
+
+### Проверки после исправлений
+
+```
+$ cd plugins/cliproxy   # GOCACHE/GOTMPDIR на диске, как выше
+$ gofmt -l .                          # пусто
+$ go vet ./...                        # без замечаний
+$ go test -count=1 ./...              # ok abi, ok guard (около 1.5 с)
+$ go test -race -count=5 ./...        # ok abi, ok guard (9.4 с), гонок нет
+$ scripts/e2e.sh selftest             # 10/10 ok
+$ scripts/e2e.sh                      # EXPECT=refuse, CPA стоковый dbe641f и патченный a7e56f67
+  stock: 13 случаев (8 форматов, claude count_tokens, frag, 2 обрыва внутри маркера, gemini countTokens)
+         http=503 upstream+=0 leaks=0; host attestation seen: false; cpa alive
+  stock strict: required: 2/2 503 upstream+=0
+  patched strict: auto, required: те же 13 случаев 503 upstream+=0 leaks=0; host attestation seen: true; cpa alive
+  patched required plugin missing: 2/2 503 от хоста
+  management: без ключа 401, с ключом 200; health 503
+== e2e: all checks passed (EXPECT=refuse)
+```
+
+Как отмечает рецензия, `EXPECT=refuse` доказывает регистрацию, отказ, нулевой апстрим и живой CPA. Verify, restore, дренаж и EndOfStream на настоящем хосте он не проверяет: они покрыты юнит-тестами на двойниках. Горячая замена плагина на CPA при медленном потоке на стенде не прогонялась (S12).
+
+### Осталось для S12 и S4
+
+- **S4:** причина конца в `EndOfStream` патча (в) (V6).
+- **S12:**
+  - `EXPECT=mask` с настоящим каталогом;
+  - чужой изменяющий after-хук, второй роутер и исполнитель;
+  - горячая замена при медленном потоке;
+  - разрезанные маркеры в нескольких lanes;
+  - реальные status и media type вложенного потока.

@@ -44,6 +44,10 @@ type interceptRequest struct {
 // Handled=false, a router failure, a foreign router) still leaves masked
 // (07 §1в). In strict mode it only verifies the host attestation and pins
 // the policy; the executor masks.
+//
+// Trust boundary (review V5): masking here protects the body as it leaves
+// this hook. Hooks of other trusted plugins that run later may still change
+// it; only our own executor re-checks the payload (digest + Verify).
 func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (pluginapi.RequestInterceptResponse, *pluginabi.Error) {
 	wf, ok := formatBySDK(r.SourceFormat)
 	if !ok {
@@ -53,16 +57,9 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	if att.present {
 		p.attested.Store(true)
 	}
-	if p.draining.Load() {
-		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeDraining, "llm-guard is shutting down"), nil
-	}
 	op, ok := operationOf(r.Metadata)
 	if !ok {
 		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeUnsupportedOp, "llm-guard does not support this operation"), nil
-	}
-	rt := p.runtime()
-	if !rt.ready() {
-		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeNotReady, "llm-guard is not ready: "+rt.fault), nil
 	}
 	key := keyOf(r.Metadata, r.CallerScope)
 	if r.RequestID != "" {
@@ -72,101 +69,145 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		return p.refuse(wf.refusalBody, http.StatusInternalServerError, codeNoRequestID, "llm-guard cannot correlate the request"), nil
 	}
 
-	strict := op == engine.Generate && (rt.cfg.Strict == StrictRequired || rt.cfg.Strict == StrictAuto && att.present)
-	if strict {
-		switch {
-		case !att.present:
-			return p.refuse(wf.refusalBody, http.StatusForbidden, codeNotAttested, "the host did not attest the route to the llm-guard executor"), nil
-		case !att.selects(rt.cfg.ID):
-			return p.refuse(wf.refusalBody, http.StatusForbidden, codeBypass, "the request is not routed through the llm-guard executor"), nil
-		}
+	rt, code := p.admit()
+	switch code {
+	case codeDraining:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeDraining, "llm-guard is shutting down"), nil
+	case codeNotReady:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeNotReady, "llm-guard is not ready: "+rt.fault), nil
+	case codeOverloaded:
+		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeOverloaded, "llm-guard is at its exchange limit"), nil
 	}
-	if !strict && rt.cfg.Strict == StrictRequired {
+	// From here this call owns the slot until it is handed to an entry.
+	cfg := rt.cfg
+	strict := op == engine.Generate && (cfg.Strict == StrictRequired || cfg.Strict == StrictAuto && att.present)
+	if strict && !att.selects(cfg.ID) {
+		code := codeBypass
+		if !att.present {
+			code = codeNotAttested
+		}
+		rt.release()
+		return p.refuse(wf.refusalBody, http.StatusForbidden, code, "the request is not routed through the llm-guard executor"), nil
+	}
+	if !strict && cfg.Strict == StrictRequired {
 		// count_tokens in strict-required mode: the host omits the body.
+		rt.release()
 		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeStrictCountToken, "count_tokens needs the conservative scheme"), nil
 	}
 
-	if !rt.acquire() {
-		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeOverloaded, "llm-guard is at its exchange limit"), nil
-	}
-	ex, fault := rt.eng.Begin(ctx, engine.BeginRequest{
-		Scope:       engine.Scope{Tenant: rt.cfg.Tenant, Client: clientOf(key)},
+	ex, refusal := p.begin(ctx, rt, wf, engine.BeginRequest{
+		Scope:       engine.Scope{Tenant: cfg.Tenant, Client: clientOf(key)},
 		Correlation: engine.Correlation{ExchangeID: newExchangeID(), HostRequestID: key.requestID, TraceID: r.TraceID, AttemptID: attemptOf(r.Metadata)},
 		Format:      wf.Engine,
 		Operation:   op,
 		EndpointID:  endpointID(wf, r.Metadata),
 		Streaming:   r.Stream,
 	})
-	if fault != nil || ex == nil {
-		rt.release()
-		f := faultOr(fault, "begin_refused")
-		return p.refuse(wf.refusalBody, engineRefusalStatus(f), engineCode(f, "begin_refused"), "llm-guard refused the request"), nil
+	if refusal != nil {
+		return *refusal, nil
 	}
-	e := &entry{key: key, rt: rt, ex: ex, format: wf, op: op, strict: strict, routeID: att.routeID, created: p.clock()}
+	// The entry now owns the slot; this call holds its first reference.
+	e := newEntry(rt, ex, key, wf, op, p.clock())
+	e.strict, e.routeID = strict, att.routeID
+	defer p.table.release(e)
 
 	var out pluginapi.RequestInterceptResponse
 	if !strict {
 		masked, refusal := p.mask(ctx, e, r.Body)
 		if refusal != nil {
+			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
 			return *refusal, nil
 		}
 		e.digest = sha256.Sum256(masked)
 		out.Body = masked
 	}
 	if !p.table.insert(e) {
-		p.abandon(e)
+		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
 		return p.refuse(wf.refusalBody, http.StatusConflict, codeDuplicate, "llm-guard already holds an exchange for this request"), nil
 	}
 	p.counters.inc(map[bool]string{true: "admitted_strict", false: "masked_before"}[strict])
 	return out, nil
 }
 
-// mask runs Mask once under the plugin deadline. On refusal the exchange is
-// finished and its slot released (late, if Mask outlives the deadline).
-func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *pluginapi.RequestInterceptResponse) {
-	render := e.format.refusalBody
-	res, outcome := bounded(ctx, e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.RequestResult {
-		return e.ex.Mask(ctx, engine.Document{Format: e.format.Engine, Operation: e.op, Body: body})
-	}, func(engine.RequestResult) { p.abandon(e) })
-	switch outcome {
-	case boundedTimeout:
-		r := p.refuse(render, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard masking timed out")
-		return nil, &r
-	case boundedPanic:
-		p.abandon(e)
-		r := p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
-		return nil, &r
-	}
-	if !forwardable(res) {
-		p.abandon(e)
-		r := p.refuse(render, engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "llm-guard could not protect the request")
-		return nil, &r
-	}
-	if len(res.Body) == 0 {
-		p.abandon(e)
-		r := p.refuse(render, http.StatusUnprocessableEntity, codeEmptyBody, "llm-guard produced no protected body")
-		return nil, &r
-	}
-	if res.Action == engine.ForwardObserved {
-		p.counters.inc("observed")
-	}
-	return res.Body, nil
+type begun struct {
+	ex    Exchange
+	fault *engine.Fault
 }
 
-// forwardable is the only request result that may leave the plugin.
-func forwardable(r engine.RequestResult) bool {
+// begin runs Begin under mask_timeout. The caller's slot moves to the
+// returned exchange; on any refusal the slot is released exactly once,
+// here or, after a deadline, by the worker when Begin finally returns.
+func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, req engine.BeginRequest) (Exchange, *pluginapi.RequestInterceptResponse) {
+	res, outcome := bounded(ctx, rt.cfg.Limits.MaskTimeout, func(ctx context.Context) begun {
+		ex, f := rt.eng.Begin(ctx, req)
+		return begun{ex, f}
+	}, func(b begun, _ bool) {
+		if b.ex != nil {
+			c, cancel := p.table.cleanup()
+			defer cancel()
+			guarded(func() { b.ex.Finish(c, engine.Delivery{Outcome: engine.DeliveryRejected}) })
+		}
+		rt.release()
+	})
+	var r pluginapi.RequestInterceptResponse
+	switch {
+	case outcome == boundedTimeout:
+		r = p.refuse(wf.refusalBody, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard admission timed out")
+	case outcome == boundedPanic:
+		rt.release()
+		r = p.refuse(wf.refusalBody, http.StatusInternalServerError, codeInternal, "llm-guard admission failed")
+	case res.fault != nil || res.ex == nil:
+		rt.release()
+		f := faultOr(res.fault, "begin_refused")
+		r = p.refuse(wf.refusalBody, engineRefusalStatus(f), engineCode(f, "begin_refused"), "llm-guard refused the request")
+	default:
+		return res.ex, nil
+	}
+	return nil, &r
+}
+
+// mask runs Mask once under the plugin deadline. The operation keeps the
+// entry referenced until it really returns, so a deadline refusal never
+// lets Exchange.Finish run concurrently with it.
+func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *pluginapi.RequestInterceptResponse) {
+	render := e.format.refusalBody
+	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.MaskTimeout, func(ctx context.Context) engine.RequestResult {
+		return e.ex.Mask(ctx, engine.Document{Format: e.format.Engine, Operation: e.op, Body: body})
+	})
+	var r pluginapi.RequestInterceptResponse
+	switch {
+	case outcome == boundedTimeout:
+		r = p.refuse(render, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard masking timed out")
+	case outcome == boundedPanic:
+		r = p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
+	case !forwardable(res, e.rt.cfg.Mode):
+		r = p.refuse(render, engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "llm-guard could not protect the request")
+	case len(res.Body) == 0:
+		r = p.refuse(render, http.StatusUnprocessableEntity, codeEmptyBody, "llm-guard produced no protected body")
+	default:
+		if res.Action == engine.ForwardObserved {
+			p.counters.inc("observed")
+		}
+		return res.Body, nil
+	}
+	return nil, &r
+}
+
+// forwardable is the only request result that may leave the plugin. The
+// permitting action must match the pinned mode (review V9): ForwardObserved
+// only in an explicitly configured observe mode, ForwardProtected only in
+// mask/redact.
+func forwardable(r engine.RequestResult, mode engine.Mode) bool {
 	if r.Fault != nil || !r.Coverage.Complete {
 		return false
 	}
-	return r.Action == engine.ForwardProtected || r.Action == engine.ForwardObserved
-}
-
-// abandon finishes an exchange that will never be forwarded.
-func (p *Plugin) abandon(e *entry) {
-	ctx, cancel := p.table.cleanup()
-	defer cancel()
-	guarded(func() { e.ex.Finish(ctx, engine.Delivery{Outcome: engine.DeliveryRejected}) })
-	e.rt.release()
+	switch r.Action {
+	case engine.ForwardProtected:
+		return mode != engine.ObserveMode
+	case engine.ForwardObserved:
+		return mode == engine.ObserveMode
+	}
+	return false
 }
 
 func (p *Plugin) refuse(render func(int, string, string) []byte, status int, code, message string) pluginapi.RequestInterceptResponse {

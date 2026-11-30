@@ -52,16 +52,21 @@ type Plugin struct {
 	host atomic.Pointer[hostBox]
 	rt   atomic.Pointer[runtime]
 
-	mu       sync.Mutex // serializes register/reconfigure/shutdown
-	schema   atomic.Uint32
-	draining atomic.Bool
-	reaper   chan struct{}
+	mu     sync.Mutex // serializes register/reconfigure/shutdown and endpoints
+	schema atomic.Uint32
+	reaper chan struct{}
+
+	// gate makes admission and drain one decision (review B2): the draining
+	// flag is checked and a slot taken under the same lock, so no exchange
+	// can start after quiesce began waiting.
+	gate     sync.Mutex
+	draining bool
+	retired  map[*runtime]struct{} // replaced runtimes still holding slots
 
 	table     *table
 	counters  *counters
 	attested  atomic.Bool
 	endpoints []ManagementEndpoint
-	streams   sync.WaitGroup
 	dispatch  *abi.Dispatcher
 }
 
@@ -70,7 +75,7 @@ type hostBox struct{ t abi.Transport }
 // New returns an unregistered plugin. Until plugin.register succeeds the
 // plugin has a non-ready runtime and refuses all traffic.
 func New(o Options) *Plugin {
-	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters()}
+	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), retired: map[*runtime]struct{}{}}
 	if p.factory == nil {
 		p.factory = NewEngine
 	}
@@ -107,20 +112,22 @@ func (p *Plugin) Call(method string, request []byte) []byte {
 	return p.dispatch.Call(context.Background(), method, request)
 }
 
+// LastResort is the precomputed refusal of method for the outermost ABI
+// recover: Terminate for request hooks, an error envelope otherwise.
+func (p *Plugin) LastResort(method string) []byte { return p.dispatch.LastResort(method) }
+
 // buildDispatcher is the single method table. Each method states its
 // fail-closed refusal: request hooks terminate, executors fail with a
 // structured error, observational hooks leave the response untouched.
 func (p *Plugin) buildDispatcher() *abi.Dispatcher {
 	d := abi.NewDispatcher()
 	d.OnPanic = func(m string) { p.counters.inc("panic:" + m) }
+	d.OnRefusal = func(m, code string) { p.counters.inc("hook_refusal:" + m + ":" + code) }
+	// Refusal builders are pure: the dispatcher renders them once at
+	// registration as the method's last-resort reply.
 	unchanged := func(abi.Cause) []byte { return abi.OK(struct{}{}) }
 	terminateOnFailure := func(c abi.Cause) []byte {
-		p.counters.inc("refused:" + refusalCode(c.Err))
 		return abi.OK(terminate(genericRefusal, 500, refusalCode(c.Err), "llm-guard could not process the request"))
-	}
-	countUnchanged := func(c abi.Cause) []byte {
-		p.counters.inc("hook_failure:" + c.Method)
-		return abi.OK(struct{}{})
 	}
 
 	abi.Handle(d, pluginabi.MethodPluginRegister, nil, p.register)
@@ -133,8 +140,8 @@ func (p *Plugin) buildDispatcher() *abi.Dispatcher {
 	abi.Handle(d, pluginabi.MethodRequestInterceptAfter, terminateOnFailure, p.interceptAfter)
 	abi.Handle(d, pluginabi.MethodRequestComplete, unchanged, p.requestComplete)
 
-	abi.Handle(d, pluginabi.MethodResponseInterceptAfter, countUnchanged, p.responseAfter)
-	abi.Handle(d, pluginabi.MethodResponseInterceptStreamChunk, countUnchanged, p.streamChunk)
+	abi.Handle(d, pluginabi.MethodResponseInterceptAfter, unchanged, p.responseAfter)
+	abi.Handle(d, pluginabi.MethodResponseInterceptStreamChunk, unchanged, p.streamChunk)
 
 	abi.Handle(d, pluginabi.MethodExecutorIdentifier, nil, p.executorIdentifier)
 	abi.Handle(d, pluginabi.MethodExecutorExecute, nil, p.execute)
@@ -168,15 +175,18 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 
 	next := p.build(ctx, req.ConfigYAML)
+	p.gate.Lock()
 	prev := p.runtime()
 	if next.ready() || !prev.ready() {
 		p.rt.Store(next)
-		prev.retire(prev.cfg.Limits.DrainTimeout)
+		p.retired[prev] = struct{}{}
+		go p.retire(prev)
 	} else {
 		p.counters.inc("reconfigure_rejected:" + next.fault)
 		next = prev
 	}
-	p.draining.Store(false)
+	p.draining = false
+	p.gate.Unlock()
 	p.startReaper()
 	return registration{
 		SchemaVersion: p.schema.Load(),
@@ -250,50 +260,135 @@ func capabilities(cfg Config) map[string]any {
 	}
 }
 
-// quiesce stops admission and drains live exchanges within drain_timeout.
+// admit is the admission gate: it refuses while draining, without a ready
+// engine or at the exchange limit, and otherwise takes a slot on the
+// current runtime. The caller owns the slot.
+func (p *Plugin) admit() (*runtime, string) {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	rt := p.runtime()
+	switch {
+	case p.draining:
+		return nil, codeDraining
+	case !rt.ready():
+		return rt, codeNotReady
+	case !rt.acquire():
+		return nil, codeOverloaded
+	}
+	return rt, ""
+}
+
+func (p *Plugin) isDraining() bool {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	return p.draining
+}
+
+func (p *Plugin) stopAdmission() {
+	p.gate.Lock()
+	p.draining = true
+	p.gate.Unlock()
+}
+
+// busy counts slots of the current and of retired runtimes.
+func (p *Plugin) busy() int {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	n := p.runtime().active()
+	for rt := range p.retired {
+		n += rt.active()
+	}
+	return n
+}
+
+// drain waits until no exchange, stream or late engine operation holds a
+// slot on any runtime. It reports whether that really happened.
+func (p *Plugin) drain(ctx context.Context) bool {
+	t := time.NewTicker(5 * time.Millisecond)
+	defer t.Stop()
+	for p.busy() > 0 {
+		select {
+		case <-ctx.Done():
+			return p.busy() == 0
+		case <-t.C:
+		}
+	}
+	return true
+}
+
+// quiesce stops admission and waits for live work within drain_timeout. It
+// tells the host the truth: CPA treats a nil reply as "quiesced, safe to
+// replace" (internal/pluginhost/host.go callQuiesceWithOutcome), so an
+// unfinished drain is a structured error and the host does not proceed.
 func (p *Plugin) quiesce(ctx context.Context, _ struct{}) (struct{}, *pluginabi.Error) {
-	p.draining.Store(true)
-	p.drain(ctx)
+	p.stopAdmission()
+	dctx, cancel := context.WithTimeout(ctx, p.runtime().cfg.Limits.DrainTimeout)
+	defer cancel()
+	if !p.drain(dctx) {
+		p.counters.inc("quiesce_timeout")
+		return struct{}{}, pluginabi.NewError("quiesce_timeout", "llm-guard still has live exchanges after drain_timeout", 503)
+	}
 	return struct{}{}, nil
 }
 
-func (p *Plugin) shutdownRPC(ctx context.Context, _ struct{}) (struct{}, *pluginabi.Error) {
-	p.Shutdown()
+func (p *Plugin) shutdownRPC(context.Context, struct{}) (struct{}, *pluginabi.Error) {
+	if !p.Shutdown() {
+		return struct{}{}, pluginabi.NewError("shutdown_undrained", "llm-guard could not drain live exchanges", 503)
+	}
 	return struct{}{}, nil
 }
 
-// Shutdown stops admission, drains exchanges and streams with a deadline and
-// closes the engine. It is idempotent and never panics.
-func (p *Plugin) Shutdown() {
-	defer func() { _ = recover() }()
+// Shutdown stops admission and drains within drain_timeout. Shutdown is
+// final, so afterwards it ends the remaining exchanges (no completion events
+// will come), cancels their streams and waits cleanup_timeout more. Engines
+// are closed only when their work has really finished; otherwise they are
+// left open and Shutdown reports false. It is idempotent and never panics.
+func (p *Plugin) Shutdown() (drained bool) {
+	defer func() {
+		if recover() != nil {
+			drained = false
+		}
+	}()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.draining.Store(true)
-	p.drain(context.Background())
-	p.stopReaper()
-	rt := p.runtime()
-	if rt.ready() {
-		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.Limits.CleanupTimeout)
-		defer cancel()
-		_ = rt.eng.Close(ctx)
+	p.stopAdmission()
+	limits := p.runtime().cfg.Limits
+	ctx, cancel := context.WithTimeout(context.Background(), limits.DrainTimeout)
+	drained = p.drain(ctx)
+	cancel()
+	if !drained {
+		p.table.terminateAll(engine.Delivery{Outcome: engine.DeliveryFailed})
+		ctx, cancel = context.WithTimeout(context.Background(), limits.CleanupTimeout)
+		drained = p.drain(ctx)
+		cancel()
 	}
-	p.rt.Store(newRuntime(rt.cfg, nil, "shut_down"))
-}
-
-func (p *Plugin) drain(parent context.Context) bool {
-	ctx, cancel := context.WithTimeout(parent, p.runtime().cfg.Limits.DrainTimeout)
-	defer cancel()
-	streams := make(chan struct{})
-	go func() {
-		defer close(streams)
-		p.streams.Wait()
-	}()
-	select {
-	case <-streams:
-	case <-ctx.Done():
+	p.stopReaper()
+	if !drained {
+		p.counters.inc("shutdown_undrained")
 		return false
 	}
-	return p.runtime().drain(ctx)
+	p.gate.Lock()
+	rt := p.runtime()
+	p.rt.Store(newRuntime(rt.cfg, nil, "shut_down"))
+	p.gate.Unlock()
+	rt.close(limits.CleanupTimeout)
+	return true
+}
+
+// retire closes a replaced runtime's engine once its pinned exchanges and
+// late operations are gone. There is no deadline: closing an engine under
+// live work is never safe, and quiesce reports such a runtime as busy.
+func (p *Plugin) retire(rt *runtime) {
+	defer guarded(func() {})
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for rt.active() > 0 {
+		<-t.C
+	}
+	rt.close(rt.cfg.Limits.CleanupTimeout)
+	p.gate.Lock()
+	delete(p.retired, rt)
+	p.gate.Unlock()
 }
 
 func (p *Plugin) startReaper() {

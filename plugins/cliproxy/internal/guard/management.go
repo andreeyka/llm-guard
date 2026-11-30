@@ -97,10 +97,10 @@ func (p *Plugin) Status() Status {
 	rt := p.runtime()
 	es := rt.status()
 	s := Status{
-		Plugin: rt.cfg.ID, Version: Version, Ready: rt.ready() && !p.draining.Load(), Fault: rt.fault,
+		Plugin: rt.cfg.ID, Version: Version, Ready: rt.ready() && !p.isDraining(), Fault: rt.fault,
 		Revision: string(es.Revision), Mode: string(rt.cfg.Mode), Strict: string(rt.cfg.Strict),
 		Fallback: rt.cfg.FallbackEnabled(), HostAttestation: p.attested.Load(), SchemaVersion: p.schema.Load(),
-		Draining: p.draining.Load(), ActiveExchanges: rt.active(), MaxExchanges: cap(rt.slots),
+		Draining: p.isDraining(), ActiveExchanges: p.busy(), MaxExchanges: cap(rt.slots),
 		Counters: p.counters.snapshot(),
 	}
 	if es.Fault != nil && s.Fault == "" {

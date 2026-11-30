@@ -40,6 +40,7 @@ func newTestDispatcher(refused *[]Cause) *Dispatcher {
 	Handle(d, "exec", nil, func(_ context.Context, r echoReq) (echoResp, *pluginabi.Error) {
 		return echoResp{}, pluginabi.NewError("x", "executor refused", 500)
 	})
+	*refused = nil // registration renders each refusal once as the last resort
 	return d
 }
 

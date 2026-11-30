@@ -43,9 +43,9 @@ import "C"
 
 import (
 	"errors"
+	"math"
 	"unsafe"
 
-	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/guard"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
@@ -75,27 +75,37 @@ func cliproxy_plugin_init(host *C.cliproxy_host_api, api *C.cliproxy_plugin_api)
 
 // cliproxyPluginCall always answers with an envelope and rc=0: refusals are
 // encoded by the dispatcher, and a panic here never reaches the host process
-// (a plugin panic otherwise kills CPA, 03 F1).
+// (a plugin panic otherwise kills CPA, 03 F1). The outermost barrier answers
+// with the method's precomputed refusal, so a request hook still terminates.
 //
 //export cliproxyPluginCall
 func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t, response *C.cliproxy_buffer) (rc C.int) {
-	if response == nil {
+	if response == nil || method == nil {
 		return 1
 	}
 	response.ptr, response.len = nil, 0
+	name := C.GoString(method)
 	defer func() {
 		if recover() != nil {
-			write(response, abi.Fail(pluginabi.NewError("llm_guard_panic", "llm-guard internal failure", 500)))
+			response.ptr, response.len = nil, 0
+			write(response, plugin.LastResort(name))
 			rc = 0
 		}
 	}()
 	var req []byte
 	if request != nil && requestLen > 0 {
+		if uint64(requestLen) > maxABIBytes {
+			write(response, plugin.LastResort(name))
+			return 0
+		}
 		req = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
 	}
-	write(response, plugin.Call(C.GoString(method), req))
+	write(response, plugin.Call(name, req))
 	return 0
 }
+
+// maxABIBytes bounds buffers copied across the C ABI: C.GoBytes takes a C int.
+const maxABIBytes = math.MaxInt32
 
 func write(response *C.cliproxy_buffer, raw []byte) {
 	if len(raw) == 0 {
@@ -124,6 +134,9 @@ type cTransport struct{}
 var errHostCall = errors.New("host call failed")
 
 func (cTransport) Call(method string, request []byte) ([]byte, error) {
+	if uint64(len(request)) > maxABIBytes {
+		return nil, errHostCall
+	}
 	cm := C.CString(method)
 	defer C.free(unsafe.Pointer(cm))
 	var cd unsafe.Pointer
@@ -133,10 +146,16 @@ func (cTransport) Call(method string, request []byte) ([]byte, error) {
 	}
 	var buf C.cliproxy_buffer
 	rc := C.llmguard_host_call(cm, (*C.uint8_t)(cd), C.size_t(len(request)), &buf)
-	var out []byte
 	if buf.ptr != nil {
+		// Free the host buffer even if copying it fails.
+		defer C.llmguard_host_free(buf.ptr, buf.len)
+	}
+	var out []byte
+	if buf.ptr != nil && buf.len > 0 {
+		if uint64(buf.len) > maxABIBytes {
+			return nil, errHostCall
+		}
 		out = C.GoBytes(buf.ptr, C.int(buf.len))
-		C.llmguard_host_free(buf.ptr, buf.len)
 	}
 	if rc != 0 {
 		return out, errHostCall
