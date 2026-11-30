@@ -3,8 +3,12 @@ package config
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"net/url"
+	"strings"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console/egress"
 )
 
 // LetsEncryptDirectory is the production ACME directory. Its staging twin,
@@ -63,12 +67,13 @@ func (c *Config) validateACMEIP() error {
 		return errors.New("tls takes either cert_file and key_file or acme_ip")
 	}
 	a.setDefaults()
-	ip := net.ParseIP(a.IP)
-	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+	ip, err := netip.ParseAddr(a.IP)
+	if err != nil || !egress.Public(ip) {
 		return errors.New("tls.acme_ip.ip must be a public IP address")
 	}
-	if u, err := url.Parse(a.Directory); err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("tls.acme_ip.directory must be an https URL")
+	if u, err := url.Parse(a.Directory); err != nil || u.Scheme != "https" || u.User != nil ||
+		u.Hostname() == "" || u.Hostname() == "." || u.Hostname() == ".." || strings.ContainsAny(u.Host, `/\`) {
+		return errors.New("tls.acme_ip.directory must be a valid https URL")
 	}
 	if a.RenewBefore <= 0 || a.RetryMin <= 0 || a.RetryMax < a.RetryMin {
 		return errors.New("tls.acme_ip requires positive renew_before and 0 < retry_min <= retry_max")
