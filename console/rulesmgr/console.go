@@ -271,7 +271,9 @@ func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
 	if len(audit) > 0 {
 		change.Audit = audit[0]
 	}
-	m.publish(change)
+	if err := m.publish(change); err != nil {
+		return errors.Join(err, m.restoreConsole(previous, next))
+	}
 	return nil
 }
 
@@ -551,4 +553,13 @@ func stageFile(dir string, data []byte, mode os.FileMode) (string, error) {
 		return "", err
 	}
 	return tmp.Name(), nil
+}
+
+// Restore only our own write; a concurrent editor is never overwritten.
+func (m *Manager) restoreConsole(previous, written *Snapshot) error {
+	rollback := *previous
+	rollback.in.files = maps.Clone(previous.in.files)
+	key := rulesPrefix + RulesFile
+	rollback.in.files[key] = written.in.files[key]
+	return m.writeConsole(&rollback)
 }

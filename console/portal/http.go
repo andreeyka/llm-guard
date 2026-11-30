@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/localauth"
 	"io"
 	"mime"
 	"net/http"
@@ -29,10 +30,11 @@ type Config struct {
 }
 
 type Portal struct {
-	cfg    Config
-	origin string
-	routes map[string]console.Route
-	assets map[string]asset
+	sessions *localauth.Sessions
+	cfg      Config
+	origin   string
+	routes   map[string]console.Route
+	assets   map[string]asset
 }
 
 func New(c Config) (*Portal, error) {
@@ -76,6 +78,9 @@ func New(c Config) (*Portal, error) {
 		}
 	}
 	p := &Portal{cfg: c, origin: origin, routes: map[string]console.Route{}}
+	if key, ok := c.Local.Credential.(localauth.Key); ok {
+		p.sessions = localauth.New(key, nil, console.SessionPolicy{})
+	}
 	for _, r := range console.Routes {
 		if c.Operations != nil && r.Authentication == console.AuthSession && r.Operation != console.OpSessionLogout {
 			found := false
@@ -132,6 +137,12 @@ func bearer(r *http.Request) string {
 
 func (p *Portal) authenticate(r *http.Request) (console.Principal, error) {
 	token := bearer(r)
+	if token == "" && p.sessions != nil && p.sessions.Authorized(r) {
+		if !p.sessions.CheckCSRF(r) {
+			return console.Principal{}, console.ErrForbidden
+		}
+		return console.Principal{Subject: p.cfg.Local.Subject, InstanceID: p.cfg.Local.InstanceID, Model: console.ModelL, Scopes: p.cfg.Local.Grants}, nil
+	}
 	if token == "" {
 		return console.Principal{}, console.ErrUnauthenticated
 	}
@@ -175,6 +186,10 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.headers(w)
+	if p.sessions != nil && r.URL.Path == p.cfg.Transport.BasePath+"session" && (r.Method != http.MethodDelete || r.Header.Get("Authorization") == "" || p.cfg.Local.Credential.Match(bearer(r))) {
+		p.sessions.ServeHTTP(w, r)
+		return
+	}
 	if p.serveAsset(w, r) {
 		return
 	}

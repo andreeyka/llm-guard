@@ -36,6 +36,13 @@ func NewListener(c ListenerConfig) (*Listener, error) {
 	if c.Address == "" || c.Handler == nil {
 		return nil, console.ErrInvalid
 	}
+	host, _, err := net.SplitHostPort(c.Address)
+	if err != nil {
+		return nil, console.ErrInvalid
+	}
+	if c.TLS == nil && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
+		return nil, console.ErrInvalid
+	}
 	if c.Broker != nil && c.TLS == nil {
 		return nil, console.ErrInvalid
 	}
@@ -107,4 +114,22 @@ func (l *Listener) Close() error {
 	l.closed = true
 	l.mu.Unlock()
 	return l.Quiesce(context.Background())
+}
+
+// ForceClose terminates network connections after a replacement drain deadline.
+// Admitted host operations must retain their service references until return.
+func (l *Listener) ForceClose() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.cfg.Broker != nil {
+		l.cfg.Broker.SetEnabled(false)
+	}
+	if l.server == nil {
+		return nil
+	}
+	err := l.server.Close()
+	<-l.done
+	l.server = nil
+	return err
 }

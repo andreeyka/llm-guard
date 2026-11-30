@@ -8,6 +8,9 @@ await page.goto(urls.l);await page.locator('#console-key').fill('fixture-console
 if(await page.getByRole('button',{name:'Пропустить',exact:true}).count())await page.getByRole('button',{name:'Пропустить',exact:true}).click();
 await page.goto(urls.l+'#/flows/fixture/request');await page.waitForTimeout(350);assert(!(await page.locator('body').innerText()).includes('ada@lab.test'));
 await page.getByRole('checkbox',{name:'Раскрыть значения'}).check();await page.waitForFunction(()=>document.body.innerText.includes('ada@lab.test'));console.log('L reveal opt-in PASS');
+await page.reload();await page.waitForSelector('.brand');assert.equal(await page.locator('#console-key').count(),0);
+const cookies=await context.cookies(urls.l);assert(cookies.some(c=>c.name==='__Host-llmguard'&&c.httpOnly&&c.secure));
+console.log('L cookie survives reload PASS');
 for(const route of ['rules','rule-editor/email','rule-packs','exceptions','rule-report','stats']){await page.goto(urls.l+'#/'+route);await page.waitForTimeout(600);const content = await page.locator('main').innerText(); assert(!content.includes('rule already exists'), content); console.log(route,content.slice(0,300));}
 await page.goto(urls.l + "#/rule-editor/email");
 await page.getByPlaceholder("Ключ API ACME").fill("Portal browser edit");

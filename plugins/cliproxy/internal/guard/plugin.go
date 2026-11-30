@@ -205,14 +205,10 @@ type registration struct {
 func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registration, *pluginabi.Error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	drainctx, cancel := context.WithTimeout(ctx, p.runtime().cfg.Limits.DrainTimeout)
-	defer cancel()
-	if err := p.drainPortal(drainctx); err != nil {
-		return registration{}, pluginabi.NewError("portal_undrained", "console operations are still active", 503)
-	}
 	p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 
 	prev := p.runtime()
+	previousPortal := p.currentPortal()
 	next := p.build(ctx, req.ConfigYAML, prev)
 	p.gate.Lock()
 	accepted := next.ready() || !prev.ready()
@@ -220,7 +216,6 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 		p.rt.Store(next)
 		if prev != next {
 			p.retired[prev] = struct{}{}
-			go p.retire(prev)
 		}
 	} else {
 		p.counters.inc("reconfigure_rejected:" + next.fault)
@@ -235,6 +230,21 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	pctx, pcancel := context.WithTimeout(ctx, next.cfg.Limits.DrainTimeout)
 	err := p.configurePortal(pctx, next.cfg)
 	pcancel()
+	if err != nil {
+		_ = p.replacePortal(pctx)
+	}
+	if accepted && prev != next {
+		replaced := previousPortal != nil && previousPortal != p.currentPortal()
+		go func() {
+			if replaced {
+				previousPortal.mu.Lock()
+				idle := previousPortal.idle
+				previousPortal.mu.Unlock()
+				<-idle
+			}
+			p.retire(prev)
+		}()
+	}
 	p.portalMu.Lock()
 	p.portalFault = ""
 	if err != nil {

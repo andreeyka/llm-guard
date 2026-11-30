@@ -358,3 +358,17 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyRuleEditWaitsForEnginePublication(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	before := a.rules.Snapshot()
+	if err := a.engine.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.rules.SetAction("email", "disabled"); err == nil {
+		t.Fatal("closed engine accepted rule edit")
+	}
+	if a.rules.Snapshot() != before || a.current().snap != before {
+		t.Fatal("failed publication advanced catalog")
+	}
+}

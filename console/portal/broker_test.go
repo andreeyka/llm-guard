@@ -152,3 +152,25 @@ func TestRevokeRacesExchange(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedEnablePreservesSession(t *testing.T) {
+	b, ctx, q, _ := fixture(t)
+	ticket, err := b.Issue(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.Exchange(ctx, console.TicketExchangeRequest{Meta: q.Meta, Ticket: ticket.Token, Binding: q.Binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetEnabled(true)
+	credentials := console.Credentials{Model: console.ModelS, InstanceID: "one", Origin: q.Binding.Origin, Session: session.Bearer}
+	if _, err = b.Authenticate(ctx, credentials); err != nil {
+		t.Fatal("confirmation revoked session", err)
+	}
+	b.SetEnabled(false)
+	b.SetEnabled(true)
+	if _, err = b.Authenticate(ctx, credentials); err == nil {
+		t.Fatal("disabled session resurrected")
+	}
+}

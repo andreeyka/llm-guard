@@ -301,7 +301,9 @@ host-only и ограниченный path (или __Host cookie с Path=/).
 На HTTP loopback допустим только bearer в памяти UI. Срок локальной сессии
 настраивает host через SessionPolicy.LocalTTL: default 30 дней, zero означает
 default, отрицательное значение — invalid. ScopedSessionTTL S остаётся 15 минут.
-Logout/restart/смена credential отзывает сессии.
+Смена credential отзывает локальные cookie. Перезапуск и обычный reconfigure
+с прежним ключом сохраняют их срок. DELETE удаляет cookie браузера; серверный
+список отозванных L-cookie пока не реализован (см. ограничение ниже).
 
 **M / ManagementIdentity:** повторный ввод management key CPA; в UI и адаптере
 только память, без localStorage/sessionStorage/IndexedDB, URL, cookies и файлов.
@@ -437,8 +439,10 @@ reveal_required`), примеры в исходниках правил и ист
 Рабочие адаптеры L/M/S находятся в `console/portal`, общий Preact UI — в
 `console/ui`. `portal.CPA` возвращает списки точных management/resource-маршрутов
 и принимает principal, проверенный хостом. `portal.Listener` поддерживает TLS,
-drain и rebind; после неудачного drain повторный bind запрещён до завершения
-активных запросов. M использует polling через буферизующий ABI.
+drain и rebind. При замене после таймаута drain хост вызывает ForceClose,
+журналирует принудительное закрытие и поднимает новый listener. Старые
+операции удерживают runtime до завершения; выгрузка .so при активной работе
+по-прежнему запрещена. M использует polling через буферизующий ABI.
 `portal.Broker` реализует `TicketBroker` и `IdentityProvider` для S.
 
 Production `inspector.NewHandler` вызывает S3 Services через ContractHandler.
@@ -449,12 +453,44 @@ HTTP. Используйте точные маршруты манифеста и
 обработчики оставлены только в `_test.go` для регрессионных проверок операций.
 Acceptance-тесты прокси переведены на новый контракт.
 
-UI хранит credential только в памяти: перезагрузка требует нового входа.
-Для внешних клиентов прежнего cookie-входа L ответ POST `/api/v1/session`
+M/S хранят credential только в памяти. UI L на HTTPS обменивает ключ на
+30-дневную cookie; перезагрузка восстанавливает вход через GET session
+(204 и X-CSRF-Token, только same-origin). На HTTP loopback остаётся bearer
+в памяти. Общий пакет хостов — console/localauth. Ответ POST `/api/v1/session`
 теперь содержит `X-CSRF-Token`. Мутации с cookie требуют этот заголовок,
 привязанный HMAC к сессии, и same-origin проверку; запросы с собственным Bearer
-не используют cookie/CSRF proof. Сам общий UI использует Bearer в памяти.
+не используют cookie/CSRF proof. CSRF-токен UI держит только в памяти.
 Оригиналы раскрываются отдельным переключателем при наличии scope reveal.
 Public shell и каждый ассет доступны без ключа; данные требуют аутентификации,
 ответы имеют `no-store`. Root-типы `ManagementIdentity`/`ScopedIdentity` из S3
 остаются fail-closed заглушками; подключать нужно `portal.CPA` и `portal.Broker`.
+
+### Уточнения после рецензии S13
+
+- CPA management_origin для self-check допускает HTTPS либо HTTP с literal
+  loopback IP; DNS localhost не заменяет проверку адреса. Redirect запрещён,
+  ключ не сохраняется. По одному probe на management и resource; это проверка
+  групп, а не доказательство регистрации каждого маршрута. Полный отчёт каждого
+  пути даёт только registration_result CPA. Сетевые ошибки/5xx/429 повторяются
+  на следующем management-запросе с backoff 100 ms–30 s.
+- Listener без TLS допускает только literal loopback bind. При listen требуется
+  явный listener_url. На обычном reconfigure неизменные транспорт, TLS-материал,
+  ключ и политика доступа сохраняют listener, broker и S-сессии. Сервисы
+  переключаются на принятый runtime, текущие операции удерживают прежний.
+- Rules manager поддерживает SetPublisher: ошибка применения политики
+  возвращается до успеха HTTP, effective snapshot не меняется. Console edit,
+  promote и pack installation откатывают собственные записи, не затирая
+  конкурентного редактора. История неудачной публикации имеет outcome=failed
+  и не сдвигает baseline. Ошибки отката также возвращаются вызывающему.
+- Автоматический ключ прокси хранится в ca_dir/console.key (0600); stderr
+  содержит ключ только при создании/смене производного ключа. Явное чтение
+  этого файла — способ повторно показать ключ оператору. LLM_GUARD_ADMIN_KEY
+  сохраняет приоритет и не выводится.
+- S Origin binding ограничивает браузерные обращения; украденный bearer
+  остаётся секретом доступа до отзыва/expiry, в том числе для HTTP-клиента без
+  Origin. MC S5 отзывает предыдущий ticket_id после успешного renewal ACK и
+  ticket_id текущей вкладки при уходе; all_for_subject не используется для
+  обычного logout/navigation.
+- Остаточное ограничение L: DELETE удаляет cookie клиента, но копия украденной
+  подписанной cookie остаётся действительной до TTL/смены ключа. Для полного
+  отзыва нужен сохраняемый серверный реестр; текущая правка не вводит его.

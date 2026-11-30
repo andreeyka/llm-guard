@@ -230,8 +230,9 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	t.Setenv("LLM_GUARD_ADMIN_KEY", "")
 	project := make([]byte, 32)
 	copy(project, []byte{1, 2, 3})
+	keyPath := filepath.Join(t.TempDir(), "console.key")
 	var printed strings.Builder
-	key, err := consoleKey(nil, project, &printed)
+	key, err := consoleKey(nil, project, keyPath, &printed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,11 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	if !key.Match(shown) {
 		t.Fatal("the printed key does not open the console")
 	}
-	again, _ := consoleKey(nil, project, io.Discard)
+	printed.Reset()
+	again, _ := consoleKey(nil, project, keyPath, &printed)
+	if printed.Len() != 0 {
+		t.Fatal("key printed on restart")
+	}
 	if !again.Equal(key) {
 		t.Fatal("derived console key changes across restarts")
 	}
@@ -247,7 +252,7 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 		t.Fatal("console key equals the project key")
 	}
 	t.Setenv("LLM_GUARD_ADMIN_KEY", testAdminKey)
-	if k, _ := consoleKey(nil, project, io.Discard); !k.Match(testAdminKey) {
+	if k, _ := consoleKey(nil, project, keyPath, io.Discard); !k.Match(testAdminKey) {
 		t.Fatal("LLM_GUARD_ADMIN_KEY is not used in local mode")
 	}
 
@@ -287,5 +292,24 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 	if w.Code != 200 {
 		t.Fatal("sign-in screen must stay public:", w.Code)
+	}
+}
+
+func TestRandomConsoleKeyPersistsWithoutRepeatedDisclosure(t *testing.T) {
+	t.Setenv("LLM_GUARD_ADMIN_KEY", "")
+	path := filepath.Join(t.TempDir(), "console.key")
+	var out strings.Builder
+	first, err := consoleKey(nil, nil, path, &out)
+	if err != nil || out.Len() == 0 {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal(info, err)
+	}
+	out.Reset()
+	second, err := consoleKey(nil, nil, path, &out)
+	if err != nil || !first.Equal(second) || out.Len() != 0 {
+		t.Fatal("random key changed or disclosed", err)
 	}
 }

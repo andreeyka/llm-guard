@@ -26,16 +26,32 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		}
 		return nil
 	}
+	if err := safeProbeOrigin(m.checkOrigin); err != nil {
+		return err
+	}
+	if time.Now().Before(m.retryAt) {
+		return fmt.Errorf("route_check_pending")
+	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	tr := &http.Transport{}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	failed := false
-	for _, route := range m.management {
+	transient := false
+	permanent := false
+	management := m.management
+	for i, r := range management {
+		if r.Method == "GET" && r.Path == "/v0/management/llm-guard/capabilities" {
+			management = management[i : i+1]
+			break
+		}
+	}
+	for _, route := range management[:min(1, len(management))] {
 		key := route.Method + " " + route.Path
 		req, err := http.NewRequestWithContext(ctx, route.Method, m.checkOrigin+route.Path, nil)
 		if err != nil {
+			permanent = true
 			m.checks[key] = "invalid_origin"
 			failed = true
 			continue
@@ -44,13 +60,18 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
 		resp, err := client.Do(req)
 		if err != nil {
+			transient = true
 			m.checks[key] = "unreachable"
 			failed = true
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
+		if resp.StatusCode >= 500 || resp.StatusCode == 429 {
+			transient = true
+		}
 		if resp.StatusCode != 204 || resp.Header.Get("X-LLMGuard-Route-Probe") != m.probe {
+			permanent = permanent || (resp.StatusCode < 500 && resp.StatusCode != 429)
 			m.checks[key] = "route_conflict"
 			failed = true
 		} else {
@@ -58,10 +79,11 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		}
 	}
 	_, resources := m.registration()
-	for _, route := range resources {
+	for _, route := range resources[:min(1, len(resources))] {
 		key := "GET " + route.Path
 		req, err := http.NewRequestWithContext(ctx, "GET", m.checkOrigin+route.Path, nil)
 		if err != nil {
+			permanent = true
 			m.checks[key] = "invalid_origin"
 			failed = true
 			continue
@@ -69,6 +91,7 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
 		resp, err := client.Do(req)
 		if err != nil {
+			transient = true
 			m.checks[key] = "unreachable"
 			failed = true
 			continue
@@ -81,20 +104,36 @@ func (m *portalMount) checkRoutes(parent context.Context, authorization string) 
 		} else {
 			m.adapter.Resource(expected, req)
 		}
+		if err != nil || resp.StatusCode >= 500 || resp.StatusCode == 429 {
+			transient = true
+		}
 		if err != nil || resp.StatusCode != 200 || !bytes.Equal(body, expected.Body.Bytes()) {
+			permanent = permanent || (err == nil && resp.StatusCode < 500 && resp.StatusCode != 429)
 			m.checks[key] = "route_conflict"
 			failed = true
 		} else {
 			m.checks[key] = "accepted"
 		}
 	}
-	m.checked = true
+	m.checked = permanent || !transient
+	if transient && !permanent {
+		if m.retryDelay == 0 {
+			m.retryDelay = 100 * time.Millisecond
+		} else {
+			m.retryDelay = min(30*time.Second, m.retryDelay*2)
+		}
+		m.retryAt = time.Now().Add(m.retryDelay)
+		return fmt.Errorf("route_check_pending")
+	}
 	if failed {
 		if m.broker != nil {
 			m.broker.SetEnabled(false)
 		}
 		slog.Error("console route verification failed", "instance", m.instance, "code", "route_conflict")
 		return fmt.Errorf("route_conflict")
+	}
+	if m.broker != nil {
+		m.broker.SetEnabled(true)
 	}
 	return nil
 }
@@ -109,7 +148,7 @@ func (m *portalMount) routeStatus() (string, map[string]string) {
 	}
 	for k, v := range m.checks {
 		checks[k] = v
-		if v != "accepted" {
+		if m.checked && v != "accepted" {
 			fault = "route_conflict"
 		}
 	}

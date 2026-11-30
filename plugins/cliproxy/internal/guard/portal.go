@@ -3,6 +3,7 @@ package guard
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -10,12 +11,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/evaluation"
@@ -44,6 +48,11 @@ type PortalConfig struct {
 
 type portalMount struct {
 	mu           sync.Mutex
+	config       PortalConfig
+	material     [32]byte
+	schema       uint32
+	service      *portalService
+	operations   []console.Operation
 	draining     bool
 	active       int
 	idle         chan struct{}
@@ -57,6 +66,8 @@ type portalMount struct {
 	checkMu      sync.Mutex
 	checks       map[string]string
 	checked      bool
+	retryAt      time.Time
+	retryDelay   time.Duration
 	generation   uint64
 	confirmed    bool
 	checkOrigin  string
@@ -142,18 +153,21 @@ func (p *Plugin) drainPortal(ctx context.Context) error {
 }
 
 func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
-	if err := p.drainPortal(ctx); err != nil {
-		return err
-	}
-	p.portalMu.Lock()
-	p.portal = nil
-	p.portalMu.Unlock()
 	c := cfg.Portal
 	if !c.Enabled {
+		if err := p.replacePortal(ctx); err != nil {
+			return err
+		}
 		return nil
 	}
 	if cfg.ID != "llm-guard" || c.InstanceID == "" || c.ManagementOrigin == "" {
 		return fmt.Errorf("portal requires llm-guard id, instance_id and management_origin")
+	}
+	if err := safeProbeOrigin(c.ManagementOrigin); err != nil {
+		return err
+	}
+	if c.Listen != "" && c.ListenerURL == "" {
+		return fmt.Errorf("listener_url is required with listen")
 	}
 	if c.ListenerURL == "" {
 		c.ListenerURL = c.ManagementOrigin + "/console/"
@@ -217,9 +231,29 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 			grants = append(grants, scope)
 		}
 	}
+
+	material := sha256.New()
+	material.Write([]byte(os.Getenv(c.KeyEnv)))
+	for _, path := range []string{c.TLSCert, c.TLSKey} {
+		if path != "" {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			material.Write(b)
+		}
+	}
+	digest := [32]byte(material.Sum(nil))
+	if old := p.currentPortal(); old != nil && !old.isDraining() && old.material == digest && reflect.DeepEqual(old.config, c) && old.schema == p.schema.Load() && reflect.DeepEqual(old.operations, caps.Operations) {
+		old.service.replace(svc, p.runtime())
+		return nil
+	}
+	if err := p.replacePortal(ctx); err != nil {
+		return err
+	}
 	closed := make(chan struct{})
 	close(closed)
-	m := &portalMount{idle: closed, instance: c.InstanceID, resourceBase: "/v0/resource/plugins/llm-guard/console/", checkOrigin: c.ManagementOrigin, probe: rand.Text(), checks: map[string]string{}, grants: grants}
+	m := &portalMount{config: c, material: digest, schema: p.schema.Load(), operations: caps.Operations, service: &portalService{service: svc, rt: p.runtime()}, idle: closed, instance: c.InstanceID, resourceBase: "/v0/resource/plugins/llm-guard/console/", checkOrigin: c.ManagementOrigin, probe: rand.Text(), checks: map[string]string{}, grants: grants}
 	if c.Scoped {
 		if c.Listen == "" {
 			return fmt.Errorf("scoped portal requires a listener")
@@ -233,7 +267,7 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 			return err
 		}
 	}
-	pc := portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: m.resourceBase, Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000}, Service: svc, Broker: m.broker, ListenerURL: c.ListenerURL, MCOrigins: c.MCOrigins, ManagementOrigin: c.ManagementOrigin, Operations: caps.Operations}
+	pc := portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: m.resourceBase, Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000}, Service: m.service, Broker: m.broker, ListenerURL: c.ListenerURL, MCOrigins: c.MCOrigins, ManagementOrigin: c.ManagementOrigin, Operations: caps.Operations}
 	mp, err := portal.New(pc)
 	if err != nil {
 		return err
@@ -378,4 +412,70 @@ func (m *portalMount) registration() (routes []pluginapi.ManagementRoute, resour
 		resources = append(resources, pluginapi.ResourceRoute{Path: "/v0/resource/plugins/llm-guard/portal-s", Menu: "LLM Guard · Scoped", Description: portal.MenuMarker})
 	}
 	return
+}
+
+// Literal loopback only: a DNS name can resolve elsewhere after validation.
+func safeProbeOrigin(origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid management_origin")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && (u.Scheme != "http" || ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("management_origin requires HTTPS or a literal loopback address")
+	}
+	return nil
+}
+
+// Calls pin their runtime until completion, including after a forced drain.
+type portalService struct {
+	mu      sync.RWMutex
+	service console.UITransport
+	rt      *runtime
+}
+
+func (s *portalService) Call(ctx context.Context, r console.OperationRequest) (console.OperationResponse, error) {
+	s.mu.RLock()
+	rt, service := s.rt, s.service
+	if !rt.acquire() {
+		s.mu.RUnlock()
+		return console.OperationResponse{}, console.ErrUnavailable
+	}
+	s.mu.RUnlock()
+	defer rt.release()
+	return service.Call(ctx, r)
+}
+func (s *portalService) replace(next console.UITransport, rt *runtime) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.service = next
+	s.rt = rt
+}
+func (p *Plugin) replacePortal(ctx context.Context) error {
+	if old := p.currentPortal(); old != nil {
+		if err := old.drain(ctx); err != nil {
+			slog.Warn("console drain timed out; forcing listener close", "instance", old.instance, "error", err)
+			if old.listener != nil {
+				if err := old.listener.ForceClose(); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	p.portalMu.Lock()
+	p.portal = nil
+	p.portalMu.Unlock()
+	return nil
+}
+
+func (k portalKey) Derive(label string) []byte {
+	mac := hmac.New(sha256.New, k[:])
+	mac.Write([]byte(label))
+	return mac.Sum(nil)
+}
+
+func (m *portalMount) isDraining() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.draining
 }

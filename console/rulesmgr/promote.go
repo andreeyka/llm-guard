@@ -276,7 +276,21 @@ func (m *Manager) Promote(target string, ids []domain.RuleID, audit Audit, previ
 		return errors.Join(err, rollback)
 	}
 	p.next.in.files[rulesPrefix+target] = digest(p.after)
-	m.publish(Change{Trigger: TriggerPromote, Previous: snap, Next: p.next, Audit: audit})
+	if err = m.publish(Change{Trigger: TriggerPromote, Previous: snap, Next: p.next, Audit: audit}); err != nil {
+		rollback := m.restoreConsole(snap, p.next)
+		if e := checkFileHash(path, digest(p.after), changed); e != nil {
+			return errors.Join(err, rollback, e)
+		}
+		if p.before == nil {
+			rollback = errors.Join(rollback, os.Remove(path))
+		} else {
+			rollback = errors.Join(rollback, replaceAtomic(m.ruleDir, target, p.before, mode))
+		}
+		if rollback == nil && dir.Sync() == nil {
+			m.forgetPromotion()
+		}
+		return errors.Join(err, rollback)
+	}
 	logPromotion(target, p.ids, audit)
 	m.finishPromotion(dir)
 	return nil

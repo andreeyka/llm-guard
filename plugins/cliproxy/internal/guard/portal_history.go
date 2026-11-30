@@ -19,7 +19,10 @@ func (r *realEngine) recordRules(c rulesmgr.Change) {
 	for id, deadline := range c.Next.Expires {
 		deadlines[string(id)] = deadline
 	}
-	details := rulehistory.Attribution{BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
+	if c.Failure != nil {
+		slog.Error("rule publication rejected", "code", "policy_not_applied", "audit_id", c.ID, "principal", c.Principal)
+	}
+	details := rulehistory.Attribution{Failed: c.Failure != nil, BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
 	if _, err := r.ruleHistory.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
 		r.report("rule_history_failed")
 		slog.Error("rule history not recorded", "code", "rule_history_failed")

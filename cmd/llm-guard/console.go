@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
@@ -40,14 +42,21 @@ type consoleParts struct {
 // consoleKey is the credential of the L console. Model L requires it in every
 // mode, loopback included: LLM_GUARD_ADMIN_KEY when set (public mode requires
 // it), otherwise a key derived from the project key, so it is stable across
-// restarts, or a random one per start when there is no project key. A key the
-// operator did not set is printed at startup for the sign-in screen.
-func consoleKey(pub *public, project []byte, stderr io.Writer) (access.Key, error) {
+// restarts, or a persisted random key without a project key. Only creation
+// prints the key; operators can explicitly read keyPath (mode 0600).
+func consoleKey(pub *public, project []byte, keyPath string, stderr io.Writer) (access.Key, error) {
 	if pub != nil {
 		return pub.adminKey, nil
 	}
 	if v := os.Getenv("LLM_GUARD_ADMIN_KEY"); v != "" {
 		return access.ParseKey("LLM_GUARD_ADMIN_KEY", v)
+	}
+	previous, readErr := os.ReadFile(keyPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return access.Key{}, readErr
+	}
+	if project == nil && readErr == nil {
+		return access.ParseKey("console key file", strings.TrimSpace(string(previous)))
 	}
 	var raw []byte
 	if project != nil {
@@ -59,6 +68,28 @@ func consoleKey(pub *public, project []byte, stderr io.Writer) (access.Key, erro
 		if _, err := rand.Read(raw); err != nil {
 			return access.Key{}, err
 		}
+	}
+	encoded := hex.EncodeToString(raw)
+	if strings.TrimSpace(string(previous)) == encoded {
+		return access.KeyFromBytes(raw), nil
+	}
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
+		return access.Key{}, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(keyPath), ".console-key-*")
+	if err != nil {
+		return access.Key{}, err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.WriteString(encoded + "\n"); err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return access.Key{}, err
+	}
+	if err = os.Rename(f.Name(), keyPath); err != nil {
+		return access.Key{}, err
 	}
 	fmt.Fprintf(stderr, "console key (LLM_GUARD_ADMIN_KEY overrides): %s\n", hex.EncodeToString(raw))
 	return access.KeyFromBytes(raw), nil
