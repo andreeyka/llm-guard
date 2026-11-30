@@ -93,6 +93,23 @@ func (b *WorkBudget) ChargeVerification(bytes, scans int) error {
 	}
 	return b.scans(bytes, scans)
 }
+
+// RemainingScanBytes reports the scan bytes still allowed.
+func (b *WorkBudget) RemainingScanBytes() (int, error) {
+	if err := b.ready(); err != nil {
+		return 0, err
+	}
+	return b.limits.ScanBytes - b.used.ScanBytes, nil
+}
+
+// ChargeScanBytes charges exactly n bytes read by a metered search.
+func (b *WorkBudget) ChargeScanBytes(n int) error {
+	if err := b.ready(); err != nil {
+		return err
+	}
+	return b.charge("max_scan_bytes", &b.used.ScanBytes, n, b.limits.ScanBytes)
+}
+
 func (b *WorkBudget) RemainingCandidates() (int, error) {
 	if err := b.ready(); err != nil {
 		return 0, err

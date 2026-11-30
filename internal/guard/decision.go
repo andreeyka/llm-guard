@@ -9,15 +9,11 @@ import (
 	"strings"
 )
 
-// unsupported finalizes an outbound decision before the transport sends headers.
-// A guessed gateway path only becomes an AI operation once its JSON agrees.
+// unsupported finalizes an outbound decision before the transport sends
+// headers. Every flow it sees is protected: admission happened at the headers.
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	x := a.flow(f)
 	if x == nil {
-		return
-	}
-	if !x.known && x.format == "" {
-		a.release(f)
 		return
 	}
 	if x.turn.Budget != nil {

@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -314,4 +316,38 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request)
 
 	// 双向转发消息
 	return h.forwardMessages(clientWS, serverWS, f)
+}
+
+// answeredTunnelUpgrade lets the addons decide a WebSocket handshake that
+// arrived as plain HTTP inside a CONNECT tunnel, as attacker.ServeHTTP does
+// for every other upgrade. It reports true when an addon answered; the
+// answer is written to the client and the tunnel must be closed.
+func answeredTunnelUpgrade(proxy *Proxy, cconn net.Conn, handshake []byte, connCtx *ConnContext) bool {
+	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(handshake)))
+	if err != nil {
+		return false
+	}
+	req.URL.Scheme, req.URL.Host = "http", req.Host
+	f := newFlow()
+	f.Request = newRequest(req)
+	f.ConnContext = connCtx
+	f.ConnContext.FlowCount.Add(1)
+	defer f.finish()
+	for _, addon := range proxy.Addons {
+		addon.Requestheaders(f)
+		if f.Response == nil {
+			continue
+		}
+		res := &http.Response{
+			StatusCode: f.Response.StatusCode, ProtoMajor: 1, ProtoMinor: 1, Close: true,
+			Header: f.Response.Header, ContentLength: int64(len(f.Response.Body)),
+			Body: io.NopCloser(bytes.NewReader(f.Response.Body)),
+		}
+		if res.Header == nil {
+			res.Header = http.Header{}
+		}
+		_ = res.Write(cconn)
+		return true
+	}
+	return false
 }

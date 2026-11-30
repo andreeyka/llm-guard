@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"io"
 	"regexp"
 	"regexp/syntax"
@@ -66,6 +67,8 @@ type searchWindow struct {
 	end   int
 }
 
+// candidateWindows reports false when the windows cannot be listed; the
+// caller then searches the whole text, unless the meter ran out.
 func (m *regexMatcher) candidateWindows(text string, last int, s *scratch) ([]searchWindow, bool) {
 	dist := m.analysis.literalDist
 	if dist < 0 || len(m.literals) == 0 {
@@ -75,6 +78,10 @@ func (m *regexMatcher) candidateWindows(text string, last int, s *scratch) ([]se
 		}
 		hit := &s.runeStarts[m.runePrefixID]
 		if !hit.computed {
+			// Indexing reads the text once; the first rule that needs it pays.
+			if !s.scan.reserve(len(text)) {
+				return nil, false
+			}
 			hit.computed = true
 			for pos, r := range text {
 				if m.runes.has(r) {
@@ -117,39 +124,73 @@ func (m *regexMatcher) candidateWindows(text string, last int, s *scratch) ([]se
 	return s.windows, true
 }
 
-func (m *regexMatcher) find(text string, s *scratch, limit int) [][]int {
+// find returns what FindAll would, reading only around possible matches.
+// Every byte it reads is charged to the budget as it goes; when the budget
+// runs out the search stops and returns the budget error.
+func (m *regexMatcher) find(text string, s *scratch, limit int, budget *domain.WorkBudget) ([][]int, error) {
 	s.examined = 0
 	if limit == 0 {
+		return nil, nil
+	}
+	if err := s.scan.start(budget); err != nil {
+		return nil, err
+	}
+	matches := m.search(text, s, limit)
+	if !s.scan.flush() {
+		return nil, s.scan.err
+	}
+	return matches, nil
+}
+
+// fullSearch runs FindAll over the whole text after reserving its cost.
+func (m *regexMatcher) fullSearch(text string, s *scratch, limit int) [][]int {
+	if !s.scan.reserve(len(text)) {
 		return nil
 	}
+	s.examined += len(text)
+	return m.full.FindAllStringSubmatchIndex(text, limit)
+}
+
+func (m *regexMatcher) search(text string, s *scratch, limit int) [][]int {
 	if m.alphabet != nil && s.validUTF8 {
 		return m.findInRuns(text, s, limit)
 	}
 	if m.anchored == nil || !s.validUTF8 {
-		s.examined = len(text)
-		return m.full.FindAllStringSubmatchIndex(text, limit)
+		return m.fullSearch(text, s, limit)
 	}
 	windows, ok := m.candidateWindows(text, len(text)-m.analysis.minLen, s)
+	if s.scan.err != nil {
+		return nil
+	}
 	if !ok {
-		s.examined = len(text)
-		return m.full.FindAllStringSubmatchIndex(text, limit)
+		return m.fullSearch(text, s, limit)
 	}
 	var result [][]int
 	pos := 0
 	for _, window := range windows {
 		pos = max(pos, window.start)
 		for pos <= window.end {
-			if skip := m.prefixSkip(text, pos); skip > 0 {
+			skip := m.prefixSkip(text, pos)
+			read := skip
+			if skip == 0 {
+				read = min(m.analysis.firstRun, len(text)-pos)
+			}
+			if !s.scan.spend(read) {
+				return nil
+			}
+			if skip > 0 {
 				pos += skip
 				continue
 			}
 			start, end, pattern := m.window(text, pos)
-			match, withinBudget := s.attempt(pattern, text[start:end], len(text))
-			if !withinBudget {
+			match, complete := s.attempt(pattern, text[start:end], len(text))
+			if s.scan.err != nil {
+				return nil
+			}
+			if !complete {
 				// Replay from the original start to keep non-overlap and all
 				// context assertions identical to FindAll.
-				s.examined += len(text)
-				return m.full.FindAllStringSubmatchIndex(text, limit)
+				return m.fullSearch(text, s, limit)
 			}
 			if match == nil {
 				pos++
@@ -179,11 +220,18 @@ func (m *regexMatcher) find(text string, s *scratch, limit int) [][]int {
 // result equals FindAll over the whole text.
 func (m *regexMatcher) findInRuns(text string, s *scratch, limit int) [][]int {
 	var result [][]int
-	for pos := 0; pos < len(text); {
+	charged, pos := 0, 0 // charged: bytes walked and passed to the meter
+	for pos < len(text) {
 		start := pos
 		var present byteSet
 		numbers, inNumber := 0, false
 		for pos < len(text) {
+			if pos-charged >= scanChunk {
+				if !s.scan.spend(pos - charged) {
+					return nil
+				}
+				charged = pos
+			}
 			width := 1
 			if b := text[pos]; b < utf8.RuneSelf {
 				if !m.alphabet.common[b] {
@@ -214,6 +262,10 @@ func (m *regexMatcher) findInRuns(text string, s *scratch, limit int) [][]int {
 		if pos-start < m.analysis.minLen || numbers < m.digitGroups || !m.presence.possible(present) {
 			continue
 		}
+		if !s.scan.spend(pos-charged) || !s.scan.reserve(pos-start) {
+			return nil
+		}
+		charged = pos
 		s.examined += pos - start
 		for _, match := range m.full.FindAllStringSubmatchIndex(text[start:pos], limit-len(result)) {
 			for i, index := range match {
@@ -226,6 +278,9 @@ func (m *regexMatcher) findInRuns(text string, s *scratch, limit int) [][]int {
 		if len(result) == limit {
 			break
 		}
+	}
+	if !s.scan.spend(pos - charged) {
+		return nil
 	}
 	return result
 }
@@ -271,15 +326,19 @@ func (m *regexMatcher) window(text string, pos int) (start, end int, pattern *re
 // counts consumption in long windows without charging their untouched suffix.
 const maxDirectMatchWindow = 128
 
+// attempt matches one window. It reads at most what both the field cap and
+// the scan budget allow, and reports false when the window needed more.
 func (s *scratch) attempt(pattern *regexp.Regexp, text string, limit int) ([]int, bool) {
-	remaining := limit - s.examined
+	remaining := min(limit-s.examined, s.scan.allowance())
 	if len(text) <= maxDirectMatchWindow && len(text) <= remaining {
 		s.examined += len(text)
+		s.scan.spend(len(text))
 		return pattern.FindStringSubmatchIndex(text), true
 	}
 	s.reader = matchReader{text: text, limit: remaining}
 	found := pattern.FindReaderSubmatchIndex(&s.reader)
 	s.examined += s.reader.read
+	s.scan.spend(s.reader.read)
 	valid := !s.reader.exhausted
 	s.reader = matchReader{}
 	return found, valid

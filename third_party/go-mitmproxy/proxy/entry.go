@@ -367,6 +367,11 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 	tunnelType := helper.GetTunnelType(tunnelPeek)
 
 	if tunnelType == helper.TunnelTypeWebSocket {
+		if answeredTunnelUpgrade(proxy, cconn, tunnelPeek, f.ConnContext) {
+			cconn.Close()
+			conn.Close()
+			return
+		}
 		err = proxy.webSocketHandler.handle(conn, cconn, f)
 		if err != nil {
 			log.Errorf("WebSocket handle error: %v", err)
@@ -448,6 +453,11 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 	}
 
 	if tunnelType == helper.TunnelTypeWebSocket {
+		if answeredTunnelUpgrade(proxy, cconn, tunnelPeek, f.ConnContext) {
+			cconn.Close()
+			conn.Close()
+			return
+		}
 		err = proxy.webSocketHandler.handle(conn, cconn, f)
 		if err != nil {
 			log.Errorf("WebSocket handle error: %v", err)

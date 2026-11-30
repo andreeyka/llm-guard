@@ -15,3 +15,20 @@ endpoints:
   - {id: bedrock-converse, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse', support: unsupported}
   - {id: bedrock-converse-stream, url: 'https://bedrock-runtime.*.amazonaws.com/model/*/converse-stream', support: unsupported}
   - {id: cohere-chat, url: 'https://api.cohere.com/v2/chat', support: unsupported}
+# Paths that OpenAI-, Anthropic- and Gemini-compatible gateways serve on any
+# host. A POST to such a path is protected before its body is read: it is
+# masked, or refused under on_unsupported when it cannot be masked. Hosts
+# that use these paths for something else belong in intercept.bypass.
+compatible:
+  - {id: compatible-openai-chat, path: '/v1/chat/completions', format: openai-chat}
+  - {id: compatible-openai-chat-prefixed, path: '/openai/v1/chat/completions', format: openai-chat}
+  - {id: compatible-azure-chat, path: '/openai/deployments/*/chat/completions', format: openai-chat}
+  - {id: compatible-openai-responses, path: '/v1/responses', format: openai-responses}
+  - {id: compatible-openai-responses-prefixed, path: '/openai/v1/responses', format: openai-responses}
+  - {id: compatible-anthropic-messages, path: '/v1/messages', format: claude}
+  - {id: compatible-gemini-generate, path: '/v1/models/*:generateContent', format: gemini}
+  - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-beta-generate, path: '/v1beta/models/*:generateContent', format: gemini}
+  - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
+  - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}

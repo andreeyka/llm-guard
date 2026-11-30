@@ -41,3 +41,10 @@ its own refusal (guard uses it for the proxy key, CONNECT-only and port policy).
 Options.DialControl vets each upstream connection after name resolution, both in
 getUpstreamConn and in the attacker's shared client.
 Regression: `go test ./cmd/llm-guard -run TestPublicMode` in the guard module.
+
+A plain WebSocket handshake inside a CONNECT tunnel is offered to the addons'
+Requestheaders before the tunnel handler upgrades it, as attacker.ServeHTTP
+does for absolute-form and TLS upgrades. An addon response is written to the
+client and closes the tunnel; the guard uses this to refuse WebSocket
+sessions to registered AI endpoints on every transport path. The guard test
+TestWebSocketTransport covers ws and wss through CONNECT.

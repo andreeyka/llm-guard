@@ -46,19 +46,32 @@ func TestJournalSafeCapture(t *testing.T) {
 			}
 		}
 		audit.FlowFinished(f, int64(len(client)), true)
+		// Ordinary traffic is not journaled. A compatible AI path is protected
+		// before its body is read: JSON of another shape is refused, and the
+		// refusal is journaled.
+		var refused *proxy.Flow
 		for _, path := range []string{"/tracker", "/v1/responses"} {
 			ordinary := flowFor(path, `{"tracker":"ada@lab.test"}`)
 			ordinary.Id = uuid.New()
 			audit.Requestheaders(ordinary)
 			audit.Request(ordinary)
 			audit.FlowFinished(ordinary, 0, true)
+			if path == "/v1/responses" {
+				refused = ordinary
+			}
+		}
+		if refused.Response == nil || refused.Response.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("conflicting body on a compatible path: %+v", refused.Response)
 		}
 		if err = w.Close(); err != nil {
 			t.Fatal(err)
 		}
 		list, err := store.Flows(context.Background(), journal.FlowQuery{Limit: 10})
-		if err != nil || len(list.Items) != 1 {
+		if err != nil || len(list.Items) != 2 {
 			t.Fatalf("journal size %d %v", len(list.Items), err)
+		}
+		if rec, err := store.Flow(context.Background(), refused.Id.String()); err != nil || rec.Status != "blocked" || rec.Reason != "format_conflict" || rec.SentRequest.Available {
+			t.Fatalf("refusal record %+v err=%v", rec, err)
 		}
 		rec, err := store.Flow(context.Background(), f.Id.String())
 		if err != nil || rec.Status != "masked" || len(rec.Hits) != 4 || !rec.SentRequest.Available {

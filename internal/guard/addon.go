@@ -41,7 +41,6 @@ type activeFlow struct {
 	turn           maskcore.Turn
 	policy         *rulesmgr.Snapshot
 	endpoint       endpoints.Entry
-	known          bool
 	scope          state.Scope
 	format         domain.WireFormat
 	keep           bool
@@ -97,14 +96,22 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	if r.Method != http.MethodPost && !upgrade || a.cfg.Bypassed(r.URL.Hostname()) {
 		return
 	}
+	// Whether an operation is protected is decided here, before the body is
+	// read: a registered endpoint, or a compatible AI path on any host. From
+	// now on every failure goes through unsupported.
 	policy := a.rules.Snapshot()
 	endpoint, known := policy.Endpoints.Match(r.URL)
-	if !known && (upgrade || !jsonMedia(r.Header) || pathFormat(r.URL.EscapedPath()) == "") {
+	if path, compatible := policy.Endpoints.Compatible(r.URL); !known && compatible {
+		endpoint, known = path, true
+	} else if known && endpoint.Format == "auto" && compatible {
+		endpoint.Format = path.Format
+	}
+	if !known {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
 	turn := maskcore.Turn{Key: a.key, Endpoint: cmp.Or(endpoint.ID, endpoints.CompatibleID), Style: StyleFor(a.cfg)}
-	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, known: known, turn: turn, ctx: ctx, cancel: cancel, websocket: upgrade})
+	a.flows.Store(f, &activeFlow{policy: policy, endpoint: endpoint, turn: turn, ctx: ctx, cancel: cancel, websocket: upgrade})
 	if done := f.Done(); done != nil {
 		go func() {
 			select {
@@ -171,7 +178,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "invalid_json")
 		return
 	}
-	format, reason := route(active.endpoint, req.URL.EscapedPath(), req.Header, meta, a.cfg.Intercept.Sniff)
+	format, reason := route(active.endpoint, req.Header, meta, a.cfg.Intercept.Sniff)
 	if format == "" {
 		a.unsupported(f, reason)
 		return
