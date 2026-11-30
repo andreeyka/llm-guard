@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,7 +20,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/access"
 )
@@ -344,5 +347,111 @@ func TestTargetFailedConnectClosesConnection(t *testing.T) {
 	}
 	if controls.Load() != 1 {
 		t.Fatalf("dial attempts: %d", controls.Load())
+	}
+}
+
+// The fork and catalog deliberately remain independent modules. This table
+// tests their shared authority contract through the real proxy entry points.
+type authorityProbe struct {
+	proxy.BaseAddon
+	targets chan string
+}
+
+func (a *authorityProbe) Requestheaders(f *proxy.Flow) {
+	if f.Request.Method == "CONNECT" {
+		return
+	}
+	a.targets <- f.Request.URL.String()
+	f.Response = &proxy.Response{StatusCode: 204, Header: http.Header{}}
+}
+
+func TestTargetAuthorityCatalogAgreement(t *testing.T) {
+	var controls atomic.Int64
+	upstream, _, _, requests := targetProvider(t)
+	local := strings.TrimPrefix(upstream.URL, "https://")
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), DialControl: func(string, string, syscall.RawConn) error {
+		controls.Add(1)
+		return errors.New("test: unexpected dial")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &authorityProbe{targets: make(chan string, 1)}
+	p.AddAddon(proxy.NewUpstreamCertAddon(false))
+	p.AddAddon(probe)
+	addr := serveTestProxy(t, p)
+	for _, tc := range []struct {
+		authority, canonical string
+		accept               bool
+	}{
+		{local, local, true}, {"LOCALHOST.", "localhost", true},
+		{"[::1]", "[::1]", true}, {"[2001:db8::a]:443", "[2001:db8::a]:443", true},
+		{"127.0.0.1", "127.0.0.1", true},
+		{"[0:0:0:0:0:0:0:1]", "[::1]", false},
+		{"[::ffff:127.0.0.1]", "127.0.0.1", false},
+		{"[2001:DB8::a]", "[2001:db8::a]", false},
+		{"127.1", "127.0.0.1", false}, {"0x7f.0.0.1", "127.0.0.1", false},
+		{"0177.0.0.1", "127.0.0.1", false}, {"2130706433", "127.0.0.1", false},
+		{"1.2.3.04", "1.2.3.4", false}, {"127.0.0.1:080", "127.0.0.1:80", false},
+	} {
+		for _, tunnel := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tunnel=%v", tc.authority, tunnel), func(t *testing.T) {
+				var c net.Conn
+				scheme, target := "http", "http://"+tc.authority+"/custom"
+				if tunnel {
+					c = tls.Client(targetConnect(t, addr, tc.authority), &tls.Config{InsecureSkipVerify: true})
+					scheme, target = "https", "/custom"
+				} else {
+					c = dialTest(t, addr)
+				}
+				defer c.Close()
+				fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 2\r\n\r\n{}", target, tc.authority)
+				r, err := http.ReadResponse(bufio.NewReader(c), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, _ := io.ReadAll(r.Body)
+				r.Body.Close()
+				select {
+				case observed := <-probe.targets:
+					if !tc.accept {
+						t.Errorf("invalid authority reached addon: %s", observed)
+						return
+					}
+					want := scheme + "://" + tc.canonical + "/custom"
+					if observed != want {
+						t.Errorf("fork target=%s want=%s", observed, want)
+					}
+					catalog, err := endpoints.Load(nil, fstest.MapFS{"local.yaml": {Data: []byte("endpoints:\n  - {id: agreement, url: '" + want + "', format: openai-responses}\n")}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					u, err := url.Parse(observed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if e, ok := catalog.Match(u); !ok || e.ID != "agreement" {
+						t.Errorf("catalog disagrees for %s", observed)
+					}
+				default:
+					if tc.accept {
+						t.Error("accepted authority did not reach addon")
+					}
+				}
+				wantStatus := 400
+				if tc.accept {
+					wantStatus = 204
+				}
+				if r.StatusCode != wantStatus {
+					t.Errorf("status=%d body=%s", r.StatusCode, b)
+				}
+				if !tc.accept && !strings.Contains(string(b), "invalid_authority") {
+					t.Errorf("wrong refusal: %s", b)
+				}
+			})
+		}
+	}
+	if controls.Load() != 0 || requests.Load() != 0 {
+		t.Fatalf("unexpected upstream traffic: controls=%d requests=%d", controls.Load(), requests.Load())
 	}
 }

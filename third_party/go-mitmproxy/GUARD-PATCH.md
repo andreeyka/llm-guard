@@ -165,3 +165,15 @@ The record-version regression requires a successful MITM handshake in both
 certificate modes, rather than treating a handshake error as success.
 TestTargetFailedConnectClosesConnection verifies that a failed CONNECT closes
 the entry connection: a subsequent keep-alive request cannot inherit its authority.
+
+IP authority review follow-up (without a fork-to-console dependency): the
+fork accepts only canonical dotted-quad IPv4 and RFC 5952 IPv6 literals.
+IPv4-mapped IPv6 and inet_aton-style numeric aliases are refused with 400
+invalid_authority. DNS case and a final dot are normalized before addons.
+The catalog independently normalizes valid IP literals with netip.Unmap,
+for both registry match keys and request hosts, and rejects ambiguous numeric
+hostnames in registry configuration. It retains the original entry URL as
+configuration provenance. TestTargetAuthorityCatalogAgreement exercises both
+modules with one table through absolute-form and CONNECT entry paths,
+verifies the canonical target and registry match, and requires zero upstream
+requests and dial attempts for refused forms. The fork remains independent.

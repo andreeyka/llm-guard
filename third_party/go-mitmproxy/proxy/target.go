@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -52,32 +53,68 @@ func requestTarget(res http.ResponseWriter, req *http.Request) bool {
 	if req.URL.Host == "" {
 		req.URL.Host = req.Host
 	}
-	if !validAuthority(req.Host) || !validAuthority(req.URL.Host) {
+	host, hostOK := normalizedAuthority(req.Host)
+	target, targetOK := normalizedAuthority(req.URL.Host)
+	if !hostOK || !targetOK {
 		return refuse(http.StatusBadRequest, "invalid_authority")
 	}
+	req.Host, req.URL.Host = host, target
 	if misdirected(req) {
 		return refuse(http.StatusMisdirectedRequest, "misdirected_request")
 	}
 	return true
 }
 
-// validAuthority rejects port spellings that a dialer would interpret
-// differently from the endpoint registry. An omitted port keeps its default;
-// an explicit port must be a canonical decimal number in the TCP range.
-func validAuthority(authority string) bool {
+// normalizedAuthority rejects IP and port spellings a resolver may interpret
+// differently from the registry. DNS case and a final dot are insignificant.
+// Keep this contract aligned with console/endpoints; the root agreement test
+// exercises both modules without making the fork depend on the console.
+func normalizedAuthority(authority string) (string, bool) {
 	u, err := url.Parse("//" + authority)
 	if err != nil || u.Host != authority || u.Hostname() == "" || u.User != nil || strings.HasSuffix(authority, ":") {
-		return false
+		return "", false
+	}
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4In6() || ip.String() != host || ip.Is6() != strings.HasPrefix(authority, "[") {
+			return "", false
+		}
+	} else {
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		if host == "" || strings.HasPrefix(authority, "[") || strings.Contains(host, ":") || numericHost(host) {
+			return "", false
+		}
 	}
 	port := u.Port()
-	if port == "" {
-		return true
+	if port != "" {
+		if _, _, err := net.SplitHostPort(authority); err != nil {
+			return "", false
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", false
+		}
+		return net.JoinHostPort(host, port), true
 	}
-	if _, _, err := net.SplitHostPort(authority); err != nil {
-		return false
+	if strings.HasPrefix(authority, "[") {
+		return "[" + host + "]", true
 	}
-	n, err := strconv.Atoi(port)
-	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
+	return host, true
+}
+
+// numericHost identifies inet_aton-style addresses, not DNS names that merely
+// contain a numeric label. Canonical dotted-quad addresses are checked first.
+func numericHost(host string) bool {
+	for _, part := range strings.Split(host, ".") {
+		digits := "0123456789"
+		if strings.HasPrefix(part, "0x") {
+			part, digits = part[2:], "0123456789abcdef"
+		}
+		if part == "" || strings.Trim(part, digits) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // A per-connection client may only reuse its pinned connection; a request

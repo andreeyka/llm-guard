@@ -101,6 +101,11 @@ func TestRequestTargetAuthorities(t *testing.T) {
 		{"h:1", true}, {"h:0443", false}, {"h:080", false}, {"h:0", false},
 		{"h:65536", false}, {"h:", false}, {"h:abc", false}, {"h:+443", false},
 		{"[::1]:0443", false}, {"[::1]:", false},
+		{"[0:0:0:0:0:0:0:1]", false}, {"[::ffff:127.0.0.1]", false},
+		{"[2001:DB8::1]", false}, {"127.1", false}, {"0x7f.0.0.1", false},
+		{"0177.0.0.1", false}, {"2130706433", false}, {"1.2.3.04", false},
+		{"127.0.0.1.", false}, {"127.0.0.1", true},
+		{"[127.0.0.1]", false}, {"[localhost]", false},
 	} {
 		for _, tunnel := range []bool{false, true} {
 			for _, field := range []string{"Host", "URL.Host"} {

@@ -2,6 +2,7 @@ package endpoints
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -43,12 +44,41 @@ func effectivePort(u *url.URL) string {
 	return "80"
 }
 func splitURL(u *url.URL) (host, path []string) {
-	host = strings.Split(strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), ".")
+	name, _ := canonicalHost(u.Hostname())
+	host = strings.Split(name, ".")
 	path = strings.Split(strings.TrimPrefix(u.EscapedPath(), "/"), "/")
 	for i, s := range path {
 		path[i], _ = url.PathUnescape(s)
 	}
 	return
+}
+
+// canonicalHost normalizes literal addresses in registry match keys and
+// requests. The fork rejects noncanonical IP spellings at entry; accepting
+// equivalent literals here is defense in depth. Numeric resolver aliases
+// are invalid configuration rather than DNS names.
+func canonicalHost(host string) (string, bool) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().String(), true
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" || strings.Contains(host, ":") || numericHost(host) {
+		return "", false
+	}
+	return host, true
+}
+
+func numericHost(host string) bool {
+	for _, part := range strings.Split(host, ".") {
+		digits := "0123456789"
+		if strings.HasPrefix(part, "0x") {
+			part, digits = part[2:], "0123456789abcdef"
+		}
+		if part == "" || strings.Trim(part, digits) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // A single star matches one or more bytes inside a DNS label or path segment.
@@ -57,6 +87,9 @@ func compile(e Entry) (route, error) {
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(e.URL, "#") {
 		return route{}, errors.New("expected an HTTP(S) route without credentials, query or fragment")
+	}
+	if _, ok := canonicalHost(u.Hostname()); !ok {
+		return route{}, errors.New("invalid endpoint host: use a canonical IP address or DNS name")
 	}
 	p, err := strconv.Atoi(effectivePort(u))
 	if err != nil || p < 1 || p > 65535 || strings.HasSuffix(u.Host, ":") {
