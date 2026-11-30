@@ -2,7 +2,7 @@ package rulesmgr
 
 import (
 	"errors"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"testing"
 	"time"
 )
@@ -47,7 +47,7 @@ func TestRejectedExpiryCanRetry(t *testing.T) {
 	}
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	if err = m.SetActionsFor([]domain.RuleID{"email"}, domain.Disabled, time.Hour, Audit{}); err != nil {
+	if err = m.SetActionsFor([]rules.RuleID{"email"}, rules.Disabled, time.Hour, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	before := m.Snapshot()

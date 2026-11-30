@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/rules"
 	"net/url"
 	"os"
@@ -28,11 +26,11 @@ func doc(entries ...string) []byte {
 func TestCatalogOverlay(t *testing.T) {
 	change := "{id: email, override: true, action: disabled}"
 	makeFS := func(x ...string) fstest.MapFS { return fstest.MapFS{"local.yaml": &fstest.MapFile{Data: doc(x...)}} }
-	base, e := catalog.LoadLayers(rules.FS, nil)
+	base, e := rules.LoadLayers(rules.FS, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
-	got, e := catalog.LoadLayers(rules.FS, makeFS(added, change))
+	got, e := rules.LoadLayers(rules.FS, makeFS(added, change))
 	if e != nil || len(got.Rules) != len(base.Rules)+1 {
 		t.Fatal(e)
 	}
@@ -42,19 +40,19 @@ func TestCatalogOverlay(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"{id: absent, override: true, action: disabled}", "{id: email, action: disabled}", "{id: email, override: true, action: disabled, typo: true}"} {
-		if _, e := catalog.LoadLayers(rules.FS, makeFS(bad)); e == nil {
+		if _, e := rules.LoadLayers(rules.FS, makeFS(bad)); e == nil {
 			t.Fatal(bad)
 		}
 	}
 	// Overrides stack across files; a new rule defined twice does not.
 	d := makeFS(change)
 	d["second.yaml"] = &fstest.MapFile{Data: doc("{id: email, override: true, action: enforce}")}
-	if got, e := catalog.LoadLayers(rules.FS, d); e != nil || got.Rules[got.Index("email")].Action != "enforce" {
+	if got, e := rules.LoadLayers(rules.FS, d); e != nil || got.Rules[got.Index("email")].Action != "enforce" {
 		t.Fatal("stacked override", e)
 	}
 	d = makeFS(added)
 	d["second.yaml"] = &fstest.MapFile{Data: doc(added)}
-	if _, e := catalog.LoadLayers(rules.FS, d); e == nil {
+	if _, e := rules.LoadLayers(rules.FS, d); e == nil {
 		t.Fatal("cross-file duplicate")
 	}
 }
@@ -64,7 +62,7 @@ func TestAtomicReload(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	before := m.Engine()
+	before := m.Snapshot()
 	f := filepath.Join(dir, "local.yaml")
 	if e = os.WriteFile(f, doc(added), 0600); e != nil {
 		t.Fatal(e)
@@ -72,15 +70,15 @@ func TestAtomicReload(t *testing.T) {
 	if e = m.Reload(); e != nil {
 		t.Fatal(e)
 	}
-	after := m.Engine()
+	after := m.Snapshot()
 	if after == before {
 		t.Fatal("not published")
 	}
 	if e = os.WriteFile(f, []byte("unknown: ["), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if m.Reload() == nil || m.Engine() != after {
-		t.Fatal("bad reload replaced engine")
+	if m.Reload() == nil || m.Snapshot() != after {
+		t.Fatal("bad reload replaced the snapshot")
 	}
 	for _, optional := range []bool{false, true} {
 		_, e = New(filepath.Join(dir, "missing"), optional)
@@ -95,12 +93,12 @@ func TestRoleTypoRejectsReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := m.Engine()
+	before := m.Snapshot()
 	d := doc(`{id: policy, action: enforce, category: PII, pattern: 'db:[0-9]+', layout: {value: $match, format: host_port, fields: {host: {type: domain_name}, prto: {type: port}}}}`)
 	if err = os.WriteFile(filepath.Join(dir, "ports.yaml"), d, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if e := m.Reload(); e == nil || m.Engine() != before {
+	if e := m.Reload(); e == nil || m.Snapshot() != before {
 		t.Fatal("misspelled role published")
 	}
 }
@@ -146,7 +144,7 @@ func TestAtomicPolicyReload(t *testing.T) {
 	}
 	p := m.Snapshot()
 	e, ok := p.Endpoints.Match(u)
-	if !oldOK || !ok || e.Format != "openai-responses" || !strings.Contains(p.RuleYAML["email"], "action: disabled") || previous.Revision == p.Revision || p.Engine != m.Engine() {
+	if !oldOK || !ok || e.Format != "openai-responses" || !strings.Contains(p.RuleYAML["email"], "action: disabled") || previous.Revision == p.Revision || p != m.Snapshot() {
 		t.Fatal("mixed or unversioned snapshot")
 	}
 	if err = m.Reload(); err != nil || p.Revision != m.Snapshot().Revision {
@@ -211,7 +209,7 @@ func TestConsoleSwitchPersists(t *testing.T) {
 }
 
 func TestEveryRuleCanBeEnabled(t *testing.T) {
-	c, e := catalog.LoadLayers(rules.FS, nil)
+	c, e := rules.LoadLayers(rules.FS, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -268,7 +266,7 @@ func TestGuardHoldsCatalogChanges(t *testing.T) {
 	<-inside
 	go func() {
 		var applied string
-		_ = m.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, 0, Audit{ExpectedRevision: rev, Applied: &applied})
+		_ = m.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, 0, Audit{ExpectedRevision: rev, Applied: &applied})
 		switched <- applied
 	}()
 	select {

@@ -16,7 +16,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // The editor endpoints exist only with rules.console: write, next to the switch.
@@ -119,7 +119,7 @@ type ruleProblem struct {
 }
 
 func problem(err error) (ruleProblem, int) {
-	var ce *catalog.ConfigError
+	var ce *rules.ConfigError
 	switch {
 	case errors.Is(err, rulesmgr.ErrPackPreview):
 		return ruleProblem{Kind: "preview_changed", Message: "Каталог или версия набора изменились. Откройте изменения ещё раз."}, http.StatusConflict
@@ -138,13 +138,13 @@ func problem(err error) (ruleProblem, int) {
 	case errors.As(err, &ce):
 		p := rulesmgr.Describe(err)
 		switch {
-		case ce.Kind == catalog.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.skip["):
+		case ce.Kind == rules.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.skip["):
 			p.Message = "Правило всё ещё находит значение в " + ce.Field + ". Сначала добавьте исключение или исправьте правило."
-		case ce.Kind == catalog.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.match["):
+		case ce.Kind == rules.ConfigErrorExample && strings.HasPrefix(ce.Field, "examples.match["):
 			p.Message = "Правило ничего не находит в " + ce.Field + ". Проверьте текст примера и условия правила."
-		case ce.Field == "examples" && ce.Kind == catalog.ConfigErrorInvalidRule:
+		case ce.Field == "examples" && ce.Kind == rules.ConfigErrorInvalidRule:
 			p.Message = "В правиле может быть не больше 50 примеров match и skip суммарно. Удалите лишние примеры."
-		case ce.Kind == catalog.ConfigErrorInvalidRule && strings.HasPrefix(ce.Field, "examples."):
+		case ce.Kind == rules.ConfigErrorInvalidRule && strings.HasPrefix(ce.Field, "examples."):
 			p.Message = "Укажите в " + ce.Field + " непустой текст UTF-8 длиной до 4096 байт."
 		}
 		return ruleProblem{Kind: p.Kind, File: p.File, Rule: p.Rule, Field: p.Field, Detail: p.Detail, Message: p.Message}, http.StatusUnprocessableEntity
@@ -267,7 +267,7 @@ func (h handlers) draftPolicies(ctx context.Context, d *rulesmgr.Draft) (current
 	return
 }
 
-func selector(f *catalog.FieldSelector) *engine.SampleSelector {
+func selector(f *rules.FieldSelector) *engine.SampleSelector {
 	if f == nil {
 		return nil
 	}
@@ -276,7 +276,7 @@ func selector(f *catalog.FieldSelector) *engine.SampleSelector {
 
 // sampleFindings evaluates the sample the legacy way: the rule's selector
 // applies, contextual scope does not, as DetectSample did.
-func (h handlers) sampleFindings(ctx context.Context, current, draft *engine.Policy, sample string, field *catalog.FieldSelector) (engine.BacktestResult, error) {
+func (h handlers) sampleFindings(ctx context.Context, current, draft *engine.Policy, sample string, field *rules.FieldSelector) (engine.BacktestResult, error) {
 	in := &engine.FieldSample{Text: sample, Mode: engine.SelectorOnlySample, Selector: selector(field)}
 	res, err := h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Capture: replayCapture,
 		Draft: &engine.DraftRequest{Draft: draft, Cases: []engine.EvaluationCase{{ID: "sample", Sample: in}}}})

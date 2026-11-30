@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulebundle"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // Only content addresses reach filesystem paths. Versions are publisher-supplied labels.
@@ -188,7 +188,7 @@ func (m *Manager) initSources(packs []rulebundle.Pack, remote *rulebundle.Remote
 			}
 		}
 		if err != nil {
-			return &catalog.LayerError{File: s.display, Err: err}
+			return &rules.LayerError{File: s.display, Err: err}
 		}
 		name := s.active.Bundle.Name
 		if names[name] {

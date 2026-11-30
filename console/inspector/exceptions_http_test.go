@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func (h handlers) changeException(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +27,7 @@ func (h handlers) changeException(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		change = h.control.RemoveException
 	}
-	entry, err := catalog.DecodeException(req.Exception)
+	entry, err := rules.DecodeException(req.Exception)
 	if err == nil {
 		err = change(entry, audit)
 	}

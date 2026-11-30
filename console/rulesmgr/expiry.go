@@ -8,7 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // field indexes the value of a top-level YAML key, or returns -1.
@@ -35,7 +35,7 @@ func dropField(n *yaml.Node, key string) {
 	}
 }
 
-func (d *consoleDoc) setTimedAction(snap *Snapshot, id domain.RuleID, action domain.RuleAction, deadline time.Time) error {
+func (d *consoleDoc) setTimedAction(snap *Snapshot, id rules.RuleID, action rules.RuleAction, deadline time.Time) error {
 	if _, ok := snap.Rule(id); !ok {
 		return ErrUnknownRule
 	}

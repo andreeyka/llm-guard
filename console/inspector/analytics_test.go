@@ -11,6 +11,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine"
 )
 
 func TestRuleAnalyticsHonourJournalPrivacy(t *testing.T) {
@@ -29,6 +30,16 @@ func TestRuleAnalyticsHonourJournalPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	spec := manager.Snapshot().Spec()
+	spec.Budget = engine.DefaultBudget()
+	policy, err := engine.Compile(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	costs := func() rulesmgr.Costs {
+		c := policy.Costs()
+		return rulesmgr.Costs{SampleRate: c.SampleRate, Calls: c.Calls, ObserveCalls: c.ObserveCalls, Rules: []rulesmgr.RuleCost{}}
+	}
 	call := func(h interface {
 		ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}, method, path, body string) (int, string) {
@@ -38,7 +49,7 @@ func TestRuleAnalyticsHonourJournalPrivacy(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
 	}
-	open := legacyHandler(fixtureStore{}, nil, WithAnalytics(store, true, true), WithRuleControl(manager), WithRuleCosts(manager.Costs))
+	open := legacyHandler(fixtureStore{}, nil, WithAnalytics(store, true, true), WithRuleControl(manager), WithRuleCosts(costs))
 	private := legacyHandler(fixtureStore{}, nil, WithAnalytics(store, false, true))
 	if code, body := call(open, "GET", "/api/v1/rules/email/analytics", ""); code != 200 || !strings.Contains(body, "ada@lab.test") || !strings.Contains(body, `"/input"`) {
 		t.Fatal(code, body)

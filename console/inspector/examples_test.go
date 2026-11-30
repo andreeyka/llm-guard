@@ -13,7 +13,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {
@@ -166,12 +166,12 @@ func TestVersionedExampleSaveAndConflict(t *testing.T) {
 	if m.Snapshot().Versions["inventory"] != version {
 		t.Fatal("a rejected proposal mutated the catalog")
 	}
-	if err := m.AddException(catalog.Exception{Value: "INV-12345"}, rulesmgr.Audit{}); err == nil {
+	if err := m.AddException(rules.Exception{Value: "INV-12345"}, rulesmgr.Audit{}); err == nil {
 		t.Fatal("exception invalidated an existing match example")
 	}
 	// A different marked false positive becomes a valid skip after the
 	// reviewed exception is applied. No rule edit silently creates one.
-	if err := m.AddException(catalog.Exception{Value: "INV-67890"}, rulesmgr.Audit{}); err != nil {
+	if err := m.AddException(rules.Exception{Value: "INV-67890"}, rulesmgr.Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	good["skip"] = append(good["skip"], "INV-67890")

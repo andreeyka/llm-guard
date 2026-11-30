@@ -13,8 +13,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 type packRecorder struct {
@@ -139,10 +138,10 @@ func TestReplayToolArgumentFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := manager.Snapshot()
-	if err := manager.SetActionsFor([]domain.RuleID{"coordinates_point", "coordinates_bbox", "city_field"}, domain.Observe, 0, rulesmgr.Audit{}); err != nil {
+	if err := manager.SetActionsFor([]rules.RuleID{"coordinates_point", "coordinates_bbox", "city_field"}, rules.Observe, 0, rulesmgr.Audit{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.AddException(catalog.Exception{Value: "55.755, 37.617", Rules: []domain.RuleID{"coordinates_point"}}, rulesmgr.Audit{}); err != nil {
+	if err := manager.AddException(rules.Exception{Value: "55.755, 37.617", Rules: []rules.RuleID{"coordinates_point"}}, rulesmgr.Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	after := manager.Snapshot()
@@ -155,14 +154,14 @@ func TestReplayToolArgumentFields(t *testing.T) {
 	for _, tc := range []struct {
 		reader    Reader
 		available bool
-		want      map[domain.RuleID]packHitDelta
+		want      map[rules.RuleID]packHitDelta
 	}{
-		{store, true, map[domain.RuleID]packHitDelta{
+		{store, true, map[rules.RuleID]packHitDelta{
 			"coordinates_point": {Rule: "coordinates_point", Before: 1},
 			"coordinates_bbox":  {Rule: "coordinates_bbox", Before: 1, ObservedAfter: 1},
 			"city_field":        {Rule: "city_field", Before: 1, ObservedAfter: 1},
 		}},
-		{PrivateView{store}, false, map[domain.RuleID]packHitDelta{}},
+		{PrivateView{store}, false, map[rules.RuleID]packHitDelta{}},
 	} {
 		h := legacyHandler(tc.reader, nil, preview, eval)
 		w := promotionRequest(h, "POST", "/api/v1/rule-packs/preview", `{"source":"team"}`)
@@ -171,7 +170,7 @@ func TestReplayToolArgumentFields(t *testing.T) {
 			strings.Contains(w.Body.String(), "New Castle") || strings.Contains(w.Body.String(), "37.617") {
 			t.Fatalf("%d %s %v", w.Code, w.Body, err)
 		}
-		counts := map[domain.RuleID]packHitDelta{}
+		counts := map[rules.RuleID]packHitDelta{}
 		for _, delta := range got.Replay.Rules {
 			counts[delta.Rule] = delta
 		}

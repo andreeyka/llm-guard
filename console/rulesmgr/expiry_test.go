@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func writeRules(t *testing.T, dir, file string, data []byte) {
@@ -33,9 +33,9 @@ func TestExpireTemporarySwitchesTogether(t *testing.T) {
 	m.now = func() time.Time { return now }
 	var changes []Change
 	m.OnChange(func(c Change) { changes = append(changes, c) })
-	ids := []domain.RuleID{"email", "phone_international"}
+	ids := []rules.RuleID{"email", "phone_international"}
 	audit := Audit{Actor: "alice", Reason: "investigation", Remote: "127.0.0.1"}
-	if err = m.SetActionsFor(ids, domain.Disabled, time.Hour, audit); err != nil {
+	if err = m.SetActionsFor(ids, rules.Disabled, time.Hour, audit); err != nil {
 		t.Fatal(err)
 	}
 	if len(changes) != 1 || changes[0].Audit != audit {
@@ -84,16 +84,16 @@ func TestTemporarySwitchConflictAndReplacement(t *testing.T) {
 	}
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	ids := []domain.RuleID{"email"}
+	ids := []rules.RuleID{"email"}
 	for _, d := range []time.Duration{-1, time.Second, 31 * 24 * time.Hour} {
-		if err = m.SetActionsFor(ids, domain.Disabled, d, Audit{}); err == nil {
+		if err = m.SetActionsFor(ids, rules.Disabled, d, Audit{}); err == nil {
 			t.Fatal("accepted", d)
 		}
 	}
-	if err = m.SetActionsFor(ids, domain.Enforce, time.Minute, Audit{}); err == nil {
+	if err = m.SetActionsFor(ids, rules.Enforce, time.Minute, Audit{}); err == nil {
 		t.Fatal("accepted timed enforce")
 	}
-	if err = m.SetActionsFor(ids, domain.Observe, time.Minute, Audit{}); err != nil {
+	if err = m.SetActionsFor(ids, rules.Observe, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	before := m.Snapshot()
@@ -110,7 +110,7 @@ func TestTemporarySwitchConflictAndReplacement(t *testing.T) {
 	if err = m.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.SetActionsFor(ids, domain.Observe, time.Minute, Audit{}); err != nil {
+	if err = m.SetActionsFor(ids, rules.Observe, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	source, err := m.Source("email")
@@ -120,10 +120,10 @@ func TestTemporarySwitchConflictAndReplacement(t *testing.T) {
 	if _, err = m.SaveRule([]byte(source.YAML), "email"); err != nil || len(m.Snapshot().Expires) != 0 {
 		t.Fatal("editor retained expiry", err)
 	}
-	if err = m.SetActionsFor(ids, domain.Observe, time.Minute, Audit{}); err != nil {
+	if err = m.SetActionsFor(ids, rules.Observe, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.SetAction("email", domain.Observe); err != nil || len(m.Snapshot().Expires) != 0 {
+	if err = m.SetAction("email", rules.Observe); err != nil || len(m.Snapshot().Expires) != 0 {
 		t.Fatal("permanent switch retained expiry", err)
 	}
 }
@@ -195,11 +195,11 @@ func TestConsoleCreatedTemporarySwitch(t *testing.T) {
 	if _, err = m.SaveRule([]byte(strings.Replace(inventory, "enforce", "observe", 1)), ""); err != nil {
 		t.Fatal(err)
 	}
-	ids := []domain.RuleID{"inventory"}
-	if err = m.SetActionsFor(ids, domain.Disabled, time.Hour, Audit{}); err != nil {
+	ids := []rules.RuleID{"inventory"}
+	if err = m.SetActionsFor(ids, rules.Disabled, time.Hour, Audit{}); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.SetActionsFor(ids, domain.Disabled, time.Hour*2, Audit{}); err != nil {
+	if err = m.SetActionsFor(ids, rules.Disabled, time.Hour*2, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	m, err = New(dir, false)
@@ -211,7 +211,7 @@ func TestConsoleCreatedTemporarySwitch(t *testing.T) {
 	if err = m.expire(); err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := m.Snapshot().Rule("inventory"); !ok || r.Action != domain.Observe {
+	if r, ok := m.Snapshot().Rule("inventory"); !ok || r.Action != rules.Observe {
 		t.Fatal(r)
 	}
 }
@@ -246,13 +246,13 @@ func TestTemporarySwitchRestoresConsoleAction(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
 		permanent, renew, changeBase bool
-		want                         domain.RuleAction
+		want                         rules.RuleAction
 		wantPatch                    bool
 	}{
-		{"permanent then temporary", true, false, false, domain.Observe, true},
-		{"renew with permanent", true, true, false, domain.Observe, true},
-		{"renew without permanent", false, true, false, domain.Enforce, false},
-		{"restored action now inherited", true, true, true, domain.Observe, false},
+		{"permanent then temporary", true, false, false, rules.Observe, true},
+		{"renew with permanent", true, true, false, rules.Observe, true},
+		{"renew without permanent", false, true, false, rules.Enforce, false},
+		{"restored action now inherited", true, true, true, rules.Observe, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -263,17 +263,17 @@ func TestTemporarySwitchRestoresConsoleAction(t *testing.T) {
 			now := time.Now()
 			m.now = func() time.Time { return now }
 			if tc.permanent {
-				if err := m.SetAction("email", domain.Observe); err != nil {
+				if err := m.SetAction("email", rules.Observe); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ids := []domain.RuleID{"email"}
-			if err := m.SetActionsFor(ids, domain.Disabled, time.Hour, Audit{}); err != nil {
+			ids := []rules.RuleID{"email"}
+			if err := m.SetActionsFor(ids, rules.Disabled, time.Hour, Audit{}); err != nil {
 				t.Fatal(err)
 			}
 			due := now.Add(time.Hour)
 			if tc.renew {
-				if err := m.SetActionsFor(ids, domain.Observe, 2*time.Hour, Audit{}); err != nil {
+				if err := m.SetActionsFor(ids, rules.Observe, 2*time.Hour, Audit{}); err != nil {
 					t.Fatal(err)
 				}
 				due = now.Add(2 * time.Hour)
@@ -308,7 +308,7 @@ func TestExpiryFailureIndependentOfDiskAlert(t *testing.T) {
 	}
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	if err := m.SetActionsFor([]domain.RuleID{"email"}, domain.Disabled, time.Minute, Audit{}); err != nil {
+	if err := m.SetActionsFor([]rules.RuleID{"email"}, rules.Disabled, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, RulesFile))
@@ -396,7 +396,7 @@ func TestRetryExpiryDuringReload(t *testing.T) {
 	if s := m.Status(); s.Expiry != nil || s.Error != nil || s.LoadedBy != TriggerExpiry || m.status.expiryFiles != (fileFingerprint{}) || len(alerts) != 2 || alerts[1] != nil {
 		t.Fatal(s, alerts)
 	}
-	if r, ok := m.Snapshot().Rule("local-foo"); !ok || r.Action != domain.Enforce {
+	if r, ok := m.Snapshot().Rule("local-foo"); !ok || r.Action != rules.Enforce {
 		t.Fatal(r)
 	}
 }
@@ -410,7 +410,7 @@ func TestPendingReloadAllowsRunningRuleToExpire(t *testing.T) {
 	}
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	if err := m.SetActionsFor([]domain.RuleID{"local-foo"}, domain.Disabled, time.Minute, Audit{}); err != nil {
+	if err := m.SetActionsFor([]rules.RuleID{"local-foo"}, rules.Disabled, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	writeRules(t, dir, "local.yaml", doc(strings.Replace(added, "FOO[0-9]+", "FOO[", 1)))
@@ -420,7 +420,7 @@ func TestPendingReloadAllowsRunningRuleToExpire(t *testing.T) {
 	}
 	// The disk rule is broken. The running rule can still be restored.
 	_ = m.expire()
-	if r, _ := m.Snapshot().Rule("local-foo"); r.Action != domain.Enforce || r.Pattern != "FOO[0-9]+" {
+	if r, _ := m.Snapshot().Rule("local-foo"); r.Action != rules.Enforce || r.Pattern != "FOO[0-9]+" {
 		t.Fatal(r)
 	}
 	if _, err := os.Stat(filepath.Join(dir, RulesFile)); !errors.Is(err, os.ErrNotExist) {

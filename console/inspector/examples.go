@@ -13,8 +13,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 const exampleByteLimit = 4096
@@ -68,7 +67,7 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 		return snippetResult{}, snippetFailure(console.ErrBudget, "example_limit", "Исходное значение длиннее 4096 байт. Для примера выберите более короткое срабатывание.")
 	}
 	snap := h.control.Snapshot()
-	rule, ok := snap.Rule(domain.RuleID(hit.RuleID))
+	rule, ok := snap.Rule(rules.RuleID(hit.RuleID))
 	if !ok {
 		return snippetResult{}, unavailable("Правила больше нет в каталоге.")
 	}
@@ -78,12 +77,12 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 	if hit.Revision != "" && !historical {
 		src, err := h.reader.RuleVersion(ctx, hit.RuleID, hit.Revision)
 		if err == nil {
-			rule, err = catalog.DecodeRule([]byte(src))
+			rule, err = rules.DecodeRule([]byte(src))
 			historical = err == nil && string(rule.ID) == hit.RuleID
 		}
 	}
 	layout := rule.Layout
-	whole := historical && layout.Format == "" && len(layout.Parts) == 1 && layout.Parts[0].Hide != nil && layout.Parts[0].Hide.Capture == catalog.CaptureValue
+	whole := historical && layout.Format == "" && len(layout.Parts) == 1 && layout.Parts[0].Hide != nil && layout.Parts[0].Hide.Capture == rules.CaptureValue
 	text := hit.Original
 	if !whole {
 		if !rec.OriginalRequest.Available || rec.OriginalRequest.Text == "" || rec.OriginalRequest.Truncated || hit.Path == "" || hit.DecodedEnd <= hit.DecodedStart {
@@ -103,7 +102,7 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 // exampleAround asks the engine for the smallest context around the decoded
 // hit that the rule still finds, without bytes of other findings. The engine
 // walks the saved request itself; a historical rule is evaluated in isolation.
-func (h handlers) exampleAround(ctx context.Context, rec journal.Record, hit journal.Hit, rule catalog.Rule, historical bool) (string, error) {
+func (h handlers) exampleAround(ctx context.Context, rec journal.Record, hit journal.Hit, rule rules.Rule, historical bool) (string, error) {
 	snap := h.control.Snapshot()
 	current, err := h.eval.Policy(ctx, snap.Revision, snap.Spec())
 	if err != nil {

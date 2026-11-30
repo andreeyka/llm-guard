@@ -192,11 +192,11 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 	var reader inspector.Reader = store
 	if rules := p.Rules(); rules != nil {
 		reader = inspector.WithCatalog(store, rules)
-		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithRuleCosts(rules.Costs), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
+		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
 	}
 	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
 	if real, ok := p.runtime().eng.(*realEngine); ok {
-		svc = inspector.NewServices(c.InstanceID, "cpa", reader, status, append(opts, inspector.WithRuleHistory(real.ruleHistory), inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
+		svc = inspector.NewServices(c.InstanceID, "cpa", reader, status, append(opts, inspector.WithRuleHistory(real.ruleHistory), inspector.WithRuleCosts(real.RuleCosts), inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
 	}
 	if p.consoleServices != nil {
 		var err error

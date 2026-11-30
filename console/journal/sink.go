@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // Exchange carries what only the host knows about one exchange: the transport
@@ -131,7 +131,7 @@ func Translate(ev engine.Event, x *Exchange) Record {
 		r.ClientResponse = body(c.ClientResponse)
 	}
 	for _, s := range ev.Shadowed {
-		r.Shadowed = append(r.Shadowed, domain.Shadowed{Rule: domain.RuleID(s.Rule), By: domain.RuleID(s.By), Count: int(min(s.Count, uint64(maxInt)))})
+		r.Shadowed = append(r.Shadowed, Shadowed{Rule: rules.RuleID(s.Rule), By: rules.RuleID(s.By), Count: int(min(s.Count, uint64(maxInt)))})
 	}
 	r.Hits = make([]Hit, 0, len(ev.Findings))
 	for _, f := range ev.Findings {

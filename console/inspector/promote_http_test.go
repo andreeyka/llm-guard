@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func (h handlers) promotionPatch(w http.ResponseWriter, r *http.Request) {
@@ -16,7 +16,7 @@ func (h handlers) promotionPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var ids promotionIDs
 	for _, id := range q["id"] {
-		ids = append(ids, domain.RuleID(id))
+		ids = append(ids, rules.RuleID(id))
 	}
 	if ids != nil && !ids.valid() {
 		http.Error(w, "invalid promotion ids", http.StatusBadRequest)

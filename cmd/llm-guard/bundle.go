@@ -12,7 +12,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func buildBundle(args []string, stderr io.Writer) int {
@@ -134,9 +134,9 @@ func checkBundle(src rulebundle.Source, stdout, stderr io.Writer) int {
 	}
 	a, err := rulebundle.Fetch(context.Background(), nil, src, "")
 	if err == nil {
-		layers := make([]catalog.LayerFile, 0, len(a.Bundle.Files))
+		layers := make([]rules.LayerFile, 0, len(a.Bundle.Files))
 		for _, f := range a.Bundle.Files {
-			layers = append(layers, catalog.LayerFile{Name: f.Name, Data: []byte(f.Content)})
+			layers = append(layers, rules.LayerFile{Name: f.Name, Data: []byte(f.Content)})
 		}
 		err = rulesmgr.CheckLayers(layers)
 	}

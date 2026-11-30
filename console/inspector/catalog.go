@@ -9,8 +9,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // WithCatalog also exposes the currently loaded rules before their first exchange.
@@ -32,7 +31,7 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 	seen := make(map[string]bool, len(rows))
 	for i, r := range rows {
 		seen[r.ID] = true
-		if rule, ok := current.Rule(domain.RuleID(r.ID)); ok {
+		if rule, ok := current.Rule(rules.RuleID(r.ID)); ok {
 			rows[i].Revision, rows[i].Active = current.Revision, true
 			fill(&rows[i], rule, current)
 		} else if r.Revision != "" {
@@ -55,7 +54,7 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 }
 
 // fill copies the attributes the console shows and filters by from a running rule.
-func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
+func fill(r *journal.Rule, rule rules.Rule, snap *rulesmgr.Snapshot) {
 	r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
 	r.Scope = rule.Scope
 	r.Types = nil
@@ -72,7 +71,7 @@ func fill(r *journal.Rule, rule catalog.Rule, snap *rulesmgr.Snapshot) {
 
 // describe copies the attributes of a rule known only by its stored source.
 func describe(r *journal.Rule, source string) {
-	if rule, err := catalog.DecodeRule([]byte(source)); err == nil {
+	if rule, err := rules.DecodeRule([]byte(source)); err == nil {
 		r.Category, r.Action, r.Title, r.Tags = string(rule.Category), string(rule.Action), rule.Title, rule.Tags
 		r.Scope = rule.Scope
 		for _, t := range rule.EntityTypes() {
@@ -94,7 +93,7 @@ func describe(r *journal.Rule, source string) {
 func (c *activeCatalog) RuleVersion(ctx context.Context, id, version string) (string, error) {
 	curr := c.rules.Snapshot()
 	if curr.Revision == version {
-		if yaml, ok := curr.RuleYAML[domain.RuleID(id)]; ok {
+		if yaml, ok := curr.RuleYAML[rules.RuleID(id)]; ok {
 			return yaml, nil
 		}
 	}

@@ -67,14 +67,5 @@ func (a *Addon) current() *generation {
 // since it was compiled, for the console.
 func (a *Addon) RuleCosts() rulesmgr.Costs {
 	gen := a.current()
-	c := gen.policy.Costs()
-	out := rulesmgr.Costs{Since: gen.compiled, SampleRate: c.SampleRate, Calls: c.Calls, ObserveCalls: c.ObserveCalls, Rules: []rulesmgr.RuleCost{}}
-	for _, r := range c.Rules {
-		mode := "enforce"
-		if r.Observe {
-			mode = "observe"
-		}
-		out.Rules = append(out.Rules, rulesmgr.RuleCost{Rule: r.Rule, Mode: mode, Scans: r.Scans, NS: r.NS, Candidates: r.Candidates})
-	}
-	return out
+	return rulesmgr.CostsOf(gen.policy.Costs(), gen.compiled)
 }

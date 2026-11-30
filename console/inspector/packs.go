@@ -8,16 +8,15 @@ import (
 	"slices"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 type packRuleChange struct {
-	Rule         domain.RuleID     `json:"rule"`
-	Change       string            `json:"change"`
-	Fields       []string          `json:"fields,omitempty"`
-	BeforeAction domain.RuleAction `json:"before_action,omitempty"`
-	AfterAction  domain.RuleAction `json:"after_action,omitempty"`
+	Rule         rules.RuleID     `json:"rule"`
+	Change       string           `json:"change"`
+	Fields       []string         `json:"fields,omitempty"`
+	BeforeAction rules.RuleAction `json:"before_action,omitempty"`
+	AfterAction  rules.RuleAction `json:"after_action,omitempty"`
 }
 
 func packDiff(before, after *rulesmgr.Snapshot) ([]packRuleChange, error) {
@@ -38,7 +37,7 @@ func packDiff(before, after *rulesmgr.Snapshot) ([]packRuleChange, error) {
 			row.Change = "removed"
 		default:
 			row.Change = "changed"
-			diff, err := catalog.Diff(was, next)
+			diff, err := rules.Diff(was, next)
 			if err != nil {
 				return nil, err
 			}
@@ -52,11 +51,11 @@ func packDiff(before, after *rulesmgr.Snapshot) ([]packRuleChange, error) {
 }
 
 type packHitDelta struct {
-	Rule           domain.RuleID `json:"rule"`
-	Before         int           `json:"before"`
-	After          int           `json:"after"`
-	ObservedBefore int           `json:"observed_before"`
-	ObservedAfter  int           `json:"observed_after"`
+	Rule           rules.RuleID `json:"rule"`
+	Before         int          `json:"before"`
+	After          int          `json:"after"`
+	ObservedBefore int          `json:"observed_before"`
+	ObservedAfter  int          `json:"observed_after"`
 }
 
 type packReplay struct {
@@ -134,7 +133,7 @@ func (h handlers) packPreviewResult(ctx context.Context, source string, rollback
 		a, b := current[id], candidate[id]
 		if a != b {
 			out.Replay.Rules = append(out.Replay.Rules, packHitDelta{
-				Rule: domain.RuleID(id), Before: a.enforce, After: b.enforce,
+				Rule: rules.RuleID(id), Before: a.enforce, After: b.enforce,
 				ObservedBefore: a.observe, ObservedAfter: b.observe,
 			})
 		}

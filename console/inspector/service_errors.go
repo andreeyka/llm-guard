@@ -10,7 +10,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func newUnavailableEvaluation() *evaluation.Service { return evaluation.New(nil, nil) }
@@ -30,8 +30,8 @@ func ruleError(err error) (error, bool) {
 	for _, s := range ruleSentinels {
 		known = known || errors.Is(err, s)
 	}
-	var ce *catalog.ConfigError
-	var le *catalog.LayerError
+	var ce *rules.ConfigError
+	var le *rules.LayerError
 	known = known || errors.As(err, &ce) || errors.As(err, &le)
 	if !known {
 		return nil, false

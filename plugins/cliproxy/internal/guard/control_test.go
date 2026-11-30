@@ -7,7 +7,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -26,13 +26,13 @@ func revisionOf(t *testing.T, h *harness, id string) engine.Revision {
 // before keeps its revision, new exchanges get the new one.
 func TestControlLoopPublishesRuleEdits(t *testing.T) {
 	h := newRealHarness(t, "")
-	rules := h.p.Rules()
-	if rules == nil {
+	manager := h.p.Rules()
+	if manager == nil {
 		t.Fatal("no rules manager")
 	}
 	h.before("old", "openai", nil)
 	oldRev := revisionOf(t, h, "old")
-	if err := rules.SetActionsFor([]domain.RuleID{"github_token"}, domain.Disabled, 0, rulesmgr.Audit{Actor: "test"}); err != nil {
+	if err := manager.SetActionsFor([]rules.RuleID{"github_token"}, rules.Disabled, 0, rulesmgr.Audit{Actor: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	h.before("new", "openai", nil)

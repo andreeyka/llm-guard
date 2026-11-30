@@ -6,7 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 var (
@@ -16,7 +16,7 @@ var (
 
 // ExceptionEntry includes the ownership of an effective exception.
 type ExceptionEntry struct {
-	catalog.Exception
+	rules.Exception
 	Console bool `json:"console"`
 }
 
@@ -32,17 +32,17 @@ func (m *Manager) Exceptions() []ExceptionEntry {
 	return out
 }
 
-func equalException(a, b catalog.Exception) bool {
+func equalException(a, b rules.Exception) bool {
 	return a.Value == b.Value && a.Pattern == b.Pattern && a.Note == b.Note &&
 		slices.Equal(a.Types, b.Types) && slices.Equal(a.Rules, b.Rules)
 }
 
 // AddException appends to the console layer and publishes the validated catalog.
-func (m *Manager) AddException(e catalog.Exception, audit Audit) error {
+func (m *Manager) AddException(e rules.Exception, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
-	if slices.ContainsFunc(snap.Catalog.Exceptions, func(other catalog.Exception) bool { return equalException(e, other) }) {
+	if slices.ContainsFunc(snap.Catalog.Exceptions, func(other rules.Exception) bool { return equalException(e, other) }) {
 		return ErrExceptionExists
 	}
 	doc, err := m.consoleOf(snap)
@@ -62,12 +62,12 @@ func (m *Manager) AddException(e catalog.Exception, audit Audit) error {
 }
 
 // RemoveException removes the first exact match owned by the console.
-func (m *Manager) RemoveException(e catalog.Exception, audit Audit) error {
+func (m *Manager) RemoveException(e rules.Exception, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
 	console := snap.Catalog.Exceptions[len(snap.Below.Exceptions):]
-	i := slices.IndexFunc(console, func(other catalog.Exception) bool { return equalException(e, other) })
+	i := slices.IndexFunc(console, func(other rules.Exception) bool { return equalException(e, other) })
 	if i < 0 {
 		return ErrExceptionNotFound
 	}

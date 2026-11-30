@@ -3,8 +3,7 @@ package journal
 import (
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 type Body struct {
@@ -83,12 +82,12 @@ type Rule struct {
 	LastSeen *time.Time `json:"last_seen,omitempty"`
 	Count    int        `json:"count"`
 	// Catalog attributes are filled by the inspector from the rule source.
-	Category string        `json:"category,omitempty"`
-	Action   string        `json:"action,omitempty"`
-	Title    string        `json:"title,omitempty"`
-	Scope    catalog.Scope `json:"scope,omitzero"`
-	Tags     []string      `json:"tags,omitempty"`
-	Types    []string      `json:"types,omitempty"`
+	Category string      `json:"category,omitempty"`
+	Action   string      `json:"action,omitempty"`
+	Title    string      `json:"title,omitempty"`
+	Scope    rules.Scope `json:"scope,omitzero"`
+	Tags     []string    `json:"tags,omitempty"`
+	Types    []string    `json:"types,omitempty"`
 	// Set names the built-in file of a built-in rule; File the topmost project layer.
 	Pack    string `json:"pack,omitempty"`
 	Set     string `json:"set,omitempty"`
@@ -149,10 +148,17 @@ type Record struct {
 	ClientResponse   Body   `json:"client_response"`
 	Partial          bool   `json:"partial"`
 	// ObservedFindings counts matches of rules in observe mode; nil when none ran.
-	ObservedFindings *int64            `json:"observed_findings,omitempty"`
-	Shadowed         []domain.Shadowed `json:"shadowed,omitempty"`
+	ObservedFindings *int64     `json:"observed_findings,omitempty"`
+	Shadowed         []Shadowed `json:"shadowed,omitempty"`
 	// ObserveSkipped tells that the observe-mode rules could not run on this request.
 	ObserveSkipped bool              `json:"observe_skipped,omitempty"`
 	Hits           []Hit             `json:"hits"`
 	RuleYAML       map[string]string `json:"-"`
+}
+
+// Shadowed counts candidates of Rule fully covered by a finding of By.
+type Shadowed struct {
+	Rule  rules.RuleID `json:"rule"`
+	By    rules.RuleID `json:"by"`
+	Count int          `json:"count"`
 }

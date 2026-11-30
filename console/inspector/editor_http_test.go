@@ -16,8 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +28,7 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 	send(w, s, nil)
 }
 func (h handlers) ruleSource(w http.ResponseWriter, r *http.Request) {
-	src, err := h.control.Source(domain.RuleID(r.PathValue("rule")))
+	src, err := h.control.Source(rules.RuleID(r.PathValue("rule")))
 	if errors.Is(err, rulesmgr.ErrUnknownRule) {
 		http.Error(w, "unknown rule", http.StatusNotFound)
 		return
@@ -96,7 +95,7 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out := draftResponse{Segments: []segment{}, Shadowed: []match{}, Lost: []match{}, Observed: []match{}}
 	out.Model, _ = ruleModel(req.Source)
-	d, err := h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	d, err := h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	if err != nil {
 		p, _ := problem(err)
 		out.Error = &p
@@ -148,13 +147,13 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 		if s.Start > at {
 			out.Segments = append(out.Segments, segment{Text: req.Sample[at:s.Start]})
 		}
-		out.Segments = append(out.Segments, segment{Text: text(f), Rule: f.RuleID, Type: f.EntityType, Category: string(domain.EntityType(f.EntityType).Category())})
+		out.Segments = append(out.Segments, segment{Text: text(f), Rule: f.RuleID, Type: f.EntityType, Category: string(rules.EntityType(f.EntityType).Category())})
 		at = s.End
 	}
 	if at < len(req.Sample) {
 		out.Segments = append(out.Segments, segment{Text: req.Sample[at:]})
 	}
-	if d.Rule.Action == domain.Enforce {
+	if d.Rule.Action == rules.Enforce {
 		for _, f := range split(findingsOf(alone.Draft)).masked {
 			if g := findingAt(drafted, sampleSpan(f)); g == nil || g.RuleID != string(d.Rule.ID) {
 				m := match{Text: text(f), Rule: f.RuleID, Type: f.EntityType}
@@ -196,7 +195,7 @@ func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rule source too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	d, err := h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	d, err := h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	if err != nil {
 		sendProblem(w, err)
 		return
@@ -208,7 +207,7 @@ func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, after := map[string]int{}, map[string]int{}
-	out.replayCounts, err = h.replay(r.Context(), req.Flows, current, candidate, d.Rule.Action == domain.Observe,
+	out.replayCounts, err = h.replay(r.Context(), req.Flows, current, candidate, d.Rule.Action == rules.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
 				before[f.RuleID]++
@@ -267,12 +266,12 @@ func (h handlers) saveRule(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := domain.RuleID(r.PathValue("rule"))
+	id := rules.RuleID(r.PathValue("rule"))
 	replaces := id
 	if req.Create {
 		replaces = ""
 	}
-	rule, err := catalog.DecodeRule([]byte(req.Source))
+	rule, err := rules.DecodeRule([]byte(req.Source))
 	if err == nil && rule.ID != id {
 		err = rulesmgr.ErrRename
 	}
@@ -297,7 +296,7 @@ func (h handlers) deleteRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site request", http.StatusForbidden)
 		return
 	}
-	id := domain.RuleID(r.PathValue("rule"))
+	id := rules.RuleID(r.PathValue("rule"))
 	var note changeNote
 	if r.ContentLength != 0 && !readChange(w, r, maxAuditBody, &note) {
 		return

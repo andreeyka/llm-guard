@@ -19,8 +19,7 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // Evaluation ceilings of the contract; requests may only lower them.
@@ -208,7 +207,7 @@ func (s *Services) Source(ctx context.Context, req console.RuleRequest) (console
 	if err := s.requireControl(); err != nil {
 		return console.RuleSource{}, err
 	}
-	src, err := s.h.control.Source(domain.RuleID(req.Rule))
+	src, err := s.h.control.Source(rules.RuleID(req.Rule))
 	if err != nil {
 		return console.RuleSource{}, mapped(err)
 	}
@@ -253,7 +252,7 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 		return console.Validation{}, console.Fail(console.ErrInvalid, "rule source too large")
 	}
 	out := console.Validation{Meta: s.meta(), Problems: []console.Problem{}, Captures: []string{}}
-	_, err = s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	_, err = s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	out.Problems = problemsOf(err)
 	// The editor checks the rule's examples with the exceptions of the catalog in service.
 	policy, err := s.policy(ctx)
@@ -279,7 +278,7 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 // document walked by the engine, or explicit field text. Text with endpoint,
 // path or key keeps that context literally; bare text is the legacy
 // selector-only sample. Both inputs together are invalid.
-func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key string, field *catalog.FieldSelector, maxBytes int) (engine.EvaluationCase, error) {
+func evaluationInput(doc *console.EvaluationDocument, text, endpoint, path, key string, field *rules.FieldSelector, maxBytes int) (engine.EvaluationCase, error) {
 	if doc != nil {
 		if len(doc.Body) > maxBytes {
 			return engine.EvaluationCase{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "document.body", Message: "document exceeds limits.max_bytes"}
@@ -386,7 +385,7 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 		return console.DraftResult{}, err
 	}
 	out := console.DraftResult{Meta: s.meta(), Revision: s.revision(), Validation: v, Shadowed: []console.SampleFinding{}, Lost: []console.SampleFinding{}}
-	d, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	d, err := s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	if err != nil {
 		return out, nil
 	}
@@ -466,7 +465,7 @@ func (s *Services) Examples(ctx context.Context, req console.ExamplesRequest) (c
 	}
 	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
-	d, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	d, err := s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	if err != nil {
 		return console.ExamplesResult{}, mapped(err)
 	}
@@ -515,7 +514,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	}
 	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
-	d, err := s.h.control.Draft([]byte(req.Source), domain.RuleID(req.Replaces))
+	d, err := s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	if err != nil {
 		return console.BacktestResult{}, mapped(err)
 	}
@@ -528,7 +527,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	id := string(d.Rule.ID)
 	before, after, observed := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	out := console.BacktestResult{Meta: s.meta(), Revision: s.revision(), SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
-	counts, err := s.h.replay(ctx, limit, current, candidate, req.IncludeObserve || d.Rule.Action == domain.Observe,
+	counts, err := s.h.replay(ctx, limit, current, candidate, req.IncludeObserve || d.Rule.Action == rules.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
 				before[f.RuleID]++
@@ -607,17 +606,17 @@ func (s *Services) SetActions(ctx context.Context, req console.ActionsRequest) (
 	if len(req.Rules) == 0 || len(req.Rules) > 5000 {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "rules", Message: "between 1 and 5000 rules are required"}
 	}
-	ids := make([]domain.RuleID, 0, len(req.Rules))
+	ids := make([]rules.RuleID, 0, len(req.Rules))
 	seen := map[string]bool{}
 	for _, r := range req.Rules {
 		if r == "" || seen[r] {
 			return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "rules", Message: "rule IDs must be unique and nonempty"}
 		}
 		seen[r] = true
-		ids = append(ids, domain.RuleID(r))
+		ids = append(ids, rules.RuleID(r))
 	}
-	action := domain.RuleAction(req.Action)
-	if action.Validate() != nil || !validTTL(req.TTLSeconds) || (req.TTLSeconds != 0 && action == domain.Enforce) {
+	action := rules.RuleAction(req.Action)
+	if action.Validate() != nil || !validTTL(req.TTLSeconds) || (req.TTLSeconds != 0 && action == rules.Enforce) {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "ttl_seconds", Message: "invalid action or TTL"}
 	}
 	if err := s.h.control.SetActionsFor(ids, action, time.Duration(req.TTLSeconds)*time.Second, audit); err != nil {
@@ -632,7 +631,7 @@ func (s *Services) readViewGuard(ctx context.Context, rule string) error {
 	if has(p, console.ScopeReveal) {
 		return nil
 	}
-	if src, err := s.h.control.Source(domain.RuleID(rule)); err == nil && hasExamples(src.YAML) {
+	if src, err := s.h.control.Source(rules.RuleID(rule)); err == nil && hasExamples(src.YAML) {
 		return console.Fail(console.ErrForbidden, "the rule has examples; saving needs the reveal scope")
 	}
 	return nil
@@ -646,14 +645,14 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 	if len(req.Source) > maxRuleSource {
 		return console.ChangeResult{}, console.Fail(console.ErrInvalid, "rule source too large")
 	}
-	rule, err := catalog.DecodeRule([]byte(req.Source))
+	rule, err := rules.DecodeRule([]byte(req.Source))
 	if err != nil {
 		return console.ChangeResult{}, mapped(err)
 	}
 	if string(rule.ID) != req.Rule {
 		return console.ChangeResult{}, mapped(rulesmgr.ErrRename)
 	}
-	replaces := domain.RuleID(req.Rule)
+	replaces := rules.RuleID(req.Rule)
 	switch {
 	case req.Create && req.ExpectedVersion != "":
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "a new rule has no version"}
@@ -677,14 +676,14 @@ func (s *Services) Delete(ctx context.Context, req console.DeleteRuleRequest) (c
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	src, err := s.h.control.Source(domain.RuleID(req.Rule))
+	src, err := s.h.control.Source(rules.RuleID(req.Rule))
 	if err != nil {
 		return console.ChangeResult{}, mapped(err)
 	}
 	if req.ExpectedVersion == "" || req.ExpectedVersion != src.Version {
 		return console.ChangeResult{}, mapped(rulesmgr.ErrRuleChanged)
 	}
-	if err := s.h.control.DeleteRule(domain.RuleID(req.Rule), audit); err != nil {
+	if err := s.h.control.DeleteRule(rules.RuleID(req.Rule), audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
 	}
 	return s.changed(id), nil
@@ -701,7 +700,7 @@ func (s *Services) Reload(ctx context.Context, req console.Mutation) (console.Ch
 	return s.changed(id), nil
 }
 
-func exceptionYAML(e catalog.Exception, revealed bool) string {
+func exceptionYAML(e rules.Exception, revealed bool) string {
 	if !revealed {
 		e.Value, e.Pattern = "", ""
 	}
@@ -754,12 +753,12 @@ func (s *Services) Exceptions(ctx context.Context, req console.ListRequest) (con
 	return out, nil
 }
 
-func (s *Services) exceptionChange(ctx context.Context, req console.ExceptionRequest, op console.Operation, apply func(catalog.Exception, rulesmgr.Audit) error) (console.ChangeResult, error) {
+func (s *Services) exceptionChange(ctx context.Context, req console.ExceptionRequest, op console.Operation, apply func(rules.Exception, rulesmgr.Audit) error) (console.ChangeResult, error) {
 	audit, id, err := s.mutation(ctx, req.Mutation, op, console.ScopeReveal)
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	var e catalog.Exception
+	var e rules.Exception
 	if err := yaml.Unmarshal([]byte(req.Exception.YAML), &e); err != nil || len(req.Exception.YAML) > maxAuditBody {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "exception.yaml", Message: "invalid exception"}
 	}
@@ -778,11 +777,11 @@ func (s *Services) RemoveException(ctx context.Context, req console.ExceptionReq
 	return s.exceptionChange(ctx, req, console.OpRulesExceptionRemove, s.controlRemoveException)
 }
 
-func (s *Services) controlAddException(e catalog.Exception, a rulesmgr.Audit) error {
+func (s *Services) controlAddException(e rules.Exception, a rulesmgr.Audit) error {
 	return s.h.control.AddException(e, a)
 }
 
-func (s *Services) controlRemoveException(e catalog.Exception, a rulesmgr.Audit) error {
+func (s *Services) controlRemoveException(e rules.Exception, a rulesmgr.Audit) error {
 	return s.h.control.RemoveException(e, a)
 }
 
@@ -857,10 +856,10 @@ func (s *Services) PackRollback(ctx context.Context, req console.PackChangeReque
 	return s.packChange(ctx, req, console.OpRulesPackRollback, true)
 }
 
-func ruleIDs(rules []string) []domain.RuleID {
-	out := make([]domain.RuleID, 0, len(rules))
-	for _, r := range rules {
-		out = append(out, domain.RuleID(r))
+func ruleIDs(ids []string) []rules.RuleID {
+	out := make([]rules.RuleID, 0, len(ids))
+	for _, r := range ids {
+		out = append(out, rules.RuleID(r))
 	}
 	return out
 }

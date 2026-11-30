@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulebundle"
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 var ErrPackPreview = errors.New("Набор или каталог изменился. Просмотрите изменения заново.")
@@ -66,8 +66,8 @@ func (m *Manager) bundleStatus(out *Status) {
 	}
 }
 
-func (m *Manager) bundleLayers(replace *managedSource, candidate *rulebundle.Artifact) []catalog.LayerFile {
-	var layers []catalog.LayerFile
+func (m *Manager) bundleLayers(replace *managedSource, candidate *rulebundle.Artifact) []rules.LayerFile {
+	var layers []rules.LayerFile
 	for _, s := range m.sources {
 		a := s.active
 		if s == replace {
@@ -75,7 +75,7 @@ func (m *Manager) bundleLayers(replace *managedSource, candidate *rulebundle.Art
 		}
 		label := a.Bundle.Name + "@" + a.Bundle.Version
 		for _, f := range a.Bundle.Files {
-			l := catalog.LayerFile{Name: label + "/" + f.Name, Data: []byte(f.Content)}
+			l := rules.LayerFile{Name: label + "/" + f.Name, Data: []byte(f.Content)}
 			if !s.remote {
 				l.Pack = label
 			}

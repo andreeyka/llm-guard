@@ -15,7 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 const (
@@ -54,7 +54,7 @@ func (b Bundle) validate() error {
 	seen := make(map[string]bool, len(b.Files))
 	size := 0
 	for _, f := range b.Files {
-		if path.Base(f.Name) != f.Name || strings.Contains(f.Name, "\\") || strings.HasPrefix(f.Name, ".") || !strings.HasSuffix(f.Name, ".yaml") || f.Name == catalog.ConsoleFile || strings.IndexFunc(f.Name, unicode.IsControl) >= 0 {
+		if path.Base(f.Name) != f.Name || strings.Contains(f.Name, "\\") || strings.HasPrefix(f.Name, ".") || !strings.HasSuffix(f.Name, ".yaml") || f.Name == rules.ConsoleFile || strings.IndexFunc(f.Name, unicode.IsControl) >= 0 {
 			return fmt.Errorf("Недопустимое имя файла проекта %q.", f.Name)
 		}
 		if seen[f.Name] {
@@ -74,7 +74,7 @@ func Decode(data []byte) (Bundle, error) {
 	if len(data) > MaxBytes {
 		return b, errors.New("Размер набора превышает 8 МиБ.")
 	}
-	if err := catalog.DecodeStrictDocument(data, &b); err != nil {
+	if err := rules.DecodeStrictDocument(data, &b); err != nil {
 		return b, err
 	}
 	return b, b.validate()

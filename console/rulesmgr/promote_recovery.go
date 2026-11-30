@@ -11,8 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 const promotionFile = ".console-promotion.json"
@@ -23,7 +22,7 @@ type pendingPromotion struct {
 	Target                 string
 	OldTarget, NewTarget   string
 	OldConsole, NewConsole string
-	IDs                    []domain.RuleID
+	IDs                    []rules.RuleID
 	Audit                  Audit
 }
 
@@ -69,7 +68,7 @@ func (m *Manager) recoverPromotion(in *inputs) error {
 	}
 	var record pendingPromotion
 	if err := json.Unmarshal(data, &record); err != nil {
-		return &catalog.LayerError{File: promotionFile, Err: err}
+		return &rules.LayerError{File: promotionFile, Err: err}
 	}
 	target, console := in.files[rulesPrefix+record.Target], in.files[rulesPrefix+RulesFile]
 	if target != record.NewTarget || console != record.OldConsole || target == "" || console == "" {
@@ -89,7 +88,7 @@ func (m *Manager) recoverPromotion(in *inputs) error {
 	if err != nil {
 		return err
 	}
-	selected := make(map[domain.RuleID]bool, len(record.IDs))
+	selected := make(map[rules.RuleID]bool, len(record.IDs))
 	for _, id := range record.IDs {
 		selected[id] = true
 	}
@@ -125,6 +124,6 @@ func (m *Manager) recoverPromotion(in *inputs) error {
 	return nil
 }
 
-func logPromotion(target string, ids []domain.RuleID, audit Audit) {
+func logPromotion(target string, ids []rules.RuleID, audit Audit) {
 	slog.Info("console rules promoted", "trigger", TriggerPromote, "target", target, "rules", ids, "actor", audit.Actor, "reason", audit.Reason, "remote", audit.Remote)
 }

@@ -11,24 +11,24 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 type promotionRecorder struct {
 	RuleControl
 	target  string
-	ids     []domain.RuleID
+	ids     []rules.RuleID
 	audit   rulesmgr.Audit
 	preview string
 	writes  int
 }
 
-func (p *promotionRecorder) PromotionPatch(target string, ids []domain.RuleID) (rulesmgr.PromotionPreview, error) {
+func (p *promotionRecorder) PromotionPatch(target string, ids []rules.RuleID) (rulesmgr.PromotionPreview, error) {
 	p.target, p.ids = target, ids
 	return rulesmgr.PromotionPreview{Patch: "--- /dev/null\n+++ b/rules.d/project.yaml\n", ETag: `"reviewed"`}, nil
 }
 
-func (p *promotionRecorder) Promote(target string, ids []domain.RuleID, audit rulesmgr.Audit, preview ...string) error {
+func (p *promotionRecorder) Promote(target string, ids []rules.RuleID, audit rulesmgr.Audit, preview ...string) error {
 	p.target, p.ids, p.audit = target, ids, audit
 	if len(preview) > 0 {
 		p.preview = preview[0]
@@ -71,7 +71,7 @@ func TestPromotionCapabilities(t *testing.T) {
 			w = promotionRequest(h, "GET", path+"?target=project.yaml&id=email&id=phone", "")
 			if tc.control {
 				if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || !strings.HasPrefix(w.Body.String(), "--- ") ||
-					control.target != "project.yaml" || !slices.Equal(control.ids, []domain.RuleID{"email", "phone"}) {
+					control.target != "project.yaml" || !slices.Equal(control.ids, []rules.RuleID{"email", "phone"}) {
 					t.Fatalf("preview %d %s: %+v", w.Code, w.Body, control)
 				}
 			} else if w.Code != 404 || control.target != "" {
@@ -114,7 +114,7 @@ func TestPromotionSelectionAndWriteGuards(t *testing.T) {
 		}
 	}
 	w := promotionRequest(h, "POST", path, `{"target":"local.yaml","ids":["phone"],"preview":"opaque"}`)
-	if w.Code != 200 || control.target != "local.yaml" || !slices.Equal(control.ids, []domain.RuleID{"phone"}) || control.writes != 1 || control.preview != "opaque" {
+	if w.Code != 200 || control.target != "local.yaml" || !slices.Equal(control.ids, []rules.RuleID{"phone"}) || control.writes != 1 || control.preview != "opaque" {
 		t.Fatalf("promote selection %d: %+v", w.Code, control)
 	}
 }
@@ -155,7 +155,7 @@ func TestPromotionConflictNamesFilesAndRule(t *testing.T) {
 	if token == "" {
 		t.Fatalf("invalid ETag %q", token)
 	}
-	if err := manager.SetAction("phone_international", domain.Observe); err != nil {
+	if err := manager.SetAction("phone_international", rules.Observe); err != nil {
 		t.Fatal(err)
 	}
 	request := func(token string) *httptest.ResponseRecorder {

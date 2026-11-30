@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,10 +24,10 @@ var Builtin embed.FS
 const CompatibleID = "compatible"
 
 type Entry struct {
-	ID      string            `yaml:"id"`
-	URL     string            `yaml:"url"`
-	Format  domain.WireFormat `yaml:"format,omitempty"`
-	Support string            `yaml:"support,omitempty"`
+	ID      string        `yaml:"id"`
+	URL     string        `yaml:"url"`
+	Format  engine.Format `yaml:"format,omitempty"`
+	Support string        `yaml:"support,omitempty"`
 	// WebSocket names the protocol of the registry's websocket section that
 	// a WebSocket session to this operation speaks. Without it an upgrade is
 	// refused (websocket_unsupported) under on_unsupported.
@@ -38,10 +38,10 @@ type Entry struct {
 // OpenAI-compatible /v1/chat/completions. A POST to it is protected like a
 // registered endpoint: it is masked, or refused under on_unsupported.
 type Compatible struct {
-	ID        string            `yaml:"id"`
-	Path      string            `yaml:"path"`
-	Format    domain.WireFormat `yaml:"format"`
-	WebSocket string            `yaml:"websocket,omitempty"`
+	ID        string        `yaml:"id"`
+	Path      string        `yaml:"path"`
+	Format    engine.Format `yaml:"format"`
+	WebSocket string        `yaml:"websocket,omitempty"`
 }
 
 // WebSocket describes a message protocol carried by WebSocket sessions to
@@ -49,8 +49,8 @@ type Compatible struct {
 // which server events end the answer to a masked message. A message whose
 // type the protocol does not name is refused.
 type WebSocket struct {
-	ID     string            `yaml:"id"`
-	Format domain.WireFormat `yaml:"format"`
+	ID     string        `yaml:"id"`
+	Format engine.Format `yaml:"format"`
 	// TypeField is the top-level JSON member that names the type of every
 	// message, in both directions.
 	TypeField string `yaml:"type_field"`
@@ -254,7 +254,7 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				}
 				ids[p.ID] = true
 				switch p.Format {
-				case domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
+				case engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini:
 				default:
 					return nil, fmt.Errorf("%s: compatible paths need a known format, not %q", p.ID, p.Format)
 				}
@@ -284,7 +284,7 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 					e.Support = "supported"
 				}
 				switch e.Format {
-				case "auto", domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
+				case "auto", engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini:
 				default:
 					return nil, fmt.Errorf("%s: unknown endpoint format %q", e.ID, e.Format)
 				}
@@ -338,7 +338,7 @@ func (w WebSocket) validate() error {
 		return errors.New("negative turn_wait")
 	}
 	switch w.Format {
-	case domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini:
+	case engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini:
 	default:
 		return fmt.Errorf("unknown format %q", w.Format)
 	}

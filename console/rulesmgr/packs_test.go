@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulebundle"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func packFile(t *testing.T, path, version, action string) {
@@ -114,14 +114,14 @@ func TestRemoteRetainsLastGoodCatalog(t *testing.T) {
 	if _, err = m.PromotionPatch("team.yaml", nil); !errors.Is(err, ErrRemotePromotion) {
 		t.Fatal(err)
 	}
-	if err = m.SetActionsFor([]domain.RuleID{"email"}, domain.Enforce, 0, Audit{}); err != nil {
+	if err = m.SetActionsFor([]rules.RuleID{"email"}, rules.Enforce, 0, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	packFile(t, path, "two", "disabled")
 	m.refreshSource(context.Background(), m.sources[0])
 	before := m.Snapshot()
 	email, _ := before.Rule("email")
-	if change.Trigger != TriggerRemote || email.Action != domain.Enforce || len(m.Status().Changed) != 0 {
+	if change.Trigger != TriggerRemote || email.Action != rules.Enforce || len(m.Status().Changed) != 0 {
 		t.Fatal(change.Trigger, email.Action, m.Status().Changed)
 	}
 	packFile(t, path, "bad", "invalid")
@@ -174,7 +174,7 @@ func TestLocalPackSourceInsideRulesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	email, _ := m.Snapshot().Rule("email")
-	if email.Action != domain.Disabled || m.Snapshot().Sources["email"].Pack != "team@v1" {
+	if email.Action != rules.Disabled || m.Snapshot().Sources["email"].Pack != "team@v1" {
 		t.Fatal(email.Action, m.Snapshot().Sources["email"])
 	}
 	packFile(t, path, "v2", "enforce")
@@ -271,7 +271,7 @@ func TestBundleBootstrapIsOneCatalogInConfigOrder(t *testing.T) {
 	}
 	rule, _ := m.Snapshot().Rule("email")
 	src := m.Snapshot().Sources["email"]
-	if rule.Action != domain.Enforce || src.Pack != "second@release/1" || !slices.Equal(src.Layers, []string{"first@release/1/policy.yaml", "second@release/1/policy.yaml", "common@release/1/policy.yaml"}) {
+	if rule.Action != rules.Enforce || src.Pack != "second@release/1" || !slices.Equal(src.Layers, []string{"first@release/1/policy.yaml", "second@release/1/policy.yaml", "common@release/1/policy.yaml"}) {
 		t.Fatal(src, rule.Action)
 	}
 }

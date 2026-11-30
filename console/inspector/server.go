@@ -18,8 +18,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/console/ui"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 var webFiles = ui.Files()
@@ -56,20 +55,20 @@ type Status struct {
 type RuleControl interface {
 	ChangePack(source string, rollback bool, digest string, audit rulesmgr.Audit) error
 	Snapshot() *rulesmgr.Snapshot
-	SetActionsFor([]domain.RuleID, domain.RuleAction, time.Duration, rulesmgr.Audit) error
+	SetActionsFor([]rules.RuleID, rules.RuleAction, time.Duration, rulesmgr.Audit) error
 	ReloadBy(rulesmgr.Trigger) error
 	ReloadAudited(rulesmgr.Audit) error
 	Guard(expected string, f func(revision string) error) error
-	Source(domain.RuleID) (rulesmgr.RuleSource, error)
-	Draft(source []byte, replaces domain.RuleID) (*rulesmgr.Draft, error)
-	SaveRule(source []byte, replaces domain.RuleID, audit ...rulesmgr.Audit) (domain.RuleID, error)
-	SaveRuleAtVersion(source []byte, replaces domain.RuleID, version string, audit rulesmgr.Audit) (domain.RuleID, error)
-	DeleteRule(domain.RuleID, ...rulesmgr.Audit) error
+	Source(rules.RuleID) (rulesmgr.RuleSource, error)
+	Draft(source []byte, replaces rules.RuleID) (*rulesmgr.Draft, error)
+	SaveRule(source []byte, replaces rules.RuleID, audit ...rulesmgr.Audit) (rules.RuleID, error)
+	SaveRuleAtVersion(source []byte, replaces rules.RuleID, version string, audit rulesmgr.Audit) (rules.RuleID, error)
+	DeleteRule(rules.RuleID, ...rulesmgr.Audit) error
 	Exceptions() []rulesmgr.ExceptionEntry
-	AddException(catalog.Exception, rulesmgr.Audit) error
-	RemoveException(catalog.Exception, rulesmgr.Audit) error
-	PromotionPatch(string, []domain.RuleID) (rulesmgr.PromotionPreview, error)
-	Promote(string, []domain.RuleID, rulesmgr.Audit, ...string) error
+	AddException(rules.Exception, rulesmgr.Audit) error
+	RemoveException(rules.Exception, rulesmgr.Audit) error
+	PromotionPatch(string, []rules.RuleID) (rulesmgr.PromotionPreview, error)
+	Promote(string, []rules.RuleID, rulesmgr.Audit, ...string) error
 }
 
 // RuleHistory lists recorded rule changes. *rulehistory.Store implements it.

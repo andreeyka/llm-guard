@@ -8,7 +8,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -62,7 +62,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		return Status{StoreOriginals: true, StoreBodies: true, BodyLimitBytes: journal.BodyLimit, RetentionSeconds: 3600}
 	}
 	svc := NewServices(instance, "proxy", WithCatalog(store, manager), status, WithRuleControl(manager), WithRuleStatus(manager.Status),
-		WithAnalytics(store, true, true), WithRuleCosts(manager.Costs), WithPackPreview(manager.PreviewPack), WithEvaluation(evaluationtest.Service(t)))
+		WithAnalytics(store, true, true), WithRuleCosts(func() rulesmgr.Costs { return rulesmgr.CostsOf(engine.RuleCosts{SampleRate: 32}, time.Time{}) }), WithPackPreview(manager.PreviewPack), WithEvaluation(evaluationtest.Service(t)))
 	return &serviceFixture{t: t, svc: svc, store: store, manager: manager}
 }
 
@@ -374,7 +374,7 @@ func TestServicesSentRequestNeedsPrivateCopy(t *testing.T) {
 // show it without reveal (review B2), neither as body nor as conversation.
 func TestServicesObservedOriginalsNeedReveal(t *testing.T) {
 	f := newServiceFixture(t)
-	if err := f.manager.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, 0, rulesmgr.Audit{}); err != nil {
+	if err := f.manager.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, 0, rulesmgr.Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -534,7 +534,7 @@ func TestPathAdaptersAndStrictBodies(t *testing.T) {
 	if res := call(console.OpRulesAction, "email", `{`+mut+`,"action":"observe","ttl_seconds":0}`); res.Problem != nil {
 		t.Fatalf("rule-action?rule=email: %+v", res.Problem)
 	}
-	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != domain.Observe {
+	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != rules.Observe {
 		t.Fatal("single action not applied", a.Action)
 	}
 	rev = f.manager.Snapshot().Revision
@@ -546,7 +546,7 @@ func TestPathAdaptersAndStrictBodies(t *testing.T) {
 	if res := call(console.OpRulesAction, "email", `{`+mut+`,"action":"enforce","ttl_seconds":0}}`); res.Problem == nil || res.Problem.Code != console.CodeInvalid {
 		t.Fatalf("trailing garbage accepted: %+v", res)
 	}
-	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != domain.Observe {
+	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != rules.Observe {
 		t.Fatal("a refused request changed the rule")
 	}
 	verdict := `{` + mut + `,"verdict":{"fingerprint":"0123456789abcdef","verdict":"confirmed","flow_id":"masked","hit_id":"h1"}}`
@@ -713,7 +713,7 @@ func TestServicesKeepEngineEventData(t *testing.T) {
 func TestServicesPackPreviewParity(t *testing.T) {
 	f := newServiceFixture(t)
 	before := f.manager.Snapshot()
-	if err := f.manager.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, 0, rulesmgr.Audit{}); err != nil {
+	if err := f.manager.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, 0, rulesmgr.Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	after := f.manager.Snapshot()

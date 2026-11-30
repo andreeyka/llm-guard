@@ -5,7 +5,6 @@ import (
 	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/catalog"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -230,8 +229,9 @@ func TestEditorSchemaFromEngineRegistries(t *testing.T) {
 			t.Fatalf("macro %q", m.ID)
 		}
 	}
-	if !reflect.DeepEqual(s.Formats, catalog.LayoutFormatFields) {
-		t.Fatalf("formats %v, want %v", s.Formats, catalog.LayoutFormatFields)
+	// The engine's template registry is the source; the schema relays it whole.
+	if len(s.Formats) != 10 || !reflect.DeepEqual(s.Formats["host_port"], []string{"host", "port"}) || !slices.Contains(s.Formats["uri"], "query.*") {
+		t.Fatalf("formats %v", s.Formats)
 	}
 	if !slices.Contains(s.Endpoints, "compatible") || s.RulesFile == "" {
 		t.Fatal(s.Endpoints, s.RulesFile)

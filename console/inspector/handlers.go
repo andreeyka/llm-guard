@@ -16,7 +16,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/journal"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 type handlers struct {
@@ -140,6 +140,6 @@ func (d *switchDuration) UnmarshalJSON(data []byte) error {
 
 type switchRequest struct {
 	changeNote
-	Action domain.RuleAction `json:"action"`
-	For    switchDuration    `json:"for,omitempty"`
+	Action rules.RuleAction `json:"action"`
+	For    switchDuration   `json:"for,omitempty"`
 }

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func promotionManager(t *testing.T, files map[string][]byte) *Manager {
@@ -73,7 +73,7 @@ func TestPromoteSelectedIntoProject(t *testing.T) {
 		RulesFile:   doc("{id: email, override: true, action: observe}", added, "{id: phone_international, override: true, action: observe}"),
 	})
 	before := m.Snapshot()
-	selected := []domain.RuleID{"local-foo", "email"}
+	selected := []rules.RuleID{"local-foo", "email"}
 	if err := m.Promote("Team.yaml", selected, Audit{}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestPromoteRefusesLayeringAndTemporaryRules(t *testing.T) {
 	if m.Snapshot() != before || len(m.Status().Changed) != 0 {
 		t.Fatal("rejected move changed files")
 	}
-	if err := m.SetActionsFor([]domain.RuleID{"email"}, "disabled", time.Hour, Audit{}); err != nil {
+	if err := m.SetActionsFor([]rules.RuleID{"email"}, "disabled", time.Hour, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Promote("z.yaml", nil, Audit{}); !errors.Is(err, ErrPromotionConflict) {
@@ -177,7 +177,7 @@ func TestPromotionValidatesTargetAndSelection(t *testing.T) {
 			t.Error(target, err)
 		}
 	}
-	for _, ids := range [][]domain.RuleID{{}, {"email"}, {"local-foo", "absent"}} {
+	for _, ids := range [][]rules.RuleID{{}, {"email"}, {"local-foo", "absent"}} {
 		if err := m.Promote("project.yaml", ids, Audit{}); err == nil {
 			t.Error(ids)
 		}
@@ -191,7 +191,7 @@ func TestInterruptedPromotionRecoversConsoleCreatedRule(t *testing.T) {
 	console := append(doc(added, "{id: email, override: true, action: observe}"), []byte("exceptions: [{value: public-demo}]\n")...)
 	m := promotionManager(t, map[string][]byte{RulesFile: console})
 	before := m.Snapshot()
-	p, err := m.preparePromotion(before, "team.yaml", []domain.RuleID{"local-foo"})
+	p, err := m.preparePromotion(before, "team.yaml", []rules.RuleID{"local-foo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,11 +270,11 @@ func TestPromotionPreservesNewRuleOrder(t *testing.T) {
 	second := strings.Replace(added, "local-foo", "second", 1)
 	m := promotionManager(t, map[string][]byte{RulesFile: doc(first, second)})
 	before := m.Snapshot()
-	if err := m.Promote("team.yaml", []domain.RuleID{"second"}, Audit{}); !errors.Is(err, ErrPromotionConflict) || !strings.Contains(err.Error(), RulesFile) {
+	if err := m.Promote("team.yaml", []rules.RuleID{"second"}, Audit{}); !errors.Is(err, ErrPromotionConflict) || !strings.Contains(err.Error(), RulesFile) {
 		t.Fatal("accepted precedence change", err)
 	}
 	// The API selection order must not become detection precedence.
-	if err := m.Promote("team.yaml", []domain.RuleID{"second", "first"}, Audit{}); err != nil {
+	if err := m.Promote("team.yaml", []rules.RuleID{"second", "first"}, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	if before.Revision != m.Snapshot().Revision {
@@ -303,7 +303,7 @@ func TestPromotionRecoveryRespectsManualEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, ok := m.Snapshot().Rule("email")
-	if !ok || rule.Action != domain.Disabled {
+	if !ok || rule.Action != rules.Disabled {
 		t.Fatal("replayed over a manual edit")
 	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != string(edited) {

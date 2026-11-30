@@ -1,5 +1,5 @@
 // Package rulesmgr owns the running rule catalog. It reads the rule layers
-// from disk and rule bundles, compiles them with engine/ruleset into an
+// from disk and rule bundles, compiles them with engine/rules into an
 // immutable snapshot and swaps it in atomically: on any error the running
 // snapshot stays. The console edits the top layer, console-rules.yaml,
 // through the same path.
@@ -26,16 +26,12 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/detect"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/rules"
-	"github.com/andreeyka/llm-guard/engine/ruleset"
 )
 
 // Snapshot is immutable after publication. Consumers retain it for a whole flow.
 type Snapshot struct {
-	ruleset.Set
+	rules.Set
 	Endpoints *endpoints.Catalog
 
 	in inputs
@@ -44,9 +40,9 @@ type Snapshot struct {
 // inputs is everything a snapshot is built from, as read from disk.
 type inputs struct {
 	// bundles precede local layers and retain their configured order.
-	bundles []catalog.LayerFile
+	bundles []rules.LayerFile
 	// layers are the hand-written project layers in directory order.
-	layers []catalog.LayerFile
+	layers []rules.LayerFile
 	// console is the console rules file, nil when there is none.
 	console []byte
 	routes  *endpoints.Catalog
@@ -134,8 +130,8 @@ type Manager struct {
 const ActionsFile = "console-actions.json"
 
 type actionsDoc struct {
-	Version int                                 `json:"version"`
-	Actions map[domain.RuleID]domain.RuleAction `json:"actions"`
+	Version int                               `json:"version"`
+	Actions map[rules.RuleID]rules.RuleAction `json:"actions"`
 }
 
 // ErrUnknownRule reports a rule absent from the catalog.
@@ -175,7 +171,7 @@ func CheckSources(ruleDir string, optionalRules bool, endpointDir string, option
 	return m.Status(), err
 }
 
-func CheckLayers(layers []catalog.LayerFile) error {
+func CheckLayers(layers []rules.LayerFile) error {
 	routes, err := endpoints.Load(endpoints.Builtin, nil)
 	if err != nil {
 		return err
@@ -184,8 +180,7 @@ func CheckLayers(layers []catalog.LayerFile) error {
 	return err
 }
 
-func (m *Manager) Snapshot() *Snapshot    { return m.current.Load() }
-func (m *Manager) Engine() *detect.Engine { return m.Snapshot().Engine }
+func (m *Manager) Snapshot() *Snapshot { return m.current.Load() }
 
 // Dir is the project rules directory.
 func (m *Manager) Dir() string { return m.ruleDir }
@@ -332,16 +327,16 @@ func (m *Manager) readInputs() (in inputs, legacy []byte, err error) {
 		return in, nil, err
 	}
 	if dir != nil {
-		var layers []catalog.LayerFile
+		var layers []rules.LayerFile
 		if m.remoteOnly {
 			raw, e := fs.ReadFile(dir, RulesFile)
 			if e == nil {
-				layers = []catalog.LayerFile{{Name: RulesFile, Data: raw}}
+				layers = []rules.LayerFile{{Name: RulesFile, Data: raw}}
 			} else if !errors.Is(e, fs.ErrNotExist) {
 				return in, nil, e
 			}
 		} else {
-			layers, err = catalog.ReadLayers(dir, m.excluded...)
+			layers, err = rules.ReadLayers(dir, m.excluded...)
 		}
 		if err != nil {
 			return in, nil, err
@@ -370,7 +365,7 @@ func (m *Manager) readInputs() (in inputs, legacy []byte, err error) {
 		return in, nil, err
 	}
 	if in.routes, err = endpoints.Load(endpoints.Builtin, ed); err != nil {
-		return in, nil, &catalog.LayerError{File: "endpoints", Err: err}
+		return in, nil, &rules.LayerError{File: "endpoints", Err: err}
 	}
 	return in, legacy, nil
 }
@@ -488,7 +483,7 @@ func (m *Manager) reloadLocked(trigger Trigger, audit Audit) error {
 func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, error) {
 	var doc actionsDoc
 	if err := json.Unmarshal(legacy, &doc); err != nil || doc.Version != 1 {
-		return nil, &catalog.LayerError{File: ActionsFile, Err: errors.New("invalid console actions")}
+		return nil, &rules.LayerError{File: ActionsFile, Err: errors.New("invalid console actions")}
 	}
 	console, err := parseConsole(next.in.console)
 	if err != nil {
@@ -497,7 +492,7 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 	for _, id := range slices.Sorted(maps.Keys(doc.Actions)) {
 		a := doc.Actions[id]
 		if a.Validate() != nil {
-			return nil, &catalog.LayerError{File: ActionsFile, Err: fmt.Errorf("invalid action for %s", id)}
+			return nil, &rules.LayerError{File: ActionsFile, Err: fmt.Errorf("invalid action for %s", id)}
 		}
 		if err = console.setAction(next, id, a); errors.Is(err, ErrUnknownRule) {
 			// A switch for a rule absent now waits, as it did in the old file.
@@ -574,11 +569,11 @@ func (s *Snapshot) Spec() engine.PolicySpec {
 // build compiles a snapshot: the hand-written layers, then the console layer.
 // The endpoint routes are part of its revision.
 func (m *Manager) build(in inputs) (*Snapshot, error) {
-	var console *catalog.LayerFile
+	var console *rules.LayerFile
 	if in.console != nil {
-		console = &catalog.LayerFile{Name: RulesFile, Data: in.console}
+		console = &rules.LayerFile{Name: RulesFile, Data: in.console}
 	}
-	set, err := ruleset.Compile(ruleset.Input{Builtins: rules.FS, Layers: slices.Concat(in.bundles, in.layers), Console: console, Bound: []any{in.routes.Entries()}})
+	set, err := rules.Compile(rules.Input{Layers: slices.Concat(in.bundles, in.layers), Console: console, Bound: []any{in.routes.Entries()}})
 	if err != nil {
 		return nil, err
 	}
@@ -726,11 +721,11 @@ func Describe(err error) *Problem {
 		return &Problem{File: RulesFile, Kind: "console_changed", Message: err.Error()}
 	}
 	p := &Problem{Kind: "io", Message: err.Error()}
-	var le *catalog.LayerError
+	var le *rules.LayerError
 	if errors.As(err, &le) {
 		p.File = le.File
 	}
-	var ce *catalog.ConfigError
+	var ce *rules.ConfigError
 	if errors.As(err, &ce) {
 		p.Kind, p.Rule, p.Field, p.Detail, p.Message = string(ce.Kind), string(ce.RuleID), ce.Field, ce.Detail, ce.Kind.Description()
 	} else if le != nil {
@@ -805,7 +800,7 @@ func (m *Manager) Status() Status {
 	return out
 }
 
-// Costs is the sampled scanning cost of each rule since the running catalog was built.
+// Costs is the sampled scanning cost of each rule since the running policy was compiled.
 type Costs struct {
 	Since time.Time `json:"since"`
 	// SampleRate: one Detect call in SampleRate is timed.
@@ -825,20 +820,16 @@ type RuleCost struct {
 	Candidates int64  `json:"candidates"`
 }
 
-func (m *Manager) Costs() Costs {
-	snap := m.Snapshot()
-	m.statusMu.Lock()
-	since := m.status.loadedAt
-	m.statusMu.Unlock()
-	out := Costs{Since: since, SampleRate: detect.CostSample, Rules: []RuleCost{}}
-	calls, costs := snap.Engine.Costs()
-	out.Calls = calls
-	for _, c := range costs {
-		out.Rules = append(out.Rules, RuleCost{Rule: string(c.Rule), Mode: string(domain.Enforce), Scans: c.Scans, NS: c.NS, Candidates: c.Candidates})
-	}
-	out.ObserveCalls, costs = snap.Engine.Observer().Costs()
-	for _, c := range costs {
-		out.Rules = append(out.Rules, RuleCost{Rule: string(c.Rule), Mode: string(domain.Observe), Scans: c.Scans, NS: c.NS, Candidates: c.Candidates})
+// CostsOf reports the sampled rule costs of the policy that serves the
+// exchanges, compiled at since.
+func CostsOf(c engine.RuleCosts, since time.Time) Costs {
+	out := Costs{Since: since, SampleRate: c.SampleRate, Calls: c.Calls, ObserveCalls: c.ObserveCalls, Rules: []RuleCost{}}
+	for _, r := range c.Rules {
+		mode := rules.Enforce
+		if r.Observe {
+			mode = rules.Observe
+		}
+		out.Rules = append(out.Rules, RuleCost{Rule: r.Rule, Mode: string(mode), Scans: r.Scans, NS: r.NS, Candidates: r.Candidates})
 	}
 	return out
 }

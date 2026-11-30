@@ -18,7 +18,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func send(w http.ResponseWriter, data any, err error) {
@@ -194,12 +194,12 @@ func (n changeNote) audit(w http.ResponseWriter, r *http.Request) (rulesmgr.Audi
 	}
 	return audit, true
 }
-func (h handlers) switchRules(w http.ResponseWriter, r *http.Request, ids []domain.RuleID, req switchRequest) bool {
+func (h handlers) switchRules(w http.ResponseWriter, r *http.Request, ids []rules.RuleID, req switchRequest) bool {
 	if len(ids) == 0 || len(ids) > 5000 || req.Action.Validate() != nil {
 		http.Error(w, "invalid ids or action", http.StatusBadRequest)
 		return false
 	}
-	if req.For != 0 && req.Action == domain.Enforce {
+	if req.For != 0 && req.Action == rules.Enforce {
 		http.Error(w, "invalid switch duration", http.StatusBadRequest)
 		return false
 	}
@@ -217,16 +217,16 @@ func (h handlers) switchRules(w http.ResponseWriter, r *http.Request, ids []doma
 }
 func (h handlers) setAction(w http.ResponseWriter, r *http.Request) {
 	var req switchRequest
-	if readChange(w, r, maxAuditBody, &req) && h.switchRules(w, r, []domain.RuleID{domain.RuleID(r.PathValue("rule"))}, req) {
+	if readChange(w, r, maxAuditBody, &req) && h.switchRules(w, r, []rules.RuleID{rules.RuleID(r.PathValue("rule"))}, req) {
 		send(w, struct {
-			Action domain.RuleAction `json:"action"`
+			Action rules.RuleAction `json:"action"`
 		}{req.Action}, nil)
 	}
 }
 func (h handlers) setActions(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		switchRequest
-		IDs []domain.RuleID `json:"ids"`
+		IDs []rules.RuleID `json:"ids"`
 	}
 	if readChange(w, r, 1<<20, &req) && h.switchRules(w, r, req.IDs, req.switchRequest) {
 		send(w, struct {

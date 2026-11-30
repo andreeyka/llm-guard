@@ -13,15 +13,14 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // RulesFile is the layer the console owns. It applies on top of every
 // hand-written layer, so the console can change any rule. An entry for a rule
 // defined below it is a patch with override: true listing only the fields
 // the console changed; a rule created in the console is written in full.
-const RulesFile = catalog.ConsoleFile
+const RulesFile = rules.ConsoleFile
 
 const rulesHeader = "# Managed by the llm-guard console. Applied on top of the other rules files.\n# Hand edits are kept, but the console rewrites this file on every change.\n"
 
@@ -48,20 +47,20 @@ type consoleDoc struct {
 }
 
 func parseConsole(raw []byte) (*consoleDoc, error) {
-	fail := func(err error) error { return &catalog.LayerError{File: RulesFile, Err: err} }
+	fail := func(err error) error { return &rules.LayerError{File: RulesFile, Err: err} }
 	if raw == nil {
 		return &consoleDoc{}, nil
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fail(&catalog.ConfigError{Kind: catalog.ConfigErrorInvalidYAML, Detail: err.Error()})
+		return nil, fail(&rules.ConfigError{Kind: rules.ConfigErrorInvalidYAML, Detail: err.Error()})
 	}
 	if len(doc.Content) == 0 {
 		return &consoleDoc{}, nil
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return nil, fail(&catalog.ConfigError{Kind: catalog.ConfigErrorInvalidYAML, Detail: "not a rules document"})
+		return nil, fail(&rules.ConfigError{Kind: rules.ConfigErrorInvalidYAML, Detail: "not a rules document"})
 	}
 	// The snapshot's catalog loader has validated the shape of both sequences.
 	out := &consoleDoc{}
@@ -74,11 +73,11 @@ func parseConsole(raw []byte) (*consoleDoc, error) {
 	return out, nil
 }
 
-func entryInfo(n *yaml.Node) (id domain.RuleID, override bool) {
+func entryInfo(n *yaml.Node) (id rules.RuleID, override bool) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		switch n.Content[i].Value {
 		case "id":
-			id = domain.RuleID(n.Content[i+1].Value)
+			id = rules.RuleID(n.Content[i+1].Value)
 		case "override":
 			override = n.Content[i+1].Value == "true"
 		}
@@ -86,11 +85,11 @@ func entryInfo(n *yaml.Node) (id domain.RuleID, override bool) {
 	return id, override
 }
 
-func (d *consoleDoc) find(id domain.RuleID) int {
+func (d *consoleDoc) find(id rules.RuleID) int {
 	return slices.IndexFunc(d.entries, func(n *yaml.Node) bool { i, _ := entryInfo(n); return i == id })
 }
 
-func (d *consoleDoc) set(id domain.RuleID, node *yaml.Node) {
+func (d *consoleDoc) set(id rules.RuleID, node *yaml.Node) {
 	if i := d.find(id); i >= 0 {
 		d.entries[i] = node
 	} else {
@@ -98,7 +97,7 @@ func (d *consoleDoc) set(id domain.RuleID, node *yaml.Node) {
 	}
 }
 
-func (d *consoleDoc) remove(id domain.RuleID) bool {
+func (d *consoleDoc) remove(id rules.RuleID) bool {
 	before := len(d.entries)
 	d.entries = slices.DeleteFunc(d.entries, func(n *yaml.Node) bool { i, _ := entryInfo(n); return i == id })
 	return len(d.entries) != before
@@ -110,7 +109,7 @@ func scalar(tag, value string) *yaml.Node {
 
 // put stores rule as the console wants it to run: a patch over the rule
 // below the console, nothing when it equals that rule, or the whole rule.
-func (d *consoleDoc) put(snap *Snapshot, rule catalog.Rule) error {
+func (d *consoleDoc) put(snap *Snapshot, rule rules.Rule) error {
 	base, below := snap.Base(rule.ID)
 	if !below {
 		var node yaml.Node
@@ -120,7 +119,7 @@ func (d *consoleDoc) put(snap *Snapshot, rule catalog.Rule) error {
 		d.set(rule.ID, &node)
 		return nil
 	}
-	patch, err := catalog.Diff(base, rule)
+	patch, err := rules.Diff(base, rule)
 	if err != nil {
 		return err
 	}
@@ -135,7 +134,7 @@ func (d *consoleDoc) put(snap *Snapshot, rule catalog.Rule) error {
 	return nil
 }
 
-func (d *consoleDoc) setAction(snap *Snapshot, id domain.RuleID, action domain.RuleAction) error {
+func (d *consoleDoc) setAction(snap *Snapshot, id rules.RuleID, action rules.RuleAction) error {
 	rule, ok := snap.Rule(id)
 	if !ok {
 		return ErrUnknownRule
@@ -145,7 +144,7 @@ func (d *consoleDoc) setAction(snap *Snapshot, id domain.RuleID, action domain.R
 }
 
 // keepAction records a switch for a rule absent from the catalog.
-func (d *consoleDoc) keepAction(id domain.RuleID, action domain.RuleAction) error {
+func (d *consoleDoc) keepAction(id rules.RuleID, action rules.RuleAction) error {
 	d.set(id, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 		scalar("!!str", "id"), scalar("!!str", string(id)), scalar("!!str", "override"), scalar("!!bool", "true"),
 		scalar("!!str", "action"), scalar("!!str", string(action)),
@@ -171,7 +170,7 @@ func (d *consoleDoc) encode() ([]byte, error) {
 	buf.WriteString(rulesHeader)
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	catalog.PreserveMultilineText(root)
+	rules.PreserveMultilineText(root)
 	if err := enc.Encode(root); err != nil {
 		return nil, err
 	}
@@ -278,19 +277,19 @@ func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
 }
 
 // SetAction switches one rule at runtime and keeps the switch across restarts.
-func (m *Manager) SetAction(id domain.RuleID, action domain.RuleAction) error {
-	return m.SetActions([]domain.RuleID{id}, action)
+func (m *Manager) SetAction(id rules.RuleID, action rules.RuleAction) error {
+	return m.SetActions([]rules.RuleID{id}, action)
 }
 
 // SetActions switches several rules at once: all of them change, or none.
 // Choosing the action the layers below define drops the console entry.
-func (m *Manager) SetActions(ids []domain.RuleID, action domain.RuleAction) error {
+func (m *Manager) SetActions(ids []rules.RuleID, action rules.RuleAction) error {
 	return m.SetActionsFor(ids, action, 0, Audit{})
 }
 
 // SetActionsFor applies an audited bulk switch. A zero duration makes it permanent.
-func (m *Manager) SetActionsFor(ids []domain.RuleID, action domain.RuleAction, duration time.Duration, audit Audit) error {
-	if duration != 0 && (duration < time.Minute || duration > 30*24*time.Hour || action == domain.Enforce) {
+func (m *Manager) SetActionsFor(ids []rules.RuleID, action rules.RuleAction, duration time.Duration, audit Audit) error {
+	if duration != 0 && (duration < time.Minute || duration > 30*24*time.Hour || action == rules.Enforce) {
 		return errors.New("temporary switches require disabled or observe and a duration from 1 minute to 30 days")
 	}
 	if err := action.Validate(); err != nil {
@@ -327,7 +326,7 @@ type RuleSource struct {
 	// YAML is the rule as running.
 	YAML    string `json:"yaml"`
 	Version string `json:"version"`
-	catalog.Source
+	rules.Source
 	// Editable is kept for older consoles: the console layer can change any rule.
 	Editable bool `json:"editable"`
 	// Console is set when the console rules file defines or overrides the rule.
@@ -339,7 +338,7 @@ type RuleSource struct {
 }
 
 // Source describes a rule of the current catalog.
-func (m *Manager) Source(id domain.RuleID) (RuleSource, error) {
+func (m *Manager) Source(id rules.RuleID) (RuleSource, error) {
 	snap := m.Snapshot()
 	src, ok := snap.Sources[id]
 	if !ok {
@@ -371,7 +370,7 @@ func (m *Manager) Source(id domain.RuleID) (RuleSource, error) {
 // Draft is an unsaved rule compiled against the rest of the catalog. Its
 // analyses run through the engine's public Evaluate on the policy specs below.
 type Draft struct {
-	Rule catalog.Rule
+	Rule rules.Rule
 	// Candidate is the catalog with the draft in place; Current is in service.
 	Candidate, Current *Snapshot
 	// Alone holds only the draft, enforced, with the effective exceptions, to
@@ -383,14 +382,14 @@ type Draft struct {
 
 // Draft compiles source as a replacement for the rule replaces, or as a new
 // rule when replaces is empty. Nothing is written.
-func (m *Manager) Draft(source []byte, replaces domain.RuleID) (*Draft, error) {
+func (m *Manager) Draft(source []byte, replaces rules.RuleID) (*Draft, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.draft(source, replaces, "")
 }
 
 // SaveRule applies a draft and keeps it in the console rules file.
-func (m *Manager) SaveRule(source []byte, replaces domain.RuleID, audit ...Audit) (domain.RuleID, error) {
+func (m *Manager) SaveRule(source []byte, replaces rules.RuleID, audit ...Audit) (rules.RuleID, error) {
 	var detail Audit
 	if len(audit) > 0 {
 		detail = audit[0]
@@ -400,7 +399,7 @@ func (m *Manager) SaveRule(source []byte, replaces domain.RuleID, audit ...Audit
 
 // SaveRuleAtVersion checks the version and saves under the same lock. A versioned
 // edit that keeps the action also keeps its temporary override and restore target.
-func (m *Manager) SaveRuleAtVersion(source []byte, replaces domain.RuleID, version string, audit Audit) (domain.RuleID, error) {
+func (m *Manager) SaveRuleAtVersion(source []byte, replaces rules.RuleID, version string, audit Audit) (rules.RuleID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, err := m.draft(source, replaces, version)
@@ -416,7 +415,7 @@ func (m *Manager) SaveRuleAtVersion(source []byte, replaces domain.RuleID, versi
 // DeleteRule drops the console entry of a rule: a rule defined below the
 // console returns to that definition, a rule created in the console leaves
 // the catalog.
-func (m *Manager) DeleteRule(id domain.RuleID, audit ...Audit) error {
+func (m *Manager) DeleteRule(id rules.RuleID, audit ...Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
@@ -437,8 +436,8 @@ func (m *Manager) DeleteRule(id domain.RuleID, audit ...Audit) error {
 	return m.commit(snap, next, audit...)
 }
 
-func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (*Draft, error) {
-	rule, err := catalog.DecodeRule(source)
+func (m *Manager) draft(source []byte, replaces rules.RuleID, version string) (*Draft, error) {
+	rule, err := rules.DecodeRule(source)
 	if err != nil {
 		return nil, err
 	}
@@ -493,20 +492,20 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (
 // aloneSpec is a policy of the draft rule only, enforced, with the effective
 // exceptions. The rule is the policy's whole built-in catalog (a nil Builtins
 // would mean the shipped catalog); the exceptions apply as a layer above it.
-func aloneSpec(rule catalog.Rule, exceptions []catalog.Exception) (engine.PolicySpec, error) {
-	rule.Action = domain.Enforce
-	rules, err := yaml.Marshal(struct {
-		Version int            `yaml:"version"`
-		Rules   []catalog.Rule `yaml:"rules"`
-	}{2, []catalog.Rule{rule}})
+func aloneSpec(rule rules.Rule, exceptions []rules.Exception) (engine.PolicySpec, error) {
+	rule.Action = rules.Enforce
+	source, err := yaml.Marshal(struct {
+		Version int          `yaml:"version"`
+		Rules   []rules.Rule `yaml:"rules"`
+	}{2, []rules.Rule{rule}})
 	if err != nil {
 		return engine.PolicySpec{}, err
 	}
-	spec := engine.PolicySpec{Builtins: oneFile{name: "draft.yaml", data: rules}}
+	spec := engine.PolicySpec{Builtins: oneFile{name: "draft.yaml", data: source}}
 	if len(exceptions) > 0 {
 		layer, err := yaml.Marshal(struct {
-			Version    int                 `yaml:"version"`
-			Exceptions []catalog.Exception `yaml:"exceptions"`
+			Version    int               `yaml:"version"`
+			Exceptions []rules.Exception `yaml:"exceptions"`
 		}{2, exceptions})
 		if err != nil {
 			return engine.PolicySpec{}, err

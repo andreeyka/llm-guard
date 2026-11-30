@@ -197,6 +197,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		return nil, err
 	}
 	r.e, r.closeStore = e, closeStore
+	r.policy, r.compiled = policy, time.Now()
 	r.rules.SetPublisher(r.onRules)
 	r.runRules()
 	complete = true
@@ -274,6 +275,8 @@ type realEngine struct {
 	cfg      Config
 	problem  string
 	revision engine.Revision
+	policy   *engine.Policy // the published policy, for rule costs
+	compiled time.Time
 }
 
 // runRules starts the rules manager's background work: expiry of timed
@@ -322,6 +325,7 @@ func (r *realEngine) publish(ctx context.Context, cfg Config, snap *rulesmgr.Sna
 		return err
 	}
 	r.problem, r.revision = "", policy.Revision()
+	r.policy, r.compiled = policy, time.Now()
 	r.report("policy_published")
 	return nil
 }
@@ -351,6 +355,15 @@ func (r *realEngine) Reconfigure(ctx context.Context, cfg Config) (bool, error) 
 func (r *realEngine) Rules() *rulesmgr.Manager { return r.rules }
 
 // ControlStatus reports the last publication.
+// RuleCosts is the sampled scanning cost of each rule of the published
+// policy since it was compiled, for the portal.
+func (r *realEngine) RuleCosts() rulesmgr.Costs {
+	r.mu.Lock()
+	p, since := r.policy, r.compiled
+	r.mu.Unlock()
+	return rulesmgr.CostsOf(p.Costs(), since)
+}
+
 func (r *realEngine) ControlStatus() (engine.Revision, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -14,8 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 var (
@@ -31,7 +30,7 @@ var (
 type promotion struct {
 	next          *Snapshot
 	before, after []byte
-	ids           []domain.RuleID
+	ids           []rules.RuleID
 }
 
 type PromotionPreview struct {
@@ -41,7 +40,7 @@ type PromotionPreview struct {
 
 // PromotionPatch previews the same candidate Promote would publish. A nil
 // selection means every console rule entry, in its original precedence order.
-func (m *Manager) PromotionPatch(target string, ids []domain.RuleID) (PromotionPreview, error) {
+func (m *Manager) PromotionPatch(target string, ids []rules.RuleID) (PromotionPreview, error) {
 	p, err := m.preparePromotion(m.Snapshot(), target, ids)
 	if err != nil {
 		return PromotionPreview{}, err
@@ -56,12 +55,12 @@ func (p *promotion) etag(target string) string {
 	return strconv.Quote(digest([]byte(strings.Join(parts, "\x00"))))
 }
 
-func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.RuleID) (*promotion, error) {
+func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []rules.RuleID) (*promotion, error) {
 	if m.remoteOnly {
 		return nil, ErrRemotePromotion
 	}
 	in := snap.in
-	i, exists := slices.BinarySearchFunc(in.layers, target, func(l catalog.LayerFile, name string) int { return strings.Compare(l.Name, name) })
+	i, exists := slices.BinarySearchFunc(in.layers, target, func(l rules.LayerFile, name string) int { return strings.Compare(l.Name, name) })
 	if target == RulesFile || slices.Contains(m.excluded, target) || (!exists && !projectFilename.MatchString(target)) {
 		return nil, ErrPromotionTarget
 	}
@@ -73,12 +72,12 @@ func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.R
 	if err != nil {
 		return nil, err
 	}
-	requested := make(map[domain.RuleID]bool, len(ids))
+	requested := make(map[rules.RuleID]bool, len(ids))
 	for _, id := range ids {
 		requested[id] = true
 	}
 	var moved []*yaml.Node
-	var selected []domain.RuleID
+	var selected []rules.RuleID
 	var remaining []*yaml.Node
 	for _, entry := range console.entries {
 		id, _ := entryInfo(entry)
@@ -115,7 +114,7 @@ func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.R
 	}
 	in.files = maps.Clone(in.files)
 	in.layers = slices.Clone(in.layers)
-	layer := catalog.LayerFile{Name: target, Data: after}
+	layer := rules.LayerFile{Name: target, Data: after}
 	if exists {
 		in.layers[i] = layer
 	} else {
@@ -123,7 +122,7 @@ func (m *Manager) preparePromotion(snap *Snapshot, target string, ids []domain.R
 	}
 	next, err := m.build(in)
 	if err != nil {
-		var ce *catalog.ConfigError
+		var ce *rules.ConfigError
 		if errors.As(err, &ce) {
 			return nil, fmt.Errorf("%w: %s: проверьте правило %s в слоях %s (поле %s)", ErrPromotionConflict, target, ce.RuleID, strings.Join(snap.Sources[ce.RuleID].Layers, ", "), ce.Field)
 		}
@@ -157,10 +156,10 @@ func writableProjectFile(path, expected string, changed error) (os.FileMode, err
 		return 0, changed
 	}
 	if !info.Mode().IsRegular() {
-		return 0, &catalog.LayerError{File: filepath.Base(path), Err: ErrPromotionTarget}
+		return 0, &rules.LayerError{File: filepath.Base(path), Err: ErrPromotionTarget}
 	}
 	if info.Mode().Perm()&0222 == 0 {
-		return 0, &catalog.LayerError{File: filepath.Base(path), Err: ErrPromotionReadOnly}
+		return 0, &rules.LayerError{File: filepath.Base(path), Err: ErrPromotionReadOnly}
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
@@ -196,13 +195,13 @@ func (m *Manager) finishPromotionFiles(next *Snapshot, target, hash string) erro
 		if _, err := writableProjectFile(filepath.Join(m.ruleDir, RulesFile), next.in.files[rulesPrefix+RulesFile], ErrConsoleChanged); err != nil {
 			return err
 		}
-		return checkFileHash(filepath.Join(m.ruleDir, target), hash, &catalog.LayerError{File: target, Err: ErrTargetChanged})
+		return checkFileHash(filepath.Join(m.ruleDir, target), hash, &rules.LayerError{File: target, Err: ErrTargetChanged})
 	})
 }
 
 // Promote installs the project file first so the last copy of a rule always
 // survives. A failed console write restores the project file before returning.
-func (m *Manager) Promote(target string, ids []domain.RuleID, audit Audit, preview ...string) (err error) {
+func (m *Manager) Promote(target string, ids []rules.RuleID, audit Audit, preview ...string) (err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer func() {
@@ -233,7 +232,7 @@ func (m *Manager) Promote(target string, ids []domain.RuleID, audit Audit, previ
 		return err
 	}
 	if info.Mode().Perm()&0222 == 0 {
-		return &catalog.LayerError{File: m.ruleDir, Err: ErrPromotionReadOnly}
+		return &rules.LayerError{File: m.ruleDir, Err: ErrPromotionReadOnly}
 	}
 	consoleHash := snap.in.files[rulesPrefix+RulesFile]
 	if _, err = writableProjectFile(consolePath, consoleHash, ErrConsoleChanged); err != nil {
@@ -242,7 +241,7 @@ func (m *Manager) Promote(target string, ids []domain.RuleID, audit Audit, previ
 	if err = checkFileHash(consolePath, consoleHash, ErrConsoleChanged); err != nil {
 		return err
 	}
-	changed := &catalog.LayerError{File: target, Err: ErrTargetChanged}
+	changed := &rules.LayerError{File: target, Err: ErrTargetChanged}
 	expected := snap.in.files[rulesPrefix+target]
 	mode, err := writableProjectFile(path, expected, changed)
 	if err != nil {

@@ -10,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func TestExceptionEditsPreserveLayersAndTemporaryActions(t *testing.T) {
@@ -22,17 +21,17 @@ func TestExceptionEditsPreserveLayersAndTemporaryActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectEntry := catalog.Exception{Value: "example", Types: []domain.EntityType{"asset_id"}}
+	projectEntry := rules.Exception{Value: "example", Types: []rules.EntityType{"asset_id"}}
 	if err := m.RemoveException(projectEntry, Audit{}); !errors.Is(err, ErrExceptionNotFound) {
 		t.Fatalf("remove project entry: %v", err)
 	}
-	if err := m.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, time.Minute, Audit{}); err != nil {
+	if err := m.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := m.Snapshot().Expires["email"]
 	old := m.Snapshot()
 	audit := Audit{Actor: "Alice", Reason: "test tenant", Remote: "127.0.0.1"}
-	exception := catalog.Exception{Pattern: "fixture-[0-9]+", Note: "fixture"}
+	exception := rules.Exception{Pattern: "fixture-[0-9]+", Note: "fixture"}
 	var change Change
 	m.OnChange(func(c Change) { change = c })
 	if err := m.AddException(exception, audit); err != nil {
@@ -80,7 +79,7 @@ func TestStaleExceptionEditPreservesDiskAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exception := catalog.Exception{Value: "console"}
+	exception := rules.Exception{Value: "console"}
 	if err := m.AddException(exception, Audit{}); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +117,7 @@ func TestStaleExceptionEditPreservesDiskAndSnapshot(t *testing.T) {
 	if len(list) != 1 || list[0].Value != "hand-edited" || !list[0].Console || m.Snapshot().Revision == before.Revision {
 		t.Fatal(list)
 	}
-	if err := m.AddException(catalog.Exception{Pattern: "("}, Audit{}); err == nil {
+	if err := m.AddException(rules.Exception{Pattern: "("}, Audit{}); err == nil {
 		t.Fatal("accepted invalid pattern")
 	}
 	if len(m.Exceptions()) != 1 {
@@ -168,10 +167,10 @@ func TestVersionedExampleEditPreservesTemporaryAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetAction("email", domain.Disabled); err != nil {
+	if err := m.SetAction("email", rules.Disabled); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.SetActionsFor([]domain.RuleID{"email"}, domain.Observe, time.Minute, Audit{}); err != nil {
+	if err := m.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, time.Minute, Audit{}); err != nil {
 		t.Fatal(err)
 	}
 	s := m.Snapshot()
@@ -191,7 +190,7 @@ func TestVersionedExampleEditPreservesTemporaryAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, _ := m.Snapshot().Rule("email")
-	if rule.Action != domain.Disabled || len(rule.Examples.Match) != 1 {
+	if rule.Action != rules.Disabled || len(rule.Examples.Match) != 1 {
 		t.Fatal(rule)
 	}
 }
@@ -204,7 +203,7 @@ func TestExceptionPreservesMultilineText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := catalog.Exception{Pattern: "\nA", Note: "\nmultiline\nnote"}
+	entry := rules.Exception{Pattern: "\nA", Note: "\nmultiline\nnote"}
 	if err := m.AddException(entry, Audit{}); err != nil {
 		t.Fatal(err)
 	}

@@ -6,10 +6,10 @@ import (
 
 	"slices"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
-type promotionIDs []domain.RuleID
+type promotionIDs []rules.RuleID
 
 func (ids promotionIDs) valid() bool {
 	return len(ids) > 0 && !slices.Contains(ids, "")
@@ -17,7 +17,7 @@ func (ids promotionIDs) valid() bool {
 
 // Only omission selects every entry. An explicit selection must contain an ID.
 func (ids *promotionIDs) UnmarshalJSON(data []byte) error {
-	var selected []domain.RuleID
+	var selected []rules.RuleID
 	if err := json.Unmarshal(data, &selected); err != nil {
 		return err
 	}

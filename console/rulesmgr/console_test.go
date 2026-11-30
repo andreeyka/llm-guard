@@ -3,25 +3,44 @@ package rulesmgr
 import (
 	"context"
 	"errors"
-	"github.com/andreeyka/llm-guard/engine/catalog"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 const inventory = `{"id":"inventory","category":"PII","action":"enforce","pattern":"INV-[0-9]{4,}",
   "layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`
 
-func findings(t *testing.T, d *Draft, text string) []domain.Finding {
+// findings evaluates text against the candidate catalog of a draft on the
+// public engine API, as the console's sample evaluation does.
+func findings(t *testing.T, d *Draft, text string) []engine.Finding {
 	t.Helper()
-	res, err := d.Candidate.Engine.Detect(context.Background(), text)
+	spec := d.Candidate.Spec()
+	spec.Mode, spec.Budget = engine.ObserveMode, engine.DefaultBudget()
+	p, err := engine.Compile(t.Context(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Findings
+	e, err := engine.New(p, engine.Options{}, engine.Dependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(context.Background())
+	res := e.Evaluate(t.Context(), p, engine.EvaluationRequest{Kind: engine.EvaluateDraft,
+		Draft: &engine.DraftRequest{Draft: p, Cases: []engine.EvaluationCase{{ID: "sample", Sample: &engine.FieldSample{Text: text, Mode: engine.SelectorOnlySample}}}}})
+	if res.Fault != nil || !res.Accepted || len(res.Draft) != 1 {
+		t.Fatalf("evaluate: %+v", res)
+	}
+	var out []engine.Finding
+	for _, f := range res.Draft[0].Draft {
+		out = append(out, f.Findings...)
+	}
+	return out
 }
 
 func TestEditorCreatesAndDeletesRule(t *testing.T) {
@@ -170,10 +189,10 @@ func TestBulkSwitchIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := m.Snapshot()
-	if err = m.SetActions([]domain.RuleID{"email", "absent"}, "disabled"); !errors.Is(err, ErrUnknownRule) || m.Snapshot() != before {
+	if err = m.SetActions([]rules.RuleID{"email", "absent"}, "disabled"); !errors.Is(err, ErrUnknownRule) || m.Snapshot() != before {
 		t.Fatal("partial bulk switch", err)
 	}
-	if err = m.SetActions([]domain.RuleID{"email", "phone_international", "email"}, "disabled"); err != nil {
+	if err = m.SetActions([]rules.RuleID{"email", "phone_international", "email"}, "disabled"); err != nil {
 		t.Fatal(err)
 	}
 	snap := m.Snapshot()
@@ -223,8 +242,8 @@ func TestExamplesGateTheCatalog(t *testing.T) {
 	}
 	bad := strings.Replace(good, `"INV-12"]`, `"INV-9999"]`, 1)
 	_, err = m.SaveRule([]byte(bad), "inventory")
-	var ce *catalog.ConfigError
-	if !errors.As(err, &ce) || ce.Kind != catalog.ConfigErrorExample || ce.Field != "examples.skip[0]" {
+	var ce *rules.ConfigError
+	if !errors.As(err, &ce) || ce.Kind != rules.ConfigErrorExample || ce.Field != "examples.skip[0]" {
 		t.Fatal(err)
 	}
 }
@@ -347,7 +366,7 @@ func TestEditorErrorsNameTheField(t *testing.T) {
 		strings.Replace(inventory, `"$value"`, `"nope"`, 1):            "layout.parts[0].hide.capture",
 	} {
 		_, err := m.Draft([]byte(source), "")
-		var ce *catalog.ConfigError
+		var ce *rules.ConfigError
 		if !errors.As(err, &ce) || ce.Field != field {
 			t.Errorf("%s: %v, want field %s", source, err, field)
 		}

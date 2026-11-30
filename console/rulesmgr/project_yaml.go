@@ -8,7 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 func projectWithEntries(before []byte, moved []*yaml.Node) ([]byte, error) {
@@ -234,7 +234,7 @@ func encodeProjectNode(n *yaml.Node) ([]byte, error) {
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
-	catalog.PreserveMultilineText(n)
+	rules.PreserveMultilineText(n)
 	if err := enc.Encode(n); err != nil {
 		return nil, err
 	}

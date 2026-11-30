@@ -17,7 +17,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
-	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // MaxEvents bounds the history; the oldest events go first.
@@ -332,10 +332,10 @@ func (s *Store) Find(ctx context.Context, f Filter, limit int, before int64) (Pa
 			e.Target = "exceptions"
 		}
 		if e.Before != "" {
-			e.BeforeVersion = catalog.RuleVersion(e.Before)
+			e.BeforeVersion = rules.RuleVersion(e.Before)
 		}
 		if e.After != "" {
-			e.AfterVersion = catalog.RuleVersion(e.After)
+			e.AfterVersion = rules.RuleVersion(e.After)
 		}
 		page.Items = append(page.Items, e)
 	}

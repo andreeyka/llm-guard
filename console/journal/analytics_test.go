@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func TestRuleAnalytics(t *testing.T) {
@@ -104,11 +102,11 @@ func TestShadowedAnalytics(t *testing.T) {
 	}
 	defer s.Close()
 	for _, r := range []Record{
-		{ID: "first", Shadowed: []domain.Shadowed{{Rule: "a", By: "x", Count: 2}, {Rule: "b", By: "y", Count: 4}}},
-		{ID: "second", Shadowed: []domain.Shadowed{{Rule: "a", By: "x", Count: 1}, {Rule: "a", By: "y", Count: 3}},
+		{ID: "first", Shadowed: []Shadowed{{Rule: "a", By: "x", Count: 2}, {Rule: "b", By: "y", Count: 4}}},
+		{ID: "second", Shadowed: []Shadowed{{Rule: "a", By: "x", Count: 1}, {Rule: "a", By: "y", Count: 3}},
 			Hits: []Hit{{ID: "q1", RuleID: "b", Direction: "request"}}},
 		{ID: "legacy"},
-		{ID: "expired", Finished: now.Add(-time.Hour), Shadowed: []domain.Shadowed{{Rule: "a", By: "old", Count: 20}}},
+		{ID: "expired", Finished: now.Add(-time.Hour), Shadowed: []Shadowed{{Rule: "a", By: "old", Count: 20}}},
 	} {
 		if err := s.Put(t.Context(), r); err != nil {
 			t.Fatal(err)
