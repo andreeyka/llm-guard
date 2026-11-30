@@ -1,0 +1,22 @@
+{
+  "id": "chatgpt-codex-memories",
+  "url": "https://chatgpt.com/backend-api/codex/memories/trace_summarize",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "traces": [
+          {
+            "role": "user",
+            "text": "deploy with ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

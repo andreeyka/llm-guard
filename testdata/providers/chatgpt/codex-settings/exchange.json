@@ -1,0 +1,18 @@
+{
+  "id": "chatgpt-codex-settings",
+  "url": "https://chatgpt.com/backend-api/wham/settings/user",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "git_branch_format": "codex/{feature}",
+        "custom_instructions": "sign commits as ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

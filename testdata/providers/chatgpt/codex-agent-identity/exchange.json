@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-agent-identity",
+  "url": "https://chatgpt.com/codex-backend/agent-identity",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "name": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

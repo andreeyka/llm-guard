@@ -3,9 +3,11 @@
 # upgrade to an operation this registry does not list is refused
 # (unregistered_operation), unless uninspected_operations below names it.
 #
-# operation (engine.Operation): generate (default) is masked and its answer
-# restored; count_tokens, complete (legacy completions), embed and store
-# (items the provider keeps) are masked and their responses delivered as sent.
+# operation (engine.Operation): generate (default) and complete (legacy
+# completions, FIM) are masked and their answers restored; count_tokens,
+# embed and store (items the provider keeps: conversations, tasks,
+# telemetry) are masked and their responses delivered as sent. Format json
+# is a document without a model protocol: every string value is read.
 # support: files marks an upload or a batch: its file content cannot be read,
 # so it is refused unless the file_operations policy allows it.
 endpoints:
@@ -25,11 +27,39 @@ endpoints:
   # ChatGPT sign-in (Codex)
   - {id: chatgpt-codex, url: 'https://chatgpt.com/backend-api/codex/responses', format: openai-responses, websocket: openai-responses}
   - {id: chatgpt-codex-compact, url: 'https://chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
+  # What else Codex CLI sends to chatgpt.com (from the Codex binary): cloud
+  # tasks, usage queries, settings, credits, workspace messages, memories and
+  # analytics. None has a model protocol, so every string value is read
+  # (format json). The rest of chatgpt.com (the ChatGPT web app) is refused.
+  - {id: chatgpt-codex-tasks, url: 'https://chatgpt.com/backend-api/wham/tasks', format: json, operation: store}
+  - {id: chatgpt-codex-task, url: 'https://chatgpt.com/backend-api/wham/tasks/*', format: json, operation: store}
+  - {id: chatgpt-codex-task-action, url: 'https://chatgpt.com/backend-api/wham/tasks/*/*', format: json, operation: store}
+  - {id: chatgpt-codex-thread-usage, url: 'https://chatgpt.com/backend-api/wham/usage/thread_usage/query', format: json, operation: store}
+  - {id: chatgpt-codex-thread-estimates, url: 'https://chatgpt.com/backend-api/wham/usage/thread-estimates/query', format: json, operation: store}
+  - {id: chatgpt-codex-settings, url: 'https://chatgpt.com/backend-api/wham/settings/user', format: json, operation: store}
+  - {id: chatgpt-codex-credits, url: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume', format: json, operation: store}
+  - {id: chatgpt-codex-account-check, url: 'https://chatgpt.com/backend-api/wham/accounts/check', format: json, operation: store}
+  - {id: chatgpt-codex-credits-nudge, url: 'https://chatgpt.com/backend-api/wham/accounts/send_add_credits_nudge_email', format: json, operation: store}
+  - {id: chatgpt-codex-workspace-messages, url: 'https://chatgpt.com/backend-api/wham/workspace-messages', format: json, operation: store}
+  - {id: chatgpt-codex-security-setup, url: 'https://chatgpt.com/backend-api/wham/security-setup', format: json, operation: store}
+  - {id: chatgpt-codex-memories, url: 'https://chatgpt.com/backend-api/codex/memories/*', format: json, operation: store}
+  - {id: chatgpt-codex-analytics, url: 'https://chatgpt.com/backend-api/codex/analytics-events/events', format: json, operation: store}
+  - {id: chatgpt-codex-connector-history, url: 'https://chatgpt.com/backend-api/connector_openaisupplied_history', format: json, operation: store}
+  - {id: chatgpt-codex-agent-identity, url: 'https://chatgpt.com/codex-backend/agent-identity', format: json, operation: store}
   # Anthropic
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
   - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
   - {id: anthropic-batches, url: 'https://api.anthropic.com/v1/messages/batches', support: files}
   - {id: anthropic-files, url: 'https://api.anthropic.com/v1/files', support: files}
+  # Claude Code telemetry, feature flags, metrics and feedback: masked as
+  # JSON documents (every string value read), so Claude Code keeps working
+  # and no secret in an event leaves.
+  - {id: anthropic-event-logging, url: 'https://api.anthropic.com/api/event_logging/batch', format: json, operation: store}
+  - {id: anthropic-event-logging-v2, url: 'https://api.anthropic.com/api/event_logging/v2/batch', format: json, operation: store}
+  - {id: anthropic-feature-flags, url: 'https://api.anthropic.com/api/eval/*', format: json, operation: store}
+  - {id: anthropic-feature-flags-authed, url: 'https://api.anthropic.com/api/eval-authed/*', format: json, operation: store}
+  - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store}
+  - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store}
   # Google Gemini API
   - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
   - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}

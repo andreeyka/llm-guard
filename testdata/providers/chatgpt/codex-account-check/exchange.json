@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-account-check",
+  "url": "https://chatgpt.com/backend-api/wham/accounts/check",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "email": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -12,10 +12,12 @@
         "suffix": "ada@lab.test"
       },
       "response": {
+        "id": "cmpl-fixture",
+        "object": "text_completion",
         "choices": [
           {
             "index": 0,
-            "text": "done",
+            "text": "mail ada@lab.test",
             "finish_reason": "stop"
           }
         ]
@@ -31,14 +33,49 @@
         ]
       },
       "response": {
+        "id": "cmpl-fixture",
+        "object": "text_completion",
         "choices": [
           {
             "index": 0,
-            "text": "done",
+            "text": "mail ada@lab.test",
             "finish_reason": "stop"
           }
         ]
       }
+    },
+    {
+      "name": "prompt-sse",
+      "request": {
+        "model": "fixture-model",
+        "prompt": "def f(): # ada@lab.test",
+        "suffix": "ada@lab.test",
+        "stream": true
+      },
+      "events": [
+        {
+          "id": "cmpl-fixture",
+          "object": "text_completion",
+          "choices": [
+            {
+              "index": 0,
+              "text": "mail "
+            }
+          ]
+        },
+        {
+          "id": "cmpl-fixture",
+          "object": "text_completion",
+          "choices": [
+            {
+              "index": 0,
+              "text": "ada@lab.test",
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        "[DONE]"
+      ]
     }
   ]
 }
