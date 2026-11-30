@@ -1,7 +1,10 @@
 package guard
 
 import (
+	"encoding/json"
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,5 +63,38 @@ func TestEndpointAdmission(t *testing.T) {
 				t.Errorf("got %s", f.Request.Body)
 			}
 		})
+	}
+}
+
+// A path's format admits the turns that legitimately carry no new content:
+// a Responses continuation and Gemini over cached content. Other shapes on
+// the same path stay a format conflict.
+func TestRouteContinuations(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"previous_response_id":"resp_1","model":"m"}`:                           "openai-responses",
+		`{"prompt":{"id":"pmpt_1"}}`:                                              "openai-responses",
+		`{"conversation":"conv_1"}`:                                               "openai-responses",
+		`{"tracker":"ada@lab.test"}`:                                              "",
+		`{"messages":[{"role":"user","content":"x"}],"previous_response_id":"r"}`: "",
+	} {
+		var m inputMeta
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatal(err)
+		}
+		got, reason := route(endpoints.Entry{Format: domain.WireFormatOpenAIResponses, Support: "supported"}, http.Header{}, m, true)
+		if string(got) != want || want == "" && reason != "format_conflict" {
+			t.Errorf("%s: %q %q", body, got, reason)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"cachedContent":"cachedContents/1"}`:    "gemini",
+		`{"contents":[{"parts":[{"text":"x"}]}]}`: "gemini",
+		`{"cachedContent":"c","input":"x"}`:       "",
+	} {
+		var m inputMeta
+		json.Unmarshal([]byte(body), &m)
+		if got, _ := route(endpoints.Entry{Format: domain.WireFormatGemini, Support: "supported"}, http.Header{}, m, true); string(got) != want {
+			t.Errorf("%s: %q", body, got)
+		}
 	}
 }

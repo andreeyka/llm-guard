@@ -42,9 +42,25 @@ Options.DialControl vets each upstream connection after name resolution, both in
 getUpstreamConn and in the attacker's shared client.
 Regression: `go test ./cmd/llm-guard -run TestPublicMode` in the guard module.
 
-A plain WebSocket handshake inside a CONNECT tunnel is offered to the addons'
-Requestheaders before the tunnel handler upgrades it, as attacker.ServeHTTP
-does for absolute-form and TLS upgrades. An addon response is written to the
-client and closes the tunnel; the guard uses this to refuse WebSocket
-sessions to registered AI endpoints on every transport path. The guard test
-TestWebSocketTransport covers ws and wss through CONNECT.
+Plain (non-TLS) traffic inside a CONNECT tunnel is classified by plainHTTP
+(proxy/tunnel.go) instead of helper.GetTunnelType. Upstream parsed only the
+first buffered read (at most 4096 bytes): a request header that was larger
+or arrived in two writes failed to parse, was classed as "other" and copied
+by the raw transfer, past every addon. plainHTTP reads ahead until the bytes
+leave the shape of an HTTP request line (optional empty lines, a method
+token, a space), so the client's write boundaries and the header size no
+longer matter, and a stream that may still be HTTP counts as HTTP. As RFC
+9112 allows a lenient server, leading whitespace and SP, HTAB, VT, FF or a
+bare CR after the method are accepted; only a stream whose first significant
+byte is not a token byte, or whose first token ends the line (an SSH banner),
+is not HTTP. Such a
+tunnel is served by the attacker's HTTP server, which reads headers of any
+length (up to MaxHeaderBytes) and routes WebSocket upgrades through
+ServeHTTP and the addons' Requestheaders. Only a stream that cannot be HTTP,
+such as SSH, keeps the raw transfer. Sending every non-TLS tunnel to the HTTP
+server was rejected: interception applies to all hosts outside the bypass
+list, and it would break other protocols tunneled through the proxy.
+handleWSS dials ws:// for a plain tunnel instead of always wss://. The guard
+tests TestTunnelHeaderNeverBypassesGuard, TestTunnelKeepsOtherProtocols and
+TestWebSocketTransport cover large and split headers, WebSocket upgrades and
+raw tunnels through CONNECT; TestPlainHTTP covers the classification.

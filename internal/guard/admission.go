@@ -28,8 +28,13 @@ type inputMeta struct {
 	MaxTokens json.RawMessage `json:"max_tokens"`
 	Stream    bool            `json:"stream"`
 	Previous  string          `json:"previous_response_id"`
-	Store     *bool           `json:"store"`
-	Thread    struct {
+	// A Responses turn may continue a stored response, conversation or
+	// prompt without new input; a Gemini turn may rest on cached content.
+	Prompt        json.RawMessage `json:"prompt"`
+	Conversation  json.RawMessage `json:"conversation"`
+	CachedContent string          `json:"cachedContent"`
+	Store         *bool           `json:"store"`
+	Thread        struct {
 		Type     string
 		Previous string `json:"previous_message_id"`
 	} `json:"thread"`
@@ -53,11 +58,13 @@ func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (domai
 		var consistent bool
 		switch format {
 		case domain.WireFormatOpenAIResponses:
-			consistent = hasInput && !hasMessages && !hasContents
+			continued := len(m.Input) == 0 && (m.Previous != "" || len(m.Prompt) > 0 || len(m.Conversation) > 0)
+			consistent = (hasInput || continued) && !hasMessages && !hasContents
 		case domain.WireFormatOpenAIChat, domain.WireFormatClaude:
 			consistent = hasMessages && !hasInput && !hasContents
 		case domain.WireFormatGemini:
-			consistent = hasContents && !hasMessages && !hasInput
+			cached := len(m.Contents) == 0 && m.CachedContent != ""
+			consistent = (hasContents || cached) && !hasMessages && !hasInput
 		}
 		if consistent {
 			return format, ""

@@ -3,6 +3,7 @@ package endpoints
 import (
 	"errors"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -97,25 +98,101 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	if u == nil || u.Host == "" {
 		return Entry{}, false
 	}
-	host, path := splitURL(u)
+	host, _ := splitURL(u)
+	segments, match := c.requestPath(u)
 	for _, r := range c.routes {
-		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, path, matchPart) {
+		if u.Scheme == r.scheme && effectivePort(u) == r.port && compareParts(r.host, host, matchPart) && compareParts(r.path, segments, match) {
 			return r.entry, true
 		}
 	}
 	return Entry{}, false
 }
 
-// Compatible matches the path of a request to a host outside the catalog.
-// The entry carries the format of the path and no ID: the request is
-// journaled under CompatibleID.
+// Inspects reports whether a request to a protected operation is inspected.
+// Every request with a body is. A request without one is not when the
+// uninspected_methods policy lists its method, compared without case.
+func (c *Catalog) Inspects(method string, hasBody bool) bool {
+	if hasBody {
+		return true
+	}
+	for _, m := range c.uninspected {
+		if strings.EqualFold(m, method) {
+			return false
+		}
+	}
+	return true
+}
+
+// requestPath normalizes the path of a request by the path_normalize policy
+// and returns its segments with the comparison that policy implies.
+func (c *Catalog) requestPath(u *url.URL) ([]string, func(pattern, value string) bool) {
+	p, fold, decoded := u.EscapedPath(), false, false
+	for _, step := range c.normalize {
+		p = pathSteps[step](p)
+		fold = fold || step == "fold_case"
+		decoded = decoded || step == "decode_percent"
+	}
+	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if !decoded {
+		for i, s := range segments {
+			segments[i], _ = url.PathUnescape(s)
+		}
+	}
+	if fold {
+		return segments, func(pattern, value string) bool { return matchPart(strings.ToLower(pattern), value) }
+	}
+	return segments, matchPart
+}
+
+// pathSteps are the named normalizations a path_normalize policy may
+// list. Each brings a path closer to what a lenient gateway would route, so
+// a spelling variant of a protected path stays protected.
+var pathSteps = map[string]func(string) string{
+	// decode_percent decodes %XX once, as a server does before routing;
+	// a decoded slash separates segments.
+	"decode_percent": func(p string) string {
+		if d, err := url.PathUnescape(p); err == nil {
+			return d
+		}
+		return p
+	},
+	// resolve_dots removes "." and resolves ".." segments.
+	"resolve_dots": func(p string) string {
+		trailing := strings.HasSuffix(p, "/")
+		p = path.Clean("/" + p)
+		if trailing && p != "/" {
+			p += "/"
+		}
+		return p
+	},
+	// collapse_slashes turns runs of slashes into one.
+	"collapse_slashes": func(p string) string {
+		for strings.Contains(p, "//") {
+			p = strings.ReplaceAll(p, "//", "/")
+		}
+		return p
+	},
+	// trim_trailing_slash drops a final slash after a segment.
+	"trim_trailing_slash": func(p string) string {
+		if len(p) > 1 {
+			return strings.TrimRight(p, "/")
+		}
+		return p
+	},
+	// fold_case compares paths without regard to letter case.
+	"fold_case": strings.ToLower,
+}
+
+// Compatible matches the path of a request to a host outside the catalog,
+// after the path_normalize steps. The entry carries the format of the path
+// and no ID: the request is journaled under CompatibleID.
 func (c *Catalog) Compatible(u *url.URL) (Entry, bool) {
 	if u == nil || u.Host == "" {
 		return Entry{}, false
 	}
-	_, path := splitURL(u)
+	segments, match := c.requestPath(u)
 	for _, r := range c.compatible {
-		if compareParts(r.path, path, matchPart) {
+		if compareParts(r.path, segments, match) {
 			return Entry{Format: r.entry.Format, Support: r.entry.Support}, true
 		}
 	}

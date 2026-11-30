@@ -16,7 +16,6 @@ import (
 	"io"
 	"llm-guard/internal/config"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,13 +91,14 @@ func flowContext(f *proxy.Flow) context.Context {
 }
 func (a *Addon) Requestheaders(f *proxy.Flow) {
 	r := f.Request
-	upgrade := websocketUpgrade(r.Header)
-	if r.Method != http.MethodPost && !upgrade || a.cfg.Bypassed(r.URL.Hostname()) {
+	if a.cfg.Bypassed(r.URL.Hostname()) {
 		return
 	}
 	// Whether an operation is protected is decided here, before the body is
-	// read: a registered endpoint, or a compatible AI path on any host. From
-	// now on every failure goes through unsupported.
+	// read: a registered endpoint, or a compatible AI path on any host, and a
+	// method the registry inspects. From now on every failure goes through
+	// unsupported.
+	upgrade := websocketUpgrade(r.Header)
 	policy := a.rules.Snapshot()
 	endpoint, known := policy.Endpoints.Match(r.URL)
 	if path, compatible := policy.Endpoints.Compatible(r.URL); !known && compatible {
@@ -106,7 +106,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	} else if known && endpoint.Format == "auto" && compatible {
 		endpoint.Format = path.Format
 	}
-	if !known {
+	if !known || !upgrade && !policy.Endpoints.Inspects(r.Method, requestHasBody(r)) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
