@@ -51,12 +51,12 @@ type WorkPolicy struct {
 
 // DefaultWorkPolicy masks typical coding histories of about 2 MiB, code or
 // tool logs, with a wide margin, and stops pathological input at the caps.
-// Generated corpora (internal/guard/corpus_test.go) use about 8 KiB of scan
-// and 9 candidates per KiB of code, and 21 KiB and 90 candidates per KiB of
+// Generated corpora (internal/guard/corpus_test.go) use about 12 KiB of scan
+// and 9 candidates per KiB of code, and 24 KiB and 90 candidates per KiB of
 // logs with addresses, host:port pairs, e-mail and key=value fields.
 func DefaultWorkPolicy() WorkPolicy {
 	return WorkPolicy{
-		ScanBytes:      ScalingLimit{Base: 4 << 20, PerKiB: 48 << 10, HardCap: 256 << 20},
+		ScanBytes:      ScalingLimit{Base: 4 << 20, PerKiB: 64 << 10, HardCap: 256 << 20},
 		Candidates:     ScalingLimit{Base: 8192, PerKiB: 256, HardCap: 512 << 10},
 		Tokens:         DefaultMaxTokens,
 		ItemHashBytes:  64 << 20,
