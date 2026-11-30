@@ -286,7 +286,13 @@ const anchorWindowCap = 4096
 
 // Verifying a window can require looking past an unbounded side. When a
 // finite window cannot be proven within the cap, replay the original regexp.
+// Each byte examined costs one scan byte; the walk stops where the budget
+// does and charges its bytes at once.
 func anchorBounds(text string, at int, side anchorSide, left bool, budget *domain.WorkBudget) (int, bool, error) {
+	allowance, err := budget.RemainingScanBytes()
+	if err != nil {
+		return at, false, err
+	}
 	limit := side.width
 	if limit < 0 || limit > anchorSideCap {
 		limit = anchorSideCap
@@ -296,6 +302,7 @@ func anchorBounds(text string, at int, side anchorSide, left bool, budget *domai
 	if left {
 		step = -1
 	}
+	examined := 0
 	for distance := 0; ; distance++ {
 		index := pos
 		if left {
@@ -304,21 +311,22 @@ func anchorBounds(text string, at int, side anchorSide, left bool, budget *domai
 		if index < 0 || index >= len(text) || distance == side.width {
 			break
 		}
-		if err := budget.ChargeVerification(0, 1); err != nil {
-			return pos, false, err
+		if examined == allowance {
+			return pos, false, budget.ChargeScanBytes(examined + 1)
 		}
+		examined++
 		if !side.alphabet.has(text[index]) {
 			break
 		}
 		if distance == limit {
-			return pos, false, nil
+			return pos, false, budget.ChargeScanBytes(examined)
 		}
 		pos += step
 	}
 	for pos > 0 && pos < len(text) && !utf8.RuneStart(text[pos]) {
 		pos += step
 	}
-	return pos, true, nil
+	return pos, true, budget.ChargeScanBytes(examined)
 }
 
 func (d *anchorDispatch) record(text string, start, end int, s *scratch, budget *domain.WorkBudget) error {
