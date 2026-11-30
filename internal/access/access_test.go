@@ -28,6 +28,12 @@ const (
 	syntheticOther = "ff0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 )
 
+func TestDialControlRejectsZonedAddress(t *testing.T) {
+	if err := DialControl([]int{443}, nil)("tcp", "[2606:4700:4700::1111%eth0]:443", nil); err != ErrDestination {
+		t.Fatalf("got %v, want ErrDestination", err)
+	}
+}
+
 func TestKeyParsingAndComparison(t *testing.T) {
 	for _, bad := range []string{"", "zz", strings.Repeat("ab", MinKeyBytes-1), "not hex at all, but long enough to pass a length check...."} {
 		if _, err := ParseKey("LLM_GUARD_PROXY_KEY", bad); err == nil || !strings.Contains(err.Error(), "LLM_GUARD_PROXY_KEY") {

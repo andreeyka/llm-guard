@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,6 +55,9 @@ var proxyReqCtxKey = new(struct{})
 var Version = "1.9.5"
 
 func NewProxy(opts *Options) (*Proxy, error) {
+	if opts.DialControl != nil && opts.Upstream != "" {
+		return nil, errors.New("proxy: Upstream cannot be combined with DialControl: the upstream proxy resolves and dials the destination")
+	}
 	if opts.StreamLargeBodies <= 0 {
 		opts.StreamLargeBodies = 1024 * 1024 * 5 // default: 5mb
 	}
@@ -132,6 +136,10 @@ func (proxy *Proxy) SetShouldInterceptRule(rule func(req *http.Request) bool) {
 	proxy.shouldIntercept = rule
 }
 
+// SetUpstreamProxy installs a trusted programmatic choice, not a callback for
+// untrusted input. It takes precedence over DialControl's direct-only policy:
+// the chosen proxy resolves and dials the final destination, which DialControl
+// cannot validate by checking the connection to that proxy.
 func (proxy *Proxy) SetUpstreamProxy(fn func(req *http.Request) (*url.URL, error)) {
 	proxy.upstreamProxy = fn
 }
@@ -146,6 +154,9 @@ func (proxy *Proxy) realUpstreamProxy() func(*http.Request) (*url.URL, error) {
 func (proxy *Proxy) getUpstreamProxyUrl(req *http.Request) (*url.URL, error) {
 	if proxy.upstreamProxy != nil {
 		return proxy.upstreamProxy(req)
+	}
+	if proxy.Opts.DialControl != nil {
+		return nil, nil
 	}
 	if len(proxy.Opts.Upstream) > 0 {
 		return url.Parse(proxy.Opts.Upstream)
@@ -162,7 +173,7 @@ func (proxy *Proxy) getUpstreamConn(ctx context.Context, req *http.Request) (net
 	var conn net.Conn
 	address := helper.CanonicalAddr(req.URL)
 	if proxyUrl != nil {
-		conn, err = helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
+		conn, err = helper.GetProxyConn(ctx, proxy.dialer(), proxyUrl, address, proxy.Opts.SslInsecure)
 	} else {
 		conn, err = proxy.dialer().DialContext(ctx, "tcp", address)
 	}
