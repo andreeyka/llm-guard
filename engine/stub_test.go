@@ -32,6 +32,16 @@ func TestContractStubsFailClosed(t *testing.T) {
 		check(e.Status().Fault)
 	}
 	for _, x := range []*engine.Exchange{nil, {}} {
+		binding := x.BindBackend(ctx, "credential-scope")
+		check(binding.Fault)
+		if binding.Bound {
+			t.Fatal("stub bound backend")
+		}
+		verification := x.Verify(ctx, engine.Document{})
+		check(verification.Fault)
+		if verification.Verified {
+			t.Fatal("stub verified payload")
+		}
 		r := x.Mask(ctx, engine.Document{Body: []byte("sensitive")})
 		check(r.Fault)
 		if r.Action != engine.Reject || len(r.Body) != 0 || r.Coverage.Complete {
@@ -69,5 +79,12 @@ func TestContractStubsFailClosed(t *testing.T) {
 	}
 	if s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{}); s != nil || err == nil {
 		t.Fatal("NewMemoryStore succeeded")
+	}
+}
+
+func TestNilFaultDiagnostic(t *testing.T) {
+	var fault *engine.Fault
+	if fault.Error() != "" {
+		t.Fatal("nil fault diagnostic must be empty")
 	}
 }

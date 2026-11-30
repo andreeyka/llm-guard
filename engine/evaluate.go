@@ -28,32 +28,44 @@ type EvaluationRequest struct {
 	Capture     CapturePolicy // Explicit authorization for returned finding values.
 }
 
-// EvaluationField is a decoded string with the same protocol context as live
-// scanning. Path is a JSON pointer; Selector and Role drive rule scopes.
+// EvaluationField is OUTPUT from the engine walker, never caller-extracted input.
+// Path uses the protocol walker's journal path syntax. Key is the JSON member name;
+// Structure identifies an assembled numeric structure (geo_point, geo_bbox, ...).
+// Text is returned only when Capture authorizes original values. SourceParts
+// retains all contributing spans of structured fields; Text alone is not its model.
 type EvaluationField struct {
-	Path, Text, Selector, Role, EndpointID string
+	Path, Text, Key, Structure, EndpointID string
+	SourceParts                            []Span
 	Format                                 Format
 	Operation                              Operation
 }
 
-// ReplayRequest compares the primary and Against policies on identical fields.
+// ReplayRequest walks Document inside the engine and compares both policies on
+// identical fields, including structured numeric values. IncludeObserve includes
+// both policies' observer rules, preserving Observed/CoveredBy on findings.
 type ReplayRequest struct {
-	Against *Policy
-	Fields  []EvaluationField
+	Against        *Policy
+	Document       Document
+	EndpointID     string
+	IncludeObserve bool
 }
 
 // ExamplesRequest checks supplied positive/negative examples against the primary
 // policy. RuleID optionally narrows results to a rule, without recompiling it.
+// Exactly one of nonempty Cases or Hit is required. Hit derives a journal example
+// with context, so examples remain one of the five top-level operations.
 type ExamplesRequest struct {
 	RuleID string
 	Cases  []ExampleCase
+	Hit    *HitExampleRequest
 }
 
 // ExampleCase declares whether a rule is expected to match a decoded field.
 type ExampleCase struct {
-	Name      string
-	Field     EvaluationField
-	WantMatch bool
+	Name       string
+	Document   Document
+	EndpointID string
+	WantMatch  bool
 }
 
 // DraftRequest evaluates a separately compiled draft/alone policy over a corpus
@@ -64,10 +76,34 @@ type DraftRequest struct {
 	Cases []EvaluationCase
 }
 
-// EvaluationCase is one saved request's fields for draft backtesting.
+// EvaluationCase is one complete saved request; the engine extracts its fields.
 type EvaluationCase struct {
-	ID     string
-	Fields []EvaluationField
+	ID         string
+	Document   Document
+	EndpointID string
+}
+
+// HitExampleRequest extracts a snippet around a journal finding. Hit is a decoded
+// field byte span at Path, not a wire-body offset. The engine validates the path,
+// span and rule, expands context up to ContextBytes without including other
+// findings, and supports structured fields through its walker. RuleYAML optionally
+// supplies an isolated draft rule (with flags/macros); otherwise RuleID selects a
+// compiled rule. Invalid/ambiguous source coordinates refuse rather than guess.
+type HitExampleRequest struct {
+	Document                 Document
+	EndpointID, Path, RuleID string
+	Hit                      Span
+	ContextBytes             uint64
+	RuleYAML                 []byte
+}
+
+// HitExampleResult is a privacy-filtered, bounded snippet and its decoded hit span.
+// Available=false means capture policy withheld it, not that no match exists.
+type HitExampleResult struct {
+	Available bool
+	Text      string
+	Hit       Span
+	Field     EvaluationField
 }
 
 // PrivateCopyRequest scans ALL JSON member names and values (including unknown
@@ -83,16 +119,17 @@ type PrivateCopyRequest struct {
 	ContainsOnly bool
 }
 
-// EditorRequest asks for pattern validation/expansion and template/macro metadata
-// from the compiled registries. Empty Pattern requests metadata only.
+// EditorRequest validates a complete YAML rule (flags, macros, selectors and
+// registries included). Empty RuleYAML requests metadata only. IncludeRegistries
+// returns every registry needed by the editor, not only macro names.
 type EditorRequest struct {
-	Pattern                         string
-	IncludeTemplates, IncludeMacros bool
+	RuleYAML          []byte
+	IncludeRegistries bool
 }
 
-// FieldEvaluation gives findings and coverage for one explicitly supplied field.
+// FieldEvaluation gives findings and coverage for one internally extracted field.
 type FieldEvaluation struct {
-	Path     string
+	Field    EvaluationField
 	Findings []Finding
 	Coverage Coverage
 }
@@ -130,10 +167,13 @@ type RegistryEntry struct {
 
 // EditorResult includes validation diagnostics safe for authorized rule editors.
 type EditorResult struct {
-	Valid             bool
-	ExpandedPattern   string
-	Diagnostics       []string
-	Templates, Macros []RegistryEntry
+	Valid                                                            bool
+	ExpandedPattern                                                  string
+	Diagnostics                                                      []string
+	Templates, Macros                                                []RegistryEntry
+	Checks, Boundaries, Layouts, Structures                          []RegistryEntry
+	Categories, Actions, Specificities, Flags, Keywords, EntityTypes []RegistryEntry
+	CaptureNames                                                     []string
 }
 
 // EvaluationResult is accepted only with Accepted=true and Fault=nil. Exactly the
@@ -144,6 +184,7 @@ type EvaluationResult struct {
 	Kind        EvaluationKind
 	Replay      *ReplayResult
 	Examples    []ExampleResult
+	HitExample  *HitExampleResult // EvaluateExamples with ExamplesRequest.Hit.
 	Draft       []BacktestResult
 	PrivateCopy *PrivateCopyResult
 	Editor      *EditorResult

@@ -2,6 +2,10 @@
 
 Дата: 2026-11-30. Ветка: `andreeyka/s2-engine-contract`.
 
+Ниже до раздела «Исправления после рецензии» сохранён исторический отчёт первого
+коммита 785fc3b. Текущие решения (включая PassUpstream, Observe и внутреннюю
+сериализацию) имеют приоритет над этим первоначальным описанием.
+
 ## Сделано
 
 - Создан вложенный модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0
@@ -90,3 +94,62 @@ S9 должен реализовать переходы состояния/ко�
 сценариев; S10 — явный codec и encryption typed snapshots; S7/S11 — host-level
 проверки actions, handoff digest и credential-scoped Backend. Отдельная проверка
 другой моделью перед интеграцией остаётся у координатора по правилу плана 10.
+
+## Исправления после рецензии Claude
+
+Основание: `S2-review-claude.md`, полученный от координатора; исходный текст
+рецензии включён в коммит без редактирования. Нумерация ниже соответствует порядку
+строк рецензии: два блокера, девять важных и семь мелких замечаний.
+
+| Находка | Решение | Место в коде/документации |
+|---|---|---|
+| Б1: Abort теряет ошибки/refusal провайдера, non-2xx не определён | Исправлено: PassUpstream, Partial, diagnostic Fault; buffered copy и точный rollback первого невыданного upstream byte; non-2xx/non-JSON (включая отсутствующий Content-Type) проходят без restore; cancellation/identity/audit faults по-прежнему Abort; child history при partial запрещена | `engine/exchange.go`: ResponseAction, ResponseInfo/Result, StreamResult/Finish; `engine/doc.go`; conformance response_passthrough_* |
+| Б2: Evaluate требует внутренних полей, Selector/Role неверны | Исправлено: Replay/ExampleCase/EvaluationCase принимают Document+EndpointID; walker работает внутри engine; EvaluationField — output с Key/Structure/SourceParts | `engine/evaluate.go`; conformance evaluate_document_walker |
+| В1: пять measured counters также растут с body | Предложение сменить их тип на ScalingLimit отклонено: явное решение 00/10 и исходного задания оставляет только Candidates/ScanBytes scalable; рост расхода не делает absolute work caps бессмысленными, они ограничивают повторный hash/findings/expansion независимо от размера input; добавлено обязательство совместной калибровки с MaxBodyBytes и структурой корпуса, без обещания принять всякий body ниже cap | `engine/policy.go`: BudgetPolicy; `docs/engine/contract.md`: Бюджет и Coverage |
+| В2: S1 legacy units нельзя переносить в measured | Исправлено нормативно: только физическая работа measured fast matcher; legacy units не используются; defaults должны иметь единственный источник в перенесённом S1, контракт собственных чисел не вводит; таблица на семь scalable counters отклонена по В1 | `engine/policy.go`; `docs/engine/contract.md`: таблица budget mapping |
+| В3: credential Backend неизвестен в before | Исправлено: BindBackend до истории; parentless Mask допускает deferred binding, parent без Backend отклоняется; изменение credential namespace после binding терминально отклоняется, включая retry; при отсутствии аттестации CPA отключает continuity/persistence, не использует общий scope | `engine/exchange.go`: BeginRequest, BindingResult, BindBackend; `engine/state.go`: KeyProvider; conformance deferred_backend |
+| В4: Observe ошибочно выглядит защищённым | Исправлено: ForwardObserved только при явном ObserveMode и успешной проверке; FieldsProtected=0; никакой error fallback; Mode/RequestAction в Event | `engine/exchange.go`, `engine/policy.go`, `engine/events.go`; conformance observe_action |
+| В5: unknown fields не определены | Исправлено: format registry задаёт model-visible content/parts/input containers; unknown item type внутри них uncovered; scalar config вне них не поле; privateCopy отдельно проверяет все members | `engine/policy.go`: Coverage; conformance coverage_configuration |
+| В6: snippet, editor schema, observer replay | Исправлено без шестой top-level операции: Examples.Hit принимает Document/EndpointID/Path/decoded span/RuleID/optional RuleYAML; editor принимает whole YAML и возвращает capture names и все реестры; Replay.IncludeObserve | `engine/evaluate.go`; conformance evaluate_hit_snippet/evaluate_full_editor |
+| В7: WrittenBytes и journal parity | Исправлено: optional WrittenBytes/Known в координатах engine output; полностью записанные spans фильтруют findings даже при отмене; CPA unknown; Event.ConfirmationKnown не позволяет выдавать processed за delivered | `engine/exchange.go`: Delivery; `engine/events.go`: ConfirmedThrough; conformance written_findings |
+| В8: mutex Exchange | Исправлено в контракте: приватный sync.Mutex в Exchange, общий для методов Stream; validation под lock, повторные несовместимые вызовы invalid_state, Finish идемпотентен; хост отвечает за порядок chunks, но не за отсутствие data races | `engine/exchange.go`: Exchange; `engine/doc.go`; conformance concurrent_engine |
+| В9: Shadowed и полные counters | Исправлено: Shadowed{Rule,By,Count}, ShadowedTruncated, RequestFindings/ObservedFindings до усечения; обе коллекции ограничены MaxFindings | `engine/events.go`; conformance shadowed_totals |
+| М1: Fault.Error nil panic | Исправлено: pointer receiver с nil guard; отдельно указано возвращать literal nil error на success (nil guard не устраняет typed-nil interface) | `engine/exchange.go`; `engine/stub_test.go`: TestNilFaultDiagnostic |
+| М2: Auto не должен быть неявным | Исправлено: FramingInvalid=0, Auto отдельный opt-in; Auto сохранён по 07 и исходному заданию | `engine/exchange.go`: Framing; conformance invalid_framing |
+| М3: Verify общий для двух хостов | Исправлено: Verify(ctx, Document) → VerificationResult, constant-time digest comparison после hash, проверка format/operation; bool недостаточно для безопасной диагностики, поэтому результат с Fault | `engine/exchange.go`; stub/conformance verify_handoff |
+| М4: длина ключа | Исправлено: ровно 32 bytes, иначе Begin отказывает | `engine/state.go`: KeyMaterial; conformance key_length |
+| М5: fingerprint key не определён | Исправлено: Fingerprint удалён из Finding; journal adapter считает его своим устойчивым ключом, как текущий writer | `engine/events.go`; `docs/engine/contract.md`: События |
+| М6: PendingBytes int | Исправлено: uint64 | `engine/exchange.go`: StreamResult |
+| М7: лишние v0 metadata/audit/key scope/CaptureRedacted/Auto | Частично исправлено: CaptureRedacted определён как all-member privateCopy без finding values; Auto opt-in; остальное сохранено: TraceID/InstanceID — optional metadata без семантики admission, AuditRequired — уже запрошенный явный opt-in контракта 06, Current(Scope) совместим с global key и нужен для tenant/client; откладывание всех полей с искусственным отказом не даёт выигрыша | `engine/events.go`, `engine/state.go`, `engine/exchange.go`; `docs/engine/contract.md` |
+
+### Ограничения и передача
+
+Реальные алгоритмы и lifecycle-переходы остаются заглушками S2. Mutex уже есть в
+типе Exchange; стобы не читают/не меняют state, поэтому блокировка в их телах не
+нужна. S9 обязан использовать lock для настоящего состояния и общего Stream.
+Таблица conformance расширена до 50 skipped сценариев; существующие ожидания
+Abort-only исправлены под точный PassUpstream rollback.
+
+Открытый интеграционный риск: BindBackend не создаёт credential callback в CPA.
+S7/S12 должны либо доказать доступность выбранного namespace до history access,
+либо отключить persistence и отклонять запросы с parent ID. Свободная смена
+credential после binding не разрешена этим контрактом.
+
+Scope правок: прежний корневой engine, docs/engine и отчёт; дополнительно включён
+предоставленный файл рецензии, как прямо требует координатор. Root module не менялся.
+
+### Проверки исправленной версии
+
+Из `engine/` выполнено `gofmt -l . && go vet ./... && go test ./... && go test -race ./...`:
+
+```text
+gofmt -l .        # пустой вывод, exit 0
+go vet ./...     # пустой вывод, exit 0
+go test ./...
+ok  github.com/andreeyka/llm-guard/engine  0.004s
+go test -race ./...
+ok  github.com/andreeyka/llm-guard/engine  1.018s
+```
+
+`git diff --check` — пустой вывод. Проверяется компилируемый контракт и безопасность
+заглушек, не работа восстановителя: 50 conformance-сценариев остаются skipped до S9.

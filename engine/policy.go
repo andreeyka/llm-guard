@@ -30,7 +30,8 @@ type Layer struct {
 	YAML []byte
 }
 
-// FailurePolicy never permits forwarding an unprotected request.
+// FailurePolicy never turns a request failure into forwarding. Explicit ObserveMode
+// is an inspection mode, not fail-open, and yields ForwardObserved only on success.
 type FailurePolicy struct {
 	ObserveBestEffort bool // Skip exhausted observe-only work, recording the reason.
 	AuditRequired     bool // Require synchronous acceptance by a durable EventSink.
@@ -46,6 +47,9 @@ type ScalingLimit struct{ Base, PerKiB, HardCap uint64 }
 // ScanBytes includes verifier work; there is no separate VerificationBytes budget.
 // Limits apply across the request, not independently per field. Cached work still
 // incurs actual hashing/output work and replayable logical charges.
+// Absolute measured limits must be calibrated together with MaxBodyBytes, field
+// count, cache behavior and replacement expansion. They are independent work caps,
+// not promises that every body smaller than MaxBodyBytes will fit every counter.
 type BudgetPolicy struct {
 	Candidates, ScanBytes                                     ScalingLimit
 	InputMarkers, ItemHashBytes, FieldHashBytes, NewTextBytes uint64
@@ -62,10 +66,15 @@ type WorkCounters struct {
 	Occurrences, OutputBytes                    uint64
 }
 
-// Coverage describes protection of model-visible fields, not every JSON member.
+// Coverage describes traversal of format-defined model-visible fields, not every JSON member.
 // Complete is required for ForwardProtected. ObserveSkipped does not invalidate
 // completed masking, but Reason must explain skipped observe work. Unknown
-// potentially model-visible structures cannot silently count as covered.
+// item types inside model-visible content/parts/input containers are uncovered.
+// Unknown scalar configuration members outside these containers (e.g. metadata,
+// cache configuration) are not fields and do not invalidate Complete. The format
+// walker registry defines container membership; unknown types within a container
+// refuse instead of guessing. ObserveMode Complete means inspection completed,
+// NOT protection: FieldsProtected remains zero and action is ForwardObserved.
 type Coverage struct {
 	Complete                                                      bool
 	FieldsVisited, FieldsProtected, FieldsSkipped, ObserveSkipped uint64

@@ -1,6 +1,9 @@
 package engine
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Format binds a payload to a protocol; unknown formats are rejected.
 type Format string
@@ -39,11 +42,18 @@ type Document struct {
 }
 
 // Fault is a safe diagnostic without secrets, raw payloads or dependency errors.
-// A nil *Fault means no fault. Data-path faults always accompany refusal actions.
+// A nil *Fault means no fault. Only PassUpstream may carry a diagnostic Fault
+// together with output; every request Fault and every other response Fault refuses.
 type Fault struct{ Code, Stage, Reason string }
 
 // Error implements error for control-plane and dependency failure reporting.
-func (f Fault) Error() string { return f.Code }
+// Success paths must still return a literal nil error, never a typed-nil *Fault.
+func (f *Fault) Error() string {
+	if f == nil {
+		return ""
+	}
+	return f.Code
+}
 
 func notImplemented() *Fault { return &Fault{Code: "not_implemented"} }
 
@@ -53,18 +63,22 @@ type RequestAction uint8
 const (
 	Reject           RequestAction = iota // Safe zero: do not forward any bytes.
 	ForwardProtected                      // Forward exactly the returned Body, even when Changed is false.
+	ForwardObserved                       // Explicit ObserveMode only: inspected but unprotected; never an error fallback.
 )
 
 // ResponseAction is deliberately distinct from RequestAction.
 type ResponseAction uint8
 
 const (
-	Abort   ResponseAction = iota // Safe zero: emit nothing and terminate transport.
-	Deliver                       // Emit the returned body/frames in order; never substitute input bytes.
-	Hold                          // Emit nothing and await more input; valid only for Stream.Push.
+	Abort        ResponseAction = iota // Safe zero: emit nothing and terminate transport.
+	Deliver                            // Emit the returned body/frames in order; never substitute input bytes.
+	Hold                               // Emit nothing and await more input; valid only for Stream.Push.
+	PassUpstream                       // Emit only returned unmodified upstream bytes; Partial=true, optional diagnostic Fault.
 )
 
 // BeginRequest pins policy and trusted context before the request body is read.
+// Tenant/Client are required. Backend may be empty until BindBackend; this forbids
+// history access and scope-dependent replacement caching until it is bound.
 type BeginRequest struct {
 	Scope       Scope
 	Correlation Correlation
@@ -86,13 +100,36 @@ func (e *Engine) Begin(context.Context, BeginRequest) BeginResult {
 }
 
 // Exchange pins a policy, scope, key and transactional replacement pairs.
-// Its zero value and nil receiver refuse data operations.
-type Exchange struct{}
+// Its zero value and nil receiver refuse data operations. Do not copy an Exchange.
+// All methods and its Stream share an internal mutex; callers need not prevent
+// data races. State validation happens under that lock: racing duplicate Mask or
+// Restore calls fail invalid_state. Finish remains idempotent. Hosts still own
+// ordering (the lock cannot decide whether EOF precedes a chunk).
+type Exchange struct{ mu sync.Mutex }
+
+// BindingResult authorizes use of the bound namespace only when Bound and no Fault.
+type BindingResult struct {
+	Bound bool
+	Fault *Fault
+}
+
+// BindBackend binds the actual provider/format/credential namespace once. It may
+// run before Mask, or after Mask only for a request without a parent ID, before
+// Restore/StartStream and before any persistence. Rebinding the same ID is a no-op;
+// a different ID is a terminal backend_mismatch refusal, including credential
+// failover on retries. Mask with a parent ID and no Backend rejects. A host unable
+// to attest the selected credential must disable continuity and must not publish
+// history; it cannot use a guessed/shared Backend. KeyProvider must support empty
+// Backend during initial masking (tenant/client key), or reject admission.
+func (x *Exchange) BindBackend(context.Context, string) BindingResult {
+	return BindingResult{Fault: notImplemented()}
+}
 
 // Revision returns the pinned revision, or empty for an unusable exchange.
 func (x *Exchange) Revision() Revision { return "" }
 
-// RequestResult is usable only with ForwardProtected, Complete coverage and no fault.
+// RequestResult requires complete coverage and no fault. ForwardObserved requires
+// explicit ObserveMode and does not claim protection; all failures still Reject.
 type RequestResult struct {
 	Action   RequestAction
 	Body     []byte
@@ -108,7 +145,7 @@ func (x *Exchange) Mask(context.Context, Document) RequestResult {
 	return RequestResult{Fault: notImplemented()}
 }
 
-// Body returns a caller-owned copy of the successfully protected request, or nil
+// Body returns a caller-owned copy of the successful Mask result, or nil
 // before success. It confers no authority without the successful Mask result.
 func (x *Exchange) Body() []byte { return nil }
 
@@ -117,13 +154,27 @@ func (x *Exchange) Body() []byte { return nil }
 // never authorizes forwarding, including an all-zero digest from this stub.
 func (x *Exchange) Digest() [32]byte { return [32]byte{} }
 
-// Framing identifies response framing. Auto resolves from buffered input and
-// refuses ambiguous/unsupported framing within pending limits. JSONDocument means
+// VerificationResult verifies protected/observed payload handoff, not permission
+// to bypass admission. Scope, backend binding and executor ownership remain host duties.
+type VerificationResult struct {
+	Verified bool
+	Fault    *Fault
+}
+
+// Verify checks the successful Mask output's format, operation and SHA-256 digest
+// (constant-time digest comparison). It never remasks and refuses before success.
+func (x *Exchange) Verify(context.Context, Document) VerificationResult {
+	return VerificationResult{Fault: notImplemented()}
+}
+
+// Framing identifies response framing. Auto resolves from buffered input within
+// pending limits; unrecognized input switches to PassUpstream. JSONDocument means
 // one complete bare JSON event per Push; RawSSE accepts arbitrary byte fragments.
 type Framing uint8
 
 const (
-	Auto Framing = iota
+	FramingInvalid Framing = iota // Missing framing is refused; Auto is explicit.
+	Auto
 	RawSSE
 	JSONDocument
 )
@@ -134,19 +185,26 @@ type ResponseInfo struct {
 	Format     Format
 	StatusCode int
 	Framing    Framing
+	MediaType  string // Parsed Content-Type; empty means absent/unparseable (non-JSON pass-through).
 }
 
-// ResponseResult permits Deliver or Abort, never Hold on a buffered response.
+// ResponseResult permits Deliver, PassUpstream or Abort, never Hold. PassUpstream
+// has Partial=true, Changed=false, and a detached exact copy of upstream input.
 type ResponseResult struct {
 	Action   ResponseAction
 	Body     []byte
 	Changed  bool
+	Partial  bool
 	Coverage Coverage
 	Fault    *Fault
 }
 
 // Restore processes one buffered response after a successful Mask, exclusively
-// of StartStream. On failure it returns Abort with no body, including no original.
+// of StartStream. Non-2xx or non-JSON media types pass upstream unchanged without
+// restoration. Recoverable parse/restore failure also returns PassUpstream with a
+// diagnostic Fault. Invalid lifecycle/identity, cancellation and required-audit
+// failures Abort without bytes. Invalid/missing status or framing
+// refuses; the host must supply actual response metadata, never infer another body.
 func (x *Exchange) Restore(context.Context, ResponseInfo, []byte) ResponseResult {
 	return ResponseResult{Fault: notImplemented()}
 }
@@ -161,10 +219,16 @@ const (
 	DeliveryCanceled
 )
 
-// Delivery deliberately has no delivery levels or speculative byte counters.
+// Delivery has no delivery levels. WrittenBytes is optional, measured in the exact
+// concatenated engine output byte coordinate space (including SSE framing). If
+// the host translates/re-encodes output and cannot map the offset, Known is false.
+// CPA normally reports unknown. Known bytes filter restored findings to fully
+// written spans, including client cancellation; they do not authorize publication.
 type Delivery struct {
-	Outcome    Outcome
-	StatusCode int
+	Outcome           Outcome
+	StatusCode        int
+	WrittenBytes      uint64
+	WrittenBytesKnown bool
 }
 
 // Completion reports cleanup/history publication. Done=false is never success.
@@ -189,18 +253,24 @@ type StreamStart struct {
 	Fault  *Fault
 }
 
-// StartStream chooses the streaming response path after successful Mask.
+// StartStream chooses the streaming response path after successful Mask. Non-2xx
+// and non-SSE/non-JSON media types start in PassUpstream mode; metadata validation
+// (including explicit framing and matching format) still precedes this decision.
 func (x *Exchange) StartStream(context.Context, ResponseInfo) StreamStart {
 	return StreamStart{Fault: notImplemented()}
 }
 
 // StreamResult carries zero to many ordered frames. Deliver may have zero frames
 // at clean terminal completion. Hold has no output and no fault; Abort has a fault
-// and no output. PendingBytes counts bytes retained across all logical lanes.
+// and no output. PassUpstream has Partial=true and may carry a diagnostic Fault;
+// it flushes exact retained upstream bytes from the first un-emitted input byte,
+// then stays in pass-through for subsequent Push calls. Never duplicate an emitted
+// prefix or reconstruct raw bytes from restored text. PendingBytes is all lanes.
 type StreamResult struct {
 	Action       ResponseAction
 	Output       [][]byte
-	PendingBytes int
+	PendingBytes uint64
+	Partial      bool
 	Fault        *Fault
 }
 
@@ -226,9 +296,12 @@ type StreamEnd struct {
 	Fault *Fault
 }
 
-// Finish flushes a valid clean tail before transport closes. Incomplete marker,
-// malformed framing, cancellation or upstream failure aborts without emitting
-// held original bytes. Finish is idempotent: subsequent calls emit no frames.
+// Finish flushes a valid clean tail before transport closes. Incomplete markers,
+// parse failures, provider refusal/error events and pending-limit failures switch
+// to PassUpstream with the exact retained upstream bytes, Partial=true. Upstream
+// failure may flush that retained prefix but never synthesizes a successful EOF.
+// Client cancellation/deadline aborts without output. No partial/pass-through
+// response publishes child history. Repeated Finish emits no frames.
 func (s *Stream) Finish(context.Context, StreamEnd) StreamResult {
 	return StreamResult{Fault: notImplemented()}
 }

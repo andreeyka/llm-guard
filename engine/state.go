@@ -70,7 +70,8 @@ func NewMemoryStore(MemoryStoreOptions) (StateStore, error) { return nil, notImp
 
 // KeyMaterial is sensitive marker-generation material, not storage encryption.
 // ID identifies its epoch for cache isolation; it never changes the history Scope.
-// Bytes must be copied by the engine before retention and never exposed in events.
+// Bytes must contain exactly 32 bytes; Begin refuses invalid provider material.
+// It must be copied before retention and never exposed in events.
 type KeyMaterial struct {
 	ID    string
 	Bytes []byte `json:"-"`
@@ -78,6 +79,9 @@ type KeyMaterial struct {
 
 // KeyProvider supplies current marker material. Historical-key lookup and durable
 // store encryption key rotation belong to the persistent adapter, not this API.
+// Current may receive an empty Backend before deferred binding. Providers may
+// return a tenant/client key (including the existing global key); otherwise they
+// must reject. Binding never rotates pinned key material midway through Mask.
 type KeyProvider interface {
 	Current(context.Context, Scope) (KeyMaterial, error)
 }

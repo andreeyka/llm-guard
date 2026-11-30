@@ -10,7 +10,7 @@ type CaptureMode uint8
 
 const (
 	CaptureMetadata CaptureMode = iota
-	CaptureRedacted
+	CaptureRedacted             // Keep only bodies that pass all-member privateCopy checks; omit all finding values.
 	CaptureOriginals
 )
 
@@ -43,7 +43,6 @@ type Finding struct {
 	Frames                                 []int
 	Observed                               bool
 	CoveredBy                              string
-	Fingerprint                            string // Keyed original-value fingerprint, never a raw hash.
 	Original, Replacement                  string
 }
 
@@ -60,21 +59,33 @@ type Capture struct {
 	OriginalsOmitted, BodiesOmitted, FindingsTruncated                  bool
 }
 
+// Shadowed reports rules suppressed by overlap resolution, before capture limits.
+type Shadowed struct {
+	Rule, By string
+	Count    uint64
+}
+
 // Event is an immutable snapshot owned by its recipient. Schema is the event
 // schema version, independent of policy revision and durable store codecs.
 type Event struct {
-	Schema              uint32
-	InstanceID          string
-	Correlation         Correlation
-	Revision            Revision
-	At                  time.Time
-	Kind, Stage, Reason string
-	Coverage            Coverage
-	Findings            []Finding
-	Capture             *Capture
-	Delivery            Delivery
-	Partial             bool
-	ConfirmedThrough    int64 // Contiguous processed response prefix, not socket bytes.
+	Schema                            uint32
+	InstanceID                        string
+	Correlation                       Correlation
+	Revision                          Revision
+	Mode                              Mode
+	RequestAction                     RequestAction // Distinguishes protected from explicitly observed traffic.
+	At                                time.Time
+	Kind, Stage, Reason               string
+	Coverage                          Coverage
+	Findings                          []Finding
+	Shadowed                          []Shadowed // At most CapturePolicy.MaxFindings entries; counts remain untruncated.
+	RequestFindings, ObservedFindings uint64     // Totals before capture truncation.
+	ShadowedTruncated                 bool
+	Capture                           *Capture
+	Delivery                          Delivery
+	Partial                           bool
+	ConfirmedThrough                  uint64 // Fully confirmed engine-output prefix when ConfirmationKnown.
+	ConfirmationKnown                 bool   // False when delivery byte offset cannot be mapped (e.g. CPA).
 }
 
 // EventSink accepts detached events concurrently. Optional journaling normally
