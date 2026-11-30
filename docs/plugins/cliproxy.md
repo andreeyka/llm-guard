@@ -35,7 +35,7 @@ install -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
 install -d -m 0700 /srv/llm-guard            # data_dir: ключ маркеров, слои правил
 ```
 
-`scripts/build.sh` — единственная продовая сборка. Плагин статически включает SQLite (постоянная история S10). Version script `exports.map` оставляет экспортированным только `cliproxy_plugin_init`, а скрипт проверяет через `nm -D`, что не экспортируется ни один `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA.
+`scripts/build.sh` — единственная продовая сборка. Сборка воспроизводима: тот же коммит и та же версия Go дают побайтно одинаковый `.so` в любом каталоге (`-trimpath`, пустой Go build ID). Плагин статически включает SQLite (постоянная история S10). Version script `exports.map` оставляет экспортированным только `cliproxy_plugin_init`, а скрипт проверяет через `nm -D`, что не экспортируется ни один `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA.
 
 Затем добавьте секцию `plugins.configs.llm-guard` (см. «Конфигурация») и перезапустите CPA или дождитесь перечитывания конфига. Модуль требует `github.com/router-for-me/CLIProxyAPI/v8 v8.1.8`; движок подключается через `replace ../../engine` или `go.work` в корне репозитория.
 
