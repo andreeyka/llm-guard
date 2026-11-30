@@ -18,6 +18,13 @@ func TestPublicMatrix(t *testing.T) {
 		{"224.0.0.1", false}, {"::", false}, {"ff02::1", false},
 		{"::7f00:1", false}, {"64:ff9b:1::1", false}, {"100::1", false},
 		{"2001::1", false}, {"2002::1", false}, {"fec0::1", false},
+		{"192.0.2.1", false}, {"198.51.100.1", false}, {"203.0.113.1", false}, {"192.88.99.1", false},
+		{"2001:db8::1", false}, {"3fff::1", false}, {"5f00::1", false}, {"100:0:0:1::1", false},
+		{"2001:2::1", false}, {"2001:10::1", false}, {"2001:1ff::1", false},
+		{"::ffff:0:a00:1", false}, {"1::1", false}, {"4000::1", false}, {"64:ff9b:2::1", false}, {"::1:7f00:1", false},
+		{"1.1.1.1", true}, {"2001:4860:4860::8888", true}, {"2606:4700:4700::1111", true},
+		{"2001:200::1", true}, {"3ffe:ffff::1", true}, {"3fff:fff::1", false},
+		{"192.31.196.1", true}, {"192.52.193.1", true}, {"192.175.48.1", true}, {"2620:4f:8000::1", true},
 	} {
 		if got := Public(netip.MustParseAddr(tc.ip)); got != tc.public {
 			t.Errorf("Public(%s) = %v, want %v", tc.ip, got, tc.public)
