@@ -2,7 +2,7 @@ package detect
 
 import (
 	"context"
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"reflect"
 	"testing"
 )

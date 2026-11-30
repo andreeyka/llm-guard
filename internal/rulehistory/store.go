@@ -17,7 +17,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 )
 
 // MaxEvents bounds the history; the oldest events go first.

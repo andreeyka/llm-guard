@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 )
 
 // A group comes from a successful complete parse of its original range. It

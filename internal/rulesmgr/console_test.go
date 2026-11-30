@@ -3,8 +3,8 @@ package rulesmgr
 import (
 	"context"
 	"errors"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 	"os"
 	"path/filepath"
 	"strings"

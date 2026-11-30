@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/config"
 	"llm-guard/internal/gitleaks"
 	"llm-guard/internal/rulebundle"

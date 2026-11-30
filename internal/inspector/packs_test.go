@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 )

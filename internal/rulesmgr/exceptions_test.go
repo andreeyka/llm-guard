@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 )
 
 func TestExceptionEditsPreserveLayersAndTemporaryActions(t *testing.T) {

@@ -3,8 +3,8 @@ package guard
 import (
 	"context"
 	"fmt"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/payload"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/rulesmgr"
 	"os"

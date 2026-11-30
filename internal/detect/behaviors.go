@@ -1,8 +1,8 @@
 package detect
 
 import (
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 	"strings"
 	"unicode"
 	"unicode/utf8"

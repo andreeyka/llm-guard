@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/alerts"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulehistory"
 	"llm-guard/internal/rulesmgr"

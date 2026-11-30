@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/rulesmgr"
 )
 

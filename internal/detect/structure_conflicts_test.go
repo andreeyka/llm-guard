@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 )
 
 // A structure yields to an explicitly typed value it cuts through; without

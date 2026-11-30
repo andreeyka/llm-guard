@@ -24,12 +24,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"llm-guard/internal/config"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/endpoints"
-	"llm-guard/rules"
 )
 
 // Snapshot is immutable after publication. Consumers retain it for a whole flow.

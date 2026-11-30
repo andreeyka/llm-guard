@@ -2,8 +2,8 @@ package detect
 
 import (
 	"fmt"
-	"llm-guard/internal/catalog"
-	"llm-guard/rules"
+	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"strings"
 	"testing"
 	"testing/fstest"

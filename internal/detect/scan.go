@@ -2,9 +2,9 @@ package detect
 
 import (
 	"context"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/placeholder"
-	"llm-guard/internal/catalog"
 	"slices"
 	"strings"
 	"unicode/utf8"

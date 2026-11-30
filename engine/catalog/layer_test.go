@@ -7,7 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
-	catalogdata "llm-guard/rules"
+	catalogdata "github.com/andreeyka/llm-guard/engine/rules"
 
 	"gopkg.in/yaml.v3"
 )

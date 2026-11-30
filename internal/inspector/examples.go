@@ -10,9 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/protocol"
-	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
 	"llm-guard/internal/journal"
 )
