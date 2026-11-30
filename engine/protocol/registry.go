@@ -271,7 +271,10 @@ func geminiMember(member, field string) partHandler {
 //     or thread). It must be a short token; text there is refused, never
 //     read, since masking it would break the reference;
 //   - option: a number, boolean, enumeration or model name that carries no
-//     user data; it is not read.
+//     user data; it is not read;
+//   - provider credential: a value addressed to the provider itself, such as
+//     the token of an MCP server it calls (providerCredentials). It is sent as
+//     is, never read, and never journaled.
 //
 // A member the registry does not list is read whole, keys and values, so a
 // new or misspelled member never carries text past the rules.
@@ -319,7 +322,7 @@ var requestMembers = map[domain.WireFormat]map[string]partHandler{
 
 		"metadata":       stringMapOf("metadata"),
 		"stop_sequences": stopOf("stop_sequences"),
-		"mcp_servers":    everyString("mcp_servers"),
+		"mcp_servers":    exceptCredentials(everyString("mcp_servers")),
 		"output_format":  descriptionsOf("output_format"),
 		"output_config":  descriptionsOf("output_config"),
 
@@ -434,6 +437,24 @@ func stringOf(key string) partHandler {
 			return false
 		}
 		return r.stringField(m, key, joinPath(path, key))
+	}
+}
+
+// exceptCredentials reads a member with h but leaves its provider
+// credentials (providerCredentials) unread: they reach the provider as is.
+func exceptCredentials(h partHandler) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		saved := r.skip
+		for key := range m {
+			for _, n := range credentialNodes(providerCredentials[r.format], key, m[key]) {
+				if r.skip == nil {
+					r.skip = map[*jsonString]bool{}
+				}
+				r.skip[n] = true
+			}
+		}
+		defer func() { r.skip = saved }()
+		return h(r, m, path)
 	}
 }
 

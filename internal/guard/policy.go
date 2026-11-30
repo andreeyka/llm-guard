@@ -28,6 +28,7 @@ func (a *Addon) compile(snap *rulesmgr.Snapshot) (*generation, error) {
 	spec.Style = engine.Style{Aliases: a.cfg.MaskStyle == config.MaskStyleEnhanced, AliasDomain: a.cfg.MaskDomain}
 	spec.Budget = a.cfg.Budget()
 	spec.Capture = a.capture
+	spec.ProviderCredentials = engine.CredentialPolicy(a.cfg.ProviderCredentials)
 	p, err := engine.Compile(context.Background(), spec)
 	if err != nil {
 		return nil, err

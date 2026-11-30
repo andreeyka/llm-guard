@@ -64,7 +64,7 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 	}
 	c := &engine.Capture{OriginalsOmitted: a.capture.Mode != engine.CaptureOriginals}
 	if fl.requestBytes != nil {
-		c.OriginalRequest = a.captured(fl.original, *fl.requestBytes)
+		c.OriginalRequest = a.captured(fl.format, fl.original, *fl.requestBytes)
 	}
 	c.BodiesOmitted = c.OriginalRequest.TotalBytes > 0 && !c.OriginalRequest.Available
 	ev.Capture = c
@@ -72,11 +72,16 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 }
 
 // captured keeps a request body under the capture policy, as the engine keeps
-// its stages: a UTF-8 safe prefix of at most MaxBodyBytes, originals only.
-func (a *Addon) captured(body []byte, total uint64) engine.CapturedBody {
+// its stages: a UTF-8 safe prefix of at most MaxBodyBytes, originals only,
+// with every provider credential replaced by its mark.
+func (a *Addon) captured(format engine.Format, body []byte, total uint64) engine.CapturedBody {
 	out := engine.CapturedBody{TotalBytes: total, TotalBytesKnown: true}
 	p := a.capture
 	if p.Mode != engine.CaptureOriginals || p.MaxBodyBytes == 0 || body == nil {
+		return out
+	}
+	body, ok := engine.RedactProviderCredentials(format, body)
+	if !ok {
 		return out
 	}
 	b := body[:min(uint64(len(body)), p.MaxBodyBytes)]

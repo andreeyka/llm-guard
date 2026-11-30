@@ -237,6 +237,7 @@ func compilePolicy(ctx context.Context, cfg Config, snap *rulesmgr.Snapshot) (*e
 	spec.Failure = engine.FailurePolicy{ObserveStrict: cfg.Failure.ObserveStrict, AuditRequired: cfg.Failure.AuditRequired}
 	spec.Budget = cfg.budget()
 	spec.Capture = cfg.capture()
+	spec.ProviderCredentials = cfg.ProviderCredentials
 	return engine.Compile(ctx, spec)
 }
 

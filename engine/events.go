@@ -7,6 +7,7 @@ import (
 
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/maskcore"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 )
 
 // CaptureMode controls payload disclosure; zero captures metadata only.
@@ -222,6 +223,7 @@ type capturedStage struct {
 	checked  uint64
 	verified bool
 	clean    bool
+	withheld bool // a provider credential could not be located: no body is kept
 }
 
 func newStage(p CapturePolicy) capturedStage {
@@ -237,6 +239,36 @@ func (c *capturedStage) add(b []byte) {
 	}
 }
 
+// RedactProviderCredentials returns a request body with every provider
+// credential (the provider_credential role of the format registry) replaced
+// by a mark, for a host that keeps a body itself. An empty format, for a
+// request refused before its format was known, marks the credentials of
+// every format. ok is false when the credentials cannot be located: the
+// host must not keep the body.
+func RedactProviderCredentials(format Format, body []byte) ([]byte, bool) {
+	out, _, ok := protocol.RedactProviderCredentials(domain.WireFormat(format), body)
+	return out, ok
+}
+
+// addRequest captures a request body with every provider credential
+// replaced by its mark; a body whose credentials cannot be located is
+// measured, never kept.
+func (c *capturedStage) addRequest(format Format, b []byte) {
+	if !c.keep {
+		c.add(b)
+		return
+	}
+	redacted, _, ok := protocol.RedactProviderCredentials(domain.WireFormat(format), b)
+	if !ok {
+		c.visited, c.withheld = true, true
+		c.total += uint64(len(b))
+		return
+	}
+	total := c.total + uint64(len(b))
+	c.add(redacted)
+	c.total = total
+}
+
 func (c *capturedStage) truncated() bool { return c.total > c.limit }
 
 // redactedCheck runs the all-member private-copy scan on a whole captured
@@ -250,7 +282,7 @@ func (c *capturedStage) captured(p CapturePolicy, check redactedCheck) (Captured
 		c.verified, c.checked, c.clean = true, c.total, check(c.body)
 	}
 	out := CapturedBody{TotalBytes: c.total, TotalBytesKnown: c.visited}
-	if !c.visited || !c.keep {
+	if !c.visited || !c.keep || c.withheld {
 		return out, c.visited && c.total > 0
 	}
 	switch p.Mode {

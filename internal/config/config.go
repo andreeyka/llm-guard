@@ -40,23 +40,27 @@ type EgressConfig struct {
 }
 
 type Config struct {
-	Alerts        alerts.Config `yaml:"alerts"`
-	TLS           *TLSConfig    `yaml:"tls"`
-	Egress        *EgressConfig `yaml:"egress"`
-	Work          WorkConfig    `yaml:"work"`
-	Cache         *CacheConfig  `yaml:"cache"`
-	Journal       JournalConfig `yaml:"journal"`
-	Admin         AdminConfig   `yaml:"admin"`
-	Listen        string        `yaml:"listen"`
-	Mode          string        `yaml:"mode"`
-	MaskStyle     string        `yaml:"mask_style"`
-	MaskDomain    string        `yaml:"mask_domain"`
-	MaxBodyBytes  int64         `yaml:"max_body_bytes"`
-	Unsupported   string        `yaml:"on_unsupported"`
-	CADir         string        `yaml:"ca_dir"`
-	TrustedClient string        `yaml:"trusted_client"`
-	State         StateConfig   `yaml:"state"`
-	Endpoints     struct {
+	Alerts       alerts.Config `yaml:"alerts"`
+	TLS          *TLSConfig    `yaml:"tls"`
+	Egress       *EgressConfig `yaml:"egress"`
+	Work         WorkConfig    `yaml:"work"`
+	Cache        *CacheConfig  `yaml:"cache"`
+	Journal      JournalConfig `yaml:"journal"`
+	Admin        AdminConfig   `yaml:"admin"`
+	Listen       string        `yaml:"listen"`
+	Mode         string        `yaml:"mode"`
+	MaskStyle    string        `yaml:"mask_style"`
+	MaskDomain   string        `yaml:"mask_domain"`
+	MaxBodyBytes int64         `yaml:"max_body_bytes"`
+	Unsupported  string        `yaml:"on_unsupported"`
+	// ProviderCredentials is allow (default) or block: whether a request may
+	// hand the provider a credential of its own to use, such as the token of
+	// an MCP server. Either way the credential never reaches the journal.
+	ProviderCredentials string      `yaml:"provider_credentials"`
+	CADir               string      `yaml:"ca_dir"`
+	TrustedClient       string      `yaml:"trusted_client"`
+	State               StateConfig `yaml:"state"`
+	Endpoints           struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
 	Rules struct {
@@ -87,7 +91,7 @@ const (
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, CADir: ".llm-guard-ca"}
+	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, ProviderCredentials: "allow", CADir: ".llm-guard-ca"}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -145,6 +149,9 @@ func Read(r io.Reader) (Config, error) {
 	}
 	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != UnsupportedPass && c.Unsupported != UnsupportedBlock) || c.CADir == "" {
 		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
+	}
+	if c.ProviderCredentials != "allow" && c.ProviderCredentials != "block" {
+		return c, errors.New("provider_credentials must be allow or block")
 	}
 	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
 		return c, errors.New("rules.console must be read or write")

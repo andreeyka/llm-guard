@@ -43,6 +43,7 @@ func TestConformance(t *testing.T) {
 		{"snapshot_ownership", "Load/Publish detach mutable slices; preserve alias groups and first provenance", snapshotOwnership},
 		{"renew_unstored_child", "Renew only original parent after expiry; no child secrets; duplicate child ID is no-op", renewUnstoredChild},
 		{"provider_retains", "ProviderRetains publishes a store:false response, without it nothing is published; Completion names what was published", providerRetains},
+		{"provider_credentials", "A provider credential reaches the provider as sent, never a captured body or finding; block refuses it", providerCredentials},
 		{"transport_continues", "Continues names the parent of a body without one; the body's own parent takes precedence", transportContinues},
 		{"policy_pinning", "Reload affects later Begin only, including mode/style/budget/capture", policyPinning},
 		{"coverage_unknown_fields", "Unknown potentially model-visible fields never get false Complete", coverageUnknownFields},
@@ -83,8 +84,8 @@ func TestConformance(t *testing.T) {
 		{"typed_diagnostics", "Editor and compile faults carry sanitized Code/Field/Rule/File/Detail/Message; absent locators stay absent", typedDiagnostics},
 		{"control_policy_revision", "Control exposes only the source snapshot bound to the successfully compiled policy revision, never a failed reload candidate", controlPolicyRevision},
 	}
-	if len(cases) != 62 {
-		t.Fatalf("conformance table has %d scenarios, want 62", len(cases))
+	if len(cases) != 63 {
+		t.Fatalf("conformance table has %d scenarios, want 63", len(cases))
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1741,5 +1742,49 @@ func controlPolicyRevision(t *testing.T) {
 	}
 	if err := w.eng.Reload(bg, other); err != nil || w.eng.Status().Revision != other.Revision() {
 		t.Fatal("reload did not publish")
+	}
+}
+
+func providerCredentials(t *testing.T) {
+	const token = "sk-proj-Zx9QmW4tLr8vKp2NcY7bHd5sGf3jTq6aEu1oIx0z"
+	body := `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"mail ` + email + `"}],` +
+		`"mcp_servers":[{"type":"url","url":"https://mcp.test/sse","name":"crm","authorization_token":"` + token + `"}]}`
+	for _, capture := range []engine.CaptureMode{engine.CaptureOriginals, engine.CaptureRedacted} {
+		w := newWorld(t, withSpec(func(s *engine.PolicySpec) {
+			s.Capture = engine.CapturePolicy{Mode: capture, MaxBodyBytes: 1 << 20, MaxFindings: 100, IncludeFindingValues: true}
+		}))
+		x := w.begin(engine.Claude, false)
+		r := w.mask(x, engine.Claude, body)
+		if !strings.Contains(string(r.Body), `"authorization_token":"`+token+`"`) || strings.Contains(string(r.Body), email) {
+			t.Fatalf("provider body: %s", r.Body)
+		}
+		ev := w.sink.last(t, engine.EventRequest)
+		for _, b := range []engine.CapturedBody{ev.Capture.OriginalRequest, ev.Capture.ProtectedRequest} {
+			if strings.Contains(string(b.Body), token) || b.Available && !strings.Contains(string(b.Body), `"authorization_token":"[provider_credential]"`) {
+				t.Fatalf("capture %d keeps the credential: %s", capture, b.Body)
+			}
+		}
+		if capture == engine.CaptureOriginals && !ev.Capture.OriginalRequest.Available {
+			t.Fatal("originals: the original request was not kept")
+		}
+		for _, f := range ev.Findings {
+			if strings.Contains(f.Original, token) || strings.Contains(f.Path, "authorization") {
+				t.Fatalf("finding on the credential: %+v", f)
+			}
+		}
+	}
+	block := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.ProviderCredentials = engine.ProviderCredentialsBlock }))
+	x := block.begin(engine.Claude, false)
+	r := x.Mask(bg, doc(engine.Claude, body))
+	if r.Action != engine.Reject || r.Fault == nil || r.Fault.Code != engine.CodeProviderCredential || r.Body != nil {
+		t.Fatalf("block: %+v", r)
+	}
+	if b := block.sink.last(t, engine.EventRequest).Capture.OriginalRequest; strings.Contains(string(b.Body), token) {
+		t.Fatalf("refused request journaled with the credential: %s", b.Body)
+	}
+	clean := block.begin(engine.Claude, false)
+	block.mask(clean, engine.Claude, `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)
+	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), ProviderCredentials: "ask"}); err == nil {
+		t.Fatal("unknown provider_credentials policy compiled")
 	}
 }
