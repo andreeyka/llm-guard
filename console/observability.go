@@ -154,7 +154,12 @@ type HealthStatus struct {
 	EngineVersion string        `json:"engine_version"`
 	APIVersion    string        `json:"api_version"`
 	UIVersion     string        `json:"ui_version"`
-	Revision      string        `json:"revision"`
+	// Revision is the source revision of the published rules (rules.Set):
+	// the one mutations compare as expected_revision. PolicyRevision is the
+	// engine policy compiled from it with the host settings, the revision
+	// journal flows record. The two are different strings by design.
+	Revision       string `json:"revision"`
+	PolicyRevision string `json:"policy_revision,omitempty"`
 	Healthy       bool          `json:"healthy"`
 	Capture       CapturePolicy `json:"capture"`
 	Dropped       uint64        `json:"dropped"`

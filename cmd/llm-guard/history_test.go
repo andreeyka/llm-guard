@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,5 +92,55 @@ func TestOpenHistory(t *testing.T) {
 	cfg, _ := config.Read(strings.NewReader("state: {store: sqlite, path: '" + filepath.Join(dir, "x.sqlite") + "'}"))
 	if _, err := openHistory(cfg, nil, env(nil)); err == nil {
 		t.Fatal("sqlite history opened without keys")
+	}
+}
+
+// The production profile keeps continuations in the encrypted SQLite store and
+// starts only with every history key present and distinct; the plain example
+// keeps the memory default.
+func TestProductionProfileRequiresKeys(t *testing.T) {
+	read := func(name string) config.Config {
+		f, err := os.Open(filepath.Join("..", "..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		cfg, err := config.Read(f)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return cfg
+	}
+	if cfg := read("config.example.yaml"); cfg.State.Store != config.StoreMemory {
+		t.Fatalf("the default store is %q", cfg.State.Store)
+	}
+	cfg := read("config.production.example.yaml")
+	if cfg.State.Store != config.StoreSQLite || cfg.TrustedClient == "" || cfg.ProviderCredentials != "block" {
+		t.Fatalf("production profile: %+v", cfg.State)
+	}
+	cfg.State.Path = filepath.Join(t.TempDir(), "history", "history.sqlite")
+	project := make([]byte, 32)
+	for name, vars := range map[string]map[string]string{
+		"no keys":      {},
+		"no index key": {"LLM_GUARD_HISTORY_KEY": encodedKey(2)},
+		"equal keys":   {"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(2)},
+		"project key":  {"LLM_GUARD_HISTORY_KEY": encodedKey(0), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)},
+	} {
+		if h, err := openHistory(cfg, project, env(vars)); err == nil {
+			h.close()
+			t.Errorf("%s: the production profile started", name)
+		}
+	}
+	h, err := openHistory(cfg, project, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	if _, ok := h.store.(*store.Store); !ok {
+		t.Fatalf("history store %T", h.store)
+	}
+	info, err := os.Stat(cfg.State.Path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("history file", info, err)
 	}
 }
