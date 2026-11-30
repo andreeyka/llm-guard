@@ -370,8 +370,20 @@ func secondMaskForbidden(t *testing.T) {
 	if r.Body != nil || r.Action != engine.Reject {
 		t.Fatal("second mask returned a body")
 	}
-	if !bytes.Equal(x.Body(), first.Body) {
-		t.Fatal("second mask changed the protected body")
+	// A second Mask is terminal: the earlier protected body is no longer
+	// handed over, verified or restored.
+	if x.Body() != nil || x.Digest() != [32]byte{} {
+		t.Fatal("terminal exchange still hands over its body")
+	}
+	fault(t, x.Verify(bg, doc(engine.OpenAIChat, string(first.Body))).Fault, engine.CodeInvalidState)
+	if o := x.Restore(bg, jsonInfo(engine.OpenAIChat), []byte(chatResponse("x"))); o.Action != engine.Abort {
+		t.Fatal("terminal exchange restored")
+	}
+	if x.StartStream(bg, sseInfo(engine.OpenAIChat)).Stream != nil {
+		t.Fatal("terminal exchange streamed")
+	}
+	if c := x.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected}); !c.Done {
+		t.Fatalf("cleanup: %+v", c.Fault)
 	}
 	y := w.begin(engine.OpenAIChat, false)
 	fault(t, y.Mask(bg, doc(engine.Claude, chatRequest(email, false))).Fault, engine.CodeFormatMismatch)
@@ -672,11 +684,18 @@ func policyPinning(t *testing.T) {
 
 func coverageUnknownFields(t *testing.T) {
 	w := newWorld(t)
-	for _, body := range []string{
-		`{"model":"m","messages":[{"role":"user","content":[{"type":"mystery","data":"` + email + `"}]}]}`,
-		`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"hologram","text":"` + email + `"}]}]}`,
+	for _, tc := range []struct {
+		format engine.Format
+		body   string
+	}{
+		{engine.OpenAIChat, `{"model":"m","messages":[{"role":"user","content":[{"type":"mystery","data":"` + email + `"}]}]}`},
+		{engine.OpenAIChat, `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"hologram","text":"` + email + `"}]}]}`},
+		{engine.OpenAIResponses, `{"model":"m","input":[{"type":"future_text","payload":"` + email + `"}]}`},
+		{engine.OpenAIResponses, `{"model":"m","input":[{"role":"user","content":[{"type":"future_part","text":"` + email + `"}]}]}`},
+		{engine.Claude, `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"future_block","text":"` + email + `"}]}]}`},
+		{engine.Gemini, `{"contents":[{"role":"user","parts":[{"futureText":"` + email + `"}]}]}`},
 	} {
-		r := w.begin(engine.OpenAIChat, false).Mask(bg, doc(engine.OpenAIChat, body))
+		r := w.begin(tc.format, false).Mask(bg, doc(tc.format, tc.body))
 		if r.Action != engine.Reject || r.Coverage.Complete || r.Body != nil {
 			t.Fatalf("unknown item covered: %+v", r)
 		}
@@ -703,7 +722,7 @@ func observeBestEffort(t *testing.T) {
 		return withSpec(func(s *engine.PolicySpec) {
 			s.Builtins = mapFS(map[string]string{"local.yaml": observerCatalog})
 			s.Budget.Candidates = engine.ScalingLimit{Base: 10, HardCap: 10}
-			s.Failure.ObserveBestEffort = best
+			s.Failure.ObserveStrict = !best
 		})
 	}
 	w := newWorld(t, opts(true))

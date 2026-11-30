@@ -98,6 +98,9 @@ func NewMemoryStore(o MemoryStoreOptions) (*MemoryStore, error) {
 }
 
 func (s *MemoryStore) Load(ctx context.Context, scope Scope, id string) (StateSnapshot, bool, error) {
+	if scope.Tenant == "" || scope.Client == "" || scope.Backend == "" || id == "" {
+		return StateSnapshot{}, false, errKey
+	}
 	snap, ok, err := s.h.Load(ctx, stateScope(scope), id)
 	if err != nil || !ok {
 		return StateSnapshot{}, false, err
@@ -130,7 +133,10 @@ func stateScope(s Scope) state.Scope {
 	return state.Scope{Project: s.Tenant, Client: s.Client, Upstream: s.Backend}
 }
 
-var errSnapshot = errors.New("invalid state snapshot")
+var (
+	errSnapshot = errors.New("invalid state snapshot")
+	errKey      = errors.New("missing history scope or response id")
+)
 
 func publicSnapshot(s state.Snapshot) StateSnapshot {
 	entries := s.Pairs.Entries()

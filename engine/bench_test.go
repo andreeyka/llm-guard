@@ -11,6 +11,17 @@ import (
 	"github.com/andreeyka/llm-guard/engine/maskcore"
 )
 
+type discardSink struct{}
+
+func (discardSink) Emit(context.Context, Event) error { return nil }
+
+type benchFingerprints struct{}
+
+func (benchFingerprints) Fingerprint(_ context.Context, r FingerprintRequest) (ValueFingerprint, error) {
+	sum := sha256.Sum256([]byte(r.Original))
+	return ValueFingerprint{Value: string(sum[:8]), KeyID: "bench"}, nil
+}
+
 type benchKeys struct{}
 
 func (benchKeys) Current(context.Context, Scope) (KeyMaterial, error) {
@@ -24,11 +35,19 @@ func (benchKeys) Current(context.Context, Scope) (KeyMaterial, error) {
 //	go test . -run '^$' -bench BenchmarkMaskingCorpus -benchtime 5x -count 6
 func BenchmarkMaskingCorpus(b *testing.B) {
 	ctx := context.Background()
-	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget(), Failure: FailurePolicy{ObserveBestEffort: true}})
+	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget()})
 	if err != nil {
 		b.Fatal(err)
 	}
 	e, err := New(p, Options{}, Dependencies{Keys: benchKeys{}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	pp, err := Compile(ctx, PolicySpec{Budget: DefaultBudget(), Capture: CapturePolicy{MaxFindings: 1000}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	prod, err := New(pp, Options{}, Dependencies{Keys: benchKeys{}, Events: discardSink{}, Fingerprinter: benchFingerprints{}})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -42,6 +61,18 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 					x := e.Begin(ctx, BeginRequest{Scope: Scope{Tenant: "t", Client: "c"}, Format: Claude, Operation: Generate, EndpointID: "anthropic-messages"}).Exchange
 					r := x.Mask(ctx, Document{Format: Claude, Operation: Generate, Body: body})
 					if r.Action != ForwardProtected || bytes.Contains(r.Body, []byte(canaryEmail)) {
+						b.Fatalf("benchmark input did not pass masking: %+v", r.Fault)
+					}
+					x.Finish(ctx, Delivery{Outcome: DeliveryRejected})
+				}
+			})
+			b.Run(fmt.Sprintf("prod/%s/%dKiB", kind, kib), func(b *testing.B) {
+				// Production shape: event sink, fingerprints and metadata capture.
+				b.SetBytes(int64(len(body)))
+				b.ReportAllocs()
+				for b.Loop() {
+					x := prod.Begin(ctx, BeginRequest{Scope: Scope{Tenant: "t", Client: "c"}, Format: Claude, Operation: Generate, EndpointID: "anthropic-messages"}).Exchange
+					if r := x.Mask(ctx, Document{Format: Claude, Operation: Generate, Body: body}); r.Action != ForwardProtected {
 						b.Fatalf("benchmark input did not pass masking: %+v", r.Fault)
 					}
 					x.Finish(ctx, Delivery{Outcome: DeliveryRejected})

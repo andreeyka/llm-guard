@@ -142,56 +142,23 @@ func (r *redaction) itemsField(m map[string]any, key, path string) bool {
 	return false
 }
 
-// item handles a single conversation entry: an OpenAI/Claude message, an
-// OpenAI Responses input item, or a Gemini content / system instruction.
+// item walks one conversation entry through its format's registry: an
+// OpenAI Chat or Claude message, an OpenAI Responses input item, or a Gemini
+// content or system instruction.
 func (r *redaction) item(m map[string]any, path string) bool {
+	if r.format == domain.WireFormatOpenAIResponses {
+		return r.responsesItem(m, path)
+	}
 	changed := r.contentField(m, "content", path)
-	if r.format == domain.WireFormatOpenAIChat {
-		calls, ok := jsonArrayItems(m["tool_calls"])
-		if _, null := m["tool_calls"].(jsonNull); m["tool_calls"] != nil && !null && !ok {
+	switch r.format {
+	case domain.WireFormatOpenAIChat:
+		changed = r.chatMessage(m, path) || changed
+	case domain.WireFormatGemini:
+		if parts, ok := jsonArrayItems(m["parts"]); ok {
+			changed = r.parts(parts, joinPath(path, "parts")) || changed
+		} else if _, null := m["parts"].(jsonNull); m["parts"] != nil && !null {
 			r.invalid()
 		}
-		for i, v := range calls {
-			call := object(v)
-			p := indexPath(joinPath(path, "tool_calls"), i)
-			if str(call.field("type")) == "custom" {
-				custom := object(call.field("custom"))
-				if text, ok := custom.field("input").(*jsonString); ok {
-					changed = r.text(text, p+"/custom/input") || changed
-				} else {
-					r.invalid()
-				}
-				continue
-			}
-			fn := object(call.field("function"))
-			changed = r.toolArguments(fn.field("arguments"), p+"/function/arguments") || changed
-		}
-	}
-	typ, _ := stringValue(m["type"])
-	switch itemKind(typ, m["action"]) {
-	case responsesFunctionOutput, responsesCustomOutput:
-		changed = r.contentField(m, "output", path) || changed
-	case responsesCustomItem:
-		changed = r.stringField(m, "input", joinPath(path, "input")) || changed
-	case responsesFunctionItem:
-		changed = r.toolArguments(m["arguments"], joinPath(path, "arguments")) || changed
-	case responsesActionItem:
-		if r.err == nil {
-			r.err = visitToolAction(m["action"], func(n *jsonString) error {
-				changed = r.text(n, n.location.pointer()) || changed
-				return r.err
-			})
-		}
-	case responsesAdditionalTool:
-		r.descriptions(m["tools"], joinPath(path, "tools"))
-	case responsesReasoningItem:
-		changed = r.contentField(m, "summary", path) || changed
-	}
-	if m["parts"] != nil && object(m["parts"]) != nil {
-		r.invalid()
-	}
-	if parts, ok := jsonArrayItems(m["parts"]); ok {
-		changed = r.parts(parts, joinPath(path, "parts")) || changed
 	}
 	return changed
 }
@@ -208,6 +175,8 @@ func (r *redaction) parts(parts []any, path string) bool {
 	return changed
 }
 
+// part walks one content part through the registry of its format. A signed
+// or provider-opaque part may be read, never rewritten.
 func (r *redaction) part(m map[string]any, path string) bool {
 	before := len(r.edits)
 	signed := m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true || m["signature"] != nil
@@ -217,59 +186,15 @@ func (r *redaction) part(m map[string]any, path string) bool {
 		}
 	}()
 	if r.format == domain.WireFormatGemini {
-		for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
-			if m[key] == nil {
-				continue
-			}
-			field := "args"
-			if key == "functionResponse" || key == "function_response" {
-				field = "response"
-			}
-			obj, ok := m[key].(*jsonObject)
-			if !ok {
-				r.invalid()
-				return false
-			}
-			if obj.field(field) == nil && field == "args" {
-				return false
-			}
-			if _, ok := obj.field(field).(*jsonObject); !ok {
-				r.invalid()
-				return false
-			}
-			return r.argumentValues(obj.field(field), joinPath(joinPath(path, key), field))
-		}
+		return r.geminiPart(m, path)
 	}
 	typ, _ := stringValue(m["type"])
-	switch typ {
-	case "", "text", string(responsesInputText), string(responsesOutputText), string(responsesSummaryText), string(responsesReasoningText):
-		return r.stringField(m, "text", joinPath(path, "text"))
-	case "tool_use":
-		if _, ok := m["input"].(*jsonObject); !ok {
-			r.invalid()
-			return false
-		}
-		return r.argumentValues(m["input"], joinPath(path, "input"))
-	case "thinking":
-		return r.stringField(m, "thinking", joinPath(path, "thinking"))
-	case "tool_result":
-		return r.contentField(m, "content", path)
-	case "refusal":
-		return r.stringField(m, "refusal", joinPath(path, "refusal"))
-	default:
-		if !mediaParts[typ] {
-			r.invalid()
-		}
+	handler, ok := partRegistry[r.format][typ]
+	if !ok {
+		r.invalid()
 		return false
 	}
-}
-
-// mediaParts are the content part types that carry media or provider-opaque
-// data and no text a model reads as text. Every other part type the walker
-// does not read is refused: a new text-bearing type never passes unread.
-var mediaParts = map[string]bool{
-	"image_url": true, "image": true, "input_image": true, "input_audio": true,
-	"input_file": true, "file": true, "redacted_thinking": true,
+	return handler(r, m, path)
 }
 
 // contentField redacts a value that is either plain text or a list of parts.

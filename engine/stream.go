@@ -22,6 +22,8 @@ type Stream struct {
 	undecided []byte // Auto framing input before its first significant byte
 	reported  bool   // the pass-through fault was returned once
 	progress  time.Time
+	lines     lines // SSE line state for idle progress
+	bare      bool  // input is one JSON document per Push
 	finished  bool
 	final     StreamResult
 }
@@ -67,7 +69,7 @@ func (x *Exchange) StartStream(ctx context.Context, info ResponseInfo) StreamSta
 	case info.Framing == RawSSE:
 		s.ws = x.wireStream(ctx, false)
 	case info.Framing == JSONDocument:
-		s.ws = x.wireStream(ctx, true)
+		s.ws, s.bare = x.wireStream(ctx, true), true
 	}
 	x.stream = s
 	return StreamStart{Stream: s}
@@ -111,7 +113,7 @@ func (s *Stream) Push(ctx context.Context, chunk []byte) StreamResult {
 	if idle := x.p.budget.StreamIdleTimeout; idle > 0 && now.Sub(s.progress) > idle {
 		return s.abort(fault(CodeIdleTimeout, StageStream))
 	}
-	if useful(chunk) {
+	if s.lines.useful(chunk, s.framing == JSONDocument || s.bare) {
 		s.progress = now
 	}
 	x.capture[stageReceivedResponse].add(chunk)
@@ -150,7 +152,7 @@ func (s *Stream) decide(ctx context.Context, chunk []byte) (StreamResult, bool) 
 	}
 	switch c := trimmed[0]; {
 	case c == '{' || c == '[':
-		s.ws = s.x.wireStream(ctx, true)
+		s.ws, s.bare = s.x.wireStream(ctx, true), true
 	case c == ':' || c >= 'a' && c <= 'z':
 		s.ws = s.x.wireStream(ctx, false)
 	default:
@@ -159,15 +161,29 @@ func (s *Stream) decide(ctx context.Context, chunk []byte) (StreamResult, bool) 
 	return StreamResult{}, true
 }
 
-// useful reports a chunk with more than keep-alive comments and blank lines.
-func useful(chunk []byte) bool {
-	for line := range bytes.Lines(chunk) {
-		line = bytes.TrimRight(line, "\r\n")
-		if len(bytes.TrimSpace(line)) != 0 && line[0] != ':' {
-			return true
+// lines follows SSE line state across pushes. Progress is any byte of a line
+// that is neither a comment (":") nor blank, wherever chunks split it; a
+// comment cut into "\: keep-" and "alive\n\n" stays a keep-alive. Bare JSON
+// documents have no comments: any non-space byte is progress.
+type lines struct{ mid, comment bool }
+
+func (l *lines) useful(chunk []byte, bare bool) bool {
+	if bare {
+		return len(bytes.TrimSpace(chunk)) > 0
+	}
+	useful := false
+	for _, b := range chunk {
+		switch {
+		case b == '\n' || b == '\r':
+			l.mid, l.comment = false, false
+		case !l.mid:
+			l.mid, l.comment = true, b == ':'
+			useful = useful || !l.comment
+		case !l.comment:
+			useful = true
 		}
 	}
-	return false
+	return useful
 }
 
 func (s *Stream) result(out [][]byte) StreamResult {
@@ -218,7 +234,18 @@ func (s *Stream) abort(f *Fault) StreamResult {
 	s.finished = true
 	s.final = StreamResult{Fault: f}
 	s.x.resp = response{done: true, partial: true}
+	s.keepDelivered()
 	return s.final
+}
+
+// keepDelivered records the restorations already handed to the host, so a
+// degraded or interrupted stream still reports what it delivered. Partial
+// keeps history unpublished either way.
+func (s *Stream) keepDelivered() {
+	if ws := s.ws; ws != nil {
+		s.x.resp.hits, s.x.resp.truncated = ws.Restored(), ws.Truncated()
+		s.x.resp.confirmed = func(written int) []domain.Occurrence { return ws.ConfirmedThrough(written) }
+	}
 }
 
 // EndKind states why no further upstream input will arrive; zero is failure.
@@ -294,10 +321,9 @@ func (s *Stream) Finish(ctx context.Context, end StreamEnd) StreamResult {
 		}
 	}
 	x.resp = response{done: true, delivered: r.Action == Deliver, partial: r.Partial}
+	s.keepDelivered()
 	if s.ws != nil && r.Action == Deliver {
-		ws := s.ws
-		x.resp.hits, x.resp.truncated, x.resp.completedID = ws.Restored(), ws.Truncated(), ws.CompletedID()
-		x.resp.confirmed = func(written int) []domain.Occurrence { return ws.ConfirmedThrough(written) }
+		x.resp.completedID = s.ws.CompletedID()
 	}
 	s.finished = true
 	if err := x.emit(ctx, EventResponse, StageStream, time.Time{}); err != nil {
