@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func promotionManager(t *testing.T, files map[string][]byte) *Manager {

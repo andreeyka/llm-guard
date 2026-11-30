@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"gopkg.in/yaml.v3"
-	"llm-guard/internal/domain"
 )
 
 //go:embed builtin.yaml

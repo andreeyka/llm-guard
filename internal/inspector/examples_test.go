@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulesmgr"
 )

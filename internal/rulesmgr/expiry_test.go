@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func writeRules(t *testing.T, dir, file string, data []byte) {

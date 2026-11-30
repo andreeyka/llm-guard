@@ -1,0 +1,143 @@
+package placeholder
+
+import (
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestProjectTokenVector(t *testing.T) {
+	var key [32]byte
+	for i := range key {
+		key[i] = byte(i)
+	}
+	for _, tc := range []struct {
+		kind           domain.EntityType
+		original, want string
+	}{
+		{"email_local_part", "ada", "[dlp:login:7P-l_po_]"}, {"domain_name", "lab.test", "[dlp:domain:O88xZYid]"}} {
+		original, _ := domain.NewSecretText(tc.original)
+		value := domain.Value{Category: tc.kind.Category(), Type: tc.kind, Original: original}
+		for range 2 {
+			got, e := ForValue(domain.NewSessionKey(key), value)
+			if string(got) != tc.want || e != nil {
+				t.Fatalf("vector: %q %v", got, e)
+			}
+		}
+		other, e := ForValue(domain.NewSessionKey([32]byte{}), value)
+		if e != nil || string(other) == tc.want {
+			t.Fatal("project key isolation")
+		}
+	}
+}
+func TestMarkerGrammar(t *testing.T) {
+	sample := "~gL7P-l_po_~"
+	for i := 1; i < len(sample); i++ {
+		if n := IncompleteOwnSuffix("abc" + sample[:i]); n != 3 {
+			t.Errorf("prefix %d at %d", i, n)
+		}
+	}
+	for _, s := range []string{sample, sample + sample, "~/work"} {
+		if int(IncompleteOwnSuffix(s)) != len(s) {
+			t.Fatal(s)
+		}
+	}
+	for _, s := range []string{sample, "~gZ12345678~", "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"} {
+		if _, ok := Parse(s); !ok {
+			t.Error(s)
+		}
+	}
+	if got := Scan(sample + sample); len(got) != 2 || got[1].Span.Start != 12 {
+		t.Fatal(got)
+	}
+}
+func TestReadableEnvelopeTypesAndChunks(t *testing.T) {
+	labels := map[domain.EntityType]string{
+		"city": "city", "timezone": "timezone", "coordinates": "coordinates",
+		"email": "email", "email_local_part": "login", "domain_name": "domain", "username": "user",
+		"ip_address": "ip", "ip_network": "ip_network", "secret": "secret", "port": "port",
+		"path_segment": "path_segment", "phone": "phone", "person_name": "name", "address": "address", "date_of_birth": "birthdate",
+		"national_id": "national_id", "tax_id": "tax_id", "business_registration_id": "business_id", "passport": "passport",
+		"bank_card": "bank_card", "bank_account": "bank_account", "iban": "iban", "bic": "bic", "card_security_code": "cvv",
+		"asset_id": "asset_id", "equipment_name": "equipment",
+	}
+	expr, err := EnvelopeSyntax()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grammar := regexp.MustCompile("^(?:" + expr.String() + ")$")
+	if grammar.NumSubexp() != 0 {
+		t.Fatal("embedded grammar adds captures")
+	}
+	for _, kind := range domain.EntityTypes() {
+		label, exists := labels[kind]
+		if !exists {
+			t.Fatal("missing expected label", kind)
+		}
+		want := "[dlp:" + label + ":AAAAAAAA]"
+		tok, err := Format(kind.Category(), kind, [32]byte{})
+		if err != nil || string(tok) != want {
+			t.Errorf("%s: got %s want %s, error %v", kind, tok, want, err)
+		}
+		parsed, ok := Parse(want)
+		if !ok || parsed.Type != kind || parsed.ID != "AAAAAAAA" || parsed.Category != kind.Category() || parsed.Namespace != domain.NamespaceGo || !grammar.MatchString(want) {
+			t.Errorf("parser/grammar mismatch for %s", want)
+		}
+		for i := 1; i < len(want); i++ {
+			if got := IncompleteOwnSuffix("abc" + want[:i]); got != 3 {
+				t.Errorf("%s split %d: got %d", kind, i, got)
+				break
+			}
+		}
+		if got := IncompleteOwnSuffix(want); int(got) != len(want) {
+			t.Errorf("held complete %s", want)
+		}
+	}
+}
+
+func TestReadableScanKeepsTextAndLegacyBoundaries(t *testing.T) {
+	parts := []string{"[dlp:login:7P-l_po_]", "~gDO88xZYid~", "[dlp:domain:O88xZYid]", "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"}
+	prefix := "текст "
+	input := prefix + strings.Join(parts, "")
+	found := Scan(input)
+	if len(found) != len(parts) {
+		t.Fatalf("got %d envelopes, want %d", len(found), len(parts))
+	}
+	pos := len(prefix)
+	for i, part := range parts {
+		if int(found[i].Span.Start) != pos || int(found[i].Span.End) != pos+len(part) {
+			t.Fatalf("wrong offsets: %s %+v", part, found[i])
+		}
+		pos += len(part)
+	}
+	bounded, err := ScanBounded(input, len(parts))
+	if err != nil || !slices.Equal(found, bounded) {
+		t.Fatal("bounded scan disagrees", bounded, err)
+	}
+	if out, err := ScanBounded(input, len(parts)-1); err == nil || len(out) != 0 {
+		t.Fatal("accepted an over-budget scan", out)
+	}
+	for _, bad := range []string{"[dlp:other:ABCDEFGH]", "[domain:ABCDEFGH]", "[dlp:domain:ab+cdefg]", "[dlp:domain:123456789]", "[Domain:ABCDEFGH]", "[example](url)", "[::1]"} {
+		if _, ok := Parse(bad); ok || len(Scan(bad)) > 0 {
+			t.Error("captured ordinary text", bad)
+		}
+		if end := IncompleteOwnSuffix(bad); int(end) != len(bad) {
+			t.Error("retained an impossible suffix", bad)
+		}
+	}
+}
+
+func TestParsePrefix(t *testing.T) {
+	const marker = "[dlp:domain:O88xZYid]"
+	for _, text := range []string{marker, marker + ":8443", marker + strings.Repeat("a", MaxOwnTokenBytes)} {
+		got, ok := ParsePrefix(text)
+		if !ok || got.Type != domain.EntityTypeDomainName || int(got.Span.Start) != 0 || int(got.Span.End) != len(marker) {
+			t.Fatalf("%q: %+v, %v", text, got, ok)
+		}
+	}
+	if _, ok := ParsePrefix("x" + marker); ok {
+		t.Fatal("matched at nonzero offset")
+	}
+}

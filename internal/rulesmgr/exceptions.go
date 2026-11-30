@@ -6,7 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
 )
 
 var (
@@ -23,11 +23,11 @@ type ExceptionEntry struct {
 // Exceptions lists effective exceptions in layer order from one snapshot.
 func (m *Manager) Exceptions() []ExceptionEntry {
 	snap := m.Snapshot()
-	out := make([]ExceptionEntry, len(snap.catalog.Exceptions))
-	for i, e := range snap.catalog.Exceptions {
+	out := make([]ExceptionEntry, len(snap.Catalog.Exceptions))
+	for i, e := range snap.Catalog.Exceptions {
 		e.Types = slices.Clone(e.Types)
 		e.Rules = slices.Clone(e.Rules)
-		out[i] = ExceptionEntry{Exception: e, Console: i >= len(snap.below.Exceptions)}
+		out[i] = ExceptionEntry{Exception: e, Console: i >= len(snap.Below.Exceptions)}
 	}
 	return out
 }
@@ -42,7 +42,7 @@ func (m *Manager) AddException(e catalog.Exception, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
-	if slices.ContainsFunc(snap.catalog.Exceptions, func(other catalog.Exception) bool { return equalException(e, other) }) {
+	if slices.ContainsFunc(snap.Catalog.Exceptions, func(other catalog.Exception) bool { return equalException(e, other) }) {
 		return ErrExceptionExists
 	}
 	doc, err := m.consoleOf(snap)
@@ -66,7 +66,7 @@ func (m *Manager) RemoveException(e catalog.Exception, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
-	console := snap.catalog.Exceptions[len(snap.below.Exceptions):]
+	console := snap.Catalog.Exceptions[len(snap.Below.Exceptions):]
 	i := slices.IndexFunc(console, func(other catalog.Exception) bool { return equalException(e, other) })
 	if i < 0 {
 		return ErrExceptionNotFound

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/protocol"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/protocol"
 )
 
 func TestCoordinateRecordRoundTrips(t *testing.T) {

@@ -23,8 +23,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/rulesmgr"
 )
 

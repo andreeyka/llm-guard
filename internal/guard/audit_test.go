@@ -3,10 +3,11 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"net/http"
 	"path/filepath"
@@ -345,5 +346,12 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 		if h.Original != "" || !strings.HasPrefix(h.Replacement, "[dlp:") {
 			t.Fatalf("hit %+v", h)
 		}
+	}
+}
+
+// The journal keeps every shadowed-rule pair a turn reports.
+func TestShadowedLimitFitsJournal(t *testing.T) {
+	if maskcore.ShadowedLimit > journal.ShadowedLimit {
+		t.Fatalf("turns keep %d shadowed pairs, the journal stores %d", maskcore.ShadowedLimit, journal.ShadowedLimit)
 	}
 }

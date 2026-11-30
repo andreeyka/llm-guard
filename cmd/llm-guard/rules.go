@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"llm-guard/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/gitleaks"
 	"llm-guard/internal/rulebundle"
 	"llm-guard/internal/rulesmgr"

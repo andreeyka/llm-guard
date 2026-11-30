@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
 )
 
 // Generate synthetic material exclusively. A one-word difference would be
