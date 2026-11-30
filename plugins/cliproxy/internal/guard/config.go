@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,15 +43,81 @@ type Config struct {
 	Strict StrictMode `yaml:"strict"`
 	// Fallback allows interceptor fallback restoration on the conservative path
 	// when the request did not reach the plugin executor (06 §2.2 pilot fallback).
-	Fallback *bool       `yaml:"fallback"`
-	Rules    RulesConfig `yaml:"rules"`
-	Style    StyleConfig `yaml:"style"`
-	Limits   Limits      `yaml:"limits"`
+	Fallback *bool         `yaml:"fallback"`
+	Rules    RulesConfig   `yaml:"rules"`
+	Style    StyleConfig   `yaml:"style"`
+	Failure  FailureConfig `yaml:"failure"`
+	Cache    CacheConfig   `yaml:"cache"`
+	History  HistoryConfig `yaml:"history"`
+	Journal  JournalConfig `yaml:"journal"`
+	Limits   Limits        `yaml:"limits"`
 }
 
-// RulesConfig lists ordered YAML overlays; later layers override earlier ones.
+// FailureConfig maps to engine.FailurePolicy.
+type FailureConfig struct {
+	// ObserveStrict rejects a request whose observe-only rules fail. By
+	// default observe work is best-effort: the failure is recorded in
+	// Coverage and never undoes completed masking.
+	ObserveStrict bool `yaml:"observe_strict"`
+	AuditRequired bool `yaml:"audit_required"`
+	// RemovedObserveBestEffort catches the pre-S9-review key, whose meaning
+	// and default are inverted by observe_strict: it is refused, not ignored.
+	RemovedObserveBestEffort *bool `yaml:"observe_best_effort"`
+}
+
+// CacheConfig maps to engine.CacheOptions; zero disables the cache.
+type CacheConfig struct {
+	MaxBytes   uint64        `yaml:"max_bytes"`
+	MaxEntries uint64        `yaml:"max_entries"`
+	TTL        time.Duration `yaml:"ttl"`
+}
+
+// HistoryConfig selects the continuity store. Store "memory" (default) is
+// the engine MemoryStore, "off" disables continuity, any other name must be
+// registered with RegisterStateStore (the durable S10 store).
+//
+// Backend is the history namespace. CPA selects the upstream credential
+// inside the nested execution and never attests it to request hooks, so the
+// plugin cannot bind a per-credential Backend itself (engine contract,
+// "Backend"). Without Backend nothing is published and requests that
+// continue a stored response are refused. Setting Backend is the
+// operator's attestation that all upstream credentials of this CPA share
+// one response-ID namespace.
+type HistoryConfig struct {
+	Store   string        `yaml:"store"`
+	TTL     time.Duration `yaml:"ttl"`
+	Backend string        `yaml:"backend"`
+	// Durable store settings (history.store: sqlite). Path is absolute or
+	// relative to data_dir. Epoch names the current storage key epoch; keys
+	// live in data_dir/keys, never in YAML.
+	Path               string `yaml:"path"`
+	Epoch              string `yaml:"epoch"`
+	Readers            int    `yaml:"readers"`
+	MaxPairs           int    `yaml:"max_pairs"`
+	MaxSnapshotBytes   int    `yaml:"max_snapshot_bytes"`
+	MaxEntriesPerChain int    `yaml:"max_entries_per_chain"`
+	MaxEntriesPerScope int    `yaml:"max_entries_per_scope"`
+}
+
+// JournalConfig maps to engine.CapturePolicy and the event fan-out.
+type JournalConfig struct {
+	// Store selects the durable journal: "off" (default) or a registered
+	// journal ("console": the S8 console journal in Dir, kept TTL).
+	Store                string        `yaml:"store"`
+	Dir                  string        `yaml:"dir"`
+	TTL                  time.Duration `yaml:"ttl"`
+	Capture              string        `yaml:"capture"` // metadata (default), redacted, originals
+	MaxBodyBytes         uint64        `yaml:"max_body_bytes"`
+	MaxFindings          uint64        `yaml:"max_findings"`
+	IncludeFindingValues bool          `yaml:"include_finding_values"`
+	Queue                int           `yaml:"queue"` // bounded event queue per sink
+}
+
+// RulesConfig lists ordered YAML overlays over the built-in catalog; later
+// layers override earlier ones. Builtin=false compiles the layers alone.
 type RulesConfig struct {
-	Layers []LayerConfig `yaml:"layers"`
+	Builtin *bool         `yaml:"builtin"`
+	Layers  []LayerConfig `yaml:"layers"`
 }
 
 // LayerConfig is one overlay given either inline or as a file. Relative paths
@@ -87,9 +154,8 @@ type ScalingConfig struct {
 	HardCap uint64 `yaml:"hard_cap"`
 }
 
-// BudgetConfig maps to engine.BudgetPolicy. The plugin defines no defaults:
-// unset fields stay zero and engine Compile rejects them, so a missing budget
-// fails closed instead of running unbounded (see the S7 report).
+// BudgetConfig overrides engine.DefaultBudget field by field: a zero field
+// keeps the engine default (the single calibrated source, contract "Пробел 1").
 type BudgetConfig struct {
 	Candidates            ScalingConfig `yaml:"candidates"`
 	ScanBytes             ScalingConfig `yaml:"scan_bytes"`
@@ -117,6 +183,10 @@ const (
 	defaultDrainTimeout      = 30 * time.Second
 	defaultExchangeTTL       = 2 * time.Hour
 	defaultCleanupTimeout    = 5 * time.Second
+	defaultHistoryTTL        = 24 * time.Hour // same as the proxy state.ttl
+	defaultEventQueue        = 1024
+	historyMemory            = "memory"
+	historyOff               = "off"
 )
 
 // ParseConfig decodes and validates the plugin YAML. Unknown keys are allowed
@@ -149,6 +219,17 @@ func (c *Config) applyDefaults() {
 		on := true
 		c.Fallback = &on
 	}
+	if c.Rules.Builtin == nil {
+		on := true
+		c.Rules.Builtin = &on
+	}
+	setDefault(&c.History.Store, historyMemory)
+	setDefault(&c.History.TTL, defaultHistoryTTL)
+	setDefault(&c.Journal.Capture, "metadata")
+	setDefault(&c.Journal.Store, journalOff)
+	setDefault(&c.Journal.Dir, "journal")
+	setDefault(&c.Journal.TTL, defaultJournalTT)
+	setDefault(&c.Journal.Queue, defaultEventQueue)
 	l := &c.Limits
 	setDefault(&l.MaxExchanges, defaultMaxExchanges)
 	setDefault(&l.MaskTimeout, defaultMaskTimeout)
@@ -183,6 +264,18 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("config: data_dir is required"))
 	} else if !filepath.IsAbs(c.DataDir) || filepath.Clean(c.DataDir) != c.DataDir {
 		errs = append(errs, fmt.Errorf("config: data_dir %q must be a clean absolute path", c.DataDir))
+	}
+	if c.Failure.RemovedObserveBestEffort != nil {
+		errs = append(errs, errors.New("config: failure.observe_best_effort was removed; use failure.observe_strict (default false = best-effort)"))
+	}
+	if _, ok := captureModes[c.Journal.Capture]; !ok {
+		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
+	}
+	if c.History.TTL < 0 || c.Journal.Queue < 0 {
+		errs = append(errs, errors.New("config: history.ttl and journal.queue must be positive"))
+	}
+	if cc := c.Cache; (cc.MaxBytes != 0 || cc.MaxEntries != 0 || cc.TTL != 0) && (cc.MaxBytes == 0 || cc.MaxEntries == 0 || cc.TTL <= 0) {
+		errs = append(errs, errors.New("config: cache requires positive max_bytes, max_entries and ttl"))
 	}
 	for i, l := range c.Rules.Layers {
 		if (l.Path == "") == (l.YAML == "") {
@@ -250,26 +343,61 @@ func (c Config) resolve(p string) (string, error) {
 	return full, nil
 }
 
-// budget converts the configured budget into the engine policy. Plugin
-// wall-clock deadlines double as engine cooperative deadlines.
+var captureModes = map[string]engine.CaptureMode{
+	"metadata":  engine.CaptureMetadata,
+	"redacted":  engine.CaptureRedacted,
+	"originals": engine.CaptureOriginals,
+}
+
+// budget starts from engine.DefaultBudget and overrides the configured
+// fields. Plugin wall-clock deadlines double as engine cooperative deadlines.
 func (c Config) budget() engine.BudgetPolicy {
 	b := c.Limits.Budget
-	scale := func(s ScalingConfig) engine.ScalingLimit {
-		return engine.ScalingLimit{Base: s.Base, PerKiB: s.PerKiB, HardCap: s.HardCap}
+	out := engine.DefaultBudget()
+	scale := func(dst *engine.ScalingLimit, s ScalingConfig) {
+		override(&dst.Base, s.Base)
+		override(&dst.PerKiB, s.PerKiB)
+		override(&dst.HardCap, s.HardCap)
 	}
-	return engine.BudgetPolicy{
-		Candidates:            scale(b.Candidates),
-		ScanBytes:             scale(b.ScanBytes),
-		InputMarkers:          b.InputMarkers,
-		ItemHashBytes:         b.ItemHashBytes,
-		FieldHashBytes:        b.FieldHashBytes,
-		NewTextBytes:          b.NewTextBytes,
-		Occurrences:           b.Occurrences,
-		OutputBytes:           b.OutputBytes,
-		MaxBodyBytes:          b.MaxBodyBytes,
-		MaxPendingStreamBytes: b.MaxPendingStreamBytes,
-		MaxPendingFrames:      b.MaxPendingFrames,
-		MaskTimeout:           c.Limits.MaskTimeout,
-		StreamIdleTimeout:     c.Limits.StreamIdleTimeout,
+	scale(&out.Candidates, b.Candidates)
+	scale(&out.ScanBytes, b.ScanBytes)
+	for dst, v := range map[*uint64]uint64{
+		&out.InputMarkers: b.InputMarkers, &out.ItemHashBytes: b.ItemHashBytes, &out.FieldHashBytes: b.FieldHashBytes,
+		&out.NewTextBytes: b.NewTextBytes, &out.Occurrences: b.Occurrences, &out.OutputBytes: b.OutputBytes,
+		&out.MaxBodyBytes: b.MaxBodyBytes, &out.MaxPendingStreamBytes: b.MaxPendingStreamBytes, &out.MaxPendingFrames: b.MaxPendingFrames,
+	} {
+		override(dst, v)
+	}
+	out.MaskTimeout = c.Limits.MaskTimeout
+	out.StreamIdleTimeout = c.Limits.StreamIdleTimeout
+	return out
+}
+
+func override(dst *uint64, v uint64) {
+	if v != 0 {
+		*dst = v
 	}
 }
+
+func (c Config) capture() engine.CapturePolicy {
+	return engine.CapturePolicy{
+		Mode:                 captureModes[c.Journal.Capture],
+		MaxBodyBytes:         c.Journal.MaxBodyBytes,
+		MaxFindings:          c.Journal.MaxFindings,
+		IncludeFindingValues: c.Journal.IncludeFindingValues,
+	}
+}
+
+// builtins returns the catalog source: nil means the engine's embedded
+// catalog; an empty filesystem disables it.
+func (c Config) builtins() fs.FS {
+	if c.Rules.Builtin != nil && !*c.Rules.Builtin {
+		return noCatalog{}
+	}
+	return nil
+}
+
+// noCatalog is an empty catalog source (fs.Glob finds no files in it).
+type noCatalog struct{}
+
+func (noCatalog) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }

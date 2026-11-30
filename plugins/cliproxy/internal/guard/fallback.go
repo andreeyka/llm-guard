@@ -47,7 +47,7 @@ func (p *Plugin) responseAfter(ctx context.Context, r responseRequest) (pluginap
 		status = http.StatusOK // the host intercepts successful responses only
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: status, Framing: engine.JSONDocument, MediaType: mediaType(r.ResponseHeaders)}
-	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
+	res, outcome := entryOp(ctx, p.table, e, "restore_fallback", e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
 		return e.ex.Restore(ctx, info, r.Body)
 	})
 	if outcome != boundedDone || !validResponse(res) || res.Action != engine.Deliver {
@@ -100,7 +100,7 @@ func (p *Plugin) streamChunk(ctx context.Context, r chunkRequest) (chunkResponse
 			s Stream
 			f *engine.Fault
 		}
-		st, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) started {
+		st, outcome := entryOp(ctx, p.table, e, "start_stream_fallback", limit, func(ctx context.Context) started {
 			s, f := e.ex.StartStream(ctx, info)
 			return started{s, f}
 		})
@@ -122,13 +122,13 @@ func (p *Plugin) streamChunk(ctx context.Context, r chunkRequest) (chunkResponse
 		}
 		fb.started = false
 		s := fb.stream
-		res, outcome = entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.StreamResult { return s.Finish(ctx, fallbackEnd) })
+		res, outcome = entryOp(ctx, p.table, e, "finish_stream_fallback", limit, func(ctx context.Context) engine.StreamResult { return s.Finish(ctx, fallbackEnd) })
 		valid = validFinish
 	case r.ChunkIndex == pluginapi.StreamChunkHeaderInitIndex:
 		return chunkResponse{}, nil
 	default:
 		s, body := fb.stream, r.Body
-		res, outcome = entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.StreamResult { return s.Push(ctx, body) })
+		res, outcome = entryOp(ctx, p.table, e, "push_fallback", limit, func(ctx context.Context) engine.StreamResult { return s.Push(ctx, body) })
 		valid = validPush
 	}
 	if outcome != boundedDone || !valid(res) {

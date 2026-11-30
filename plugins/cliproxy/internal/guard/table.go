@@ -36,6 +36,9 @@ type entry struct {
 	routeID string   // host route attestation, checked by the executor
 	digest  [32]byte // SHA-256 of the body released by intercept_before
 	created time.Time
+	// annotate adds host fields to the context of every engine call of this
+	// exchange (nil: none).
+	annotate func(context.Context) context.Context
 
 	mu       sync.Mutex
 	owner    owner
@@ -57,6 +60,14 @@ type fallbackState struct {
 
 func newEntry(rt *runtime, ex Exchange, key exchangeKey, wf wireFormat, op engine.Operation, created time.Time) *entry {
 	return &entry{key: key, rt: rt, ex: ex, format: wf, op: op, created: created, refs: 1}
+}
+
+// ctx annotates a context for an engine call of this exchange.
+func (e *entry) ctx(ctx context.Context) context.Context {
+	if e.annotate == nil {
+		return ctx
+	}
+	return e.annotate(ctx)
 }
 
 func (e *entry) hold() {
@@ -83,10 +94,11 @@ type table struct {
 	m  map[exchangeKey]*entry
 	// cleanup bounds Exchange.Finish and fallback Stream.Finish during finalization.
 	cleanup func() (context.Context, context.CancelFunc)
+	timings *timings
 }
 
 func newTable(cleanup func() (context.Context, context.CancelFunc)) *table {
-	return &table{m: map[exchangeKey]*entry{}, cleanup: cleanup}
+	return &table{m: map[exchangeKey]*entry{}, cleanup: cleanup, timings: newTimings()}
 }
 
 func (t *table) len() int {
@@ -220,6 +232,7 @@ func (t *table) finalize(e *entry, d engine.Delivery) {
 		defer e.rt.release()
 		ctx, cancel := t.cleanup()
 		defer cancel()
+		ctx = e.ctx(ctx)
 		// No other user exists any more: fbMu is uncontended.
 		if s := e.fb.stream; s != nil && e.fb.started {
 			e.fb.started = false

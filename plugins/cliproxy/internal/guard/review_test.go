@@ -23,7 +23,10 @@ func TestReviewLatePanicLeaksSlot(t *testing.T) {
 	h := newHarness(t, "limits: {mask_timeout: 10ms, drain_timeout: 10ms}\n")
 	h.eng.onMask = func(context.Context) { time.Sleep(50 * time.Millisecond); panic("late") }
 	out := h.before("r1", "openai", nil)
-	if !out.Terminate || out.StatusCode != http.StatusGatewayTimeout {
+	// Under load the worker may finish (panicking) before the timer fires:
+	// then the caller sees the panic (500) instead of the deadline (504).
+	// Either way the slot and the exchange must be released exactly once.
+	if !out.Terminate || out.StatusCode != http.StatusGatewayTimeout && out.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("%+v", out)
 	}
 	h.idle()
@@ -298,7 +301,7 @@ func TestRetiredRuntimeClosesAfterPinnedWork(t *testing.T) {
 	h := newHarness(t, "")
 	old := h.eng
 	h.before("r1", "openai", nil)
-	h.p.factory = func(context.Context, Config) (Engine, error) { return &fakeEngine{}, nil }
+	h.p.factory = func(context.Context, Config, Resources) (Engine, error) { return &fakeEngine{}, nil }
 	h.register("limits: {drain_timeout: 30ms}\n")
 	time.Sleep(80 * time.Millisecond)
 	if old.closed.Load() {

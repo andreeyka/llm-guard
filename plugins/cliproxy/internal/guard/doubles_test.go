@@ -84,8 +84,29 @@ type fakeExchange struct {
 	streamEnds []engine.StreamEnd
 	// running counts engine operations in progress; finishedDuringOp records
 	// an Exchange.Finish that overlapped one (review B1).
+	backend, attempt string
 	running          atomic.Int64
 	finishedDuringOp atomic.Int64
+}
+
+func (x *fakeExchange) BindBackend(_ context.Context, b string) engine.BindingResult {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.backend != "" && x.backend != b {
+		return engine.BindingResult{Fault: &engine.Fault{Code: "backend_mismatch"}}
+	}
+	x.backend = b
+	return engine.BindingResult{Bound: true}
+}
+
+func (x *fakeExchange) BindAttempt(_ context.Context, a string) engine.BindingResult {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.attempt != "" && x.attempt != a {
+		return engine.BindingResult{Fault: &engine.Fault{Code: "attempt_mismatch"}}
+	}
+	x.attempt = a
+	return engine.BindingResult{Bound: true}
 }
 
 func (x *fakeExchange) enter() func() {
@@ -266,7 +287,8 @@ func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 			if h.openGate != nil {
 				<-h.openGate
 			}
-			return abi.OK(pluginapi.HostModelStreamResponse{StatusCode: 200, StreamID: "up-1"}), nil
+			return abi.OK(pluginapi.HostModelStreamResponse{StatusCode: 200, StreamID: "up-1",
+				Headers: map[string][]string{"Content-Type": {"text/event-stream"}}}), nil
 		}
 		resp := pluginapi.HostModelExecutionResponse{StatusCode: 200, Body: bytes.Clone(r.Body)}
 		resp.Headers = map[string][]string{"Content-Type": {"application/json"}}
@@ -369,7 +391,7 @@ func newHarness(t *testing.T, yaml string) *harness {
 	t.Helper()
 	eng := &fakeEngine{}
 	h := &harness{t: t, eng: eng, host: newFakeHost()}
-	h.p = New(Options{Factory: func(context.Context, Config) (Engine, error) { return eng, nil }})
+	h.p = New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
 	h.p.SetHost(h.host)
 	h.register(yaml)
 	t.Cleanup(func() {

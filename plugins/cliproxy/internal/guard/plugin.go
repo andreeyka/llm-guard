@@ -41,6 +41,9 @@ type Options struct {
 	Clock func() time.Time
 	// SweepInterval controls expiry of exchanges without completion; zero means one minute.
 	SweepInterval time.Duration
+	// Annotate decorates the context of every engine call of an exchange
+	// with host fields (the console journal reads them in EventSink.Emit).
+	Annotate func(context.Context, ExchangeInfo) context.Context
 }
 
 // Plugin is one loaded plugin instance. All methods are safe for concurrent use.
@@ -63,11 +66,18 @@ type Plugin struct {
 	draining bool
 	retired  map[*runtime]struct{} // replaced runtimes still holding slots
 
-	table     *table
-	counters  *counters
-	attested  atomic.Bool
-	endpoints []ManagementEndpoint
-	dispatch  *abi.Dispatcher
+	table    *table
+	counters *counters
+	events   *eventHub
+	annotate func(context.Context, ExchangeInfo) context.Context
+
+	journalMu    sync.Mutex
+	journal      Journal
+	journalKey   string
+	journalFault string
+	attested     atomic.Bool
+	endpoints    []ManagementEndpoint
+	dispatch     *abi.Dispatcher
 }
 
 type hostBox struct{ t abi.Transport }
@@ -75,7 +85,7 @@ type hostBox struct{ t abi.Transport }
 // New returns an unregistered plugin. Until plugin.register succeeds the
 // plugin has a non-ready runtime and refuses all traffic.
 func New(o Options) *Plugin {
-	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), retired: map[*runtime]struct{}{}}
+	p := &Plugin{factory: o.Factory, clock: o.Clock, sweep: o.SweepInterval, counters: newCounters(), events: &eventHub{}, retired: map[*runtime]struct{}{}, annotate: o.Annotate}
 	if p.factory == nil {
 		p.factory = NewEngine
 	}
@@ -93,6 +103,14 @@ func New(o Options) *Plugin {
 	p.endpoints = p.builtinEndpoints()
 	p.dispatch = p.buildDispatcher()
 	return p
+}
+
+// AddEventSink attaches an engine event consumer (the console journal of
+// S8/S13). Ordinary sinks receive events through a bounded queue of
+// journal.queue events; a full queue drops with a counter. With
+// failure.audit_required delivery is synchronous.
+func (p *Plugin) AddEventSink(name string, sink engine.EventSink) {
+	p.events.add(name, sink, p.runtime().cfg.Journal.Queue)
 }
 
 // SetHost installs the host callback transport (from cliproxy_plugin_init).
@@ -207,7 +225,12 @@ func (p *Plugin) build(ctx context.Context, raw []byte) *runtime {
 				err = &engine.Fault{Code: "engine_panic"}
 			}
 		}()
-		eng, err = p.factory(ctx, cfg)
+		p.events.sync.Store(cfg.Failure.AuditRequired)
+		fp, ok := p.openJournal(ctx, cfg)
+		if !ok {
+			return &engine.Fault{Code: "journal_unavailable"}
+		}
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: fp, Report: p.counters.inc})
 		return err
 	}()
 	if guardErr != nil || eng == nil {
@@ -372,6 +395,7 @@ func (p *Plugin) Shutdown() (drained bool) {
 	p.rt.Store(newRuntime(rt.cfg, nil, "shut_down"))
 	p.gate.Unlock()
 	rt.close(limits.CleanupTimeout)
+	p.closeJournal()
 	return true
 }
 

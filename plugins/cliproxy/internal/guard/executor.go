@@ -79,7 +79,7 @@ func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]
 		if !att.selects(e.rt.cfg.ID) || att.routeID != e.routeID {
 			return nil, p.execRefusal(http.StatusForbidden, codeRouteMismatch, "executor route differs from the attested route")
 		}
-		res, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.RequestResult { return e.ex.Mask(ctx, doc) })
+		res, outcome := entryOp(ctx, p.table, e, "mask_executor", limit, func(ctx context.Context) engine.RequestResult { return e.ex.Mask(ctx, doc) })
 		switch {
 		case outcome == boundedTimeout:
 			return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "masking timed out")
@@ -97,7 +97,7 @@ func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]
 	if subtle.ConstantTimeCompare(sum[:], e.digest[:]) != 1 {
 		return nil, p.execRefusal(http.StatusInternalServerError, codeDigestMismatch, "the payload differs from the protected body")
 	}
-	v, outcome := entryOp(ctx, p.table, e, limit, func(ctx context.Context) engine.VerificationResult { return e.ex.Verify(ctx, doc) })
+	v, outcome := entryOp(ctx, p.table, e, "verify", limit, func(ctx context.Context) engine.VerificationResult { return e.ex.Verify(ctx, doc) })
 	switch {
 	case outcome == boundedTimeout:
 		return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "verification timed out")
@@ -151,7 +151,7 @@ func (p *Plugin) execute(ctx context.Context, r executorRequest) (executorRespon
 		return executorResponse{}, &pluginabi.Error{Code: codeUpstreamStatus, Message: string(truncate(reply.Body, maxErrorBody)), HTTPStatus: reply.StatusCode}
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: reply.StatusCode, Framing: engine.JSONDocument, MediaType: mediaType(reply.Headers)}
-	res, outcome := entryOp(ctx, p.table, e, e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
+	res, outcome := entryOp(ctx, p.table, e, "restore", e.rt.cfg.Limits.RestoreTimeout, func(ctx context.Context) engine.ResponseResult {
 		return e.ex.Restore(ctx, info, reply.Body)
 	})
 	switch {

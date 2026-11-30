@@ -47,12 +47,23 @@ import (
 	"unsafe"
 
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/guard"
+	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/history"
+	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/journal"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
 func main() {}
 
-var plugin = guard.New(guard.Options{})
+var plugin = newPlugin()
+
+// newPlugin wires the production plugin: the durable history store is
+// selectable as history.store: sqlite, the console journal as
+// journal.store: console.
+func newPlugin() *guard.Plugin {
+	_ = history.Register()
+	_ = journal.Register()
+	return guard.New(guard.Options{Annotate: journal.Annotate})
+}
 
 //export cliproxy_plugin_init
 func cliproxy_plugin_init(host *C.cliproxy_host_api, api *C.cliproxy_plugin_api) (rc C.int) {
