@@ -1,0 +1,49 @@
+package proxy
+
+import (
+	"bufio"
+	"io"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Whatever can still become an HTTP request line is HTTP, however the bytes
+// arrive; only a stream that has broken that shape keeps the raw tunnel.
+func TestPlainHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		pieces []string
+		http   bool
+	}{
+		{[]string{"GET / HTTP/1.1\r\n"}, true},
+		{[]string{"P", "O", "ST /v1/responses HTTP/1.1\r\n"}, true},
+		{[]string{"\r\n", "POST / HTTP/1.1\r\n"}, true},
+		{[]string{"M-SEARCH * HTTP/1.1\r\n"}, true},
+		{[]string{strings.Repeat("A", 5000)}, true},
+		{[]string{"SSH-2.0-OpenSSH_9.6\r\n"}, false},
+		{[]string{"\x00\x01binary"}, false},
+		{[]string{" GET / HTTP/1.1\r\n"}, false},
+	} {
+		client, server := net.Pipe()
+		go func() {
+			for _, p := range tc.pieces {
+				io.WriteString(client, p)
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+		c := &wrapClientConn{Conn: server, r: bufio.NewReader(server)}
+		got, err := plainHTTP(c)
+		if err != nil || got != tc.http {
+			t.Errorf("%q: http=%v err=%v", strings.Join(tc.pieces, "|"), got, err)
+		}
+		client.Close()
+		server.Close()
+	}
+	// A client that leaves before the shape is decided gets no tunnel.
+	client, server := net.Pipe()
+	go func() { io.WriteString(client, "POS"); client.Close() }()
+	if _, err := plainHTTP(&wrapClientConn{Conn: server, r: bufio.NewReader(server)}); err == nil {
+		t.Error("an undecided stream was classified")
+	}
+}
