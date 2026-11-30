@@ -72,7 +72,7 @@ func TestStubEngineRefusesEverything(t *testing.T) {
 	host := newFakeHost()
 	p.SetHost(host)
 	h := &harness{t: t, p: p, host: host}
-	t.Cleanup(p.Shutdown)
+	t.Cleanup(func() { p.Shutdown() })
 	reg := h.register("")
 	if reg.Metadata.Name == "" || reg.Capabilities["executor"] != true {
 		t.Fatalf("stub engine must still register: %+v", reg)
@@ -101,7 +101,7 @@ func TestRefusalBodiesUseClientFormat(t *testing.T) {
 	h := &harness{t: t, p: p, host: newFakeHost()}
 	p.SetHost(h.host)
 	h.register("")
-	t.Cleanup(p.Shutdown)
+	t.Cleanup(func() { p.Shutdown() })
 	shape := map[string]string{"openai": `"error":{`, "openai-response": `"error":{`, "claude": `"type":"error"`, "gemini": `"status":"UNAVAILABLE"`}
 	for sdk, want := range shape {
 		out := h.before("x", sdk, nil)
@@ -120,7 +120,7 @@ func TestInvalidConfigRegistersAndRefuses(t *testing.T) {
 		t.Fatalf("failed reconfigure must keep the ready runtime: %+v", h.p.Status())
 	}
 	fresh := New(Options{Factory: func(context.Context, Config) (Engine, error) { return &fakeEngine{}, nil }})
-	t.Cleanup(fresh.Shutdown)
+	t.Cleanup(func() { fresh.Shutdown() })
 	fh := &harness{t: t, p: fresh, host: newFakeHost()}
 	fh.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("mode: [broken"), "schema_version": 11}, &reg)
 	if reg.Metadata.Name == "" {
@@ -187,10 +187,11 @@ func TestConservativeExecutorPath(t *testing.T) {
 				t.Fatal("response hook touched an executor-owned exchange")
 			}
 			h.complete("r1", pluginapi.RequestCompletionSucceeded)
-			if d := x.finished(); len(d) != 1 || d[0].Outcome != engine.DeliverySucceeded {
+			if d := finishedN(t, x, 1); len(d) != 1 || d[0].Outcome != engine.DeliverySucceeded {
 				t.Fatalf("finish=%+v", d)
 			}
-			if h.p.table.len() != 0 || h.p.runtime().active() != 0 {
+			h.idle()
+			if h.p.table.len() != 0 {
 				t.Fatal("state not cleaned")
 			}
 		})
@@ -322,7 +323,7 @@ func TestDuplicateBeforeReplacesUnclaimed(t *testing.T) {
 		t.Fatal("repeated before for an unclaimed exchange must re-admit")
 	}
 	first := h.eng.all()[0]
-	if d := first.finished(); len(d) != 1 || d[0].Outcome != engine.DeliveryRejected {
+	if d := finishedN(t, first, 1); len(d) != 1 || d[0].Outcome != engine.DeliveryRejected {
 		t.Fatalf("replaced exchange not finished: %+v", d)
 	}
 	if perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq("r1", "openai", out.Body, nil), nil); perr != nil {
@@ -420,7 +421,9 @@ func TestFallbackStreamChunks(t *testing.T) {
 	}
 	h.complete("r1", pluginapi.RequestCompletionSucceeded)
 	x := h.eng.all()[0]
-	if len(x.streamEnds) != 1 || x.streamEnds[0].Kind != engine.CleanEOF || len(x.finished()) != 1 {
+	finishedN(t, x, 1)
+	// EndOfStream carries no cause (09b §3): never reported as a clean EOF (review V6).
+	if len(x.streamEnds) != 1 || x.streamEnds[0].Kind != engine.UpstreamFailure || len(x.finished()) != 1 {
 		t.Fatalf("fallback stream not finished once: %+v %+v", x.streamEnds, x.finished())
 	}
 }
@@ -433,6 +436,7 @@ func TestFallbackStreamWithoutEndIsFinishedAtCompletion(t *testing.T) {
 		RequestID: "r1", ChunkIndex: 0, Body: []byte(`{"x":1}`), Metadata: meta("r1")}}, &out)
 	h.complete("r1", pluginapi.RequestCompletionSucceeded)
 	x := h.eng.all()[0]
+	finishedN(t, x, 1)
 	if len(x.streamEnds) != 1 || x.streamEnds[0].Kind != engine.ClientCanceled {
 		t.Fatalf("stock CPA: stream must be finished without output at completion: %+v", x.streamEnds)
 	}
@@ -486,9 +490,7 @@ func TestHostExecutionErrorPropagates(t *testing.T) {
 		t.Fatalf("%+v", perr)
 	}
 	h.complete("r1", pluginapi.RequestCompletionFailed)
-	if h.p.runtime().active() != 0 {
-		t.Fatal("slot leaked")
-	}
+	h.idle()
 }
 
 func TestStrictAutoAttested(t *testing.T) {
@@ -594,7 +596,8 @@ func TestSweepExpiresOrphans(t *testing.T) {
 	if n := h.p.table.sweep(time.Now().Add(3*time.Hour), time.Hour); n != 1 {
 		t.Fatalf("swept %d", n)
 	}
-	if d := h.eng.all()[0].finished(); len(d) != 1 || d[0].Outcome != engine.DeliveryFailed || h.p.runtime().active() != 0 {
+	h.idle()
+	if d := finishedN(t, h.eng.all()[0], 1); len(d) != 1 || d[0].Outcome != engine.DeliveryFailed {
 		t.Fatalf("%+v", d)
 	}
 }

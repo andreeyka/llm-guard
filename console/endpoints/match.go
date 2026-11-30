@@ -105,3 +105,19 @@ func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	}
 	return Entry{}, false
 }
+
+// Compatible matches the path of a request to a host outside the catalog.
+// The entry carries the format of the path and no ID: the request is
+// journaled under CompatibleID.
+func (c *Catalog) Compatible(u *url.URL) (Entry, bool) {
+	if u == nil || u.Host == "" {
+		return Entry{}, false
+	}
+	_, path := splitURL(u)
+	for _, r := range c.compatible {
+		if compareParts(r.path, path, matchPart) {
+			return Entry{Format: r.entry.Format, Support: r.entry.Support}, true
+		}
+	}
+	return Entry{}, false
+}

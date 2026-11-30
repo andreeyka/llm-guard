@@ -59,6 +59,7 @@ type scratch struct {
 	runeStarts  []runeHit
 	reader      matchReader
 	examined    int
+	scan        scanMeter
 }
 
 type runeHit struct {

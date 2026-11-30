@@ -6,11 +6,8 @@ import (
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"mime"
 	"net/http"
-	"regexp"
 	"strings"
 )
-
-var azureChat = regexp.MustCompile(`^/openai/deployments/[^/]+/chat/completions$`)
 
 func jsonMedia(h http.Header) bool {
 	typ, _, err := mime.ParseMediaType(h.Get("Content-Type"))
@@ -38,35 +35,16 @@ type inputMeta struct {
 	} `json:"thread"`
 }
 
-var geminiPath = regexp.MustCompile(`^/(?:v1(?:beta)?/models/[^/]+|v1/projects/[^/]+/locations/[^/]+/publishers/google/models/[^/]+):(?:generateContent|streamGenerateContent)$`)
-
-func pathFormat(path string) domain.WireFormat {
-	switch {
-	case path == "/v1/chat/completions" || path == "/openai/v1/chat/completions" || azureChat.MatchString(path):
-		return domain.WireFormatOpenAIChat
-	case path == "/v1/responses" || path == "/openai/v1/responses":
-		return domain.WireFormatOpenAIResponses
-	case path == "/v1/messages":
-		return domain.WireFormatClaude
-	case geminiPath.MatchString(path):
-		return domain.WireFormatGemini
-	}
-	return ""
-}
-
-// A path or an explicit registration disambiguates the two messages protocols.
-// On arbitrary services, a model-like JSON shape alone is insufficient.
-func route(entry endpoints.Entry, path string, h http.Header, m inputMeta, sniff bool) (domain.WireFormat, string) {
+// route decides the format of a protected request from its endpoint and
+// body. A known format must agree with the body; an auto endpoint reads the
+// body only when sniffing is on. Every empty format comes with a reason.
+func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (domain.WireFormat, string) {
 	if entry.Support == "unsupported" {
 		return "", "unsupported_operation"
 	}
 	format := entry.Format
-	if format == "" || format == "auto" {
-		format = pathFormat(path)
-	}
-	registered := entry.ID != ""
-	if format == "" && !registered {
-		return "", ""
+	if format == "auto" {
+		format = ""
 	}
 	hasInput := len(m.Input) > 0 && (m.Input[0] == '"' || m.Input[0] == '[')
 	hasMessages := len(m.Messages) > 0
@@ -84,10 +62,7 @@ func route(entry endpoints.Entry, path string, h http.Header, m inputMeta, sniff
 		if consistent {
 			return format, ""
 		}
-		if registered {
-			return "", "format_conflict"
-		}
-		return "", ""
+		return "", "format_conflict"
 	}
 	if !sniff {
 		return "", "unknown_format"

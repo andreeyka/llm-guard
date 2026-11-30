@@ -40,3 +40,42 @@ func TestEndpointPrecedence(t *testing.T) {
 		}
 	}
 }
+
+// Compatible paths match on any host, scheme and port, by path alone, and
+// come from the registry; extra files may add paths.
+func TestCompatiblePaths(t *testing.T) {
+	extra := fstest.MapFS{"team.yaml": {Data: []byte("compatible:\n  - {id: team-chat, path: '/llm/*/chat', format: openai-chat}\n")}}
+	c, err := Load(Builtin, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]string{
+		"https://gateway.test/v1/chat/completions":                                            "openai-chat",
+		"http://10.0.0.5:8000/v1/responses":                                                   "openai-responses",
+		"https://proxy.corp/v1/messages":                                                      "claude",
+		"https://g.test/v1beta/models/gemini-2.0:streamGenerateContent":                       "gemini",
+		"https://g.test/v1/projects/p/locations/l/publishers/google/models/m:generateContent": "gemini",
+		"https://azure.corp/openai/deployments/gpt/chat/completions":                          "openai-chat",
+		"https://llm.corp/llm/team/chat":                                                      "openai-chat",
+		"https://tracker.test/v1/messages/42":                                                 "",
+		"https://tracker.test/items":                                                          "",
+		"https://g.test/v1beta/models/:generateContent":                                       "",
+	} {
+		u, _ := url.Parse(address)
+		e, ok := c.Compatible(u)
+		if ok != (want != "") || string(e.Format) != want || e.ID != "" {
+			t.Errorf("%s: %+v %v, want %q", address, e, ok, want)
+		}
+	}
+	for _, bad := range []string{
+		"compatible:\n  - {id: x, path: '/v1/x', format: auto}\n",
+		"compatible:\n  - {id: x, path: 'v1/x', format: claude}\n",
+		"compatible:\n  - {id: x, path: '/v1/x?a', format: claude}\n",
+		"compatible:\n  - {id: openai-chat, path: '/v1/x', format: claude}\n",
+		"compatible:\n  - {id: x, path: '/v1/*/chat/completions', format: openai-chat}\n  - {id: y, path: '/v1/a*/chat/completions', format: openai-chat}\n",
+	} {
+		if _, err := Load(Builtin, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

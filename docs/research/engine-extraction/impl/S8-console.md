@@ -202,3 +202,26 @@ log: INFO console rule evaluation unavailable reason=not_implemented
 4. **S13:** смонтировать `ContractHandler` и перевести UI на новый wire, `Sessions` для L, M/S. Base path нового wire не должен пересекаться со старым `/api/v1` — пути совпадают (`status`, `flows`, …).
 5. **S10:** `console/go.mod` у обоих потоков требует `go-sqlite3 v1.14.32` и engine; при слиянии конфликт только в порядке строк.
 6. **S15:** заменить в console `engine/ruleset`, `engine/catalog`, `engine/domain` (типы записи журнала и rulehistory) и `detect.Macros`/`CostSample` публичным API, иначе после запечатывания модуль не соберётся.
+
+## Слияние с интеграционной веткой
+
+Влита `andreeyka/extract-masking-engine-module` @ `87e6b1d`: исправления S1 R1–R4 в новой раскладке (S1i), meter в `engine/detect`, исправления S7, мост MC S5.
+
+- **endpoints.** Правки S1 (`builtin.yaml` с разделом `compatible:`, `catalog.go`, `match.go`, `catalog_test.go`) git перенёс в `console/endpoints` по переименованию, без конфликтов. Файлы в `console/endpoints` побайтно совпадают с `internal/endpoints` интеграционной ветки: S8 не менял в пакете ни строки, даже импорты. Поэтому следующие правки S1 в `internal/endpoints` (общая нормализация путей, политика методов) тоже лягут на новое место при слиянии. Сходство переименования 100 %, файлы и функции не делились. Новые файлы S1 в `internal/endpoints/` при слиянии нужно вручную положить в `console/endpoints/`: git переносит новые файлы только при переименовании всего каталога, и это стоит проверить в `git status` после слияния.
+- **guard.** `addon.go`, `admission.go` и `decision.go` слились автоматически. Логика допуска S1 не тронута, мои три строки в `addon.go` (`event.Partial`, `requestBytes`, `requestFindings`) остались. Конфликт был только в `audit.go`: оставлен адаптер S8 (`engine.Event` → `journal.Sink`), в него перенесены правки S1 — удалены проверки `x.known`, поле удалено в S1, журналируются все допущенные потоки.
+- **Тесты S1.** В `admission_e2e_test.go` и `websocket_transport_test.go` импорты переведены на `console/journal` и `console/rulesmgr`, а `WithJournal` заменён на тестовый `withJournal`, который подключает `WithEvents`.
+- **S5.** Правка `console/identity.go` слилась автоматически.
+
+Проверки после слияния (тот же GOCACHE и GOTMPDIR):
+
+```
+gofmt -l cmd internal test console engine plugins            # пусто
+корень:  go vet ./...  — чисто; go test ./... — ok (cmd, access, acmeip, config, gitleaks, guard 19.4s)
+         go test -tags acceptance ./test/acceptance/ — ok 14.5s
+         регрессии S1: TestCompatibleGatewayFailsClosed, TestEndpointAdmission, TestRequestBudgetPassBlock,
+         TestBudgetRefusalNeverReachesProvider, TestWebSocketUpgradeToEndpointRefused, TestWebSocketPassIsJournaled,
+         TestWebSocketTransport, TestWebSocketHeaderVariants, TestContinuationStreamAdmission — PASS
+console: go vet, go test ./... — ok (endpoints: TestCompatiblePaths PASS)
+engine:  go vet, go test ./... — ok
+plugins/cliproxy: go vet, go test ./... — ok
+```

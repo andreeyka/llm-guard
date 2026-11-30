@@ -16,7 +16,7 @@ on_unsupported: block
 # limit = min(hard_cap, base + per_kib * ceil(bytes / 1024)). Override any
 # single key, e.g. work: {max_candidates: {per_kib: 512}}. Defaults:
 # work:
-#   max_scan_bytes: {base: 4194304, per_kib: 49152, hard_cap: 268435456}
+#   max_scan_bytes: {base: 4194304, per_kib: 65536, hard_cap: 268435456}
 #   max_candidates: {base: 8192, per_kib: 256, hard_cap: 524288}
 #   max_input_tokens: 4096
 #   max_new_text_bytes: 67108864

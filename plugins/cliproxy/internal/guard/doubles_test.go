@@ -39,10 +39,20 @@ type fakeEngine struct {
 	pushAbort bool
 	panicPush bool
 	closed    atomic.Bool
+
+	onBegin    func()                    // runs inside Begin (sleep, panic)
+	onVerify   func(ctx context.Context) // runs inside Verify
+	onRestore  func(ctx context.Context) // runs inside Restore
+	maskResult *engine.RequestResult     // overrides the Mask result
+	pushResult *engine.StreamResult      // overrides Push results
+	finResult  *engine.StreamResult      // overrides Stream.Finish results
 }
 
 func (f *fakeEngine) Begin(_ context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	f.begins.Add(1)
+	if f.onBegin != nil {
+		f.onBegin()
+	}
 	if f.beginErr != nil {
 		return nil, f.beginErr
 	}
@@ -72,9 +82,19 @@ type fakeExchange struct {
 	body       []byte
 	finishes   []engine.Delivery
 	streamEnds []engine.StreamEnd
+	// running counts engine operations in progress; finishedDuringOp records
+	// an Exchange.Finish that overlapped one (review B1).
+	running          atomic.Int64
+	finishedDuringOp atomic.Int64
+}
+
+func (x *fakeExchange) enter() func() {
+	x.running.Add(1)
+	return func() { x.running.Add(-1) }
 }
 
 func (x *fakeExchange) Mask(ctx context.Context, d engine.Document) engine.RequestResult {
+	defer x.enter()()
 	x.mu.Lock()
 	x.masks++
 	second := x.masks > 1
@@ -88,6 +108,11 @@ func (x *fakeExchange) Mask(ctx context.Context, d engine.Document) engine.Reque
 	if x.eng.maskFault != nil {
 		return engine.RequestResult{Fault: x.eng.maskFault}
 	}
+	if r := x.eng.maskResult; r != nil {
+		out := *r
+		out.Body = bytes.ReplaceAll(d.Body, []byte(secret), []byte(marker))
+		return out
+	}
 	if d.Format != x.req.Format || d.Operation != x.req.Operation {
 		return engine.RequestResult{Fault: &engine.Fault{Code: "format_mismatch"}}
 	}
@@ -98,7 +123,11 @@ func (x *fakeExchange) Mask(ctx context.Context, d engine.Document) engine.Reque
 	return engine.RequestResult{Action: engine.ForwardProtected, Body: bytes.Clone(out), Changed: true, Coverage: engine.Coverage{Complete: true}}
 }
 
-func (x *fakeExchange) Verify(_ context.Context, d engine.Document) engine.VerificationResult {
+func (x *fakeExchange) Verify(ctx context.Context, d engine.Document) engine.VerificationResult {
+	defer x.enter()()
+	if x.eng.onVerify != nil {
+		x.eng.onVerify(ctx)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.eng.verifyNo || x.body == nil || !bytes.Equal(d.Body, x.body) || d.Format != x.req.Format {
@@ -107,7 +136,11 @@ func (x *fakeExchange) Verify(_ context.Context, d engine.Document) engine.Verif
 	return engine.VerificationResult{Verified: true}
 }
 
-func (x *fakeExchange) Restore(_ context.Context, info engine.ResponseInfo, body []byte) engine.ResponseResult {
+func (x *fakeExchange) Restore(ctx context.Context, info engine.ResponseInfo, body []byte) engine.ResponseResult {
+	defer x.enter()()
+	if x.eng.onRestore != nil {
+		x.eng.onRestore(ctx)
+	}
 	switch x.eng.restore {
 	case "pass":
 		return engine.ResponseResult{Action: engine.PassUpstream, Body: bytes.Clone(body), Partial: true, Fault: &engine.Fault{Code: "parse"}}
@@ -128,6 +161,9 @@ func (x *fakeExchange) StartStream(_ context.Context, info engine.ResponseInfo) 
 }
 
 func (x *fakeExchange) Finish(_ context.Context, d engine.Delivery) engine.Completion {
+	if x.running.Load() > 0 {
+		x.finishedDuringOp.Add(1)
+	}
 	x.mu.Lock()
 	x.finishes = append(x.finishes, d)
 	x.mu.Unlock()
@@ -155,6 +191,9 @@ func (s *fakeStream) Push(_ context.Context, chunk []byte) engine.StreamResult {
 	if s.x.eng.panicPush {
 		panic("push " + secret)
 	}
+	if r := s.x.eng.pushResult; r != nil {
+		return *r
+	}
 	if s.x.eng.pushAbort {
 		return engine.StreamResult{Fault: &engine.Fault{Code: "abort"}}
 	}
@@ -171,6 +210,9 @@ func (s *fakeStream) Finish(_ context.Context, end engine.StreamEnd) engine.Stre
 	s.x.mu.Lock()
 	s.x.streamEnds = append(s.x.streamEnds, end)
 	s.x.mu.Unlock()
+	if r := s.x.eng.finResult; r != nil {
+		return *r
+	}
 	if end.Kind == engine.ClientCanceled || end.Kind == engine.DeadlineExceeded {
 		return engine.StreamResult{Fault: &engine.Fault{Code: "canceled"}}
 	}
@@ -199,6 +241,10 @@ type fakeHost struct {
 	nestedClosed atomic.Int64
 	closedCh     chan struct{}
 	reads        int
+
+	openGate   chan struct{} // when set, execute_stream blocks until closed
+	closePanic bool          // host.model.stream_close panics (review V3)
+	keepAlive  bool          // reads return empty payloads forever
 }
 
 func newFakeHost() *fakeHost {
@@ -217,6 +263,9 @@ func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 			return abi.Fail(h.execErr), errors.New("rc")
 		}
 		if method == pluginabi.MethodHostModelExecuteStream {
+			if h.openGate != nil {
+				<-h.openGate
+			}
 			return abi.OK(pluginapi.HostModelStreamResponse{StatusCode: 200, StreamID: "up-1"}), nil
 		}
 		resp := pluginapi.HostModelExecutionResponse{StatusCode: 200, Body: bytes.Clone(r.Body)}
@@ -231,6 +280,10 @@ func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 			return abi.Fail(pluginabi.NewError("closed", "stream closed", 499)), errors.New("rc")
 		}
 		time.Sleep(h.readDelay)
+		if h.keepAlive {
+			time.Sleep(5 * time.Millisecond)
+			return abi.OK(pluginapi.HostModelStreamReadResponse{}), nil
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.reads >= len(h.chunks) {
@@ -240,6 +293,10 @@ func (h *fakeHost) Call(method string, req []byte) ([]byte, error) {
 		h.reads++
 		return abi.OK(c), nil
 	case pluginabi.MethodHostModelStreamClose:
+		if h.closePanic {
+			h.nestedClosed.Add(1)
+			panic("stream_close transport failure")
+		}
 		if h.nestedClosed.Add(1) == 1 && h.blockRead != nil {
 			close(h.blockRead)
 		}
@@ -417,3 +474,29 @@ func (h *harness) complete(id string, outcome pluginapi.RequestCompletionOutcome
 }
 
 func contains(b []byte, s string) bool { return strings.Contains(string(b), s) }
+
+// finishedN waits until the exchange was finished n times (finalization is
+// asynchronous) and returns the deliveries.
+func finishedN(t *testing.T, x *fakeExchange, n int) []engine.Delivery {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(x.finished()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("exchange finished %d times, want %d", len(x.finished()), n)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return x.finished()
+}
+
+// idle waits until no admission slot is held.
+func (h *harness) idle() {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.p.busy() != 0 {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("slots still held: %d", h.p.busy())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}

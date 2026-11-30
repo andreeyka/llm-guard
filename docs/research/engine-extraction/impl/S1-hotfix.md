@@ -33,7 +33,7 @@
 
 ```yaml
 work:
-  max_scan_bytes: {base: 4194304, per_kib: 49152, hard_cap: 268435456}
+  max_scan_bytes: {base: 4194304, per_kib: 65536, hard_cap: 268435456}  # было 49152 до исправлений R2–R3
   max_candidates: {base: 8192, per_kib: 256, hard_cap: 524288}
   max_input_tokens: 4096
   max_new_text_bytes: 67108864
@@ -47,7 +47,7 @@ work:
 
 | Счётчик | Правило лимита | Расход: код 2 MiB | Расход: логи 2 MiB | Лимит на этом теле | Запас |
 |---|---|---:|---:|---:|---|
-| `max_scan_bytes` | 4 MiB + 48 KiB/KiB, потолок 256 MiB | 18.4 M | 44.3 M | 113 M / 107 M | ×6.2 / ×2.4 |
+| `max_scan_bytes` | 4 MiB + 64 KiB/KiB, потолок 256 MiB | 27.1 M | 50.6 M | 150 M / 142 M | ×5.5 / ×2.8 (после R2–R3, см. ниже) |
 | `max_candidates` | 8192 + 256/KiB, потолок 512 Ki | 17 071 | 189 412 | 524 288 (потолок) | ×31 / ×2.8 |
 | `max_input_tokens` | абсолютный 4096 | 0 | 0 | 4096 | см. ниже |
 | `max_new_text_bytes` | абсолютный 64 MiB | 2.10 M | 2.10 M | 67.1 M | ×32 |
@@ -165,14 +165,65 @@ go test ./internal/guard/ -run '^$' -bench BenchmarkMaskingCorpus -benchtime 5x 
 - `config.public.example.yaml`: явный `on_unsupported: block` с пометкой про `pass`.
 - `README.md`: пункт «Если замаскировать нельзя».
 
+## Исправления по рецензии Codex (S1-review-codex.md)
+
+Рецензия: `docs/research/engine-extraction/impl/S1-review-codex.md`, она закоммичена вместе с исправлениями. Перед правками воспроизводители рецензента (overlay `/home/user/llmguard-research/s1-review-overlay.json`) подтвердили все дефекты:
+- R1: совместимый `/v1/chat/completions` при превышении размера, gzip, повреждённом gzip, неизвестной кодировке и битом JSON — 200, канарейка у провайдера;
+- R2: `examined=2` на поле 1 MiB, 100 правил укладывались в 3 MiB;
+- R3: при лимите 1 прочитан 1 MiB.
+
+После правок воспроизводители R2/R3 больше не воспроизводят дефект (их утверждения о наличии дефекта падают), а все 16 случаев R1 дают 413/422 и 0 запросов провайдеру, кроме маленького запроса — он маскируется.
+
+| Находка | Исправление | Регрессионный тест |
+|---|---|---|
+| **R1** (блокер): совместимый шлюз признавался защищаемым только после разбора тела, ошибки до этого молча отпускали оригинал | Допуск решается до чтения тела. Совместимые пути перенесены из Go (`pathFormat`, `azureChat`, `geminiPath` удалены) в реестр: новый раздел `compatible:` в `internal/endpoints/builtin.yaml`, `Catalog.Compatible`. Пути можно расширять через `endpoints.d/`, есть проверка формата и пересечений. POST на такой путь к любому хосту защищён так же, как эндпоинт каталога. Ветка `!x.known && x.format == ""` удалена из `unsupported`, `Request` и журнала: каждая ошибка идёт в общий `unsupported`. Тело другой формы — `format_conflict`, не-JSON — `unsupported_media_type`; это решение координатора о полном fail-closed. Не-AI сервисы на таких путях исключаются через `intercept.bypass` | `TestCompatibleGatewayFailsClosed` (настоящий прокси с журналом: маленький запрос маскируется; fixed, chunked и gzip сверх распакованного лимита — 413; повреждённый gzip, неизвестная кодировка, битый JSON, конфликт формата и не-JSON — 422; провайдер — 0 запросов, журнал — `blocked` с причиной); `TestCompatiblePaths`. Переписаны под новую семантику (не удалены): `TestUnsupportedDecision` (conflicting gateway: 422 при block, пропуск при pass; gateway media: 422), `TestJournalSafeCapture` (отказ виден в журнале как `blocked`/`format_conflict`, `SentRequest` пуст), `TestEndpointAdmission` (incompatible → отказ) |
+| **R2** (важно): `s.examined` не учитывал выделение серий, индексацию начала рун и пропуск префиксов | `scanMeter` (`internal/detect/meter.go`) списывает каждый прочитанный matcher байт: проход выделения серий (в том числе отвергнутые участки), индексацию начала рун (резерв полной длины, платит первое правило), пропуск префиксов (прочитанные байты или `firstRun`), окна regexp и повторы. Новый `WorkBudget.ChargeScanBytes` списывает точное число байт | `TestMatcherChargesEveryByte` — независимый ориентир: списано не меньше длины поля для каждой стратегии (серии, начала рун, пропуск префиксов, полный поиск) на входах с 1 MiB отвергнутых байт; `TestEngineChargesRejectedRuns` — 100 правил по 1 MiB не укладываются в 3 MiB и оплачивают ≥ 100 × поле при большом бюджете. В `TestAnchorFallbackChargesWork` ожидание больше не берётся из самого matcher: повтор должен стоить от `len` до `3·len` поля |
+| **R3** (важно): работа списывалась после `matcher.find` | Остаток бюджета передаётся внутрь поиска (`find(text, s, limit, budget)`). Чтения списываются порциями до `scanChunk` = 4 KiB, и при исчерпании поиск останавливается. Окно regexp читает не больше `allowance()` через `matchReader`. Полный повтор (`fullSearch`) и индексация рун резервируются до запуска. Перерасход документирован: не больше одной порции 4 KiB на правило, а не размер поля | `TestMatcherStopsAtBudget`: для всех стратегий при лимите 1 и 64 KiB — ошибка бюджета, `Used ≤ limit`, regexp прочитал не больше `limit + 4 KiB` |
+| **R4** (мелочь): WebSocket проверялся вызовом аддона, без транспорта | Настоящий WS echo-сервер, `ws` и `wss` через CONNECT. Тест **нашёл реальный обход**: нешифрованный `ws://` внутри CONNECT-туннеля к зарегистрированному адресу получал 101, потому что `entry.go` отдавал его прямо в `webSocketHandler.handle` и аддоны не вызывались. Исправлено минимальным патчем `third_party/go-mitmproxy`: `answeredTunnelUpgrade` предлагает handshake аддонам до upgrade (описано в `GUARD-PATCH.md`). Также WebSocket к совместимым путям теперь отклоняется (следствие R1) | `TestWebSocketTransport` (`ws`/`wss`: зарегистрированный адрес — 422 и 0 upgrade у провайдера; `/socket` и явный `pass` — 101 и эхо кадра); `TestWebSocketHeaderVariants` (списки токенов, регистр, несколько строк `Connection`, `Upgrade: h2c, websocket`) |
+
+Следствие R2–R3 для калибровки: учёт стал полным, и расход вырос. Код — около 12 KiB scan на KiB тела (было 8.3), логи — около 24 KiB (было 21). Чтобы сохранить запас на 2 MiB логов, `max_scan_bytes.per_kib` поднят с 48 до 64 KiB. Запас на 2 MiB: код ×5.5, логи ×2.8; `TestTwoMiBHistoriesMaskedByDefault` проходит с умолчаниями.
+
+Бенчмарк после исправлений: поочерёдно «до» (859cf75, `git archive`) и «после», `-benchtime 5x`. Машина была сильно загружена (load average 8–14 при 4 CPU), поэтому в таблице — минимум и медиана. Сырые строки — в `/home/user/llmguard-research/s1-bench/r2r3-interleaved.txt`.
+
+| Вход | до, мин | после, мин | до, медиана | после, медиана | B/op до / после | allocs/op до / после |
+|---|---:|---:|---:|---:|---:|---:|
+| код 100 KiB | 91.3 мс* | 53.6 мс | 98.2 мс* | 64.4 мс | 2.58 M / 2.63 M | 12 962 / 12 978 |
+| код 1.6 MiB | 662 мс | 659 мс | 670 мс | 664 мс | 40.9 M / 40.9 M | 196 260 / 196 280 |
+| логи 100 KiB | 87.2 мс | 92.4 мс | 87.8 мс | 92.8 мс | 11.4 M / 11.6 M | 76 561 / 76 805 |
+| логи 1.6 MiB | 1 426 мс | 1 464 мс | 1 516 мс | 1 698 мс | 200 M / 200 M | 1 223 161 / 1 223 029 |
+
+\* Прогон «до» на коде 100 KiB пришёлся на пик нагрузки; в первом раунде S1 тот же код давал 42–47 мс.
+
+Вывод: стоимость полного учёта — в пределах 3–6 % по минимумам, на фоне шума машины. Выигрыш быстрого matcher сохранён: measured с полным `FindAll` стоил 2.2 с на коде и 5.3 с на логах 1.6 MiB.
+
+Проверки после исправлений (`GOCACHE`/`GOTMPDIR` на диске):
+```
+gofmt -l internal cmd test                                    # пусто; третьесторонние addon.go, flow.go, sse.go не форматированы и до S1, не трогал
+go vet ./...                                                  # ok
+go vet -tags 'acceptance loadtest' ./test/acceptance/         # ok
+go test ./... -count=1                                        # все пакеты ok (guard 86.9s под нагрузкой)
+go test -tags acceptance ./test/acceptance/ -skip TestMaskingLoadTLS -count=1   # ok
+(cd third_party/go-mitmproxy && go vet ./proxy/ && go test -race ./proxy/)        # ok
+go test -race ./internal/detect -run 'TestMatcher|TestEngineCharges|TestAnchor|TestRunFilter'   # ok
+go test -race ./internal/guard -run 'TestCompatibleGateway|TestWebSocket|TestBudgetRefusal|TestUnsupportedDecision|TestEndpointAdmission|TestJournalSafeCapture|TestProxyEndToEnd|TestCoverObserved'  # ok
+go test -race ./internal/endpoints                            # ok
+```
+
+Новые правки вне зоны: `third_party/go-mitmproxy/proxy/entry.go` и `websocket.go`, а также `GUARD-PATCH.md` — для R4 без этого не обойтись. В тестовом хелпере `setTestRoots` заменён на `trustForTest`: общий пул резервных корней, потому что `x509.SetFallbackRoots` можно вызвать один раз на процесс.
+
 ## Ломающие изменения и миграционная заметка
 
 1. **`on_unsupported` по умолчанию — `block`.** Раньше запрос сверх бюджета (около 70 KB логов или 850 KB кода) уходил провайдеру немаскированным с ответом 200. Прежнее поведение — только явным `on_unsupported: pass`; прокси предупреждает о каждом таком запросе.
 2. **`work.accounting` удалён.** Учёт всегда физический (бывший `measured`) с быстрым matcher. Конфигурация с этим ключом не загружается и объясняет причину.
 3. **`work.max_scan_bytes` и `work.max_candidates` — отображения `{base, per_kib, hard_cap}`.** Число не загружается и даёт понятную ошибку. Прежнее `N` соответствует `{base: N, per_kib: 0, hard_cap: N}`, но обычно ключ достаточно удалить. Единицы `max_scan_bytes` изменились: прочитанные байты вместо «длина × число правил».
 4. **Счётчики `max_item_hash_bytes`, `max_field_hash_bytes`, `max_new_text_bytes`, `max_occurrences`, `max_output_bytes` действуют всегда** и имеют значения по умолчанию.
-5. **WebSocket к зарегистрированным эндпоинтам** отклоняется (`websocket_unsupported`). Раньше любой не-POST молча проходил.
-6. Для кода: удалены `domain.WorkLimits.Accounting`, `WorkBudget.Measured`, `WorkBudget.ChargeScans`, `domain.DefaultMaxScanBytes`, `domain.DefaultMaxCandidates`. `config.Config.Work` теперь `domain.WorkPolicy`. `domain.DefaultMaxTokens` оставлен: им же ограничено восстановление ответа в `payload`.
+5. **WebSocket к зарегистрированным эндпоинтам и к совместимым путям** отклоняется (`websocket_unsupported`) по любому транспорту, включая `ws://` внутри CONNECT. Раньше любой не-POST молча проходил.
+6. **Совместимые пути защищаются до чтения тела** (R1). Раньше POST на `/v1/chat/completions`, `/v1/responses`, `/v1/messages` и пути Gemini у хоста вне каталога становился защищаемым, только если тело оказывалось JSON нужной формы. Слишком большое, нераспаковываемое, битое тело или JSON другой формы уходили провайдеру как есть. Теперь:
+   - список путей задаётся разделом `compatible:` каталога эндпоинтов (`internal/endpoints/builtin.yaml`) и расширяется через `endpoints.d/`;
+   - всё, что на этих путях нельзя замаскировать, получает отказ с записью в журнал: `format_conflict`, `unsupported_media_type`, `body_limit`, `invalid_json` и другие;
+   - сервисы, не являющиеся AI API, на таких путях нужно исключить через `intercept.bypass`;
+   - для кода удалены `guard.pathFormat` и поле `activeFlow.known`.
+7. Для кода: удалены `domain.WorkLimits.Accounting`, `WorkBudget.Measured`, `WorkBudget.ChargeScans`, `domain.DefaultMaxScanBytes`, `domain.DefaultMaxCandidates`. `config.Config.Work` теперь `domain.WorkPolicy`. `domain.DefaultMaxTokens` оставлен: им же ограничено восстановление ответа в `payload`.
 
 ## Соответствие ключей контракту S2 (`engine/policy.go`, `BudgetPolicy`)
 
@@ -226,8 +277,9 @@ $ LOAD_MIB=… LOAD_KIND=… LOAD_REV=… go test -tags 'acceptance loadtest' ./
 
 ## Что не сделано и открытые вопросы
 
+0. **После рецензии.** `GetTunnelType` в `third_party/go-mitmproxy` классифицирует трафик внутри CONNECT по первому буферизованному фрагменту. Если заголовок HTTP пришёл неполным, тип будет «other» и трафик пойдёт сырым туннелем, без аддонов. Это унаследованное поведение для любого нешифрованного HTTP внутри CONNECT; обычные клиенты отправляют заголовок одной записью. Строгое исправление — дочитывать заголовок до классификации — затрагивает транспорт сильнее, чем допустимо для горячего исправления, поэтому предлагаю его отдельной задачей.
 1. **Observe-кэш (W4b)** не делался: после sweep observe на 1.6 MiB логов перестал доминировать. Дальше нужна работа над стоимостью правил (S14): около 70 % CPU уходит в NFA `regexp`.
-2. **Списание scan после matcher.** `ChargeVerification(s.examined)` вызывается после `matcher.find`, а не до него. Одно поле может прочитать больше остатка бюджета; отказ всё равно наступает до использования результата. Внутренний предел `attempt` (`len(text)`) ограничивает перерасход одним полем. Если для движка нужен строгий предварительный контроль, это вопрос к S9.
+2. **Списание scan после matcher** — исправлено по рецензии (R3): поиск списывает чтения порциями до 4 KiB и резервирует повторы заранее, см. раздел «Исправления по рецензии Codex».
 3. **`max_input_tokens` / `InputMarkers` абсолютный.** Его стоит масштабировать, если появятся клиенты, которые хранят маркеры в истории (например, если восстановление ответа отключено). На текущих путях mask и redact расход 0.
 4. **WebSocket только отклоняется.** Полное маскирование — S16. GET к зарегистрированным эндпоинтам без upgrade по-прежнему не инспектируется: тела запроса нет.
 5. **Имена `Tokens` и `InputMarkers`** различаются между S1 и S2. Предлагаю в S6/S9 привести конфигурацию к `max_input_markers`, если владелец согласен на ещё одну смену ключа.

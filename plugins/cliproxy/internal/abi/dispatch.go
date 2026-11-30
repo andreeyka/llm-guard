@@ -25,9 +25,18 @@ type Refusal func(Cause) []byte
 // executors, management and lifecycle calls.
 func RefuseWithError(c Cause) []byte { return Fail(c.Err) }
 
+// lastResortCause is the cause rendered once at registration for the
+// precomputed last-resort reply of a method.
+var lastResortCause = Cause{Panic: true, Err: pluginabi.NewError("llm_guard_internal", "llm-guard internal failure", 500)}
+
 type route struct {
 	serve  func(context.Context, []byte) ([]byte, *pluginabi.Error)
 	refuse Refusal
+	// lastResort is the method's refusal rendered at registration time. It is
+	// returned when rendering a refusal fails at call time, so a request hook
+	// still answers Terminate (an error envelope would make CPA forward the
+	// original body, 03 F1). Refusal builders must therefore be pure.
+	lastResort []byte
 }
 
 // Dispatcher maps RPC method names to typed handlers. It is built once and is
@@ -35,8 +44,10 @@ type route struct {
 type Dispatcher struct {
 	routes map[string]route
 	panics atomic.Uint64
-	// OnPanic observes recovered panics (for counters); it must not panic.
+	// OnPanic observes recovered panics (for counters).
 	OnPanic func(method string)
+	// OnRefusal observes every refusal with its code (for counters).
+	OnRefusal func(method, code string)
 }
 
 // NewDispatcher returns an empty dispatcher.
@@ -52,7 +63,9 @@ func Handle[Req, Resp any](d *Dispatcher, method string, refuse Refusal, fn func
 	if refuse == nil {
 		refuse = RefuseWithError
 	}
-	d.routes[method] = route{refuse: refuse, serve: func(ctx context.Context, raw []byte) ([]byte, *pluginabi.Error) {
+	last := lastResortCause
+	last.Method = method
+	d.routes[method] = route{refuse: refuse, lastResort: renderOrFail(refuse, last), serve: func(ctx context.Context, raw []byte) ([]byte, *pluginabi.Error) {
 		var req Req
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &req); err != nil {
@@ -76,6 +89,15 @@ func (d *Dispatcher) Methods() []string {
 	return out
 }
 
+// LastResort returns the precomputed refusal of method for the outermost ABI
+// barrier. Unknown methods get an error envelope.
+func (d *Dispatcher) LastResort(method string) []byte {
+	if r, ok := d.routes[method]; ok {
+		return r.lastResort
+	}
+	return Fail(lastResortCause.Err)
+}
+
 // Panics reports how many panics the dispatcher recovered.
 func (d *Dispatcher) Panics() uint64 { return d.panics.Load() }
 
@@ -90,30 +112,61 @@ func (d *Dispatcher) Call(ctx context.Context, method string, raw []byte) (reply
 	defer func() {
 		if rec := recover(); rec != nil {
 			d.panics.Add(1)
-			if d.OnPanic != nil {
-				func() {
-					defer func() { _ = recover() }()
+			observe(func() {
+				if d.OnPanic != nil {
 					d.OnPanic(method)
-				}()
-			}
-			reply = safeRefuse(r.refuse, Cause{Method: method, Panic: true,
+				}
+			})
+			reply = d.refusal(r, Cause{Method: method, Panic: true,
 				Err: pluginabi.NewError("llm_guard_panic", "llm-guard internal failure", 500)})
 		}
 	}()
 	out, perr := r.serve(ctx, raw)
 	if perr != nil {
-		return safeRefuse(r.refuse, Cause{Method: method, Err: perr})
+		return d.refusal(r, Cause{Method: method, Err: perr})
 	}
 	return out
 }
 
-// safeRefuse runs a refusal builder; if the builder itself panics the reply
-// degrades to an error envelope, which every host path treats as a failure.
-func safeRefuse(refuse Refusal, c Cause) (out []byte) {
+// refusal renders the method refusal; if the builder fails, the reply is
+// the precomputed last resort of the same method, never a generic error.
+func (d *Dispatcher) refusal(r route, c Cause) []byte {
+	observe(func() {
+		if d.OnRefusal != nil {
+			code := "internal"
+			if c.Err != nil && c.Err.Code != "" {
+				code = c.Err.Code
+			}
+			d.OnRefusal(c.Method, code)
+		}
+	})
+	out, ok := tryRender(r.refuse, c)
+	if !ok {
+		return r.lastResort
+	}
+	return out
+}
+
+func tryRender(refuse Refusal, c Cause) (out []byte, ok bool) {
 	defer func() {
-		if rec := recover(); rec != nil {
-			out = Fail(c.Err)
+		if recover() != nil {
+			out, ok = nil, false
 		}
 	}()
-	return refuse(c)
+	out = refuse(c)
+	return out, len(out) > 0
+}
+
+// renderOrFail renders a refusal at registration; a builder that cannot
+// render even then degrades to an error envelope.
+func renderOrFail(refuse Refusal, c Cause) []byte {
+	if out, ok := tryRender(refuse, c); ok {
+		return out
+	}
+	return Fail(c.Err)
+}
+
+func observe(fn func()) {
+	defer func() { _ = recover() }()
+	fn()
 }

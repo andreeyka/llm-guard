@@ -29,7 +29,8 @@ func TestEndpointAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, address, body              string
 		anthropic, sniff, bypass, masked bool
-		// A registered endpoint whose format stays unknown is refused.
+		// A protected operation, registered or on a compatible path, whose
+		// format stays unknown or conflicts with the body is refused.
 		blocked bool
 	}{
 		{"declared", "https://ai.test/v1/messages", responses, false, false, false, true, false},
@@ -38,7 +39,7 @@ func TestEndpointAdmission(t *testing.T) {
 		{"anthropic", "https://ai.test/team/ask", messages, true, true, false, true, false},
 		{"sniff_disabled", "https://ai.test/team/ask", messages, true, false, false, false, true},
 		{"compatible", "https://gateway.test/v1/responses", responses, false, false, false, true, false},
-		{"incompatible", "https://gateway.test/v1/responses", messages, false, true, false, false, false},
+		{"incompatible", "https://gateway.test/v1/responses", messages, false, true, false, false, true},
 		{"bypass", "https://ai.test/v1/messages", responses, false, true, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
