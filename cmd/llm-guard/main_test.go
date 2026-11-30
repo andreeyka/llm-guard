@@ -8,7 +8,6 @@ import (
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
 	"io"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
@@ -229,7 +228,8 @@ func TestCADownload(t *testing.T) {
 // (no tls section) must not serve the journal anonymously.
 func TestLocalConsoleRequiresKey(t *testing.T) {
 	t.Setenv("LLM_GUARD_ADMIN_KEY", "")
-	project := domain.NewSessionKey([32]byte{1, 2, 3})
+	project := make([]byte, 32)
+	copy(project, []byte{1, 2, 3})
 	var printed strings.Builder
 	key, err := consoleKey(nil, project, &printed)
 	if err != nil {
@@ -243,8 +243,7 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	if !again.Equal(key) {
 		t.Fatal("derived console key changes across restarts")
 	}
-	raw := project.Reveal()
-	if key.Equal(access.KeyFromBytes(raw[:])) {
+	if key.Equal(access.KeyFromBytes(project)) {
 		t.Fatal("console key equals the project key")
 	}
 	t.Setenv("LLM_GUARD_ADMIN_KEY", testAdminKey)
@@ -267,7 +266,7 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := consolePortal(cfg, nil, key, consoleParts{store: store, writer: writer, rules: rules, detector: alerts.New(alerts.DefaultConfig(), time.Now)})
+	h := consolePortal(cfg, nil, key, consoleParts{store: store, writer: writer, rules: rules, detector: alerts.New(alerts.DefaultConfig(), time.Now), costs: func() rulesmgr.Costs { return rulesmgr.Costs{} }})
 	for _, path := range []string{"/api/v1/status", "/api/v1/flows", "/api/v1/rules"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)

@@ -2,16 +2,18 @@ package guard
 
 import (
 	"bytes"
-	"github.com/andreeyka/llm-guard/engine/protocol"
-	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"errors"
 	"io"
 	"mime"
 	"sync"
+
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 func (a *Addon) Responseheaders(f *proxy.Flow) {
-	x := a.flow(f)
-	if x == nil || !x.admitted || a.cfg.Mode != "mask" || f.Response.StatusCode < 200 || f.Response.StatusCode >= 300 {
+	fl := a.flow(f)
+	if fl == nil || !fl.forwarded {
 		return
 	}
 	ct := f.Response.Header.Get("Content-Type")
@@ -19,10 +21,10 @@ func (a *Addon) Responseheaders(f *proxy.Flow) {
 	if err != nil || media != "text/event-stream" {
 		return
 	}
-	x.streamType = ct
+	fl.streamType = ct
 	f.Stream = true
 	// The library's built-in SSE recorder retains every event. Stream directly
-	// to our bounded framer, then restore the header before the response is sent.
+	// to the engine, then restore the header before the response is sent.
 	f.Response.Header.Del("Content-Type")
 }
 
@@ -38,9 +40,13 @@ func (r *prefixReader) Read(b []byte) (int, error) {
 	}
 	return n, e
 }
-func (a *Addon) streamResponse(f *proxy.Flow, x *activeFlow, r io.Reader) io.Reader {
+
+// streamResponse hands an event stream to the engine. A content coding is
+// removed first, so the client receives exactly the engine output and the
+// written byte count confirms restorations.
+func (a *Addon) streamResponse(f *proxy.Flow, fl *flow, r io.Reader) io.Reader {
 	h := f.Response.Header
-	h.Set("Content-Type", x.streamType)
+	h.Set("Content-Type", fl.streamType)
 	if r == nil {
 		return nil
 	}
@@ -52,36 +58,91 @@ func (a *Addon) streamResponse(f *proxy.Flow, x *activeFlow, r io.Reader) io.Rea
 		decoded, err := decoder(enc, src)
 		src.prefix = nil
 		if err != nil {
-			a.pass(f, "unsupported_stream_encoding")
+			fl.degrade("unsupported_stream_encoding")
 			return io.MultiReader(&initial, r)
 		}
 		h.Del("Content-Encoding")
 		r = decoded
 		closeFn = sync.OnceFunc(func() { decoded.Close() })
+		if done := f.Done(); done != nil {
+			go func() { <-done; closeFn() }()
+		}
 	}
 	h.Del("Content-Length")
-	if x.audit != nil && x.audit.captureOriginals {
-		x.audit.received = &capture{}
-		r = io.TeeReader(r, x.audit.received)
+	ctx := withFlow(fl.ctx, fl)
+	start := fl.exchange.StartStream(ctx, engine.ResponseInfo{Format: fl.format, StatusCode: f.Response.StatusCode, Framing: engine.RawSSE, MediaType: fl.streamType})
+	if start.Fault != nil {
+		// Nothing of a stream the engine refuses reaches the client.
+		fl.reason = start.Fault.Code
+		return &engineStream{err: errStreamAborted, close: closeFn}
 	}
-	limit := int(min(a.cfg.MaxBodyBytes, 4<<20))
-	var wire *protocol.WireStream
-	if x.responsesJSON {
-		wire = protocol.NewResponsesJSONStream(x.ctx, r, &x.turn, limit)
-	} else {
-		wire = protocol.NewWireStream(x.ctx, r, x.format, &x.turn, limit)
-	}
-	if x.audit != nil {
-		x.audit.wire = wire
-	}
-	if closeFn != nil && f.Done() != nil {
-		go func() { <-f.Done(); closeFn() }()
-	}
-	return &completionReader{r: wire, complete: func() {
-		if closeFn != nil {
-			closeFn()
+	fl.identity = true
+	return &engineStream{src: r, stream: start.Stream, fl: fl, close: closeFn, buf: make([]byte, 32<<10)}
+}
+
+var errStreamAborted = errors.New("response stream aborted by the masking engine")
+
+// engineStream reads upstream bytes, pushes them through the engine stream
+// and yields exactly what the engine returns: restored frames, or retained
+// upstream bytes after a pass-through switch. Abort ends the transport.
+type engineStream struct {
+	src    io.Reader
+	stream *engine.Stream
+	fl     *flow
+	close  func()
+	buf    []byte
+	out    [][]byte
+	err    error
+}
+
+func (s *engineStream) Read(p []byte) (int, error) {
+	for len(s.out) == 0 {
+		if s.err != nil {
+			if s.close != nil {
+				s.close()
+			}
+			return 0, s.err
 		}
-		x.id = wire.CompletedID()
-		a.complete(f, x)
-	}}
+		s.fill()
+	}
+	n := copy(p, s.out[0])
+	if s.out[0] = s.out[0][n:]; len(s.out[0]) == 0 {
+		s.out = s.out[1:]
+	}
+	return n, nil
+}
+
+// fill pushes one upstream read and, at its end, finishes the stream.
+func (s *engineStream) fill() {
+	ctx := withFlow(s.fl.ctx, s.fl)
+	n, err := s.src.Read(s.buf)
+	if n > 0 {
+		s.take(s.stream.Push(ctx, s.buf[:n]))
+	}
+	if err == nil || s.err != nil {
+		return
+	}
+	end := engine.StreamEnd{Kind: engine.CleanEOF}
+	if err != io.EOF {
+		end.Kind = engine.UpstreamFailure
+	}
+	s.take(s.stream.Finish(ctx, end))
+	if s.err == nil {
+		s.err = err
+	}
+}
+
+func (s *engineStream) take(r engine.StreamResult) {
+	if r.Action == engine.Abort {
+		s.out, s.err = nil, errStreamAborted
+		if r.Fault != nil {
+			s.fl.reason = r.Fault.Code
+		}
+		return
+	}
+	for _, b := range r.Output {
+		if len(b) > 0 {
+			s.out = append(s.out, b)
+		}
+	}
 }

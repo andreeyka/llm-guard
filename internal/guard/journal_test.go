@@ -3,30 +3,29 @@ package guard
 import (
 	"context"
 	"encoding/json"
-	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/maskcore"
-	"github.com/google/uuid"
-	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/google/uuid"
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"llm-guard/internal/config"
 )
 
 func TestJournalSafeCapture(t *testing.T) {
 	for _, originals := range []bool{true, false} {
-		a, _ := fixtureAddon(t)
 		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, originals, true)
-		audit := withJournal(a, w, originals, true)
+		audit := journaled(t, nil, w, originals, true)
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
-		f.Id = uuid.New()
 		f.StartTime = time.Now().Add(-time.Hour)
 		audit.Requestheaders(f)
 		audit.Request(f)
@@ -109,16 +108,13 @@ func TestJournalRecordsMaskStyle(t *testing.T) {
 	for _, tc := range []struct{ mode, style, want string }{
 		{"mask", "classic", "classic"}, {"mask", "enhanced", "enhanced"}, {"observe", "classic", ""},
 	} {
-		a, _ := fixtureAddon(t)
-		a.cfg.Mode, a.cfg.MaskStyle = tc.mode, tc.style
 		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := withJournal(a, w, true, true)
+		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Mode, c.MaskStyle = tc.mode, tc.style })
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
-		f.Id = uuid.New()
 		audit.Requestheaders(f)
 		audit.Request(f)
 		audit.FlowFinished(f, 0, true)
@@ -134,15 +130,13 @@ func TestJournalRecordsMaskStyle(t *testing.T) {
 }
 
 func TestJournalDecodedRequestSize(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.Unsupported = "pass"
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	writer := journal.NewWriter(store, false, true)
-	audit := withJournal(a, writer, false, true)
+	audit := journaled(t, nil, writer, false, true, func(c *config.Config) { c.Unsupported = "pass" })
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
 	zipped, err := encode([]byte(body), "gzip")
 	if err != nil {
@@ -163,7 +157,6 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	ids := make(map[string]string, len(cases))
 	for _, tc := range cases {
 		f := flowFor("/v1/responses", tc.wire)
-		f.Id = uuid.New()
 		ids[tc.id] = f.Id.String()
 		f.Request.URL.Host = "api.openai.com"
 		f.Request.Header.Set("Content-Encoding", tc.encoding)
@@ -183,7 +176,6 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 			audit.Request(f)
 		}
 		audit.FlowFinished(f, 0, true)
-		a.release(f)
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -213,32 +205,54 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	}
 }
 
+// Without originals a sent request is kept only when no rule finds anything
+// in any JSON name or value, metadata the walker does not mask included.
 func TestPrivateCopyChecksKeysAndUntouchedMetadata(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	for _, text := range []string{`{"metadata":{"geohash":"u4pruydqqvj"}}`, `{"metadata":{"coords":"55, 37"}}`, `{"metadata":{"lat":55.7,"lon":37.61}}`, `{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
-		if b := privateCopy(context.Background(), a.rules.Engine(), textBody([]byte(text), false), nil); b.Available {
-			t.Fatalf("unsafe copy retained: %s", b.Body)
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	w := journal.NewWriter(store, false, true)
+	a := journaled(t, nil, w, false, true)
+	ids := map[string]string{}
+	const clean = `{"input":"ok","metadata":{"n":1}}`
+	for _, text := range []string{clean, `{"input":"ok","metadata":{"geohash":"u4pruydqqvj"}}`, `{"input":"ok","metadata":{"coords":"55, 37"}}`, `{"input":"ok","metadata":{"lat":55.7,"lon":37.61}}`, `{"input":"ok","metadata":{"owner":"leo@other.test"}}`, `{"input":"ok","metadata":{"leo\u0040other.test":true}}`, `{"input":"ok","metadata":"{\"owner\":\"leo\\u0040other.test\"}"}`} {
+		f := startTurn(a, "/v1/responses", text)
+		ids[text] = f.Id.String()
+		a.FlowFinished(f, 0, true)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for text, id := range ids {
+		rec, err := store.Flow(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.SentRequest.Available != (text == clean) {
+			t.Errorf("%s: sent copy kept %v (status %s)", text, rec.SentRequest.Available, rec.Status)
 		}
 	}
 }
 
 func TestJournalBlockedAndObserved(t *testing.T) {
 	for _, mode := range []string{"block", "observe"} {
-		a, _ := fixtureAddon(t)
-		a.cfg.Unsupported = "block"
 		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := withJournal(a, w, true, true)
+		audit := journaled(t, nil, w, true, true, func(c *config.Config) {
+			c.Unsupported = "block"
+			if mode == "observe" {
+				c.Mode = "observe"
+			}
+		})
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
-		f.Id = uuid.New()
 		f.Request.URL.Host = "api.openai.com"
 		if mode == "block" {
 			f.Request.Body = []byte("malformed")
-		} else {
-			a.cfg.Mode = "observe"
 		}
 		audit.Requestheaders(f)
 		audit.Request(f)
@@ -260,7 +274,10 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 			t.Fatal(err)
 		}
 		if mode == "block" {
-			if rec.Status != "blocked" || rec.SentRequest.Available || !rec.ClientResponse.Available || len(rec.Hits) != 0 {
+			// The local refusal is described by status and reason; the
+			// engine never saw a response to capture.
+			if rec.Status != "blocked" || rec.Reason != "invalid_json" || rec.SentRequest.Available || rec.ClientResponse.Available || len(rec.Hits) != 0 ||
+				rec.OriginalRequest.Text != "malformed" {
 				t.Fatal("blocked data", rec)
 			}
 			if rec.RequestFindings != nil {
@@ -284,23 +301,20 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 }
 
 func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
-	a, _ := fixtureAddon(t)
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, false, true)
-	audit := withJournal(a, w, false, true)
+	audit := journaled(t, nil, w, false, true)
 	const emails = journal.HitLimit/2 + 20
 	f := flowFor("/v1/responses", `{"input":"`+strings.Repeat("ada@lab.test ", emails)+`"}`)
-	f.Id = uuid.New()
 	audit.Requestheaders(f)
 	audit.Request(f)
 	f.Response = &proxy.Response{StatusCode: 204}
 	audit.Responseheaders(f)
 	audit.FlowFinished(f, 0, true)
-	a.release(f)
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -314,13 +328,13 @@ func TestJournalFindingCountBeforeCaptureLimits(t *testing.T) {
 }
 
 func TestJournalMetadataOnly(t *testing.T) {
-	a, _ := fixtureAddon(t)
+	rules := fixtureRules(t)
 	const rule = `id: local_part
 category: PII
 action: enforce
 pattern: ada
 layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}}]}`
-	if _, err := a.rules.SaveRule([]byte(rule), ""); err != nil {
+	if _, err := rules.SaveRule([]byte(rule), ""); err != nil {
 		t.Fatal(err)
 	}
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
@@ -329,47 +343,64 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, false)
-	audit := withJournal(a, w, true, false)
+	audit := journaled(t, rules, w, true, false)
 	f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
-	f.Id = uuid.New()
 	audit.Requestheaders(f)
 	audit.Request(f)
-	c := audit.capture(f)
-	if c == nil || c.bodies.OriginalRequest.Available || c.bodies.ProtectedRequest.Available {
-		t.Fatal("metadata-only journal buffered a request body")
-	}
 	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"status":"completed","id":"A","output":[]}`)}
 	audit.Responseheaders(f)
 	audit.Response(f)
-	if c.bodies.ReceivedResponse.Available || c.bodies.ClientResponse.Available {
-		t.Fatal("metadata-only journal buffered a response body")
-	}
 	audit.FlowFinished(f, int64(len(f.Response.Body)), true)
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := store.Flow(context.Background(), f.Id.String())
-	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 {
+	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 ||
+		rec.OriginalRequest.Available || rec.SentRequest.Available || rec.ReceivedResponse.Available || rec.ClientResponse.Available {
 		t.Fatalf("record %+v err=%v", rec, err)
 	}
-	if len(rec.Shadowed) != 1 || rec.Shadowed[0] != (domain.Shadowed{Rule: "local_part", By: "email", Count: 1}) {
+	if len(rec.Shadowed) != 1 || rec.Shadowed[0].Rule != "local_part" || rec.Shadowed[0].By != "email" || rec.Shadowed[0].Count != 1 {
 		t.Fatalf("metadata-only shadow counts: %+v", rec.Shadowed)
 	}
+	// Metadata capture carries no finding values, replacements included.
 	for _, h := range rec.Hits {
-		if h.Original != "" || !strings.HasPrefix(h.Replacement, "[dlp:") {
+		if h.Original != "" || h.Replacement != "" || h.RuleID == "" || h.End <= h.Start {
 			t.Fatalf("hit %+v", h)
 		}
 	}
 }
 
-// The journal keeps every shadowed-rule pair a turn reports.
-func TestShadowedLimitFitsJournal(t *testing.T) {
-	if maskcore.ShadowedLimit > journal.ShadowedLimit {
-		t.Fatalf("turns keep %d shadowed pairs, the journal stores %d", maskcore.ShadowedLimit, journal.ShadowedLimit)
+// journaled is the factory proxy (on rules, or fresh ones) writing its
+// journal the way cmd/llm-guard does.
+func journaled(t *testing.T, rules *rulesmgr.Manager, w *journal.Writer, originals, bodies bool, edits ...func(*config.Config)) *Addon {
+	t.Helper()
+	if rules == nil {
+		rules = fixtureRules(t)
 	}
+	return newAddon(t, fixtureConfig(t, edits...), rules, Services{State: memoryStore(t, nil), Journal: journal.NewSink(w),
+		Fingerprinter: w.Fingerprinter(), Capture: JournalCapture(originals, bodies)})
 }
 
-// withJournal wires the adapter to the console journal the way the proxy does.
-func withJournal(a *Addon, w *journal.Writer, originals, bodies bool) *Audited {
-	return WithEvents(a, journal.NewSink(w), w.Fingerprinter(), originals, bodies)
+// A response the host cannot decode reaches the client as upstream bytes,
+// and the record says so: partial, with the host's reason.
+func TestJournalUninspectedResponse(t *testing.T) {
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	w := journal.NewWriter(store, true, true)
+	a := journaled(t, nil, w, true, true)
+	f := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)
+	got := respond(t, a, f, 200, http.Header{"Content-Type": {"application/json"}, "Content-Encoding": {"gzip"}}, "not gzip")
+	if got != "not gzip" {
+		t.Fatal(got)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.Flow(t.Context(), f.Id.String())
+	if err != nil || rec.Status != "masked" || !rec.Partial || rec.Reason != "uninspected_response" || rec.ConfirmedThrough != nil {
+		t.Fatalf("record %+v err=%v", rec, err)
+	}
 }

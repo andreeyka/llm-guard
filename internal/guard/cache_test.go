@@ -8,38 +8,35 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/maskcore"
 	"llm-guard/internal/config"
 )
 
-// Exercise the Addon's final admission boundary, after Turn.Mask returned
-// successfully: the records of a refused request are never published, so the
-// same request without a signature is scanned again.
+// A signed request whose body masking would change is refused after Mask:
+// the client learns why and the provider never sees a rewritten body. The
+// engine may keep the fragments it masked in its cache (they only replay the
+// same deterministic markers); the same request unsigned is masked as usual.
 func TestFragmentSignedRequestDiscards(t *testing.T) {
-	addon, _ := fixtureAddon(t)
-	addon.cache = maskcore.NewCache(maskcore.CacheLimits{MaxBytes: 4 << 20, MaxEntries: 256, TTL: time.Hour}, time.Now)
-	t.Cleanup(addon.cache.Close)
-	engine := addon.rules.Engine()
+	addon, _ := fixtureAddon(t, func(c *config.Config) {
+		c.Cache = &config.CacheConfig{MaxBytes: 4 << 20, MaxEntries: 256, TTL: time.Hour}
+	})
 	const item = `{"role":"user","content":"ada@lab.test"}`
 	body := `{"input":[` + item + `]}`
 	flow := flowFor("/v1/responses", body)
 	flow.Request.Header.Set("Content-Digest", "sha-256=digest")
-	before, _ := engine.Costs()
+	before := addon.RuleCosts().Calls
 	addon.Requestheaders(flow)
 	addon.Request(flow)
-	if string(flow.Request.Body) != body || addon.flow(flow).reason != "signed_body" {
+	if string(flow.Request.Body) != body || addon.flow(flow).reason != "signed_body" || flow.Response == nil {
 		t.Fatal("rewrote a signed request")
 	}
 	addon.RequestError(flow, nil)
-	signed, _ := engine.Costs()
-	if signed == before {
+	if addon.RuleCosts().Calls == before {
 		t.Fatal("the signed request was not scanned")
 	}
 	unsigned := startTurn(addon, "/v1/responses", body)
 	defer addon.RequestError(unsigned, nil)
-	if after, _ := engine.Costs(); string(unsigned.Request.Body) == body || after != 2*signed-before {
-		t.Fatal("cached an unadmitted signed body")
+	if string(unsigned.Request.Body) == body || unsigned.Response != nil || !strings.Contains(string(unsigned.Request.Body), "[dlp:login:") {
+		t.Fatal("the unsigned request was not masked", string(unsigned.Request.Body))
 	}
 }
 
@@ -58,11 +55,9 @@ func TestCacheCatalogReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, h := fixtureAddon(t)
-	cfg := a.cfg
-	cfg.Cache = &config.CacheConfig{MaxBytes: 65536, MaxEntries: 10, TTL: time.Hour}
-	a = New(cfg, m, h, domain.SessionKey{})
-	defer a.Close()
+	a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
+		c.Cache = &config.CacheConfig{MaxBytes: 65536, MaxEntries: 10, TTL: time.Hour}
+	}), m, Services{})
 	body := `{"input":[{"content":"INV-42"}]}`
 	send := func() string {
 		f := startTurn(a, "/v1/responses", body)
@@ -77,6 +72,9 @@ func TestCacheCatalogReload(t *testing.T) {
 	if err = m.Reload(); err == nil || send() != first {
 		t.Fatal("unsuccessful reload changed the decision")
 	}
+	// The exchange pins the policy when it begins, as the body is read: a
+	// reload before that applies, and the cache never replays the masking
+	// of the previous revision.
 	f := flowFor("/v1/responses", body)
 	a.Requestheaders(f)
 	write(strings.Replace(rule, "INV-", "NEW-", 1))
@@ -85,7 +83,7 @@ func TestCacheCatalogReload(t *testing.T) {
 	}
 	a.Request(f)
 	a.RequestError(f, nil)
-	if string(f.Request.Body) != first || send() != body {
-		t.Fatal("cache did not respect the request policy snapshot")
+	if string(f.Request.Body) != body || send() != body {
+		t.Fatal("cache did not respect the policy revision")
 	}
 }

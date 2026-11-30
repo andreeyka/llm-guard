@@ -3,7 +3,7 @@ package guard
 import (
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console/endpoints"
-	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine"
 	"mime"
 	"net/http"
 	"strings"
@@ -43,11 +43,11 @@ type inputMeta struct {
 // route decides the format of a protected request from its endpoint and
 // body. A known format must agree with the body; an auto endpoint reads the
 // body only when sniffing is on. Every empty format comes with a reason.
-func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (domain.WireFormat, string) {
+func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (engine.Format, string) {
 	if entry.Support == "unsupported" {
 		return "", "unsupported_operation"
 	}
-	format := entry.Format
+	format := engine.Format(entry.Format)
 	if format == "auto" {
 		format = ""
 	}
@@ -57,12 +57,12 @@ func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (domai
 	if format != "" {
 		var consistent bool
 		switch format {
-		case domain.WireFormatOpenAIResponses:
+		case engine.OpenAIResponses:
 			continued := len(m.Input) == 0 && (m.Previous != "" || len(m.Prompt) > 0 || len(m.Conversation) > 0)
 			consistent = (hasInput || continued) && !hasMessages && !hasContents
-		case domain.WireFormatOpenAIChat, domain.WireFormatClaude:
+		case engine.OpenAIChat, engine.Claude:
 			consistent = hasMessages && !hasInput && !hasContents
-		case domain.WireFormatGemini:
+		case engine.Gemini:
 			cached := len(m.Contents) == 0 && m.CachedContent != ""
 			consistent = (hasContents || cached) && !hasMessages && !hasInput
 		}
@@ -75,13 +75,13 @@ func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (domai
 		return "", "unknown_format"
 	}
 	if hasInput && !hasMessages && !hasContents {
-		return domain.WireFormatOpenAIResponses, ""
+		return engine.OpenAIResponses, ""
 	}
 	if hasContents && !hasMessages && !hasInput {
-		return domain.WireFormatGemini, ""
+		return engine.Gemini, ""
 	}
 	if hasMessages && !hasInput && !hasContents && h.Get("Anthropic-Version") != "" {
-		return domain.WireFormatClaude, ""
+		return engine.Claude, ""
 	}
 	if hasMessages || hasContents || hasInput {
 		return "", "ambiguous_format"

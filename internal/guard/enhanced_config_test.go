@@ -7,8 +7,7 @@ import (
 )
 
 func TestEnhancedConfiguredToolPoint(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const args = `{"city":"Москва","lon":37.617,"other":55.755,"lat":55.755,"latitude":55.755}`
 	body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"id","input":` + args + `}]}]}`
 	f := startTurn(a, "/v1/messages", body)
@@ -38,8 +37,7 @@ func TestEnhancedConfiguredToolPoint(t *testing.T) {
 }
 
 func TestEnhancedDeclinedCityInContinuation(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	f := startTurn(a, "/v1/responses", `{"input":"Я в Москве."}`)
 	var masked struct{ Input string }
 	if err := json.Unmarshal(f.Request.Body, &masked); err != nil {
@@ -66,8 +64,7 @@ func TestEnhancedDeclinedCityInContinuation(t *testing.T) {
 }
 
 func TestEnhancedGeoJSONNumbersInEncodedArguments(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const point = `{"type":"Point","coordinates":[1.2e2,55.7000,110],"zoom":15}`
 	body, _ := json.Marshal(map[string]any{"input": []any{map[string]any{"type": "function_call", "call_id": "c", "name": "map", "arguments": point}}})
 	f := startTurn(a, "/v1/responses", string(body))
@@ -102,8 +99,7 @@ func TestEnhancedGeoJSONNumbersInEncodedArguments(t *testing.T) {
 // Synonyms of one axis that disagree name no single point. The numbers pass
 // through, and the rest of the request and of the response is still processed.
 func TestEnhancedAmbiguousPointKeepsMasking(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const args = `{"lat":1.5,"latitude":2.5,"lon":3.5}`
 	call := `{"type":"tool_use","name":"map","id":"id","input":` + args + `}`
 	f := startTurn(a, "/v1/messages", `{"messages":[{"role":"user","content":"mail ivan@corp.ru"},{"role":"assistant","content":[`+call+`]}]}`)
@@ -133,8 +129,7 @@ func TestEnhancedAmbiguousPointKeepsMasking(t *testing.T) {
 // A client that resends its history must produce the same upstream bytes, or
 // the provider's prompt cache misses on every turn.
 func TestEnhancedAliasesAreStableAcrossRequests(t *testing.T) {
-	a, _ := fixtureAddon(t)
-	a.cfg.MaskStyle = "enhanced"
+	a, _ := fixtureAddon(t, enhanced)
 	const first = `{"role":"user","content":"Я в Москве, ivan@corp.ru, 55.7558, 37.6173, UTC+3, 2026-11-28T12:00:00+03:00"}`
 	one := startTurn(a, "/v1/chat/completions", `{"messages":[`+first+`]}`)
 	masked := strings.TrimSuffix(strings.TrimPrefix(string(one.Request.Body), `{"messages":[`), `]}`)

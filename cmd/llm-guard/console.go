@@ -22,8 +22,6 @@ import (
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/rules"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
 )
@@ -36,6 +34,7 @@ type consoleParts struct {
 	history  *rulehistory.Store
 	rules    *rulesmgr.Manager
 	detector *alerts.Detector
+	costs    func() rulesmgr.Costs
 }
 
 // consoleKey is the credential of the L console. Model L requires it in every
@@ -43,7 +42,7 @@ type consoleParts struct {
 // it), otherwise a key derived from the project key, so it is stable across
 // restarts, or a random one per start when there is no project key. A key the
 // operator did not set is printed at startup for the sign-in screen.
-func consoleKey(pub *public, project domain.SessionKey, stderr io.Writer) (access.Key, error) {
+func consoleKey(pub *public, project []byte, stderr io.Writer) (access.Key, error) {
 	if pub != nil {
 		return pub.adminKey, nil
 	}
@@ -51,9 +50,8 @@ func consoleKey(pub *public, project domain.SessionKey, stderr io.Writer) (acces
 		return access.ParseKey("LLM_GUARD_ADMIN_KEY", v)
 	}
 	var raw []byte
-	if project != (domain.SessionKey{}) {
-		secret := project.Reveal()
-		m := hmac.New(sha256.New, secret[:])
+	if project != nil {
+		m := hmac.New(sha256.New, project)
 		m.Write([]byte("llm-guard/console-key/v1"))
 		raw = m.Sum(nil)
 	} else {
@@ -86,7 +84,7 @@ func consolePortal(cfg config.Config, pub *public, key access.Key, c consolePart
 		return s
 	}
 	opts := []inspector.Option{inspector.WithAlerts(c.detector.Snapshot), inspector.WithRuleStatus(c.rules.Status), inspector.WithPackPreview(c.rules.PreviewPack),
-		inspector.WithExceptions(c.rules.Exceptions), inspector.WithRuleHistory(c.history), inspector.WithRuleCosts(c.rules.Costs),
+		inspector.WithExceptions(c.rules.Exceptions), inspector.WithRuleHistory(c.history), inspector.WithRuleCosts(c.costs),
 		inspector.WithAnalytics(c.store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies), inspector.WithEvaluation(evaluationService()), inspector.WithSnapshots(c.rules.Snapshot)}
 	if cfg.Rules.Console == config.RulesConsoleWrite {
 		opts = append(opts, inspector.WithRuleControl(c.rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
@@ -106,7 +104,7 @@ func consolePortal(cfg config.Config, pub *public, key access.Key, c consolePart
 // implemented and the rest of the console keeps working.
 func evaluationService() *evaluation.Service {
 	ctx := context.Background()
-	policy, err := engine.Compile(ctx, engine.PolicySpec{Builtins: rules.FS, Mode: engine.ObserveMode, Budget: engine.DefaultBudget()})
+	policy, err := engine.Compile(ctx, engine.PolicySpec{Mode: engine.ObserveMode, Budget: engine.DefaultBudget()})
 	var e *engine.Engine
 	if err == nil {
 		e, err = engine.New(policy, engine.Options{}, engine.Dependencies{})

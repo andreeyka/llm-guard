@@ -20,9 +20,38 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/placeholder"
+	"context"
+	"encoding/json"
+
+	"github.com/andreeyka/llm-guard/engine"
 )
+
+type zeroKey struct{}
+
+func (zeroKey) Current(context.Context, engine.Scope) (engine.KeyMaterial, error) {
+	return engine.KeyMaterial{ID: "zero", Bytes: make([]byte, 32)}, nil
+}
+
+// zeroKeyEmail is what the zero marker key makes of ada@lab.test, through
+// the public engine API.
+func zeroKeyEmail(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	p, err := engine.Compile(ctx, engine.PolicySpec{Mode: engine.MaskMode, Budget: engine.DefaultBudget()})
+	must(t, err)
+	e, err := engine.New(p, engine.Options{}, engine.Dependencies{Keys: zeroKey{}})
+	must(t, err)
+	b := e.Begin(ctx, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIResponses, Operation: engine.Generate, EndpointID: engine.CompatibleEndpoint})
+	if b.Fault != nil {
+		t.Fatal(b.Fault)
+	}
+	r := b.Exchange.Mask(ctx, engine.Document{Format: engine.OpenAIResponses, Operation: engine.Generate, Body: []byte(`{"input":"ada@lab.test"}`)})
+	var out struct{ Input string }
+	if r.Fault != nil || json.Unmarshal(r.Body, &out) != nil {
+		t.Fatal("masking the sample failed", r.Fault)
+	}
+	return out.Input
+}
 
 // Generate synthetic material exclusively. A one-word difference would be
 // sufficient for a miss; unique also varies every word of the larger body.
@@ -96,14 +125,7 @@ func TestMaskingLoadTLS(t *testing.T) {
 	if mode == "eviction" {
 		profile = strings.Replace(profile, "max_entries: 16384", "max_entries: 1", 1)
 	}
-	text := func(typ domain.EntityType, s string) string {
-		src, e := domain.NewSecretText(s)
-		must(t, e)
-		p, e := placeholder.ForValue(domain.NewSessionKey([32]byte{}), domain.Value{Type: typ, Category: domain.CategoryPII, Original: src})
-		must(t, e)
-		return string(p)
-	}
-	token := text(domain.EntityTypeEmailLocalPart, "ada") + "@" + text(domain.EntityTypeDomainName, "lab.test")
+	token := zeroKeyEmail(t)
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

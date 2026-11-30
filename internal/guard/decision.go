@@ -9,34 +9,51 @@ import (
 	"strings"
 )
 
+// Journal statuses of a flow.
+const (
+	statusPassed   = "passed"
+	statusBlocked  = "blocked"
+	statusClean    = "clean"
+	statusMasked   = "masked"
+	statusRedacted = "redacted"
+	statusObserved = "observed"
+)
+
 // unsupported finalizes an outbound decision before the transport sends
 // headers. Every flow it sees is protected: admission happened at the headers.
+// block answers locally; pass forwards the original request, unprotected.
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
-	x := a.flow(f)
-	if x == nil {
+	fl := a.flow(f)
+	if fl == nil {
 		return
 	}
-	if x.turn.Budget != nil {
-		if d := x.turn.Budget.Failure(); d.Counter != "" {
-			slog.Info("masking work limit reached", "counter", d.Counter, "used", d.Used, "requested", d.Requested, "limit", d.Limit)
-		}
-	}
-	x.reason = reason
-	x.admitted = false
+	fl.reason, fl.forwarded = reason, false
 	if a.cfg.Unsupported == config.UnsupportedPass {
-		x.status = "passed"
+		fl.status, fl.partial = statusPassed, true
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
 		return
 	}
-	x.status = "blocked"
+	fl.status = statusBlocked
 	code := http.StatusUnprocessableEntity
 	if reason == "body_limit" {
 		code = http.StatusRequestEntityTooLarge
 	}
+	f.Response = refusal(code, reason)
+}
+
+// abort replaces a response the engine refused to deliver: nothing of it
+// reaches the client.
+func (a *Addon) abort(f *proxy.Flow, fl *flow, reason string) {
+	fl.reason, fl.identity = reason, false
+	slog.Warn("response withheld", "reason", reason)
+	f.Response = refusal(http.StatusBadGateway, reason)
+}
+
+func refusal(code int, reason string) *proxy.Response {
 	body, _ := json.Marshal(struct {
 		Reason string `json:"reason"`
 	}{reason})
-	f.Response = &proxy.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+	return &proxy.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
 // An explicit payload digest or a SigV4 body hash cannot survive a body edit.

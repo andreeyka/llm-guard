@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine/domain"
-	"github.com/andreeyka/llm-guard/engine/state"
 	"llm-guard/internal/config"
 )
 
@@ -308,7 +306,7 @@ func TestTunnelHostMustMatchAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(cfg, m, state.NewMemoryHistory(time.Hour, time.Now), domain.SessionKey{})
+	a := newAddon(t, cfg, m, Services{State: memoryStore(t, nil)})
 	addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
 	body := `{"input":"contact ` + canaryEmail + `"}`
 	request := func(target, hostHeader string) string {
