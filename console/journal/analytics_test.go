@@ -9,7 +9,7 @@ import (
 )
 
 func TestRuleAnalytics(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	dir := filepath.Join(t.TempDir(), "journal")
 	s, err := Open(dir, 30*24*time.Hour, func() time.Time { return now })

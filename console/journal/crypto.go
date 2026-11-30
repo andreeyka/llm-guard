@@ -32,12 +32,17 @@ type KeyProvider interface {
 type disclosureKey struct{}
 
 // WithoutOriginals makes reads metadata-only, without consulting encryption keys.
-// The caller is the authorization boundary; privileged internal readers use the
-// ordinary methods only after checking reveal permission.
+// It also removes any inherited WithOriginals grant.
 func WithoutOriginals(ctx context.Context) context.Context {
+	return context.WithValue(ctx, disclosureKey{}, false)
+}
+
+// WithOriginals grants a trusted internal read access to decrypted fields.
+// User-facing callers must check reveal permission before adding this marker.
+func WithOriginals(ctx context.Context) context.Context {
 	return context.WithValue(ctx, disclosureKey{}, true)
 }
-func disclose(ctx context.Context) bool { v, _ := ctx.Value(disclosureKey{}).(bool); return !v }
+func disclose(ctx context.Context) bool { v, _ := ctx.Value(disclosureKey{}).(bool); return v }
 
 func aead(k Key) (cipher.AEAD, error) {
 	if k.ID == "" || len(k.Bytes) != 32 {
@@ -50,7 +55,7 @@ func aead(k Key) (cipher.AEAD, error) {
 	return cipher.NewGCM(b)
 }
 func associated(id, kind, epoch string) []byte {
-	b, _ := json.Marshal([]any{"llm-guard/journal", schemaVersion, id, kind, epoch})
+	b, _ := json.Marshal([]any{"llm-guard/journal", cipherVersion, id, kind, epoch})
 	return b
 }
 func seal(k Key, id, kind string, value []byte) ([]byte, error) {
@@ -137,14 +142,32 @@ func (s *Store) EpochReferences(ctx context.Context) (map[string]int64, error) {
 
 // Rewrap rotates one bounded batch atomically; callers repeat until references
 // to older epochs disappear. Failed authentication never overwrites a cell.
-func (s *Store) Rewrap(ctx context.Context) error {
+func (s *Store) Rewrap(ctx context.Context) (err error) {
 	s.rewrapMu.Lock()
 	defer s.rewrapMu.Unlock()
-	k, err := s.keys.Current(ctx)
-	if err != nil {
-		return err
+	defer func() {
+		if err != nil {
+			s.reportMaintenance(err)
+		} else if s.rewrapAfter == [2]int64{} {
+			s.clearMaintenance()
+		}
+	}()
+	active, e := s.ActiveEpoch(ctx)
+	if e != nil {
+		return e
 	}
-	if _, err = aead(k); err != nil {
+	var needed bool
+	e = s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT seals FROM epoch_usage WHERE epoch=?),0)>? OR EXISTS(SELECT 1 FROM secrets WHERE epoch<>?) OR EXISTS(SELECT 1 FROM versions WHERE epoch<>?)`, active, SealBudget-256, active, active).Scan(&needed)
+	if e != nil {
+		return e
+	}
+	if !needed {
+		s.rewrapAfter = [2]int64{}
+		return nil
+	}
+	// Reserve the maximum batch before any seal, even if only part is used.
+	k, err := s.reserveKey(ctx, 256)
+	if err != nil {
 		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

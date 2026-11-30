@@ -108,7 +108,7 @@ func consolePortal(cfg config.Config, pub *public, key access.Key, c consolePart
 	status := func() inspector.Status {
 		s := inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
 			RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-			Dropped: c.writer.Dropped(), DiskBytes: c.store.DiskBytes(), ConsoleAuth: true}
+			Dropped: c.writer.Dropped(), DiskBytes: c.store.DiskBytes(), JournalMaintenanceError: c.store.MaintenanceError(), ConsoleAuth: true}
 		if pub != nil && pub.acme != nil {
 			s.TLS = pub.acme.Status()
 		}

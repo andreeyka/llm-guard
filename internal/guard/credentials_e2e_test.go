@@ -26,7 +26,7 @@ func fullRecords(t *testing.T, store *journal.Store) []journal.Record {
 	}
 	var out []journal.Record
 	for _, item := range page.Items {
-		r, err := store.Flow(context.Background(), item.ID)
+		r, err := store.Flow(journal.WithOriginals(context.Background()), item.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

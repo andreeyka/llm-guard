@@ -13,7 +13,7 @@ import (
 )
 
 func TestJournalLifecycle(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	now := time.Unix(20000, 0)
 	dir := filepath.Join(t.TempDir(), "journal")
 	open := func() *Store {
@@ -80,7 +80,7 @@ func TestJournalLifecycle(t *testing.T) {
 }
 
 func TestWriterOmissionAndBounds(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	dir := filepath.Join(t.TempDir(), "db")
 	s, e := Open(dir, time.Hour, time.Now)
 	if e != nil {
@@ -122,7 +122,7 @@ func TestQueueAndTTL(t *testing.T) {
 	}
 	defer s.Close()
 	// Holding the only SQL connection simulates slow storage without slowing the caller.
-	conn, e := s.db.Conn(context.Background())
+	conn, e := s.db.Conn(WithOriginals(context.Background()))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,7 +143,7 @@ func TestQueueAndTTL(t *testing.T) {
 }
 
 func TestJournalHistoricalRule(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	now := time.Unix(20000, 0)
 	dir := filepath.Join(t.TempDir(), "journal")
 	s, e := Open(dir, time.Hour, func() time.Time { return now })
@@ -181,7 +181,7 @@ func TestJournalHistoricalRule(t *testing.T) {
 }
 
 func TestRequestSizeStats(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	now := time.Unix(20000, 0)
 	dir := filepath.Join(t.TempDir(), "journal")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -223,7 +223,7 @@ func TestRequestSizeStats(t *testing.T) {
 }
 
 func TestFlowPagesAndFilters(t *testing.T) {
-	ctx := context.Background()
+	ctx := WithOriginals(context.Background())
 	now := time.Unix(20000, 0)
 	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, func() time.Time { return now })
 	if err != nil {
@@ -295,7 +295,7 @@ func TestMetadataOnlyWriter(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := s.Flow(context.Background(), "m")
+	r, err := s.Flow(WithOriginals(context.Background()), "m")
 	if err != nil || !r.BodiesOmitted || r.OriginalRequest.Available || r.SentRequest.Available || r.Hits[0].Original != "" || r.Hits[0].Replacement != "[dlp:x]" || r.Path != "/v1/chat" {
 		t.Fatalf("%+v %v", r, err)
 	}

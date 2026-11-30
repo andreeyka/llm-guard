@@ -423,11 +423,11 @@ history: {store: sqlite}
   таблицы берут `engine.DefaultEndpoint`.
 - Тесты движка запускаются из `engine/` (`go test ./...` в корне их не включает).
 
-### Шифрование журнала: schema 2 → 3 (S18)
+### Шифрование журнала: schema 2 → 4 (S18)
 
 Оригиналы по умолчанию сохраняются, но все четыре тела, Original/Path находок,
 HTTP-путь и YAML-версии правил теперь зашифрованы AES-256-GCM. Прокси и CPA
-используют отдельные случайные ключи `journal.dir/keys/journal-<epoch>.key`;
+используют отдельные случайные ключи `journal.key_dir/journal-<epoch>.key` вне каталога журнала;
 параметр `journal.key_epoch` по умолчанию `"1"`. Ключи истории/индексов/маркеров
 не переиспользуются. Резервируйте ключи отдельно от БД.
 
@@ -440,7 +440,7 @@ go run ./console/cmd/journal-maintain --dir <journal.dir> --action clear-legacy 
 
 Это необратимая очистка, включая verdicts и fingerprint salt; автоматического
 переноса старых записей нет. Не оставляйте рядом plaintext-копию старой БД.
-Новый запуск создаёт schema 3. Старые резервные копии и снапшоты требуют отдельной
+Новый запуск создаёт schema 4. Старые резервные копии и снапшоты требуют отдельной
 политики удаления. [Полная процедура и ротация](docs/console/journal.md).
 
 Изменение API: без reveal тела не расшифровываются, в том числе SentRequest,
@@ -448,3 +448,25 @@ go run ./console/cmd/journal-maintain --dir <journal.dir> --action clear-legacy 
 тоже требует scope reveal. Списки и счётчики остаются доступны с read.
 Отсутствующий ключ даёт ошибку unavailable, повреждение ciphertext — ошибку
 аутентификации, а не пустое тело.
+
+
+### Уточнение S18 после рецензии: ключи, чтение, счётчики
+
+- Добавлен journal.key_dir: у прокси по умолчанию рядом с ca_dir в
+  .llm-guard-keys/journal, у CPA — data_dir/keys/journal. Вложенный в journal.dir
+  путь (в том числе через symlink) запрещён. Остановите хосты и переместите
+  прежний journal.dir/keys целиком; резервируйте ключи и БД раздельно.
+- Прямой journal.Store теперь возвращает метаданные по умолчанию. Внутренний
+  код, которому нужны оригиналы, должен явно передать WithOriginals только
+  после проверки reveal. Это изменение Go API; сервисы консоли адаптированы.
+- Schema 3 автоматически обновляется до schema 4 с epoch_usage и epoch_heads,
+  без изменения ciphertext (кодек/AAD остаётся версии 3). Старые бинарники
+  отвергают schema 4 и не могут обойти бюджет nonce.
+  Старые эпохи без достоверного счётчика переводятся на чтение: перед новой
+  записью создаётся свежий ключ. FileKeys ротирует автоматически до 2²⁴ seals;
+  внешнему провайдеру нужен NewEpoch или смена Current при ErrRotationRequired.
+- Все подключения используют synchronous=FULL и temp_store=MEMORY.
+  journal-maintain теперь требует --key-dir; epochs выдаёт active_epoch и references.
+  Сбой Rewrap немедленно виден в логах и health status.
+
+[Перенос ключей и восстановление backups](docs/console/journal.md).

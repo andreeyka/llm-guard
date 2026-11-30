@@ -35,12 +35,13 @@ type Reader interface {
 
 // Status describes the journal configuration and its health to the viewer.
 type Status struct {
-	StoreOriginals   bool   `json:"store_originals"`
-	StoreBodies      bool   `json:"store_bodies"`
-	RetentionSeconds int64  `json:"retention_seconds"`
-	BodyLimitBytes   int    `json:"body_limit_bytes"`
-	Dropped          uint64 `json:"dropped"`
-	DiskBytes        int64  `json:"disk_bytes"`
+	JournalMaintenanceError string `json:"journal_maintenance_error,omitempty"`
+	StoreOriginals          bool   `json:"store_originals"`
+	StoreBodies             bool   `json:"store_bodies"`
+	RetentionSeconds        int64  `json:"retention_seconds"`
+	BodyLimitBytes          int    `json:"body_limit_bytes"`
+	Dropped                 uint64 `json:"dropped"`
+	DiskBytes               int64  `json:"disk_bytes"`
 	// RuleControl enables the editor, switches, and patch export.
 	RuleControl bool `json:"rule_control"`
 	// RulePromote tells the viewer it may write a patch into a project file.

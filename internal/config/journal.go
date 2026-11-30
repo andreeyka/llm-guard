@@ -33,6 +33,7 @@ func (d *Retention) UnmarshalYAML(n *yaml.Node) error {
 // JournalConfig controls the diagnostic exchange journal and its viewer.
 // With Enabled false nothing is captured, stored or served.
 type JournalConfig struct {
+	KeyDir         string    `yaml:"key_dir"`
 	KeyEpoch       string    `yaml:"key_epoch"`
 	Enabled        bool      `yaml:"enabled"`
 	StoreBodies    bool      `yaml:"store_bodies"`

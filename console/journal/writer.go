@@ -49,6 +49,7 @@ func (w *Writer) run() {
 			}
 		case <-tick.C:
 			if e := errors.Join(w.store.Prune(context.Background()), w.store.Rewrap(context.Background())); e != nil {
+				w.store.reportMaintenance(e)
 				w.err = e
 			}
 		}

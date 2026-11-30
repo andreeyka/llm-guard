@@ -26,8 +26,12 @@ type activeCatalog struct {
 func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 	// Historical source YAML can contain originals in examples. Read-only
 	// principals may list removed rules, but cannot decrypt their old source.
-	if p, e := console.PrincipalFromContext(ctx); e == nil && p.Allows(console.ScopeReveal) != nil {
-		ctx = journal.WithoutOriginals(ctx)
+	if p, e := console.PrincipalFromContext(ctx); e == nil {
+		if p.Allows(console.ScopeReveal) == nil {
+			ctx = journal.WithOriginals(ctx)
+		} else {
+			ctx = journal.WithoutOriginals(ctx)
+		}
 	}
 	rows, err := c.Reader.Rules(ctx)
 	if err != nil {

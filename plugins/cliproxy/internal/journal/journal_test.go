@@ -98,7 +98,7 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 		t.Fatal("shutdown did not drain")
 	}
 
-	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now)
+	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now, console.FileKeys{Dir: filepath.Join(dir, "keys", "journal"), Epoch: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 		t.Fatalf("flows: %+v %v", page, err)
 	}
 	r := page.Items[0]
-	full, e := store.Flow(context.Background(), r.ID)
+	full, e := store.Flow(console.WithOriginals(context.Background()), r.ID)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -172,7 +172,7 @@ func TestAuditIsDurableOnReturn(t *testing.T) {
 	if before.Terminate {
 		t.Fatalf("%s", before.ResponseBody)
 	}
-	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now)
+	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now, console.FileKeys{Dir: filepath.Join(dir, "keys", "journal"), Epoch: "1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,4 +182,39 @@ func TestAuditIsDurableOnReturn(t *testing.T) {
 		t.Fatalf("request event not durable on return: %+v %v", page, err)
 	}
 	call(t, p, pluginabi.MethodRequestComplete, map[string]any{"RequestID": "a1", "Outcome": "rejected", "Metadata": md}, nil)
+}
+
+func TestJournalKeyDirectoryConfiguration(t *testing.T) {
+	for _, configured := range []string{"", "vault/journal"} {
+		t.Run(configured, func(t *testing.T) {
+			dir := t.TempDir()
+			j, err := Open(context.Background(), guard.JournalSpec{DataDir: dir, Config: guard.JournalConfig{Dir: "journal", TTL: time.Hour, KeyDir: configured}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			want := configured
+			if want == "" {
+				want = "keys/journal"
+			}
+			st, err := os.Stat(filepath.Join(dir, want, "journal-1.key"))
+			if err != nil || st.Mode().Perm() != 0600 {
+				t.Fatal(st, err)
+			}
+			entries, err := os.ReadDir(filepath.Join(dir, "journal"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if strings.Contains(entry.Name(), "key") {
+					t.Fatal("key inside journal")
+				}
+			}
+		})
+	}
+	dir := t.TempDir()
+	if j, err := Open(context.Background(), guard.JournalSpec{DataDir: dir, Config: guard.JournalConfig{Dir: "journal", TTL: time.Hour, KeyDir: "journal/vault"}}); err == nil {
+		j.Close()
+		t.Fatal("nested key directory accepted")
+	}
 }

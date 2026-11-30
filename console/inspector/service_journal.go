@@ -169,7 +169,9 @@ func (s *Services) flowRecord(ctx context.Context, meta console.Meta, op console
 	if flow == "" {
 		return journal.Record{}, p, console.Fail(console.ErrInvalid, "flow is required")
 	}
-	if !reveal {
+	if reveal {
+		ctx = journal.WithOriginals(ctx)
+	} else {
 		ctx = journal.WithoutOriginals(ctx)
 	}
 	r, err := s.h.reader.Flow(ctx, flow)
@@ -301,7 +303,9 @@ func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.P
 	if err != nil {
 		return console.Page[console.Hit]{}, err
 	}
-	if !req.Reveal {
+	if req.Reveal {
+		ctx = journal.WithOriginals(ctx)
+	} else {
 		ctx = journal.WithoutOriginals(ctx)
 	}
 	rows, err := s.h.reader.Hits(ctx, req.Rule, limit, inner)
@@ -322,7 +326,7 @@ func (s *Services) RuleVersion(ctx context.Context, req console.RuleVersionReque
 	if err != nil {
 		return console.RuleSource{}, err
 	}
-	src, err := s.h.reader.RuleVersion(ctx, req.Rule, req.Revision)
+	src, err := s.h.reader.RuleVersion(journal.WithOriginals(ctx), req.Rule, req.Revision)
 	if err != nil {
 		return console.RuleSource{}, mapped(err)
 	}
@@ -338,7 +342,7 @@ func (s *Services) HitSnippet(ctx context.Context, req console.SnippetRequest) (
 	if s.h.control == nil || s.h.analytics.Analytics == nil {
 		return console.Snippet{}, console.Fail(console.ErrNotFound, "snippets need rule control and analytics")
 	}
-	res, problem := s.h.snippet(ctx, req.Flow, req.Hit)
+	res, problem := s.h.snippet(journal.WithOriginals(ctx), req.Flow, req.Hit)
 	if problem != nil {
 		return console.Snippet{}, problem.ServiceError
 	}

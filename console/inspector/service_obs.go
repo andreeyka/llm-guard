@@ -114,7 +114,9 @@ func (s *Services) RuleAnalytics(ctx context.Context, req console.AnalyticsReque
 	if top == 0 {
 		top = 20
 	}
-	if !req.Reveal {
+	if req.Reveal {
+		ctx = journal.WithOriginals(ctx)
+	} else {
 		ctx = journal.WithoutOriginals(ctx)
 	}
 	a, err := s.h.analytics.RuleAnalytics(ctx, req.Rule, top)
@@ -274,6 +276,10 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 		Capture: console.CapturePolicy{StoreOriginals: st.StoreOriginals, StoreBodies: st.StoreBodies, BodyLimitBytes: int64(st.BodyLimitBytes),
 			HitLimit: journal.HitLimit, HitDetailLimitBytes: journal.BodyLimit, RetentionSeconds: st.RetentionSeconds},
 		Dropped: st.Dropped, DiskBytes: st.DiskBytes, Problems: []console.Problem{}}
+	if st.JournalMaintenanceError != "" {
+		out.Healthy = false
+		out.Problems = append(out.Problems, console.Problem{Code: "journal_maintenance_error", Message: st.JournalMaintenanceError})
+	}
 	if s.h.ruleStatus != nil {
 		if p := ruleProblemOf(s.h.ruleStatus().Error); p != nil {
 			out.Healthy = false

@@ -120,10 +120,11 @@ func (p *Plugin) closeJournal() {
 
 // JournalStatus is the secret-free journal summary of the status page.
 type JournalStatus struct {
-	Store   string `json:"store"`
-	Open    bool   `json:"open"`
-	Fault   string `json:"fault,omitempty"`
-	Dropped uint64 `json:"dropped"`
+	MaintenanceError string `json:"maintenance_error,omitempty"`
+	Store            string `json:"store"`
+	Open             bool   `json:"open"`
+	Fault            string `json:"fault,omitempty"`
+	Dropped          uint64 `json:"dropped"`
 }
 
 func (p *Plugin) journalStatus(cfg Config) JournalStatus {
@@ -132,6 +133,9 @@ func (p *Plugin) journalStatus(cfg Config) JournalStatus {
 	s := JournalStatus{Store: cfg.Journal.Store, Open: p.journal != nil, Fault: p.journalFault}
 	if p.journal != nil {
 		s.Dropped = p.journal.Dropped()
+		if h, ok := p.journal.(interface{ MaintenanceError() string }); ok {
+			s.MaintenanceError = h.MaintenanceError()
+		}
 	}
 	return s
 }

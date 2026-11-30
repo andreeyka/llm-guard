@@ -220,7 +220,7 @@ func TestMarkedValuesBeyondTopViaAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a, err := db.RuleAnalytics(ctx, "email", 1)
+	a, err := db.RuleAnalytics(journal.WithOriginals(ctx), "email", 1)
 	if err != nil || len(a.Top) != 1 || a.Top[0].Value != v1 {
 		t.Fatal("unexpected visible top")
 	}

@@ -90,7 +90,7 @@ func TestCompatibleGatewayFailsClosed(t *testing.T) {
 			for {
 				list, err := store.Flows(context.Background(), journal.FlowQuery{Limit: 10})
 				if err == nil && len(list.Items) == 1 {
-					rec, err := store.Flow(context.Background(), list.Items[0].ID)
+					rec, err := store.Flow(journal.WithOriginals(context.Background()), list.Items[0].ID)
 					if err != nil || rec.Status != "blocked" || rec.Reason != tc.reason {
 						t.Fatalf("journal %+v err=%v", rec, err)
 					}

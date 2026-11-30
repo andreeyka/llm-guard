@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 var epochPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -19,6 +20,9 @@ type FileKeys struct{ Dir, Epoch string }
 func (k FileKeys) Lookup(_ context.Context, epoch string) (Key, error) {
 	if !epochPattern.MatchString(epoch) {
 		return Key{}, ErrKeyUnavailable
+	}
+	if err := checkKeyDirectory(k.Dir); err != nil {
+		return Key{}, err
 	}
 	path := filepath.Join(k.Dir, "journal-"+epoch+".key")
 	st, err := os.Lstat(path)
@@ -38,57 +42,122 @@ func (k FileKeys) Current(ctx context.Context) (Key, error) { return k.Lookup(ct
 
 // Create explicitly provisions the current epoch. Existing keys are never
 // replaced; hosts call this only for a new epoch, not to repair a missing key.
-func (k FileKeys) Create() error {
+func (k FileKeys) Create() error { _, err := k.create(); return err }
+func (k FileKeys) create() (bool, error) {
 	if !epochPattern.MatchString(k.Epoch) {
-		return errors.New("invalid journal key epoch")
+		return false, errors.New("invalid journal key epoch")
 	}
 	if err := os.MkdirAll(k.Dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	st, err := os.Stat(k.Dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if st.Mode().Perm()&0077 != 0 {
-		return errors.New("journal key directory requires owner-only permissions")
+		return false, errors.New("journal key directory requires owner-only permissions")
 	}
 	path := filepath.Join(k.Dir, "journal-"+k.Epoch+".key")
 	if _, err := os.Lstat(path); err == nil {
 		_, err = k.Current(context.Background())
-		return err
+		return false, err
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	b := make([]byte, 32)
 	if _, err = rand.Read(b); err != nil {
-		return err
+		return false, err
 	}
 	f, err := os.CreateTemp(k.Dir, ".journal-key-")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
 	if _, err = f.Write(b); err != nil {
-		return err
+		return false, err
 	}
 	if err = f.Sync(); err != nil {
-		return err
+		return false, err
 	}
 	if err = f.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if err = os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+		return false, err
 	}
+	created := err == nil
 	d, err := os.Open(k.Dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer d.Close()
 	if err = d.Sync(); err != nil {
-		return fmt.Errorf("sync journal key: %w", err)
+		return false, fmt.Errorf("sync journal key: %w", err)
 	}
 	_, err = k.Current(context.Background())
-	return err
+	return created, err
+}
+
+// DefaultKeyDir is a sibling, never a child, of the journal directory.
+// Hosts normally provide their own directory alongside their other key stores.
+func DefaultKeyDir(dir string) string {
+	return filepath.Join(filepath.Dir(filepath.Clean(dir)), filepath.Base(filepath.Clean(dir))+"-keys")
+}
+
+func checkKeyDirectory(dir string) error {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return ErrKeyUnavailable
+	}
+	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		return errors.New("journal key directory requires owner-only permissions")
+	}
+	return nil
+}
+
+// Resolve existing ancestors as well as leaf symlinks, including a destination
+// which has not been created yet. Lexical checks alone miss symlink aliases.
+func realPath(path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return real, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return "", err
+	}
+	parent, err = realPath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+func validateKeyDir(dir, keyDir string) error {
+	if keyDir == "" {
+		return errors.New("journal key directory is required")
+	}
+	root, err := realPath(dir)
+	if err != nil {
+		return err
+	}
+	keys, err := realPath(keyDir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, keys)
+	if err != nil {
+		return err
+	}
+	if rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("journal key directory must be outside journal directory")
+	}
+	return nil
 }

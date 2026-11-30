@@ -60,3 +60,21 @@ func TestJournalDecryptOnlyAfterRevealAuthorization(t *testing.T) {
 		t.Fatalf("%+v %v", out, err)
 	}
 }
+
+func TestJournalMaintenanceInHealthStatus(t *testing.T) {
+	keys := &revealKeys{}
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	keys.unavailable = true
+	if err = store.Rewrap(context.Background()); err == nil {
+		t.Fatal("maintenance error missing")
+	}
+	svc := NewServices(instance, "proxy", store, func() Status { return Status{JournalMaintenanceError: store.MaintenanceError()} })
+	health, err := svc.Status(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || health.Healthy || len(health.Problems) != 1 || health.Problems[0].Code != "journal_maintenance_error" {
+		t.Fatalf("%+v %v", health, err)
+	}
+}

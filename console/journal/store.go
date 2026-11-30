@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 type Store struct {
@@ -25,16 +23,22 @@ type Store struct {
 	now  func() time.Time
 	// salt keys the value fingerprints. It survives journal resets so a
 	// value keeps its fingerprint, and verdicts keep their meaning.
-	salt        []byte
-	keys        KeyProvider
-	rewrapMu    sync.Mutex
-	rewrapAfter [2]int64
+	salt             []byte
+	keys             KeyProvider
+	rewrapMu         sync.Mutex
+	rewrapAfter      [2]int64
+	healthMu         sync.RWMutex
+	maintenanceError string
 }
 
 // schemaVersion identifies the table layout. Opening a journal written with
 // another layout fails instead of discarding its history: an older layout needs
 // an explicit migration, a newer one a newer build.
-const schemaVersion = 3
+const schemaVersion = 4
+
+// The encrypted cell format has not changed: existing schema-3 ciphertext
+// remains readable without decrypting during the layout upgrade.
+const cipherVersion = 3
 
 const schema = `
  CREATE TABLE flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL,
@@ -78,8 +82,8 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if err = os.Chmod(path, 0600); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=2500&_secure_delete=on"}
-	db, err := sql.Open("sqlite3", uri.String())
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=2500&_secure_delete=on&_synchronous=FULL"}
+	db, err := sql.Open(journalDriver, uri.String())
 	if err != nil {
 		return nil, err
 	}
@@ -92,25 +96,67 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if len(providers) == 1 {
 		s.keys = providers[0]
 	} else {
-		s.keys = FileKeys{Dir: filepath.Join(dir, "keys"), Epoch: "1"}
+		s.keys = FileKeys{Dir: DefaultKeyDir(dir), Epoch: "1"}
+	}
+	if k, ok := s.keys.(*FileKeys); ok {
+		if k == nil {
+			db.Close()
+			return nil, ErrKeyUnavailable
+		}
+		s.keys = *k
 	}
 	if s.keys == nil {
 		db.Close()
 		return nil, ErrKeyUnavailable
 	}
+	if k, ok := s.keys.(FileKeys); ok {
+		if err = validateKeyDir(dir, k.Dir); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	db.SetMaxIdleConns(1)
+	if legacy, e := os.ReadDir(filepath.Join(dir, "keys")); e != nil && !errors.Is(e, os.ErrNotExist) || len(legacy) > 0 {
+		db.Close()
+		return nil, errors.New("move legacy journal keys outside journal directory before opening")
+	}
 	err = s.migrate()
 	if err == nil {
+		err = s.initRotation(context.Background())
+	}
+	if err == nil {
 		if k, ok := s.keys.(FileKeys); ok {
+			active, e := s.ActiveEpoch(context.Background())
+			if e != nil {
+				db.Close()
+				return nil, e
+			}
+			k.Epoch = active
 			var n int
-			err = s.db.QueryRow("SELECT (SELECT count(*) FROM secrets WHERE epoch=?)+(SELECT count(*) FROM versions WHERE epoch=?)", k.Epoch, k.Epoch).Scan(&n)
+			err = s.db.QueryRow("SELECT (SELECT count(*) FROM secrets WHERE epoch=?)+(SELECT count(*) FROM versions WHERE epoch=?)+(SELECT count(*) FROM epoch_usage WHERE epoch=?)", k.Epoch, k.Epoch, k.Epoch).Scan(&n)
 			if err == nil && n == 0 {
-				err = k.Create()
+				// A pre-existing key may have encrypted another/deleted database.
+				// Never give it a fresh lifetime budget in a new journal.
+				created, e := k.create()
+				err = e
+				seed := SealBudget
+				if created {
+					seed = 0
+				}
+				if err == nil {
+					_, err = s.db.Exec("INSERT OR IGNORE INTO epoch_usage VALUES(?,?)", k.Epoch, seed)
+				}
 			}
 		}
 	}
 	if err == nil {
 		var k Key
-		k, err = s.keys.Current(context.Background())
+		active, e := s.ActiveEpoch(context.Background())
+		if e != nil {
+			db.Close()
+			return nil, e
+		}
+		k, err = s.keys.Lookup(context.Background(), active)
 		if err == nil {
 			_, err = aead(k)
 		}
@@ -136,6 +182,25 @@ func (s *Store) migrate() error {
 	if version == schemaVersion {
 		return nil
 	}
+	if version == 3 {
+		// Prevent pre-budget binaries from opening this journal and bypassing the
+		// lifetime counters. Existing ciphertext keeps its authenticated codec v3.
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec(rotationSchema); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT OR IGNORE INTO epoch_usage SELECT epoch,? FROM (SELECT epoch FROM secrets UNION SELECT epoch FROM versions)", SealBudget); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("PRAGMA user_version = 4"); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	var tables int
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables); err != nil {
 		return err
@@ -159,10 +224,9 @@ func (s *Store) migrate() error {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// SetDurable makes every commit wait until it is on stable storage
-// (synchronous=FULL; the default in WAL mode may lose the last commits on a
-// power failure). The store has one connection, so the setting applies to
-// all writes. Audit hosts call it once after Open.
+// SetDurable explicitly confirms synchronous=FULL. All journal connections
+// already enforce FULL, including nonce-budget reservations; audit hosts may
+// continue calling this method after Open.
 func (s *Store) SetDurable() error {
 	_, err := s.db.Exec("PRAGMA synchronous=FULL")
 	return err
@@ -203,18 +267,15 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 	if r.Finished.IsZero() {
 		r.Finished = s.now()
 	}
+	k, err := s.reserveKey(ctx, 5+2*int64(len(r.Hits))+int64(len(r.RuleYAML)))
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	k, err := s.keys.Current(ctx)
-	if err != nil {
-		return err
-	}
-	if _, err = aead(k); err != nil {
-		return err
-	}
 	secrets := map[string]string{"path": r.Path}
 	r.Path = ""
 	hits := append([]Hit(nil), r.Hits...)

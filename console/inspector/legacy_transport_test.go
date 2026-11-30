@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"github.com/andreeyka/llm-guard/console/evaluation"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"net/http"
 )
 
@@ -79,7 +80,8 @@ func legacyHandler(reader Reader, status func() Status, opts ...Option) *Handler
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
+		// This test-only pre-authorization transport represents a trusted reader.
+		mux.ServeHTTP(w, r.WithContext(journal.WithOriginals(r.Context())))
 	})
 	return h
 }

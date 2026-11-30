@@ -168,7 +168,7 @@ func TestJournalSentRequestIsWhatWasSent(t *testing.T) {
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		rec, err := store.Flow(t.Context(), f.Id.String())
+		rec, err := store.Flow(journal.WithOriginals(t.Context()), f.Id.String())
 		if err != nil || rec.Reason != "signed_body" {
 			t.Fatal(policy, rec, err)
 		}
@@ -201,7 +201,7 @@ func TestPassUpstreamKeepsReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{f.Id.String(), g.Id.String()} {
-		rec, err := store.Flow(t.Context(), id)
+		rec, err := store.Flow(journal.WithOriginals(t.Context()), id)
 		if err != nil || !rec.Partial || rec.Reason != engine.CodeRestoreFailed {
 			t.Errorf("record %s: partial %v reason %q err %v", id, rec.Partial, rec.Reason, err)
 		}
@@ -280,7 +280,7 @@ func TestObserveWithoutFindingsIsClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	for f, want := range map[*proxy.Flow]string{clean: "clean", found: "observed"} {
-		if rec, err := store.Flow(t.Context(), f.Id.String()); err != nil || rec.Status != want {
+		if rec, err := store.Flow(journal.WithOriginals(t.Context()), f.Id.String()); err != nil || rec.Status != want {
 			t.Errorf("status %q, want %q (%v)", rec.Status, want, err)
 		}
 	}

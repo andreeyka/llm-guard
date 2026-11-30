@@ -27,7 +27,7 @@ func ClearLegacy(ctx context.Context, dir string) error {
 		return errors.New("journal must be a regular file")
 	}
 	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw&_busy_timeout=1000&_secure_delete=on"}
-	db, err := sql.Open("sqlite3", u.String())
+	db, err := sql.Open(journalDriver, u.String())
 	if err != nil {
 		return err
 	}

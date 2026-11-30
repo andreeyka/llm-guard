@@ -12,7 +12,6 @@ package journal
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	console "github.com/andreeyka/llm-guard/console/journal"
@@ -44,7 +43,15 @@ func Open(_ context.Context, spec guard.JournalSpec) (guard.Journal, error) {
 	if epoch == "" {
 		epoch = "1"
 	}
-	store, err := console.Open(dir, spec.Config.TTL, time.Now, console.FileKeys{Dir: filepath.Join(dir, "keys"), Epoch: epoch})
+	keyDir := spec.Config.KeyDir
+	if keyDir == "" {
+		keyDir = "keys/journal"
+	}
+	keyDir, err = spec.ResolvePath(keyDir)
+	if err != nil {
+		return nil, fmt.Errorf("journal.key_dir: %w", err)
+	}
+	store, err := console.Open(dir, spec.Config.TTL, time.Now, console.FileKeys{Dir: keyDir, Epoch: epoch})
 	if err != nil {
 		return nil, fmt.Errorf("journal: %w", err)
 	}
@@ -88,3 +95,5 @@ func (j *journal) Close() error {
 	}
 	return serr
 }
+
+func (j *journal) MaintenanceError() string { return j.store.MaintenanceError() }
