@@ -25,6 +25,18 @@ type hostModelRequest struct {
 
 // executorResponse mirrors pluginapi.ExecutorResponse without the stream
 // channel, which cannot be encoded.
+// hostExecution and hostStream add the credential of the last attempt
+// (patch S4c) to the v8.1.8 SDK responses; stock CPA omits it.
+type hostExecution struct {
+	pluginapi.HostModelExecutionResponse
+	Credential *credentialIdentity `json:"credential,omitempty"`
+}
+
+type hostStream struct {
+	pluginapi.HostModelStreamResponse
+	Credential *credentialIdentity `json:"credential,omitempty"`
+}
+
 type executorResponse struct {
 	Payload []byte      `json:"payload"`
 	Headers http.Header `json:"headers,omitempty"`
@@ -140,9 +152,15 @@ func (p *Plugin) execute(ctx context.Context, r executorRequest) (executorRespon
 		return executorResponse{}, perr
 	}
 	defer p.table.release(e)
-	reply, herr := abi.HostCall[pluginapi.HostModelExecutionResponse](p.transport(), pluginabi.MethodHostModelExecute, nestedRequest(r, body, false))
+	reply, herr := abi.HostCall[hostExecution](p.transport(), pluginabi.MethodHostModelExecute, nestedRequest(r, body, false))
 	if herr != nil {
 		return executorResponse{}, herr
+	}
+	if reply.Credential != nil && !p.serveCredential(e, reply.Credential) {
+		// The response came from another account than the stored parent:
+		// it is neither restored nor delivered (contract "Backend").
+		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
+		return executorResponse{}, p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")
 	}
 	if reply.StatusCode >= 300 {
 		// Non-2xx bodies are never restored (contract "PassUpstream"); they

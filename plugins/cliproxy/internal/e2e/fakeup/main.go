@@ -8,7 +8,9 @@
 // event (03 F2); CUT:<n> drops the last n runes of the echo (so the stream
 // can end inside a marker), streams it in 3-rune deltas and closes without a
 // final event, recording the exact text sent in sent-NNN.txt; SLOW sends one
-// 5-rune delta per 100 ms. Credential sk-bad answers 503 (09 G4).
+// 5-rune delta per 100 ms; RECALL answers with the last other user text
+// this API key received (a provider that keeps conversation state per
+// account). Credential sk-bad answers 503 (09 G4).
 package main
 
 import (
@@ -21,11 +23,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
-var seq atomic.Int64
+var (
+	seq    atomic.Int64
+	mu     sync.Mutex
+	recall = map[string]string{} // API key → last non-RECALL user text
+)
 
 func lastUser(body []byte) string {
 	var r struct {
@@ -76,7 +83,9 @@ func main() {
 		body, _ := io.ReadAll(r.Body)
 		id := seq.Add(1)
 		_ = os.WriteFile(filepath.Join(logDir, fmt.Sprintf("upstream-%03d.json", id)), body, 0o600)
-		if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == "sk-bad" {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		_ = os.WriteFile(filepath.Join(logDir, fmt.Sprintf("key-%03d.txt", id)), []byte(key+"\n"), 0o600)
+		if key == "sk-bad" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = io.WriteString(w, `{"error":{"message":"overloaded","type":"server_error"}}`)
 			return
@@ -84,6 +93,13 @@ func main() {
 		var meta struct{ Stream bool }
 		_ = json.Unmarshal(body, &meta)
 		text := lastUser(body)
+		mu.Lock()
+		if strings.Contains(text, "RECALL") {
+			text = "recalled: " + recall[key]
+		} else {
+			recall[key] = text
+		}
+		mu.Unlock()
 		if !meta.Stream {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "echo-model",

@@ -76,8 +76,10 @@ type Plugin struct {
 	journalKey   string
 	journalFault string
 	attested     atomic.Bool
-	endpoints    []ManagementEndpoint
-	dispatch     *abi.Dispatcher
+	// attestedCredential: the host reported a credential identity (S4c).
+	attestedCredential atomic.Bool
+	endpoints          []ManagementEndpoint
+	dispatch           *abi.Dispatcher
 }
 
 type hostBox struct{ t abi.Transport }

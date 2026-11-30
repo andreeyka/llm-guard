@@ -101,7 +101,26 @@ type Status struct {
 type HistoryStatus struct {
 	Store        string `json:"store"`
 	BackendBound bool   `json:"backend_bound"`
-	TTLSeconds   int64  `json:"ttl_seconds"`
+	// Identity is where the history Backend comes from: host (credential
+	// attested by CPA, patch S4c), manual (history.backend) or none.
+	Identity   string `json:"identity"`
+	Warning    string `json:"warning,omitempty"`
+	TTLSeconds int64  `json:"ttl_seconds"`
+}
+
+func (p *Plugin) historyStatus(cfg Config) HistoryStatus {
+	h := HistoryStatus{Store: cfg.History.Store, TTLSeconds: int64(cfg.History.TTL.Seconds()), Identity: identityNone}
+	switch {
+	case cfg.History.Store == historyOff:
+	case p.attestedCredential.Load():
+		h.Identity, h.BackendBound = identityHost, true
+	case cfg.History.Backend != "":
+		h.Identity, h.BackendBound = identityManual, true
+		h.Warning = "CPA does not attest the serving credential; history.backend is an operator attestation that all upstream credentials share one response-ID namespace"
+	default:
+		h.Warning = "continuations are refused: CPA does not attest the serving credential and history.backend is empty"
+	}
+	return h
 }
 
 // Status returns the current status snapshot.
@@ -114,8 +133,7 @@ func (p *Plugin) Status() Status {
 		Fallback: rt.cfg.FallbackEnabled(), HostAttestation: p.attested.Load(), SchemaVersion: p.schema.Load(),
 		Draining: p.isDraining(), ActiveExchanges: p.busy(), MaxExchanges: cap(rt.slots),
 		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
-		History: HistoryStatus{Store: rt.cfg.History.Store, BackendBound: rt.cfg.History.Backend != "" && rt.cfg.History.Store != historyOff,
-			TTLSeconds: int64(rt.cfg.History.TTL.Seconds())},
+		History: p.historyStatus(rt.cfg),
 		Timings: p.table.timings.snapshot(), Events: p.events.stats(), Journal: p.journalStatus(rt.cfg),
 	}
 	if es.Fault != nil && s.Fault == "" {
