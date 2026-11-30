@@ -32,7 +32,7 @@ func TestObserveRulesRecordWithoutMasking(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := withJournal(a, w, true, true)
 	f := flowFor("/v1/responses", `{"input":"ada@lab.test asks about INV-1234"}`)
 	f.Id = uuid.New()
 	audit.Requestheaders(f)

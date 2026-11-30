@@ -139,5 +139,5 @@ func (w *Writer) TryRecord(r Record) bool {
 	}
 }
 
-// Fingerprint keys a value the way the journal stores it; see Store.Fingerprint.
-func (w *Writer) Fingerprint(value string) string { return w.store.Fingerprint(value) }
+// Fingerprinter keys finding values with this journal's salt.
+func (w *Writer) Fingerprinter() Fingerprinter { return NewFingerprinter(w.store) }

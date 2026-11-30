@@ -110,7 +110,7 @@ func run(file string) (result error) {
 		alertJournal = store
 		writer := journal.NewWriter(store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
 		defer func() { result = errors.Join(result, writer.Close()) }()
-		p.AddAddon(guard.WithJournal(addon, writer, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
+		p.AddAddon(guard.WithEvents(addon, journal.NewSink(writer), writer.Fingerprinter(), cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies))
 		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}

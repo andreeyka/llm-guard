@@ -232,7 +232,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := journal.NewWriter(store, true, true)
-	audit := WithJournal(a, w, true, true)
+	audit := withJournal(a, w, true, true)
 	u, _ := url.Parse(provider.URL + "/v1/responses")
 	f := &proxy.Flow{Id: uuid.New(), StartTime: time.Now(), Request: &proxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"}}}}
 	audit.Requestheaders(f)

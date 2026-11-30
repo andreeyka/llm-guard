@@ -180,27 +180,14 @@ func TestJournalHistoricalRule(t *testing.T) {
 	}
 }
 
-func TestRequestSizeStatsAcrossJournalVersions(t *testing.T) {
+func TestRequestSizeStats(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(20000, 0)
 	dir := filepath.Join(t.TempDir(), "journal")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// A journal with an earlier layout holds only diagnostics and is reset.
-	db, err := sql.Open("sqlite3", filepath.Join(dir, "journal.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE flows(id TEXT PRIMARY KEY, finished INTEGER NOT NULL, revision TEXT NOT NULL, summary BLOB NOT NULL, bodies BLOB NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("INSERT INTO flows VALUES(?, ?, ?, ?, ?)", "old", now.UnixNano(), "v1", []byte(`{"id":"old"}`), []byte(`[{"text":"preview","available":true}]`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	// Journals with another layout are refused, see TestOpenRefusesForeignLayoutWithoutDroppingHistory.
 	store, err := Open(dir, time.Hour, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)

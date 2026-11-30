@@ -122,7 +122,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 }
 func (a *Addon) pass(f *proxy.Flow, reason string) {
 	if x := a.flow(f); x != nil && reason != "" && x.audit != nil {
-		x.audit.record.Partial = true
+		x.audit.event.Partial = true
 		x.reason = reason
 	}
 	a.release(f)
@@ -164,7 +164,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	if active.audit != nil {
-		active.audit.record.RequestBodyBytes = new(int64(len(body)))
+		active.audit.requestBytes = new(int64(len(body)))
 	}
 	var meta inputMeta
 	if json.Unmarshal(body, &meta) != nil {
@@ -239,7 +239,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 			return
 		}
 		if active.audit != nil {
-			active.audit.record.RequestFindings = new(int64(len(hits)))
+			active.audit.requestFindings = new(int64(len(hits)))
 		}
 		active.status = "clean"
 		if len(hits) > 0 {
@@ -263,7 +263,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	}
 
 	if active.audit != nil {
-		active.audit.record.RequestFindings = new(int64(len(stage.Occurrences)))
+		active.audit.requestFindings = new(int64(len(stage.Occurrences)))
 	}
 	active.status = "clean"
 	if !bytes.Equal(masked, body) {

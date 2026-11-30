@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,8 +27,9 @@ type Store struct {
 	salt []byte
 }
 
-// schemaVersion identifies the table layout. A journal written with another
-// layout holds only diagnostic history, so it is discarded instead of migrated.
+// schemaVersion identifies the table layout. Opening a journal written with
+// another layout fails instead of discarding its history: an older layout needs
+// an explicit migration, a newer one a newer build.
 const schemaVersion = 2
 
 const schema = `
@@ -99,16 +101,18 @@ func (s *Store) migrate() error {
 	if version == schemaVersion {
 		return nil
 	}
+	var tables int
+	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables); err != nil {
+		return err
+	}
+	if version != 0 || tables != 0 {
+		return fmt.Errorf("journal %s has layout %d, this build reads layout %d; move the file aside or set journal.dir to keep its history", s.path, version, schemaVersion)
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, table := range []string{"hits", "versions", "flows"} {
-		if _, err = tx.Exec("DROP TABLE IF EXISTS " + table); err != nil {
-			return err
-		}
-	}
 	if _, err = tx.Exec(schema); err != nil {
 		return err
 	}
