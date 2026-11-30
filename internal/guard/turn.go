@@ -13,13 +13,13 @@ import (
 	"strings"
 
 	"github.com/andreeyka/llm-guard/engine/alias"
+	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/geocoord"
 	"github.com/andreeyka/llm-guard/engine/payload"
 	"github.com/andreeyka/llm-guard/engine/placeholder"
 	"github.com/andreeyka/llm-guard/engine/protocol"
 	"github.com/andreeyka/llm-guard/engine/state"
-	"llm-guard/internal/detect"
 )
 
 // Turn is one request and its response. It owns the pairs that let the

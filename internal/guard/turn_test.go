@@ -3,11 +3,11 @@ package guard
 import (
 	"bytes"
 	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/placeholder"
 	"github.com/andreeyka/llm-guard/engine/protocol"
 	"io"
-	"llm-guard/internal/detect"
 	"strings"
 
 	"testing"

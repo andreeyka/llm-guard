@@ -11,8 +11,8 @@ import (
 	"unicode"
 
 	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/detect"
 
 	"gopkg.in/yaml.v3"
 )

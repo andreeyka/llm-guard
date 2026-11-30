@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/catalog"
+	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/protocol"
-	"llm-guard/internal/detect"
 	"llm-guard/internal/journal"
 )
 
