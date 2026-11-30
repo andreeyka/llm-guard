@@ -45,6 +45,16 @@ func New(eval Evaluator, compile Compiler) *Service {
 // Available reports whether the host wired an evaluation engine.
 func (s *Service) Available() bool { return s != nil && s.eval != nil }
 
+// withBudget gives an analysis the engine's default work budget unless the
+// host chose one: Compile refuses an incomplete budget, and the console
+// evaluates with the same ceilings the engine applies to live traffic.
+func withBudget(spec engine.PolicySpec) engine.PolicySpec {
+	if spec.Budget == (engine.BudgetPolicy{}) {
+		spec.Budget = engine.DefaultBudget()
+	}
+	return spec
+}
+
 // Policy compiles spec once per revision. Only the latest revision is cached:
 // the console evaluates against the policy in service and fresh drafts.
 func (s *Service) Policy(ctx context.Context, revision string, spec engine.PolicySpec) (*engine.Policy, error) {
@@ -53,7 +63,7 @@ func (s *Service) Policy(ctx context.Context, revision string, spec engine.Polic
 	if s.policy != nil && s.revision == revision {
 		return s.policy, nil
 	}
-	p, err := s.compile(ctx, spec)
+	p, err := s.compile(ctx, withBudget(spec))
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +73,7 @@ func (s *Service) Policy(ctx context.Context, revision string, spec engine.Polic
 
 // Compile builds a one-off policy, such as a draft or a draft rule alone.
 func (s *Service) Compile(ctx context.Context, spec engine.PolicySpec) (*engine.Policy, error) {
-	return s.compile(ctx, spec)
+	return s.compile(ctx, withBudget(spec))
 }
 
 // Evaluate runs req against primary. A refused result becomes an error: a

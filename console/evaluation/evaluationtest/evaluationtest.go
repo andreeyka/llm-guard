@@ -18,7 +18,7 @@ const SkipReason = "needs engine.Evaluate (S9); runs automatically once engine.C
 // Service returns an evaluation service on a real engine or skips the test.
 func Service(t testing.TB) *evaluation.Service {
 	t.Helper()
-	policy, err := engine.Compile(t.Context(), engine.PolicySpec{Builtins: rules.FS, Mode: engine.ObserveMode})
+	policy, err := engine.Compile(t.Context(), engine.PolicySpec{Builtins: rules.FS, Mode: engine.ObserveMode, Budget: engine.DefaultBudget()})
 	if err != nil {
 		t.Skipf("%s: compile: %v", SkipReason, err)
 	}

@@ -481,18 +481,37 @@ func (m *Manager) draft(source []byte, replaces domain.RuleID, version string) (
 	if err != nil {
 		return nil, err
 	}
-	solo := rule
-	solo.Action = domain.Enforce
-	layer, err := yaml.Marshal(struct {
-		Version    int                 `yaml:"version"`
-		Rules      []catalog.Rule      `yaml:"rules"`
-		Exceptions []catalog.Exception `yaml:"exceptions,omitempty"`
-	}{2, []catalog.Rule{solo}, next.Catalog.Exceptions})
+	alone, err := aloneSpec(rule, next.Catalog.Exceptions)
 	if err != nil {
 		return nil, err
 	}
-	alone := engine.PolicySpec{Layers: []engine.Layer{{Name: "draft/" + string(rule.ID), YAML: layer}}}
 	return &Draft{Rule: rule, Candidate: next, Current: snap, Alone: alone, previous: snap, next: next}, nil
+}
+
+// aloneSpec is a policy of the draft rule only, enforced, with the effective
+// exceptions. The rule is the policy's whole built-in catalog (a nil Builtins
+// would mean the shipped catalog); the exceptions apply as a layer above it.
+func aloneSpec(rule catalog.Rule, exceptions []catalog.Exception) (engine.PolicySpec, error) {
+	rule.Action = domain.Enforce
+	rules, err := yaml.Marshal(struct {
+		Version int            `yaml:"version"`
+		Rules   []catalog.Rule `yaml:"rules"`
+	}{2, []catalog.Rule{rule}})
+	if err != nil {
+		return engine.PolicySpec{}, err
+	}
+	spec := engine.PolicySpec{Builtins: oneFile{name: "draft.yaml", data: rules}}
+	if len(exceptions) > 0 {
+		layer, err := yaml.Marshal(struct {
+			Version    int                 `yaml:"version"`
+			Exceptions []catalog.Exception `yaml:"exceptions"`
+		}{2, exceptions})
+		if err != nil {
+			return engine.PolicySpec{}, err
+		}
+		spec.Layers = []engine.Layer{{Name: "draft-exceptions.yaml", YAML: layer}}
+	}
+	return spec, nil
 }
 
 // writeAtomic replaces dir/name so a crash never leaves half a file.

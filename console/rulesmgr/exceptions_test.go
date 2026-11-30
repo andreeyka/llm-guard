@@ -3,12 +3,11 @@ package rulesmgr
 import (
 	"context"
 	"errors"
-	"github.com/andreeyka/llm-guard/engine/ruleset"
+	"github.com/andreeyka/llm-guard/engine"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine/catalog"
@@ -139,20 +138,27 @@ func TestIsolatedDraftAndExamplesApplyExceptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The alone policy is a self-contained layer: the draft, enforced, and
-	// the effective exceptions, with no built-in catalog. The internal loader
-	// needs at least one built-in rule, so the check adds an inert one.
-	if draft.Alone.Builtins != nil || len(draft.Alone.Layers) != 1 {
-		t.Fatalf("alone spec %+v", draft.Alone)
+	// The alone policy holds only the draft, enforced, and the effective
+	// exceptions: it must not fall back to the shipped catalog.
+	if draft.Alone.Builtins == nil {
+		t.Fatal("alone policy would compile the shipped catalog")
 	}
-	alone, err := ruleset.Compile(ruleset.Input{Builtins: placeholderBuiltins, Layers: []catalog.LayerFile{{Name: draft.Alone.Layers[0].Name, Data: draft.Alone.Layers[0].YAML}}})
+	spec := draft.Alone
+	spec.Budget = engine.DefaultBudget()
+	policy, err := engine.Compile(t.Context(), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for text, want := range map[string]int{"see INV-1234": 0, "see INV-3333": 1} {
-		result, err := alone.Engine.Detect(context.Background(), text)
-		if err != nil || len(result.Findings) != want {
-			t.Fatal(text, result, err)
+	e, err := engine.New(policy, engine.Options{}, engine.Dependencies{Keys: testKeys{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close(t.Context())
+	for text, want := range map[string]bool{"see INV-1234": false, "see INV-3333": true, "mail ada@lab.test": false} {
+		res := e.Evaluate(t.Context(), policy, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Examples: &engine.ExamplesRequest{
+			Cases: []engine.ExampleCase{{Name: text, WantMatch: want, Sample: &engine.FieldSample{Text: text, Mode: engine.SelectorOnlySample}}}}})
+		if res.Fault != nil || len(res.Examples) != 1 || res.Examples[0].Matched != want {
+			t.Fatalf("%q: %+v %v", text, res.Examples, res.Fault)
 		}
 	}
 }
@@ -210,4 +216,9 @@ func TestExceptionPreservesMultilineText(t *testing.T) {
 	}
 }
 
-var placeholderBuiltins = fstest.MapFS{"placeholder.yaml": {Data: []byte("version: 2\nrules:\n  - id: placeholder\n    category: PII\n    action: enforce\n    pattern: 'PLACEHOLDER-[0-9]{40}'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n")}}
+// testKeys supplies fixed marker material for engines built in tests.
+type testKeys struct{}
+
+func (testKeys) Current(context.Context, engine.Scope) (engine.KeyMaterial, error) {
+	return engine.KeyMaterial{ID: "test", Bytes: make([]byte, 32)}, nil
+}
