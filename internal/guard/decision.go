@@ -67,3 +67,12 @@ func headerHasToken(h http.Header, name, token string) bool {
 	}
 	return false
 }
+
+// requestHasBody reports a request that declares a body: a nonzero or
+// unknown length, or a transfer coding. Headers decide, before any read.
+func requestHasBody(r *proxy.Request) bool {
+	if raw := r.Raw(); raw != nil {
+		return raw.ContentLength != 0 || len(raw.TransferEncoding) > 0
+	}
+	return len(r.Body) > 0 || r.Header.Get("Transfer-Encoding") != "" || r.Header.Get("Content-Length") != "" && r.Header.Get("Content-Length") != "0"
+}

@@ -115,7 +115,7 @@ func guardWithEndpoint(t *testing.T, source string, provider *recordingProvider)
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	entry := fmt.Sprintf("endpoints:\n  - {id: local-messages, url: '%s/v1/messages', format: claude}\n  - {id: local-responses, url: '%s/v1/responses', format: openai-responses}\n", provider.URL, provider.URL)
+	entry := fmt.Sprintf("endpoints:\n  - {id: local-messages, url: '%[1]s/v1/messages', format: claude}\n  - {id: local-responses, url: '%[1]s/v1/responses', format: openai-responses}\n  - {id: local-codex, url: '%[1]s/backend-api/codex/responses', format: openai-responses}\n", provider.URL)
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}

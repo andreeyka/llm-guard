@@ -211,6 +211,78 @@ go test -race ./internal/endpoints                            # ok
 
 Новые правки вне зоны: `third_party/go-mitmproxy/proxy/entry.go` и `websocket.go`, а также `GUARD-PATCH.md` — для R4 без этого не обойтись. В тестовом хелпере `setTestRoots` заменён на `trustForTest`: общий пул резервных корней, потому что `x509.SetFallbackRoots` можно вызвать один раз на процесс.
 
+## Исправления по повторной проверке (Claude)
+
+Раздел «Повторная проверка (Claude)» в `S1-review-codex.md` закоммичен вместе с исправлениями. Перед правками воспроизводитель рецензента (`/home/user/llmguard-research/s1-review-claude/`, overlay) подтвердил N1:
+- заголовок больше 4 KiB и заголовок в двух записях внутри CONNECT — 200, канарейка у провайдера открытым текстом;
+- WS-апгрейды с такими заголовками доходили до провайдера.
+
+После исправления: POST проходит через аддоны и маскируется (канарейки нет), все WS-варианты получают 422 и 0 апгрейдов. Вывод сохранён в `/home/user/llmguard-research/s1-bench/n1-repro-after.txt`.
+
+| Находка | Исправление | Регрессионный тест (настоящий прокси, провайдер — 0 байт) |
+|---|---|---|
+| **N1** (блокер): не-TLS трафик внутри CONNECT классифицировался по первой записи (≤ 4096 байт); неполный заголовок уходил в сырой `transfer()` мимо аддонов | `third_party/go-mitmproxy/proxy/tunnel.go`. `plainHTTP` дочитывает поток, пока байты не выйдут из формы строки запроса HTTP: пустые строки, токен метода, пробел. Поток, который ещё может оказаться HTTP, считается HTTP. Такой туннель обслуживает HTTP-сервер атакующего: он читает заголовок любой длины до `MaxHeaderBytes`, а WS-upgrade проходит через `ServeHTTP` и `Requestheaders`. Сырой туннель остаётся только для потока, который не может быть HTTP (SSH и т. п.). `handleWSS` для нешифрованного туннеля набирает `ws://`, а не `wss://`. Мой прежний `answeredTunnelUpgrade` удалён: он стал не нужен. **Почему не вариант «весь не-TLS трафик в HTTP-сервер»:** перехват в прокси действует для всех хостов вне `intercept.bypass`, и такой вариант сломал бы любые не-HTTP туннели. Выбранный вариант остаётся fail-closed: сомнение решается в пользу HTTP, клиент, ушедший до решения, туннеля не получает, а сырой туннель не может нести запрос, который HTTP-сервер провайдера разобрал бы. Патч описан в `GUARD-PATCH.md` | `TestTunnelHeaderNeverBypassesGuard`: CONNECT, затем битый JSON с заголовком > 4 KiB, в двух записях и с методом, разрезанным пополам, — 422 `invalid_json`; WS с заголовком > 4 KiB, в двух записях, с двумя строками `Connection` и `Upgrade: h2c, WebSocket` — 422 `websocket_unsupported`; провайдер — 0 запросов и 0 апгрейдов; валидные запросы с длинным и разрезанным заголовком маскируются. `TestTunnelKeepsOtherProtocols`: SSH-баннер через CONNECT проходит сырым туннелем. `TestPlainHTTP` (third_party): классификация по частям, CRLF в начале, длинный токен, бинарные данные, обрыв до решения. `TestWebSocketTransport` (`ws`/`wss`, echo, `pass`) проходит на новом пути |
+| **N2** (важно): совместимые пути сравнивались точно | Нормализация задаётся политикой реестра: `compatible_normalize` в `builtin.yaml`. Именованные шаги (`decode_percent`, `resolve_dots`, `collapse_slashes`, `trim_trailing_slash`, `fold_case`) применяются по порядку; неизвестный шаг не загружается; слой может задать список заново целиком. Нормализация влияет только на сравнение, провайдер получает путь как есть. Префиксные пути (`/api/v1/...`) по-прежнему добавляются явно через `endpoints.d/` | `TestCompatiblePathVariantsStayProtected`: `/v1/chat/completions/`, `/v1//chat/completions`, `/V1/Chat/Completions`, `/v1/chat/./completions`, `/v1/chat%2Fcompletions`, `/v1/%63hat/completions` — 422, провайдер 0 запросов. Без нормализации тест падает: проверено временным `compatible_normalize: []` — 200 и 1 запрос. `TestCompatibleNormalization`: варианты, отрицательные случаи, пустая политика, неизвестный шаг |
+| **N3** (мелочь): легитимные формы без основного поля давали `format_conflict` | В `route` допускаются только продолжения: Responses без `input`, но с `previous_response_id`, `prompt` или `conversation`; Gemini без `contents`, но с `cachedContent`. Чужие формы (например `{"tracker":…}` или `messages` на `/v1/responses`) по-прежнему получают отказ, как решил координатор | `TestRouteContinuations` |
+| **N4** (мелочь): единица бюджета — байт, а не CPU | Ограничение записано в `docs/configuration.md` («Бюджет работы»). Вес правил в оплату не вводил: это отдельная работа над стоимостью правил (S14) | — |
+| **N5** (мелочь): варианты заголовков WS не проверялись внутри CONNECT | Покрыто вместе с N1 | случаи WS в `TestTunnelHeaderNeverBypassesGuard` |
+
+Бенчмарк: поочерёдно «до» (466f1bd) и «после», `-benchtime 5x -count 3`, load average около 3.5–6. Горячий путь маскирования эти правки не затрагивают.
+
+| Вход | до, медиана | после, медиана | B/op до / после | allocs/op до / после |
+|---|---:|---:|---:|---:|
+| код 100 KiB | 53.5 мс | 52.9 мс | 2.57 M / 2.54 M | 12 903 / 12 830 |
+| код 1.6 MiB | 738 мс | 767 мс | 40.7 M / 40.8 M | 195 779 / 196 001 |
+| логи 100 KiB | 108.7 мс | 90.7 мс | 11.6 M / 11.5 M | 76 768 / 76 659 |
+| логи 1.6 MiB | 1 506 мс | 1 488 мс | 200.0 M / 200.2 M | 1 222 725 / 1 223 178 |
+
+Сырые строки — в `/home/user/llmguard-research/s1-bench/n1n2-interleaved.txt`. Расхождения в пределах шума.
+
+Проверки:
+```
+gofmt -l internal cmd test + изменённые файлы third_party   # пусто
+go vet ./... ; go vet -tags 'acceptance loadtest' ./test/acceptance/ ; (cd third_party/go-mitmproxy && go vet ./...)   # ok
+go test ./... -count=1                                          # все пакеты ok
+go test -tags acceptance ./test/acceptance/ -skip TestMaskingLoadTLS -count=1   # ok
+(cd third_party/go-mitmproxy && go test -race ./proxy/)         # ok
+go test -race ./internal/guard -run 'TestTunnel|TestCompatible|TestWebSocket|TestRouteContinuations|TestProxyEndToEnd'   # ok
+go test -race ./internal/endpoints                              # ok
+```
+
+Правки вне зоны: `third_party/go-mitmproxy/proxy/tunnel.go` (новый), `tunnel_test.go` (новый), `entry.go`, `websocket.go`, `GUARD-PATCH.md`. `helper.GetTunnelType` и `webSocketHandler.handle` остались в коде upstream, но прокси их больше не вызывает.
+
+## Исправления по повторной проверке 2 (Claude)
+
+Раздел «Повторная проверка 2 (Claude)» в `S1-review-codex.md` закоммичен вместе с исправлениями. Все три решения задаёт политика реестра endpoints, а не частные случаи в Go.
+
+| Находка | Исправление | Регрессионный тест (настоящий прокси, провайдер — 0 байт) |
+|---|---|---|
+| **N2b** (важно): нормализация действовала только для `compatible:`; `chatgpt-codex`, `deepseek-chat` и другие зарегистрированные адреса с хвостовым слэшем, `//` или другим регистром уходили как есть | Одна политика `path_normalize` (бывшая `compatible_normalize`) для всего сопоставления с реестром: `Catalog.Match` и `Catalog.Compatible` сравнивают путь после одних и тех же шагов (`requestPath`). Хост и раньше сравнивался без регистра | `TestMethodsAndRegisteredPathsStayProtected`: зарегистрированный `/backend-api/codex/responses` в вариантах `/…/responses/`, `/Backend-api/…`, `//codex/./responses`, `/BACKEND-API/…/` — 422, 0 запросов. `TestRegisteredPathNormalization`: встроенные `chatgpt-codex`, `deepseek-chat`, `openai-responses` с вариантами пути и хоста |
+| **C1** (важно): таб после метода или пробел в начале строки отправляли поток в сырой туннель | `plainHTTP` по RFC 9112 допускает ведущие пробельные символы и разделитель SP, HTAB, VT, FF или голый CR после метода. Сырой туннель остаётся, только если первый значимый байт не байт токена или первый токен завершает строку (баннер SSH). Описано в `GUARD-PATCH.md` | `TestTunnelLenientRequestLines`: внутри CONNECT строки ` POST`, `\tPOST`, `POST\t`, `post`, `PUT`, `PATCH`, `/v1/responses/`, `/V1//responses` — провайдер прочитал **0 байт из сокета** (счётчик на слушателе провайдера) и 0 запросов. С прежним классификатором тест падает: 156 байт дошли сырым туннелем. `TestPlainHTTP`: новые случаи пробелов, VT/FF/CR, CR LF после токена |
+| **C2** (важно): защищался только точный `POST`; `post`, `PUT`, `PATCH` с телом уходили с канарейкой | Политика методов в реестре: `uninspected_methods: [GET, HEAD, OPTIONS]`. `Catalog.Inspects(method, hasBody)`: запрос с телом (ненулевая или неизвестная длина, `Transfer-Encoding`) к защищаемой операции проверяется всегда; без тела пропускаются только методы из списка, сравнение без регистра. Любой другой метод проверяется и отклоняется, если его нельзя замаскировать | `TestMethodsAndRegisteredPathsStayProtected`: `post`, `Post`, `PUT`, `PATCH`, `DELETE`, `GET` с битым телом — 422, 0 запросов; GET без тела проходит. `TestInspectedMethods`: таблица метод × тело, пустая политика, недопустимый метод |
+
+Проверки:
+```
+gofmt -l internal cmd test + изменённые файлы third_party   # пусто
+go vet ./... ; go vet -tags 'acceptance loadtest' ./test/acceptance/ ; (cd third_party/go-mitmproxy && go vet ./...)   # ok
+go test ./... -count=1                                          # все пакеты ok
+go test -tags acceptance ./test/acceptance/ -skip TestMaskingLoadTLS -count=1   # ok
+(cd third_party/go-mitmproxy && go test -race ./proxy/)         # ok
+go test -race ./internal/guard -run 'TestTunnel|TestMethodsAndRegistered|TestCompatible|TestWebSocket|TestProxyEndToEnd|TestUnsupportedDecision'   # ok
+go test -race ./internal/endpoints                              # ok
+```
+
+Бенчмарк: эти правки не трогают маскирование. Поочерёдный прогон «до» (53aa2af) и «после», `-benchtime 5x -count 2`, load average около 6–7. Сырые строки — в `/home/user/llmguard-research/s1-bench/c-interleaved.txt`.
+
+| Вход | до (2 прогона) | после (2 прогона) | allocs/op до / после |
+|---|---|---|---:|
+| код 100 KiB | 45.2 / 47.7 мс | 44.4 / 44.0 мс | 12 958 / 12 899 |
+| код 1.6 MiB | 910 / 1055 мс | 754 / 705 мс | 196 805 / 196 177 |
+| логи 100 KiB | 88.2 / 95.1 мс | 88.2 / 91.8 мс | 76 685 / 76 792 |
+| логи 1.6 MiB | 1525 / 1530 мс | 1608 / 1523 мс | 1 222 851 / 1 222 296 |
+
+Расхождения в пределах шума нагруженной машины.
+
 ## Ломающие изменения и миграционная заметка
 
 1. **`on_unsupported` по умолчанию — `block`.** Раньше запрос сверх бюджета (около 70 KB логов или 850 KB кода) уходил провайдеру немаскированным с ответом 200. Прежнее поведение — только явным `on_unsupported: pass`; прокси предупреждает о каждом таком запросе.
@@ -223,7 +295,13 @@ go test -race ./internal/endpoints                            # ok
    - всё, что на этих путях нельзя замаскировать, получает отказ с записью в журнал: `format_conflict`, `unsupported_media_type`, `body_limit`, `invalid_json` и другие;
    - сервисы, не являющиеся AI API, на таких путях нужно исключить через `intercept.bypass`;
    - для кода удалены `guard.pathFormat` и поле `activeFlow.known`.
-7. Для кода: удалены `domain.WorkLimits.Accounting`, `WorkBudget.Measured`, `WorkBudget.ChargeScans`, `domain.DefaultMaxScanBytes`, `domain.DefaultMaxCandidates`. `config.Config.Work` теперь `domain.WorkPolicy`. `domain.DefaultMaxTokens` оставлен: им же ограничено восстановление ответа в `payload`.
+   - путь сравнивается после шагов `path_normalize` (политика в реестре), поэтому `/v1/chat/completions/`, `/V1//chat/completions` и подобные варианты тоже защищены;
+   - Responses без `input`, но с `previous_response_id`, `prompt` или `conversation`, и Gemini с одним `cachedContent` не считаются конфликтом формы.
+7. **Обычный HTTP внутри CONNECT** всегда проходит через проверки прокси, какого бы размера ни был заголовок и как бы клиент его ни разбил. Сырым туннелем идёт только поток, который не может быть HTTP. Нешифрованный WebSocket внутри CONNECT обслуживается тем же HTTP-сервером прокси.
+   Пробел перед методом и табуляция (VT, FF, голый CR) после него тоже считаются HTTP.
+8. **Политика сопоставления общая для всего реестра.** Ключ `compatible_normalize` переименован в `path_normalize`, и он действует и для `endpoints`, и для `compatible`: `/Backend-api/codex/responses/` — это `chatgpt-codex`.
+9. **Защищается любой метод с телом.** Раньше проверялся только точный `POST`. Теперь метод сравнивается без учёта регистра, запрос с телом к защищаемой операции проверяется всегда, а без тела пропускаются только методы из `uninspected_methods` (по умолчанию `GET`, `HEAD`, `OPTIONS`).
+10. Для кода: удалены `domain.WorkLimits.Accounting`, `WorkBudget.Measured`, `WorkBudget.ChargeScans`, `domain.DefaultMaxScanBytes`, `domain.DefaultMaxCandidates`. `config.Config.Work` теперь `domain.WorkPolicy`. `domain.DefaultMaxTokens` оставлен: им же ограничено восстановление ответа в `payload`.
 
 ## Соответствие ключей контракту S2 (`engine/policy.go`, `BudgetPolicy`)
 
@@ -277,7 +355,7 @@ $ LOAD_MIB=… LOAD_KIND=… LOAD_REV=… go test -tags 'acceptance loadtest' ./
 
 ## Что не сделано и открытые вопросы
 
-0. **После рецензии.** `GetTunnelType` в `third_party/go-mitmproxy` классифицирует трафик внутри CONNECT по первому буферизованному фрагменту. Если заголовок HTTP пришёл неполным, тип будет «other» и трафик пойдёт сырым туннелем, без аддонов. Это унаследованное поведение для любого нешифрованного HTTP внутри CONNECT; обычные клиенты отправляют заголовок одной записью. Строгое исправление — дочитывать заголовок до классификации — затрагивает транспорт сильнее, чем допустимо для горячего исправления, поэтому предлагаю его отдельной задачей.
+0. **Классификация туннеля** (`GetTunnelType` при неполном заголовке) — исправлено по повторной проверке (N1), см. выше.
 1. **Observe-кэш (W4b)** не делался: после sweep observe на 1.6 MiB логов перестал доминировать. Дальше нужна работа над стоимостью правил (S14): около 70 % CPU уходит в NFA `regexp`.
 2. **Списание scan после matcher** — исправлено по рецензии (R3): поиск списывает чтения порциями до 4 KiB и резервирует повторы заранее, см. раздел «Исправления по рецензии Codex».
 3. **`max_input_tokens` / `InputMarkers` абсолютный.** Его стоит масштабировать, если появятся клиенты, которые хранят маркеры в истории (например, если восстановление ответа отключено). На текущих путях mask и redact расход 0.
