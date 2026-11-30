@@ -246,3 +246,11 @@ func (f *sseFramer) retain(prefix, suffix []byte) {
 	}
 	f.pending = pending
 }
+
+// takePending hands over the retained bytes; the framer is dead afterwards.
+func (f *sseFramer) takePending() []byte {
+	pending := f.pending
+	f.pending = nil
+	f.scan = sseScanState{}
+	return pending
+}
