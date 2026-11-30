@@ -107,6 +107,10 @@ func (e *Engine) Observer() *Engine {
 	return e.observer
 }
 
+// Observing reports whether this is the engine of the rules in observe
+// mode. Its findings are kept apart from the enforced rules' findings.
+func (e *Engine) Observing() bool { return e != nil && e.observeOnly }
+
 // HasScope reports whether scans in this engine depend on the request field.
 // The observer has its own scope and cache policy.
 func (e *Engine) HasScope() bool { return e != nil && e.hasScope }

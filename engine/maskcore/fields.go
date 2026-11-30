@@ -38,7 +38,7 @@ func (t *Turn) visitor(ctx context.Context, p *pass) protocol.FieldVisitor {
 // gets one edit, and a structure is replaced whole, one edit per number.
 func (t *Turn) maskField(ctx context.Context, p *pass, f protocol.Field) ([]domain.BodyEdit, error) {
 	t.Fields++
-	scan, err := t.read(ctx, p.engine, p.mode, f, p.budget)
+	scan, err := t.read(ctx, p.engine, f, p.budget)
 	if err != nil {
 		return nil, err
 	}
@@ -99,8 +99,8 @@ func (t *Turn) replacement(ctx context.Context, mode domain.Mode, v domain.Value
 
 // read runs one engine over a field. Aliases the conversation already issued
 // are the proxy's own output, not data, and never count as findings.
-func (t *Turn) read(ctx context.Context, engine *detect.Engine, mode domain.Mode, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
-	result, err := t.detect(ctx, engine, mode, f, b)
+func (t *Turn) read(ctx context.Context, engine *detect.Engine, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
+	result, err := t.detect(ctx, engine, f, b)
 	if err != nil || t.issued == nil || len(result.Findings) == 0 {
 		return result, err
 	}

@@ -6,6 +6,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/payload"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -249,5 +250,50 @@ func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
 	}
 	if after, _ := engine.Costs(); after != before+1 {
 		t.Fatal("the detector rescanned the same field")
+	}
+}
+
+// The observe-mode pass reads through the cache too, under its own key: a
+// repeated body is not rescanned by either engine, and neither engine ever
+// receives the other one's findings.
+func TestObserveRulesUsesFieldCache(t *testing.T) {
+	engine := rulesFrom(t, nil, func(r *catalog.Rule) bool { return r.ID == "email" || r.ID == "bare_domain" })
+	observer := engine.Observer()
+	if observer == nil || !observer.Observing() || engine.Observing() {
+		t.Fatal("bare_domain is expected to be an observe-mode rule")
+	}
+	cache := cacheForFragments(t)
+	const body = `{"input":"write to ada@lab.test, docs at example.org"}`
+	enforced, _ := engine.Costs()
+	observed, _ := observer.Costs()
+	for run := range 3 {
+		tr := Turn{Cache: cache, Budget: &domain.WorkBudget{}}
+		if _, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		tr.PublishCache()
+		hits, err := tr.ObserveRules(t.Context(), observer, domain.WireFormatOpenAIResponses, []byte(body), domain.DefaultWorkLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tr.Occurrences) != 2 || tr.Occurrences[0].RuleID != "email" {
+			t.Fatalf("run %d: masked %+v", run, tr.Occurrences)
+		}
+		var domains []string
+		for _, h := range hits {
+			if h.RuleID != "bare_domain" {
+				t.Fatalf("run %d: observed %+v", run, h)
+			}
+			domains = append(domains, body[h.Source.Start:h.Source.End])
+		}
+		if !slices.Equal(domains, []string{"example.org"}) {
+			t.Fatalf("run %d: observed %q", run, domains)
+		}
+	}
+	if calls, _ := engine.Costs(); calls != enforced+1 {
+		t.Fatalf("enforced rules scanned the field %d times", calls-enforced)
+	}
+	if calls, _ := observer.Costs(); calls != observed+1 {
+		t.Fatalf("observed rules scanned the field %d times", calls-observed)
 	}
 }
