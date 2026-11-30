@@ -1,0 +1,131 @@
+package guard
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+// managementPrefix is where CPA mounts plugin Management API routes. Only
+// management routes are used: CPA resource routes are unauthenticated (03 F3).
+const managementPrefix = "/v0/management"
+
+// ManagementEndpoint is one authenticated Management API route. It is the
+// extension point for the portal (S13): register more endpoints with
+// AddManagement before plugin.register.
+type ManagementEndpoint struct {
+	Method      string
+	Path        string // relative to /v0/management, e.g. "/llm-guard/status"
+	Description string
+	Handle      func(context.Context, pluginapi.ManagementRequest) pluginapi.ManagementResponse
+}
+
+// AddManagement adds authenticated management endpoints.
+func (p *Plugin) AddManagement(eps ...ManagementEndpoint) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endpoints = append(p.endpoints, eps...)
+}
+
+func (p *Plugin) builtinEndpoints() []ManagementEndpoint {
+	return []ManagementEndpoint{
+		{Method: http.MethodGet, Path: "/llm-guard/status", Description: "llm-guard plugin status", Handle: p.statusEndpoint},
+		{Method: http.MethodGet, Path: "/llm-guard/health", Description: "llm-guard readiness", Handle: p.healthEndpoint},
+	}
+}
+
+type managementRoutes struct {
+	Routes []pluginapi.ManagementRoute `json:"routes,omitempty"`
+}
+
+func (p *Plugin) managementRegister(context.Context, pluginapi.ManagementRegistrationRequest) (managementRoutes, *pluginabi.Error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := managementRoutes{}
+	for _, ep := range p.endpoints {
+		out.Routes = append(out.Routes, pluginapi.ManagementRoute{Method: ep.Method, Path: ep.Path, Description: ep.Description})
+	}
+	return out, nil
+}
+
+type managementRequest struct {
+	pluginapi.ManagementRequest
+	HostCallbackID string `json:"host_callback_id,omitempty"`
+}
+
+func (p *Plugin) managementHandle(ctx context.Context, r managementRequest) (pluginapi.ManagementResponse, *pluginabi.Error) {
+	path := strings.TrimRight(strings.TrimPrefix(r.Path, managementPrefix), "/")
+	method := strings.ToUpper(r.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	p.mu.Lock()
+	eps := p.endpoints
+	p.mu.Unlock()
+	for _, ep := range eps {
+		if ep.Path == path && strings.EqualFold(ep.Method, method) {
+			return ep.Handle(ctx, r.ManagementRequest), nil
+		}
+	}
+	return jsonResponse(http.StatusNotFound, map[string]string{"error": "not found"}), nil
+}
+
+// Status is the secret-free status document.
+type Status struct {
+	Plugin          string            `json:"plugin"`
+	Version         string            `json:"version"`
+	Ready           bool              `json:"ready"`
+	Fault           string            `json:"fault,omitempty"`
+	Revision        string            `json:"revision,omitempty"`
+	Mode            string            `json:"mode"`
+	Strict          string            `json:"strict"`
+	Fallback        bool              `json:"fallback"`
+	HostAttestation bool              `json:"host_attestation_seen"`
+	SchemaVersion   uint32            `json:"schema_version"`
+	Draining        bool              `json:"draining"`
+	ActiveExchanges int               `json:"active_exchanges"`
+	MaxExchanges    int               `json:"max_exchanges"`
+	Counters        map[string]uint64 `json:"counters"`
+}
+
+// Status returns the current status snapshot.
+func (p *Plugin) Status() Status {
+	rt := p.runtime()
+	es := rt.status()
+	s := Status{
+		Plugin: rt.cfg.ID, Version: Version, Ready: rt.ready() && !p.draining.Load(), Fault: rt.fault,
+		Revision: string(es.Revision), Mode: string(rt.cfg.Mode), Strict: string(rt.cfg.Strict),
+		Fallback: rt.cfg.FallbackEnabled(), HostAttestation: p.attested.Load(), SchemaVersion: p.schema.Load(),
+		Draining: p.draining.Load(), ActiveExchanges: rt.active(), MaxExchanges: cap(rt.slots),
+		Counters: p.counters.snapshot(),
+	}
+	if es.Fault != nil && s.Fault == "" {
+		s.Fault = es.Fault.Code
+	}
+	return s
+}
+
+func (p *Plugin) statusEndpoint(context.Context, pluginapi.ManagementRequest) pluginapi.ManagementResponse {
+	return jsonResponse(http.StatusOK, p.Status())
+}
+
+func (p *Plugin) healthEndpoint(context.Context, pluginapi.ManagementRequest) pluginapi.ManagementResponse {
+	s := p.Status()
+	status := http.StatusOK
+	if !s.Ready {
+		status = http.StatusServiceUnavailable
+	}
+	return jsonResponse(status, map[string]any{"ready": s.Ready, "fault": s.Fault})
+}
+
+func jsonResponse(status int, v any) pluginapi.ManagementResponse {
+	body, err := json.Marshal(v)
+	if err != nil {
+		status, body = http.StatusInternalServerError, []byte(`{"error":"encode"}`)
+	}
+	return pluginapi.ManagementResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}}, Body: body}
+}
