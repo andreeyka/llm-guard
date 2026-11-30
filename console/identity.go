@@ -51,7 +51,14 @@ type Authorization struct {
 }
 
 // LocalIdentity uses a dedicated console credential even for loopback clients.
-type LocalIdentity struct{}
+// The host supplies the credential matcher, the subject it vouches for and its
+// grants; the zero value authenticates nobody.
+type LocalIdentity struct {
+	Credential interface{ Match(presented string) bool }
+	Subject    string
+	InstanceID string
+	Grants     []Scope
+}
 
 // ManagementIdentity accepts a CPA management key. Neither adapter nor UI may
 // persist it; there is no localStorage, cookie, URL or file credential option.
@@ -60,11 +67,21 @@ type ManagementIdentity struct{}
 // ScopedIdentity accepts only a limited session issued by the ticket gateway.
 type ScopedIdentity struct{}
 
-func (LocalIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
-	return Principal{}, ErrNotImplemented
+func (l LocalIdentity) Authenticate(_ context.Context, c Credentials) (Principal, error) {
+	if l.Credential == nil || l.Subject == "" || c.Model != ModelL || c.InstanceID != l.InstanceID || c.Credential == "" || !l.Credential.Match(c.Credential) {
+		return Principal{}, ErrUnauthenticated
+	}
+	p := Principal{Subject: l.Subject, Model: ModelL, InstanceID: l.InstanceID, Scopes: append([]Scope(nil), l.Grants...)}
+	if err := p.Validate(); err != nil {
+		return Principal{}, err
+	}
+	return p, nil
 }
-func (LocalIdentity) Authorize(context.Context, Principal, Authorization) error {
-	return ErrNotImplemented
+func (l LocalIdentity) Authorize(_ context.Context, p Principal, a Authorization) error {
+	if l.Credential == nil || p.Model != ModelL || p.InstanceID != l.InstanceID || a.InstanceID != l.InstanceID {
+		return ErrForbidden
+	}
+	return p.Allows(a.Scopes...)
 }
 func (ManagementIdentity) Authenticate(context.Context, Credentials) (Principal, error) {
 	return Principal{}, ErrNotImplemented
@@ -179,9 +196,64 @@ var (
 	_ TicketBroker     = UnimplementedTicketBroker{}
 )
 
-// WithPrincipal is for trusted authentication middleware only. Calling it with
-// an unverified browser claim is forbidden; it does not itself verify identity.
-func WithPrincipal(context.Context, Principal) (context.Context, error) {
-	return nil, ErrNotImplemented
+// Validate rejects an empty identity, unknown model or scopes, and grants that
+// skip their prerequisites (reveal and edit need read, promote needs edit).
+func (p Principal) Validate() error {
+	if p.Subject == "" || p.InstanceID == "" || (p.Model != ModelL && p.Model != ModelM && p.Model != ModelS) {
+		return ErrUnauthenticated
+	}
+	has := map[Scope]bool{}
+	for _, s := range p.Scopes {
+		switch s {
+		case ScopeRead, ScopeReveal, ScopeEdit, ScopePromote:
+			has[s] = true
+		default:
+			return ErrUnauthenticated
+		}
+	}
+	if !has[ScopeRead] || (has[ScopePromote] && !has[ScopeEdit]) {
+		return ErrUnauthenticated
+	}
+	return nil
 }
-func PrincipalFromContext(context.Context) (Principal, error) { return Principal{}, ErrNotImplemented }
+
+// Allows reports ErrForbidden unless every scope is granted, or
+// ErrUnauthenticated once the principal expired.
+func (p Principal) Allows(scopes ...Scope) error {
+	if !p.ExpiresAt.IsZero() && !time.Now().Before(p.ExpiresAt) {
+		return ErrUnauthenticated
+	}
+	for _, want := range scopes {
+		found := false
+		for _, s := range p.Scopes {
+			found = found || s == want
+		}
+		if !found {
+			return Fail(ErrForbidden, "missing scope "+string(want))
+		}
+	}
+	return nil
+}
+
+type principalKey struct{}
+
+// WithPrincipal is for trusted authentication middleware only. Calling it with
+// an unverified browser claim is forbidden; it does not itself verify identity,
+// it only refuses malformed principals.
+func WithPrincipal(ctx context.Context, p Principal) (context.Context, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	p.Scopes = append([]Scope(nil), p.Scopes...)
+	return context.WithValue(ctx, principalKey{}, p), nil
+}
+
+// PrincipalFromContext returns the verified principal or ErrUnauthenticated.
+func PrincipalFromContext(ctx context.Context) (Principal, error) {
+	p, ok := ctx.Value(principalKey{}).(Principal)
+	if !ok {
+		return Principal{}, ErrUnauthenticated
+	}
+	p.Scopes = append([]Scope(nil), p.Scopes...)
+	return p, nil
+}

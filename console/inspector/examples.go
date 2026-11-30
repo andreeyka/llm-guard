@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"slices"
 	"unicode/utf8"
@@ -19,48 +20,72 @@ import (
 
 const exampleByteLimit = 4096
 
+type snippetResult struct {
+	Text  string `json:"text"`
+	Rule  string `json:"rule"`
+	Value string `json:"value"`
+}
+
+// snippetProblem is a refused snippet: a contract error with the editor's
+// problem kind for the legacy transport.
+type snippetProblem struct {
+	*console.ServiceError
+	kind string
+}
+
+func snippetFailure(kind error, problem, message string) *snippetProblem {
+	return &snippetProblem{ServiceError: &console.ServiceError{Kind: kind, Message: message}, kind: problem}
+}
+
 func (h handlers) hitSnippet(w http.ResponseWriter, r *http.Request) {
-	unavailable := func(message string) {
-		writeProblem(w, http.StatusNotFound, ruleProblem{Kind: "snippet_unavailable", Message: message})
+	res, p := h.snippet(r.Context(), r.PathValue("flow"), r.PathValue("hit"))
+	if p != nil {
+		if p.kind == "" {
+			send(w, nil, p.ServiceError)
+			return
+		}
+		_, status := console.ProblemFor(p.ServiceError)
+		writeProblem(w, status, ruleProblem{Kind: p.kind, Message: p.Message})
+		return
 	}
+	send(w, res, nil)
+}
+
+// snippet derives an editor example around a recorded request hit: the value
+// itself for a rule hiding the whole match, else the context the engine needs
+// to find it again, never bytes of other findings.
+func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResult, *snippetProblem) {
 	const noOriginal = "Фрагмент недоступен. Для него нужны сохранённые оригиналы и тела запросов."
-	if !h.analytics.examples {
-		unavailable(noOriginal)
-		return
+	unavailable := func(message string) *snippetProblem {
+		return snippetFailure(console.ErrNotFound, "snippet_unavailable", message)
 	}
-	ctx := r.Context()
-	rec, err := h.reader.Flow(ctx, r.PathValue("flow"))
+	if !h.analytics.examples {
+		return snippetResult{}, unavailable(noOriginal)
+	}
+	rec, err := h.reader.Flow(ctx, flow)
 	if errors.Is(err, sql.ErrNoRows) {
-		unavailable("Обмен уже недоступен. Выберите другое срабатывание.")
-		return
+		return snippetResult{}, unavailable("Обмен уже недоступен. Выберите другое срабатывание.")
 	}
 	if err != nil {
-		send(w, nil, err)
-		return
+		return snippetResult{}, &snippetProblem{ServiceError: &console.ServiceError{Kind: console.ErrUnavailable, Message: "journal unavailable"}}
 	}
 	if rec.OriginalsOmitted || rec.BodiesOmitted {
-		unavailable(noOriginal)
-		return
+		return snippetResult{}, unavailable(noOriginal)
 	}
 	idx := slices.IndexFunc(rec.Hits, func(hit journal.Hit) bool {
-		return hit.ID == r.PathValue("hit") && hit.Direction == "request" && hit.Original != "" && hit.Value != ""
+		return hit.ID == hitID && hit.Direction == "request" && hit.Original != "" && hit.Value != ""
 	})
 	if idx < 0 {
-		unavailable("Исходное значение срабатывания недоступно. Выберите другое срабатывание запроса.")
-		return
+		return snippetResult{}, unavailable("Исходное значение срабатывания недоступно. Выберите другое срабатывание запроса.")
 	}
 	hit := rec.Hits[idx]
 	if len(hit.Original) > exampleByteLimit {
-		writeProblem(w, http.StatusUnprocessableEntity, ruleProblem{
-			Kind: "example_limit", Message: "Исходное значение длиннее 4096 байт. Для примера выберите более короткое срабатывание.",
-		})
-		return
+		return snippetResult{}, snippetFailure(console.ErrBudget, "example_limit", "Исходное значение длиннее 4096 байт. Для примера выберите более короткое срабатывание.")
 	}
 	snap := h.control.Snapshot()
 	rule, ok := snap.Rule(domain.RuleID(hit.RuleID))
 	if !ok {
-		unavailable("Правила больше нет в каталоге.")
-		return
+		return snippetResult{}, unavailable("Правила больше нет в каталоге.")
 	}
 	// Promotions describe what was found then, including after a rule
 	// changed from a compound layout to hiding the whole value.
@@ -77,24 +102,17 @@ func (h handlers) hitSnippet(w http.ResponseWriter, r *http.Request) {
 	text := hit.Original
 	if !whole {
 		if !rec.OriginalRequest.Available || rec.OriginalRequest.Text == "" || rec.OriginalRequest.Truncated || hit.Path == "" || hit.DecodedEnd <= hit.DecodedStart {
-			unavailable(noOriginal)
-			return
+			return snippetResult{}, unavailable(noOriginal)
 		}
 		text, err = h.exampleAround(ctx, rec, hit, rule, historical)
 		if evaluation.NotImplemented(err) {
-			writeProblem(w, http.StatusNotImplemented, ruleProblem{Kind: "evaluation_unavailable", Message: "Фрагмент недоступен: движок пока не выполняет оценку правил."})
-			return
+			return snippetResult{}, snippetFailure(console.ErrNotImplemented, "evaluation_unavailable", "Фрагмент недоступен: движок пока не выполняет оценку правил.")
 		}
 	}
 	if text == "" || len(text) > exampleByteLimit || !utf8.ValidString(text) {
-		unavailable("Не удалось выделить пример до 4096 байт по координатам срабатывания. Добавьте пример в редакторе.")
-		return
+		return snippetResult{}, unavailable("Не удалось выделить пример до 4096 байт по координатам срабатывания. Добавьте пример в редакторе.")
 	}
-	send(w, struct {
-		Text  string `json:"text"`
-		Rule  string `json:"rule"`
-		Value string `json:"value"`
-	}{text, hit.RuleID, hit.Value}, nil)
+	return snippetResult{Text: text, Rule: hit.RuleID, Value: hit.Value}, nil
 }
 
 // exampleAround asks the engine for the smallest context around the decoded

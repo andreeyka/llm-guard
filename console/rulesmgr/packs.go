@@ -223,6 +223,9 @@ func (m *Manager) PreviewPack(source string, rollback bool) (before, after *Snap
 func (m *Manager) ChangePack(source string, rollback bool, token string, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := audit.expect(m.Snapshot()); err != nil {
+		return err
+	}
 	s, err := m.pack(source)
 	if err != nil {
 		return err

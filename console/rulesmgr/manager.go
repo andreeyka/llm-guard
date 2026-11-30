@@ -74,6 +74,17 @@ type Audit struct {
 	Actor  string
 	Reason string
 	Remote string
+	// ExpectedRevision, when set, makes the change compare-and-set: it is
+	// refused with ErrRevisionChanged unless the catalog still has it.
+	ExpectedRevision string
+}
+
+// expect checks the compare-and-set precondition of audit against snap.
+func (a Audit) expect(snap *Snapshot) error {
+	if a.ExpectedRevision != "" && a.ExpectedRevision != snap.Revision {
+		return ErrRevisionChanged
+	}
+	return nil
 }
 
 // Change is passed to listeners after a new snapshot is published.

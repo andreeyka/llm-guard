@@ -211,6 +211,9 @@ func (m *Manager) Promote(target string, ids []domain.RuleID, audit Audit, previ
 		}
 	}()
 	snap := m.Snapshot()
+	if err := audit.expect(snap); err != nil {
+		return err
+	}
 	p, err := m.preparePromotion(snap, target, ids)
 	if err != nil {
 		return err

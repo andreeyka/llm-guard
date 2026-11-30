@@ -104,7 +104,8 @@ func macroOptions() []option {
 	return out
 }
 
-func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
+// schema describes the rule language to the editor.
+func (h handlers) schema() ruleSchema {
 	s := ruleSchema{
 		Categories: options([]domain.Category{domain.CategoryPII, domain.CategorySecrets}, domain.Category.Description),
 		Actions:    options([]domain.RuleAction{domain.Enforce, domain.Observe, domain.Disabled}, domain.RuleAction.Description),
@@ -130,8 +131,10 @@ func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) {
 	for _, t := range domain.EntityTypes() {
 		s.Types = append(s.Types, option{ID: string(t), Description: t.Description(), Category: string(t.Category())})
 	}
-	send(w, s, nil)
+	return s
 }
+
+func (h handlers) ruleSchema(w http.ResponseWriter, r *http.Request) { send(w, h.schema(), nil) }
 
 func (h handlers) ruleSource(w http.ResponseWriter, r *http.Request) {
 	src, err := h.control.Source(domain.RuleID(r.PathValue("rule")))

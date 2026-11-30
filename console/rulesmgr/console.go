@@ -30,6 +30,8 @@ var (
 	ErrRuleExists = errors.New("rule already exists")
 	// ErrRuleChanged reports a write based on a stale rule version.
 	ErrRuleChanged = errors.New("rule changed since it was read")
+	// ErrRevisionChanged reports a change based on a stale catalog revision.
+	ErrRevisionChanged = errors.New("catalog revision changed since it was read")
 	// ErrRename reports an attempt to change the ID of an existing rule.
 	ErrRename = errors.New("rule ID cannot change")
 	// ErrNotConsole reports a reset of a rule the console has not changed.
@@ -257,6 +259,11 @@ func checkFileHash(path, expected string, changed error) error {
 }
 
 func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
+	if len(audit) > 0 {
+		if err := audit[0].expect(previous); err != nil {
+			return err
+		}
+	}
 	if err := m.writeConsole(next); err != nil {
 		return err
 	}
