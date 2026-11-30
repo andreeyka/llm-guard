@@ -38,6 +38,8 @@ type Page[T any] struct {
 
 // Problem is a wire error, never a raw internal error or stack trace.
 type Problem struct {
+	File      string `json:"file,omitempty"`
+	Detail    string `json:"detail,omitempty"`
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Field     string `json:"field,omitempty"`

@@ -71,29 +71,29 @@ type Catalog struct {
 	Rules    []Rule `json:"rules"`
 }
 type RegistryEntry struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
-	Category    string `json:"category,omitempty"`
-	Group       string `json:"group,omitempty"`
-	// Definition is schema data from the named registry, never executable Go.
-	Definition json.RawMessage `json:"definition,omitempty"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Pattern     string   `json:"pattern,omitempty"`
+	Examples    []string `json:"examples"`
 }
 type RegistrySchema struct {
 	Meta
-	Revision    string              `json:"revision"`
-	Checks      []RegistryEntry     `json:"checks"`
-	Boundaries  []RegistryEntry     `json:"boundaries"`
-	Macros      []RegistryEntry     `json:"macros"`
-	Structures  []RegistryEntry     `json:"structures"`
-	Categories  []RegistryEntry     `json:"categories"`
-	Actions     []RegistryEntry     `json:"actions"`
-	Types       []RegistryEntry     `json:"types"`
-	Specificity []RegistryEntry     `json:"specificity"`
-	Flags       []RegistryEntry     `json:"flags"`
-	Keywords    []RegistryEntry     `json:"keyword_boundaries"`
-	Endpoints   []string            `json:"endpoints"`
-	Formats     map[string][]string `json:"formats"`
-	RulesFile   string              `json:"rules_file"`
+	Templates     []RegistryEntry     `json:"templates"`
+	Layouts       []RegistryEntry     `json:"layouts"`
+	Revision      string              `json:"revision"`
+	Checks        []RegistryEntry     `json:"checks"`
+	Boundaries    []RegistryEntry     `json:"boundaries"`
+	Macros        []RegistryEntry     `json:"macros"`
+	Structures    []RegistryEntry     `json:"structures"`
+	Categories    []RegistryEntry     `json:"categories"`
+	Actions       []RegistryEntry     `json:"actions"`
+	EntityTypes   []RegistryEntry     `json:"entity_types"`
+	Specificities []RegistryEntry     `json:"specificities"`
+	Flags         []RegistryEntry     `json:"flags"`
+	Keywords      []RegistryEntry     `json:"keyword_boundaries"`
+	Endpoints     []string            `json:"endpoints"`
+	Formats       map[string][]string `json:"formats"`
+	RulesFile     string              `json:"rules_file"`
 }
 type RuleSource struct {
 	Meta
@@ -119,19 +119,34 @@ type EvaluationLimits struct {
 	MaxFindings int   `json:"max_findings"`
 	MaxFlows    int   `json:"max_flows"`
 }
+
+// EvaluationDocument is a full decoded request, walked by engine, never by console.
+type EvaluationDocument struct {
+	Format    string `json:"format"`
+	Operation string `json:"operation"`
+	Body      string `json:"body"`
+}
+
+// DraftRequest.Sample is a field fragment, not a synthetic protocol document. Until engine
+// supports field samples the service must return unavailable for that input.
 type DraftRequest struct {
 	Meta
-	Revision string           `json:"revision"`
-	Source   string           `json:"source"`
-	Replaces string           `json:"replaces,omitempty"`
-	Sample   string           `json:"sample,omitempty"`
-	Limits   EvaluationLimits `json:"limits"`
+	Endpoint string              `json:"endpoint,omitempty"`
+	Path     string              `json:"path,omitempty"`
+	Key      string              `json:"key,omitempty"`
+	Document *EvaluationDocument `json:"document,omitempty"`
+	Revision string              `json:"revision"`
+	Source   string              `json:"source"`
+	Replaces string              `json:"replaces,omitempty"`
+	Sample   string              `json:"sample,omitempty"`
+	Limits   EvaluationLimits    `json:"limits"`
 }
 type Validation struct {
 	Meta
-	Valid    bool      `json:"valid"`
-	Problems []Problem `json:"problems"`
-	Captures []string  `json:"captures"`
+	ExpandedPattern string    `json:"expanded_pattern"`
+	Valid           bool      `json:"valid"`
+	Problems        []Problem `json:"problems"`
+	Captures        []string  `json:"captures"`
 }
 type SampleFinding struct {
 	Rule      string `json:"rule"`
@@ -158,11 +173,17 @@ type DraftResult struct {
 	Shadowed   []SampleFinding `json:"shadowed"`
 	Lost       []SampleFinding `json:"lost"`
 }
+
+// Exactly one of Document or Text is evaluated. Endpoint/Path/Key bind text
+// samples explicitly; absent context keeps the legacy selector-only semantics.
 type Example struct {
-	Text     string `json:"text"`
-	Expected bool   `json:"expected"`
-	Flow     string `json:"flow,omitempty"`
-	Path     string `json:"path,omitempty"`
+	Endpoint string              `json:"endpoint,omitempty"`
+	Key      string              `json:"key,omitempty"`
+	Document *EvaluationDocument `json:"document,omitempty"`
+	Text     string              `json:"text"`
+	Expected bool                `json:"expected"`
+	Flow     string              `json:"flow,omitempty"`
+	Path     string              `json:"path,omitempty"`
 }
 type ExamplesRequest struct {
 	DraftRequest
@@ -179,6 +200,7 @@ type ExamplesResult struct {
 	Complete bool            `json:"complete"`
 }
 type BacktestRequest struct {
+	IncludeObserve bool `json:"include_observe"`
 	DraftRequest
 	Query FlowQuery `json:"query"`
 }
@@ -210,6 +232,12 @@ const (
 	ActionDisabled RuleAction = "disabled"
 )
 
+const (
+	MinActionTTLSeconds int64 = 60
+	MaxActionTTLSeconds int64 = 30 * 24 * 60 * 60
+)
+
+// TTLSeconds is zero (permanent) or within the inclusive min/max limits.
 type ActionsRequest struct {
 	Mutation
 	Rules      []string   `json:"rules"`

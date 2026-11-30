@@ -19,19 +19,12 @@ type JournalReader interface {
 	HitSnippet(context.Context, SnippetRequest) (Snippet, error)
 }
 
-// JournalSink is an internal ingest boundary, never a public portal route.
-// Accept must report queue overflow; Accepted does not promise disk durability.
-// The caller applies capture limits/privacy BEFORE copying or enqueueing.
-type JournalSink interface {
-	Accept(context.Context, JournalEvent) (Acceptance, error)
-}
-
 type FlowQuery struct {
 	Meta
 	PageQuery
 	Status       string `json:"status,omitempty"`
 	Endpoint     string `json:"endpoint,omitempty"`
-	WithFindings bool   `json:"with_findings"`
+	WithFindings bool   `json:"findings"`
 }
 
 type FlowRequest struct {
@@ -121,42 +114,54 @@ type Span struct {
 // Hit offsets are half-open UTF-8 byte offsets, not JavaScript character indices.
 // Original and sensitive Path/SourceParts are omitted unless reveal is allowed.
 type Hit struct {
-	ID           string `json:"id"`
-	FlowID       string `json:"flow_id"`
-	Direction    string `json:"direction"`
-	Path         string `json:"path,omitempty"`
-	RuleID       string `json:"rule_id"`
-	Revision     string `json:"revision"`
-	Type         string `json:"type"`
-	Original     string `json:"original,omitempty"`
-	Replacement  string `json:"replacement,omitempty"`
-	SourceID     string `json:"source_id,omitempty"`
-	SourceFlowID string `json:"source_flow_id,omitempty"`
-	Input        Span   `json:"input"`
-	Output       Span   `json:"output"`
-	Decoded      Span   `json:"decoded"`
-	Frame        int    `json:"frame"`
-	Frames       []int  `json:"frames,omitempty"`
-	SourceParts  []Span `json:"source_parts,omitempty"`
-	Observed     bool   `json:"observed"`
-	CoveredBy    string `json:"covered_by,omitempty"`
-	Fingerprint  string `json:"fingerprint,omitempty"`
+	ID             string `json:"id"`
+	FlowID         string `json:"flow_id"`
+	Direction      string `json:"direction"`
+	Path           string `json:"path,omitempty"`
+	RuleID         string `json:"rule_id"`
+	Revision       string `json:"revision"`
+	SourceRevision string `json:"source_revision,omitempty"`
+	Type           string `json:"type"`
+	Original       string `json:"original,omitempty"`
+	Replacement    string `json:"replacement,omitempty"`
+	SourceID       string `json:"source_id,omitempty"`
+	SourceFlowID   string `json:"source_flow_id,omitempty"`
+	Input          *Span  `json:"input"`
+	Output         *Span  `json:"output"`
+	Decoded        *Span  `json:"decoded"`
+	Frame          int    `json:"frame"`
+	Frames         []int  `json:"frames,omitempty"`
+	SourceParts    []Span `json:"source_parts,omitempty"`
+	Observed       bool   `json:"observed"`
+	CoveredBy      string `json:"covered_by,omitempty"`
+	Fingerprint    string `json:"fingerprint,omitempty"`
 }
 
+type WorkCounters struct {
+	Candidates     uint64 `json:"candidates"`
+	ScanBytes      uint64 `json:"scan_bytes"`
+	InputMarkers   uint64 `json:"input_markers"`
+	ItemHashBytes  uint64 `json:"item_hash_bytes"`
+	FieldHashBytes uint64 `json:"field_hash_bytes"`
+	NewTextBytes   uint64 `json:"new_text_bytes"`
+	Occurrences    uint64 `json:"occurrences"`
+	OutputBytes    uint64 `json:"output_bytes"`
+}
 type Coverage struct {
-	Complete       bool   `json:"complete"`
-	Reason         string `json:"reason,omitempty"`
-	Fields         int64  `json:"fields"`
-	ScannedBytes   int64  `json:"scanned_bytes"`
-	Candidates     int64  `json:"candidates"`
-	ObserveSkipped bool   `json:"observe_skipped"`
+	Complete        bool         `json:"complete"`
+	Reason          string       `json:"reason,omitempty"`
+	FieldsVisited   uint64       `json:"fields_visited"`
+	FieldsProtected uint64       `json:"fields_protected"`
+	FieldsSkipped   uint64       `json:"fields_skipped"`
+	ObserveSkipped  uint64       `json:"observe_skipped"`
+	Work            WorkCounters `json:"work"`
 }
 type Timing struct {
 	ProcessingNS *int64 `json:"processing_ns,omitempty"`
 	MaskNS       *int64 `json:"mask_ns,omitempty"`
 	ObserveNS    *int64 `json:"observe_ns,omitempty"`
 	CacheNS      *int64 `json:"cache_ns,omitempty"`
-	CacheHit     bool   `json:"cache_hit"`
+	CacheHit     *bool  `json:"cache_hit"`
 }
 type FlowSummary struct {
 	ID               string    `json:"id"`
@@ -182,10 +187,12 @@ type FlowSummary struct {
 type ShadowedFinding struct {
 	Rule      string `json:"rule"`
 	CoveredBy string `json:"covered_by"`
-	Span      Span   `json:"span"`
+	Count     uint64 `json:"count"`
+	Spans     []Span `json:"spans,omitempty"`
 }
 type FlowDetail struct {
 	Meta
+	ShadowedTruncated bool `json:"shadowed_truncated"`
 	FlowSummary
 	Path             string            `json:"path,omitempty"`
 	OriginalsOmitted bool              `json:"originals_omitted"`
@@ -196,21 +203,6 @@ type FlowDetail struct {
 	Shadowed         []ShadowedFinding `json:"shadowed"`
 }
 
-type JournalEvent struct {
-	Meta
-	EventID string     `json:"event_id"`
-	Kind    string     `json:"kind"`
-	Stage   string     `json:"stage"`
-	Record  FlowDetail `json:"record"`
-	// Immutable sources referenced by hits; no restoration mappings or keys.
-	RuleSources []RuleSource `json:"rule_sources"`
-}
-type Acceptance struct {
-	Meta
-	Accepted bool   `json:"accepted"`
-	Durable  bool   `json:"durable"`
-	Dropped  uint64 `json:"dropped"`
-}
 type Snippet struct {
 	Meta
 	Text        string `json:"text"`

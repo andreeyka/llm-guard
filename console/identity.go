@@ -109,14 +109,19 @@ type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// SessionPolicy is trusted host configuration; zero LocalTTL uses the default.
+type SessionPolicy struct{ LocalTTL time.Duration }
+
 const (
-	TicketTTL        = 60 * time.Second
-	ScopedSessionTTL = 15 * time.Minute
-	TicketAudience   = "llm-guard-console"
+	DefaultLocalSessionTTL = 30 * 24 * time.Hour
+	TicketTTL              = 60 * time.Second
+	ScopedSessionTTL       = 15 * time.Minute
+	TicketAudience         = "llm-guard-console"
 )
 
-// TicketBroker is implemented by the trusted CPA gateway, not by public assets.
-// Issue needs authenticated management authority; Exchange consumes atomically.
+// TicketBroker owns plugin-internal state shared by the management issuer and
+// the L/S listener. Issue is mounted only on CPA management; Exchange only on
+// the listener and consumes atomically. It is never a public resource handler.
 type TicketBroker interface {
 	Issue(context.Context, TicketIssueRequest) (Ticket, error)
 	Exchange(context.Context, TicketExchangeRequest) (Session, error)
@@ -147,12 +152,13 @@ type TicketExchangeRequest struct {
 }
 
 // Revoke affects this ticket or session only; AllForSubject is restricted to
-// the trusted administrator. Subject and ownership are never caller assertions.
+// the verified management principal; the server derives its subject and instance.
+// No caller-selected subject or cross-instance revocation is supported.
 type RevokeRequest struct {
 	Meta
 	TicketID      string `json:"ticket_id,omitempty"`
 	SessionID     string `json:"session_id,omitempty"`
-	AllForSubject string `json:"all_for_subject,omitempty"`
+	AllForSubject bool   `json:"all_for_subject,omitempty"`
 }
 type UnimplementedTicketBroker struct{}
 

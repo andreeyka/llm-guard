@@ -172,7 +172,6 @@ type CapabilitySet struct {
 	Scopes     []Scope           `json:"scopes"`
 	Operations []Operation       `json:"operations"`
 	Replay     bool              `json:"replay"`
-	Streaming  bool              `json:"streaming"`
 	Transport  UITransportConfig `json:"transport"`
 }
 type FileChange struct {

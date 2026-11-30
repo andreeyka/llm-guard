@@ -19,7 +19,7 @@ fleet и корпоративный IdP не добавляются.
 Один пакет `console` экспортирует независимые DTO, сервисные интерфейсы, manifest
 операций и вход. Это контракт для S5, S8 и S13, не копия внутренних типов:
 импортов `llm-guard/internal/*`, зависимости на engine, CPA ABI или cgo нет.
-Адаптер событий engine будет преобразовывать публичные события в `JournalEvent`.
+Внутренний адаптер S8 принимает engine.Event напрямую; публичного ingest DTO нет.
 
 Каждый верхнеуровневый запрос/ответ содержит `Meta{schema, instance_id}`.
 Текущая версия — `SchemaV1=1`; нулевая и неизвестная версия отвергаются
@@ -31,7 +31,9 @@ Instance берётся из конфигурации сервера, прове
 либо явно останавливать запуск; автоматическое удаление журнала запрещено.
 
 Время — RFC3339Nano UTC, длительности имеют суффиксы seconds/ms/ns.
-Счётчики до обрезки: int64; неизвестная величина — nil, а не 0.
+Счётчики до обрезки: int64; Coverage/Work и Shadowed.Count сохраняют uint64
+движка. Nullable метрики неизвестного значения — nil, а не 0; переход uint64
+в int64 проверяется на переполнение.
 Диапазоны координат — полуоткрытые UTF-8 byte offsets; UI переводит их в свои
 индексы. Cursor непрозрачен, связан с instance, фильтрами и порядком выборки.
 PageQuery: default limit 50, максимальный 500; неверный/чужой cursor — invalid.
@@ -53,11 +55,10 @@ unavailable=503. Отмена контекста прекращает работ
   никогда не повышая его до provider_wire. Conversation принимает только
   original_request/sent_request; nil before — конец, 0 — начало; cursor и before
   одновременно запрещены. Parts сохраняют text/reasoning/tool/media структуру.
-- `JournalSink.Accept`: внутренний terminal-event ingest, не HTTP API.
-  Очередь bounded; overflow возвращает ошибку и увеличивает dropped. Accepted
-  означает принятие в очередь, Durable=true разрешён только после durable commit.
-  Обычный журнал не задерживает mask loop; обязательный аудит требует отдельного
-  согласованного durable режима, его нельзя вывести из nil error обычного sink.
+- Приём журнала — внутренний адаптер S8 engine.Event → store, не публичный
+  JournalSink и не FlowDetail ingest. Очередь bounded, overflow виден в dropped;
+  nil error обычного sink не обещает durable commit. AuditRequired требует
+  отдельного synchronous durable acceptance с deadline.
 - `RulesService`: эффективный каталог с историческими hit-сводками, именованные
   checks/boundaries/macros/structures и прочая схема редактора; source/version/
   base_yaml/patch, draft/validate/examples/backtest, actions/TTL, save/delete/reload,
@@ -72,7 +73,7 @@ unavailable=503. Отмена контекста прекращает работ
 Сервисы получают context с проверенным principal: middleware вызывает
 `IdentityProvider.Authenticate`, `Authorize`, затем `WithPrincipal`;
 `PrincipalFromContext` доступен сервисам. Эти функции сейчас тоже заглушки.
-Principal из JSON запрещён. Ingest доверяет отдельному внутреннему wiring,
+Principal из JSON запрещён. Внутренний ingest доверяет wiring,
 а не browser identity. Обязательны серверная проверка прав и повторное
 privacy filtering на выходе; capability-кнопки не являются авторизацией.
 
@@ -89,7 +90,7 @@ expected_version исходника; create=true требует отсутств
 expected_version. Устаревшая версия — conflict без частичной записи.
 SetActions принимает непустой уникальный список IDs; одиночный legacy action
 преобразуется в список длины 1. TTLSeconds=0 — постоянное изменение overlay,
-положительный TTL — временное, отрицательный — invalid; при expiry
+TTL от 60 до 2592000 секунд включительно — временное, остальные — invalid; при expiry
 восстанавливается configured action с записью в аудит.
 
 Validate и Draft ничего не публикуют. Draft возвращает три независимых
@@ -98,7 +99,7 @@ Validate и Draft ничего не публикуют. Draft возвращае
 с sample сохраняет семантику проверки редактора. Неизвестные checks/registry
 entries дают диагностику; чувствительность определяется YAML/реестрами,
 не перечнем частных случаев в Go. RawMessage используется только для модели
-правила/registry definition и транспортного envelope, не для скрытых внутренних
+правила и транспортного envelope, не для скрытых внутренних
 указателей или произвольного исполняемого кода.
 
 EvaluationLimits сервер уменьшает до собственных лимитов:
@@ -164,14 +165,34 @@ Flow/Body/Conversation/Hits/Analytics с reveal=true требуют дополн
 
 ## Транспорт и все существующие маршруты
 
+Целевая проверенная версия CPA — v8.1.8. Для M и management issuer/revoke S
+обязательна negotiated **plugin ABI schema >= 6**: plugin объявляет поддерживаемую
+версию и использует min(host, plugin). Это не console DTO SchemaV1=1.
+При результате ниже 6 management routes консоли не регистрируются, Health
+сообщает incompatible_plugin_schema; L остаётся доступным, S ticket login — нет.
+Причина: старый host HTML-экранирует каждую строку JSON, повреждая YAML/regex/patch
+и snippets, и перекодирует числа. Проверка S13 включает round-trip `&`, `<`, `>`
+и int64, а не только успешный статус ответа.
+
+Рекомендуемый prefix M и issuer S — `/v0/management/llm-guard/`, без конфликта
+со штатными `/plugins/<id>` и quota. При старте проверяется регистрация всех
+ожидаемых routes выбранной конфигурации; пропуск — Health problem route_conflict
+и mount недоступен. Route.Surfaces ограничивает место регистрации: ticket.issue
+только management, ticket.exchange только listener. Остальные routes фильтруются
+по модели/возможностям: в S нет credential login, в L без S нет ticket endpoints.
+Нельзя автоматически выставить весь manifest на обе поверхности.
+
 `Operation` — стабильный идентификатор вызова, `Routes` — Go manifest для
 адаптеров (копировать перед фильтрацией), таблица ниже — соответствие текущему
 `internal/inspector/server.go` и приложению A отчёта 05.
 Итого 36 inspector registrations плюс POST/DELETE session. Дополнительно
 выделены capabilities/validate/examples/audit и три ticket операции.
 Все пять динамических параметров flow/rule/kind/revision/hit перенесены
-в query. Query из таблицы дополняется прежними фильтрами, pagination,
-reveal и параметрами preview; их типы определяет request DTO.
+в query. Query в Go manifest перечисляет все GET-поля request DTO, включая schema и
+instance_id; таблица ниже показывает только перенос прежних path-параметров.
+Bool кодируется true/false (legacy findings=1 принимается как true); поле
+FlowQuery.WithFindings имеет wire-name findings. Rules — повторяющийся query key,
+порядок сохраняется. GET не имеет тела.
 
 | Старый маршрут | Операция / сервис | Новый путь относительно base_path | Из path в query | Минимальные scopes |
 |---|---|---|---|---|
@@ -240,18 +261,18 @@ session_or_management — revoke; нулевое значение запреща
 существующем route — 403. Session logout остаётся доступен.
 
 `UITransportConfig` задаёт base_path, asset_base_path, model, updates и
-poll_interval_ms. L обычно монтирует base_path=/api/v1/; CPA выбирает свой
-management/gateway prefix. JavaScript S13 строит URL из bootstrap base_path +
+poll_interval_ms. L обычно монтирует base_path=/api/v1/; M использует management prefix CPA, S — base_path listener. JavaScript S13 строит URL из bootstrap base_path +
 manifest relative path и URLSearchParams. Абсолютных /api/v1 в JS, произвольного
 credential forwarding на другие origins и hardcoded favicon пути не должно быть.
 Оба base path — same-origin абсолютные mount paths с завершающим "/",
 без query/fragment, ".." или scheme. Отдельный origin портала S обслуживает
-свой gateway на том же origin. Bootstrap не содержит secrets.
+API на своём listener, без gateway CPA. Bootstrap не содержит secrets.
 
-M и S: updates=poll, pagination и конечные JSON-ответы. Default polling 5 s,
-экспоненциальная задержка на ошибки, пауза скрытой вкладки и отмена на logout.
-CPA буферизует response; SSE через него запрещён. L может объявить SSE
-отдельной capability позднее, parity v1 от него не зависит. `UITransport.Call`
+L, M и S: updates=poll, pagination и конечные JSON-ответы. Default polling 5 s,
+экспоненциальная задержка на transient ошибки, пауза скрытой вкладки и отмена на logout.
+На 401 опрос останавливается, credential удаляется из памяти, показывается вход;
+автоматически повторять тот же ключ нельзя из-за CPA IP-ban за неудачи.
+CPA буферизует response; SSE через него запрещён. В v1 нет SSE capability. `UITransport.Call`
 сейчас только контракт/заглушка, браузерный adapter и UI делает S13.
 При wire encoding OperationRequest.Body является typed request DTO, а Query
 содержит query-поля. Повторяющиеся/противоречивые идентификаторы и schema/instance
@@ -274,7 +295,8 @@ CapabilitySet — пересечение прав, установленного 
 для cookie-сессии только HTTPS, Secure/HttpOnly/SameSite=Strict,
 host-only и ограниченный path (или __Host cookie с Path=/).
 На HTTP loopback допустим только bearer в памяти UI. Срок локальной сессии
-не более 15 минут в этой версии; повторная аутентификация продлевает доступ.
+настраивает host через SessionPolicy.LocalTTL: default 30 дней, zero означает
+default, отрицательное значение — invalid. ScopedSessionTTL S остаётся 15 минут.
 Logout/restart/смена credential отзывает сессии.
 
 **M / ManagementIdentity:** повторный ввод management key CPA; в UI и адаптере
@@ -287,156 +309,47 @@ Logout очищает memory key и отменяет запросы; вклад�
 Чтение MC cli-proxy-auth запрещено: это неподдерживаемый, несовместимый и
 избыточно привилегированный путь из 05 V2.2.
 
-Для L/S browser cookies проверяются Origin и CSRF token на mutations.
-Bearer не снимает проверку допустимого Origin браузерных запросов. CORS без "*"
-и с точным allowlist; no-store, no-referrer, CSP script-src 'self',
-frame-ancestors allowlist (L обычно 'none'), X-Content-Type-Options nosniff.
+M работает same-origin с CPA и bearer без cookies: CSRF cookie-модель там
+не применяется. CORS принадлежит CPA (включая его ACAO=* и OPTIONS); плагин
+не добавляет второй ACAO и не обещает собственный allowlist на этих маршрутах.
+L/S сами задают CORS на listener: same-origin по умолчанию, точный allowlist
+при необходимости. Только для cookie-пути L нужны Origin и CSRF token на mutations.
+S bearer не использует cookies; Origin/source сверяется в ticket handshake.
+Listener задаёт no-store/no-referrer, CSP script-src self, frame-ancestors
+allowlist MC для S (L обычно none), X-Content-Type-Options nosniff.
 Вход, reveal и изменение правил имеют rate/body limits. Generic JSON DTO
 никогда не сериализует Credential/Bearer/Ticket.Token (`json:"-"`).
-Специализированный wire encoder выдаёт эти поля только в предназначенном
-для них защищённом ответе, decoder читает только bounded POST body;
+Отдельные LoginWire/TicketWire/TicketExchangeWire/SessionWire содержат эти поля
+только для соответствующих защищённых auth endpoints, decoder читает bounded POST body;
 логирование через fmt/структурный logger тоже запрещено для этих структур.
 
-## S: протокол билета v1 — входной контракт S5
+## S: listener L и билет MC
 
-Это нормативная спецификация для реализации S5/S13, а не утверждение о
-работающем SSO. Требуется **новый доверенный gateway CPA**, принимающий
-limited session. Обычный management middleware требует полный key и
-не может обслужить эти вызовы как есть. Публичный GET-only resource не шлюз.
+Модель S использует тот же listener, что L, на отдельном origin от MC/CPA.
+CPA management endpoint только выпускает билет для MC; обмен, scoped API
+и сессии обслуживаются listener. Отдельный gateway или патч CPA не нужны.
+Прямой iframe требует frame-ancestors allowlist MC; возможна новая вкладка.
+Полный протокол, wire DTO, renewal и обязанности S5: [session-s.md](session-s.md).
 
-1. Portal генерирует случайный nonce (32 random bytes, base64url без padding)
-   в памяти и посылает MC сообщение
-   `{type:"llmguard.console.ready", schema:1, instance_id, nonce}`.
-   MC проверяет точный event.origin по allowlist и event.source===iframe.contentWindow.
-   Portal проверяет event.source===parent и allowlisted MC origin.
-   Никаких targetOrigin="*"; неизвестные сообщения/версии игнорируются.
-2. MC со своим существующим management auth вызывает POST base_path+ticket:
-   `{schema:1,instance_id,binding:{audience:"llm-guard-console",instance_id,
-   origin,nonce},scopes:["read",...]}`.
-   Origin — **origin портала**, не родителя и не произвольный ввод пользователя.
-   Gateway выводит subject из проверенного CPA credential, проверяет настроенную
-   пару MC/portal origins и instance, пересекает запрошенные scopes с grants
-   субъекта и политикой экземпляра; расширение прав отвергается. Нужный read
-   включается явно, пустой набор не выдаётся.
-3. Gateway генерирует opaque 256-bit ticket и отдельный несекретный ID;
-   ответ `{schema,instance_id,id,ticket,binding,expires_at}`.
-   В серверном хранилище только hash токена и subject/grants/binding/expiry/status.
-   TicketTTL=60 s с issued_at серверных часов, без grace; клиент не задаёт TTL.
-   Это одноразовый билет, не JWT, проверяемый без state.
-   MC передаёт ровно этот ответ через postMessage с
-   `type:"llmguard.console.ticket"` и точным targetOrigin.
-   Полный CPA key никогда не передаётся во frame.
-4. Portal сверяет instance/audience/origin/nonce с ожидаемыми, затем POST
-   base_path+ticket/exchange:
-   `{schema,instance_id,ticket,binding:{audience,instance_id,origin,nonce}}`.
-   Gateway сверяет фактический Origin заголовок с binding.origin, сохранённую
-   audience/instance/nonce, hash, expiry, grants и отсутствие revocation.
-   Неверная binding не поглощает билет. После полной проверки compare-and-consume
-   атомарен: из двух одновременных запросов успешен ровно один.
-   Создание сессии и поглощение билета — одна транзакция; сбой не даёт
-   многократно выдать сессию. Потерянный успешный ответ требует нового билета.
-5. Ответ exchange:
-   `{schema,instance_id,principal,session:opaqueBearer,expires_at}`.
-   Session — новый независимый 256-bit случайный bearer, хранится у portal
-   только в памяти. На сервере hash и subject/scopes/instance/origin/expiry/
-   revocation; SessionTTL=15 min от exchange, без скользящего продления.
-   Каждый вызов идёт на session gateway с Authorization: Bearer, проверяет
-   origin/instance/expiry/права. Management routes bearer этой сессии не принимают.
-   Audience остаётся llm-guard-console; endpoints CPA settings недоступны.
-6. DELETE session отзывает текущую сессию; POST ticket/revoke принимает
-   ticket_id или session_id (ровно одно) для собственной identity.
-   AllForSubject несовместим с этими полями и требует management authority.
-   Scope по запросу нельзя расширить. Revocation применяется до следующей
-   авторизации без кеша положительных решений; повторный revoke идемпотентен.
-   MC logout через management-authorized AllForSubject отзывает все выданные
-   этому management subject билеты/сессии (включая другие вкладки); disable plugin,
-   restart gateway, смена grants/credential отзывают затронутые записи.
-   In-flight операции получают cancellation; публикация mutation повторно
-   проверяет revocation непосредственно перед commit.
-   Expired/consumed/revoked записи не восстанавливаются после restart.
+## Требования консоли к engine
 
-Nonce — привязка к конкретному handshake, не замена аутентификации issuer.
-Tickets/sessions не попадают в query, fragment, URL, storage браузера, логи
-или referrer. Ошибки обмена не раскрывают существование чужих ticket IDs.
-Серверные хранилища bounded, expired entries удаляются, issue/exchange ограничены
-по частоте. Состояние хранилища может быть memory-only: restart тогда отзывает
-всё, а не делает старые билеты действительными.
+Сверка выполнена с S2 e27c341: Document/EndpointID, Examples.Hit, полный
+EditorResult, Replay.IncludeObserve, aggregated Shadowed и полные finding
+counters уже есть. DTO приведены к этим формам, источники правил хранит control.
+Подробная таблица соответствия и точный список недостающего:
+[engine-boundary.md](engine-boundary.md).
 
-**Что требуется от MC (S5):** компонент bridge ready/ticket с проверкой
-origin/source, API ticket.issue через существующий authenticated client даже
-при rememberPassword=false, nonce lifecycle на каждую навигацию, clear/revoke
-при logout/смене instance, ограниченный allowlist portal origins.
-Не извлекать ключ из localStorage и не добавлять его в iframe URL.
+Остаются field sample для свободного текста, keyed fingerprints без оригиналов,
+phase timings, total bytes до truncation, attempt correlation, effective catalog
+introspection и typed diagnostics. До расширения engine нельзя подменять sample
+синтетическим документом, включать originals ради fingerprint или выдумывать
+метрики. Отсутствующие данные явно недоступны; text evaluation — unavailable.
 
-**Что требуется от CPA/gateway (S5):** отдельные exact POST issue/exchange/revoke
-и session gateway для всех операций таблицы; management-auth authority только
-на issue/admin revoke, limited-session verifier на остальных; атомарный
-ticket store, session registry/revoke, instance identity, trusted grants,
-Origin/CSRF/CORS/CSP настройки и lifecycle cleanup. Имена relative paths
-выше общие, конкретный CPA mount prefix сообщает bootstrap.
-S8 реализует сервисы, S13 — UITransport/вход и отрицательные browser-тесты.
-
-Если MC и portal остаются на одном origin, где доступен полный CPA key,
-сильной изоляции от компрометации iframe нет. Для обещания изоляции S нужны
-отдельный portal origin и session gateway на нём плюс явный postMessage bridge.
-Один shared origin допустим только как общая admin trust zone без такого обещания.
-
-Обязательная интеграционная матрица S5/S13: expiry ровно на deadline,
-double exchange (включая concurrency), неправильные audience/instance/origin/
-nonce, соседний iframe, unknown schema, повышение scopes, чужой revoke,
-logout/restart/credential rotation, rememberPassword=false, отдельный origin,
-анонимный reveal/edit и использование session bearer на management API.
-
-## Требования консоли к engine (для S2/S9)
-
-Консоль не должна возвращаться к internal imports. Операции ниже можно выразить
-вариантами Evaluate либо отдельными публичными методами; семантика обязательна.
-
-| Операция/режим | Вход и результат, нужные S8 |
-|---|---|
-| Validate/Inspect | YAML candidate + именованные registries + pinned revision; typed diagnostics, canonical source/model, capture names даже при невалидном полном правиле; публичная schema/macros introspection |
-| Sample | кандидат отдельно (Alone), текущий effective catalog (Current), кандидат вместо выбранного правила (Candidate); findings/observe/shadowed/lost с координатами и покрывающим правилом |
-| Examples | положительные/отрицательные примеры, field selector, sample findings/ожидания; историческая revision и layout для составного snippet, projection raw/decoded offsets |
-| Replay/Backtest | сравнение двух закреплённых policies по тем же protocol fields, endpoint/path/key/structure, что production; masked/observed, counts, deadline/partial; без публикации history |
-| PrivateCopy | отдельный обход **всех** JSON members, включая не входящие в allowlist маскирования; bounded privacy copy, никогда не выдавать это за production coverage |
-
-Policy неизменяема; revision/source сохраняются вместе. Изолированная компиляция
-кандидата переиспользуется на весь backtest; полная компиляция на каждый запрос
-или пример недопустима (08: около 294 ms). Отдельные budgets/deadlines, без
-модификации production cache/history/Pairs; правила и registries — данные YAML.
-Production coverage v0 — complete + counts + reason, не выдуманная per-field
-полнота. PrivateCopy не повышает Coverage исходного запроса.
-
-Нужны terminal события успешного, отказанного, ошибочного, отменённого и partial
-обмена. Данные: schema, instance/request/attempt/event IDs; revision; timestamps,
-direction/format/endpoint/status/reason/stage; full bytes/findings до truncation;
-mask/observe/cache timings; Coverage/reason/observe_skipped; bounded captures
-четырёх видов с completeness; offsets input/output/decoded, SSE frames/source
-parts, provenance source flow, rule revision, replacement/fingerprint и
-covered_by/observed/shadowed. Финальный wire и confirmed delivered bytes
-добавляет host. Engine output без подтверждения не является доставкой.
-Capture ограничивается до allocation, originals policy до очереди. В export
-нет Pairs и StateSnapshot; durable restoration history W9 отдельно от журнала.
-
-### Сверка 06 §3.4 / §5 и 08 §1
-
-1. В 06 указан один общий Evaluate без EvaluationRequest детализации; 08
-   справедливо требует 4–5 сценариев. Выше зафиксированы пять режимов.
-   Одного DetectSample и production walker недостаточно для privateCopy и
-   historical snippets. Это обязательство S2/S9, сервисные DTO S3 готовы.
-2. Event 06 содержит findings/capture/coverage, но не перечисляет full
-   counters, timings, immutable source, terminal outcome и подробные offsets.
-   S3 требует их явно для паритета 05 §1 и 08 (ConfirmedThrough, четыре тела,
-   partial/reason). Это уточнение, не требование журналировать каждый stream chunk.
-3. Поля Delivery/Sequence в эскизе 06 не означают обязательные уровни доставки:
-   итоговый 00 исключает delivery levels из engine v0. В S3 нет engine Delivery
-   enum; stage и nullable ConfirmedThrough — диагностические сведения хоста.
-   Неизвестное состояние отображается как неизвестное.
-4. EncodedPairs/ConfigProvider.Watch из раннего эскиза 06 к консоли не переходят;
-   итоговый план/08 выбирают typed state в engine, кодек W9 и control-only I/O.
-5. S3 не реализует Evaluate, compile, store или privacy: это S8/S9 поверх S2.
-   Отдельная ветка S2 в этой рабочей копии отсутствует; совместимость с её
-   фактическими типами надо проверить при интеграции по этой таблице.
+Поля layout нейтральны к host: RuleSource.Console означает runtime overlay,
+Pack — логический bundle, Set — логическая группа, RulesFile — имя overlay
+в control storage, MaskStyle — стиль маркеров engine. Они одинаковы для proxy
+и CPA и не дают доступа к произвольным файлам. Replay capability сохраняется:
+она показывает наличие полных retained bodies и разрешённого backtest, не SSE.
 
 ## Миграционная заметка и критерии передачи
 
@@ -449,9 +362,9 @@ authenticated subject отделён от label; auth обязателен на 
 
 S8 переносит реализацию и SQLite без сброса истории, строит adapters к engine
 и host, обеспечивает CAS/audit/privacy/лимиты и паритет DTO. S13 переносит UI,
-строит base-path transport и вход L/M/S. S5 реализует описанный bridge/gateway.
+строит base-path transport и вход L/M/S. S5 реализует мост MC к listener и management issuer.
 До этого все операции намеренно недоступны. Перед реализацией S8 стоит
-утвердить serializer для чувствительных wire-полей и сопоставить engine event
+использовать auth_wire.go только на auth endpoints и сопоставить engine event
 с этой матрицей; добавление полного enterprise IAM не требуется.
 
 Проверки S3: gofmt -l ., go vet ./..., go test ./... внутри console.

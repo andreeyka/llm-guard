@@ -43,12 +43,6 @@ func (UnimplementedServices) HitSnippet(context.Context, SnippetRequest) (Snippe
 	return Snippet{}, ErrNotImplemented
 }
 
-var _ JournalSink = UnimplementedServices{}
-
-func (UnimplementedServices) Accept(context.Context, JournalEvent) (Acceptance, error) {
-	return Acceptance{}, ErrNotImplemented
-}
-
 var _ RulesService = UnimplementedServices{}
 
 func (UnimplementedServices) Catalog(context.Context, Request) (Catalog, error) {
