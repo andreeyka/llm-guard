@@ -351,3 +351,64 @@ func TestFingerprintMigrationWithoutRecordedEpochs(t *testing.T) {
 		t.Fatal("fingerprint changed")
 	}
 }
+
+func TestFingerprintMigrationRejectsForeignKeyDirectory(t *testing.T) {
+	for _, source := range []string{"secrets", "versions"} {
+		t.Run(source, func(t *testing.T) {
+			dir, k, salt, _ := legacyFingerprintFixture(t)
+			path := filepath.Join(dir, "journal.db")
+			if source == "versions" {
+				key, err := k.Lookup(context.Background(), "1")
+				must(t, err)
+				encrypted, err := seal(key, versionID("r", "v1"), "rule_yaml", []byte("rule: retained"))
+				must(t, err)
+				db, err := sql.Open(journalDriver, path)
+				must(t, err)
+				_, err = db.Exec("DELETE FROM secrets; INSERT INTO versions VALUES('r','v1',?,'1')", encrypted)
+				must(t, err)
+				must(t, db.Close())
+			}
+			before, err := os.ReadFile(path)
+			must(t, err)
+			foreign := FileKeys{Dir: filepath.Join(filepath.Dir(dir), "foreign-keys"), Epoch: "1"}
+			must(t, foreign.Create())
+			originalKey, err := os.ReadFile(filepath.Join(foreign.Dir, "journal-1.key"))
+			must(t, err)
+			s, err := Open(dir, time.Hour, time.Now, foreign)
+			if s != nil {
+				s.Close()
+			}
+			if !errors.Is(err, ErrKeyUnavailable) {
+				t.Errorf("expected key error, got %v", err)
+			}
+			after, err := os.ReadFile(path)
+			must(t, err)
+			if !bytes.Equal(before, after) {
+				t.Error("failed Open changed journal.db")
+			}
+			files, err := os.ReadDir(foreign.Dir)
+			must(t, err)
+			if len(files) != 1 || files[0].Name() != "journal-1.key" {
+				t.Errorf("foreign directory changed: %v", files)
+			}
+			retainedKey, err := os.ReadFile(filepath.Join(foreign.Dir, "journal-1.key"))
+			must(t, err)
+			if !bytes.Equal(originalKey, retainedKey) {
+				t.Error("foreign encryption key changed")
+			}
+			db, err := sql.Open(journalDriver, path)
+			must(t, err)
+			var version int
+			var retainedSalt []byte
+			must(t, db.QueryRow("PRAGMA user_version").Scan(&version))
+			err = db.QueryRow("SELECT value FROM meta WHERE key='value_salt'").Scan(&retainedSalt)
+			if err != nil || version != 4 || !bytes.Equal(retainedSalt, salt) {
+				t.Errorf("migration committed: version=%d err=%v", version, err)
+			}
+			must(t, db.Close())
+			s, err = Open(dir, time.Hour, time.Now, k)
+			must(t, err)
+			must(t, s.Close())
+		})
+	}
+}

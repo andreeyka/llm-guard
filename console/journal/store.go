@@ -181,6 +181,10 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 // configured next epoch that Open may still need to provision. Check the small
 // lifetime ledger first so normal migrations do not scan retained ciphertext.
 func (s *Store) checkMigrationEncryptionKey(ctx context.Context) error {
+	var hasCiphertext bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM secrets) OR EXISTS(SELECT 1 FROM versions)").Scan(&hasCiphertext); err != nil {
+		return err
+	}
 	found := false
 	for _, query := range []string{
 		"SELECT epoch FROM epoch_usage",
@@ -191,25 +195,40 @@ func (s *Store) checkMigrationEncryptionKey(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		var epochs []string
 		for rows.Next() {
 			var epoch string
 			if err = rows.Scan(&epoch); err != nil {
 				rows.Close()
 				return err
 			}
-			found = true
-			key, lookupErr := s.keys.Lookup(ctx, epoch)
-			if lookupErr != nil {
-				continue
-			}
-			if _, err = aead(key); err == nil {
-				return rows.Close()
-			}
+			epochs = append(epochs, epoch)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return err
+		}
+		// Release the sole SQL connection before reading a sample for each key.
+		for _, epoch := range epochs {
+			found = true
+			key, lookupErr := s.keys.Lookup(ctx, epoch)
+			if lookupErr != nil || key.ID != epoch {
+				continue
+			}
+			if _, err = aead(key); err != nil {
+				continue
+			}
+			if !hasCiphertext {
+				return nil
+			}
+			matched, err := s.authenticateMigrationKey(ctx, key)
+			if err != nil {
+				return err
+			}
+			if matched {
+				return nil
+			}
 		}
 	}
 	if !found {
@@ -218,7 +237,29 @@ func (s *Store) checkMigrationEncryptionKey(ctx context.Context) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("%w: no recorded journal encryption epoch is available for migration", ErrKeyUnavailable)
+	return fmt.Errorf("%w: no recorded journal encryption key can authenticate the journal for migration; check key_dir", ErrKeyUnavailable)
+}
+
+// authenticateMigrationKey checks one retained cell with its original AAD.
+// Epochs without retained cells cannot prove ownership of a nonempty journal.
+func (s *Store) authenticateMigrationKey(ctx context.Context, key Key) (bool, error) {
+	var id, kind string
+	var data []byte
+	err := s.db.QueryRowContext(ctx, "SELECT owner,kind,data FROM secrets WHERE epoch=? LIMIT 1", key.ID).Scan(&id, &kind, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		var rule, revision string
+		err = s.db.QueryRowContext(ctx, "SELECT rule_id,revision,yaml FROM versions WHERE epoch=? LIMIT 1", key.ID).Scan(&rule, &revision, &data)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		id, kind = versionID(rule, revision), "rule_yaml"
+	}
+	if err != nil {
+		return false, err
+	}
+	plaintext, err := unseal(key, id, kind, data)
+	clear(plaintext)
+	return err == nil, nil
 }
 
 func (s *Store) checkEncryptionKey(ctx context.Context) error {
