@@ -10,9 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 const historyLimit = 100
@@ -45,7 +44,7 @@ type Status struct {
 
 type key struct{ kind, rule string }
 type Detector struct {
-	cfg      config.AlertsConfig
+	cfg      Config
 	now      func() time.Time
 	mu       sync.Mutex
 	active   map[key]Alert
@@ -55,7 +54,7 @@ type Detector struct {
 	dropped  uint64
 }
 
-func New(cfg config.AlertsConfig, now func() time.Time) *Detector {
+func New(cfg Config, now func() time.Time) *Detector {
 	d := &Detector{cfg: cfg, now: now, active: make(map[key]Alert)}
 	if cfg.Webhook.URL != "" {
 		d.queue = make(chan Alert, 64)

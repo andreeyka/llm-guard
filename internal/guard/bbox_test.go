@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 func TestEnhancedGeoJSONBoundingBox(t *testing.T) {

@@ -1,4 +1,4 @@
-package config
+package alerts
 
 import (
 	"errors"
@@ -7,7 +7,9 @@ import (
 	"time"
 )
 
-type AlertsConfig struct {
+// Config tunes the detector. The host decodes it from its own configuration
+// file (the proxy reads the `alerts:` section of config.yaml).
+type Config struct {
 	Interval time.Duration `yaml:"interval"`
 	Cooldown time.Duration `yaml:"cooldown"`
 	Spike    struct {
@@ -22,13 +24,16 @@ type AlertsConfig struct {
 	} `yaml:"webhook"`
 }
 
-func DefaultAlerts() AlertsConfig {
-	c := AlertsConfig{Interval: 5 * time.Minute, Cooldown: 6 * time.Hour, FalseShare: 0.2}
+// DefaultConfig returns the defaults applied before the host's overrides.
+func DefaultConfig() Config {
+	c := Config{Interval: 5 * time.Minute, Cooldown: 6 * time.Hour, FalseShare: 0.2}
 	c.Spike.Factor, c.Spike.MinHits = 3, 20
 	c.Webhook.Format, c.Webhook.Timeout = "json", 5*time.Second
 	return c
 }
-func (c AlertsConfig) validate() error {
+
+// Validate reports the first setting the detector cannot run with.
+func (c Config) Validate() error {
 	if c.Interval <= 0 || c.Cooldown <= 0 {
 		return errors.New("alerts.interval and alerts.cooldown must be positive")
 	}

@@ -3,8 +3,8 @@ package inspector
 import (
 	"context"
 	"encoding/json"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"net/http/httptest"
 	"os"
 	"path/filepath"

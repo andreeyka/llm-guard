@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"llm-guard/internal/access"
 )
 
 const (
@@ -27,7 +25,7 @@ const (
 // public so the browser can draw the sign-in screen; they hold no journal data.
 // Everything else needs a session cookie from POST /api/v1/session or an
 // Authorization: Bearer header. Loopback clients get no exemption.
-func RequireKey(next http.Handler, key access.Key, now func() time.Time) http.Handler {
+func RequireKey(next http.Handler, key Key, now func() time.Time) http.Handler {
 	assets, err := fs.Sub(webFiles, "web")
 	if err != nil {
 		panic(err)
@@ -46,8 +44,16 @@ func RequireKey(next http.Handler, key access.Key, now func() time.Time) http.Ha
 	})
 }
 
+// Key is the console credential held by the host. It never leaves the host:
+// the console only compares presented values and derives a cookie MAC from it.
+// access.Key in the proxy implements it.
+type Key interface {
+	Match(presented string) bool
+	Derive(label string) []byte
+}
+
 type consoleAuth struct {
-	key access.Key
+	key Key
 	mac []byte
 	now func() time.Time
 }

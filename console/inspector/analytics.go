@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 // Analytics aggregates the journal per rule. *journal.Store implements it.

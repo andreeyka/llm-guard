@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"llm-guard/internal/rulesmgr"
 )
 
 func (h handlers) changeException(w http.ResponseWriter, r *http.Request) {

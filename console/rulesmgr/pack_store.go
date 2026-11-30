@@ -12,9 +12,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"llm-guard/internal/config"
-	"llm-guard/internal/rulebundle"
 )
 
 // Only content addresses reach filesystem paths. Versions are publisher-supplied labels.
@@ -38,7 +37,7 @@ type installation struct {
 }
 
 type managedSource struct {
-	config              config.RemoteConfig
+	config              rulebundle.Remote
 	id, display, update string
 	remote              bool
 	// Mutable fields below are protected by the manager lock.
@@ -120,7 +119,7 @@ func (m *Manager) saveManifest(replace *managedSource, next installation) error 
 	return nil
 }
 
-func (m *Manager) addSource(c config.RemoteConfig, mode string, remote bool) error {
+func (m *Manager) addSource(c rulebundle.Remote, mode string, remote bool) error {
 	display := c.Location.Source
 	if u, err := url.Parse(display); err == nil && u.Host != "" {
 		u.RawQuery = ""
@@ -147,9 +146,9 @@ func (m *Manager) addSource(c config.RemoteConfig, mode string, remote bool) err
 	return nil
 }
 
-func (m *Manager) initSources(packs []config.PackConfig, remote *config.RemoteConfig) error {
+func (m *Manager) initSources(packs []rulebundle.Pack, remote *rulebundle.Remote) error {
 	for _, p := range packs {
-		if err := m.addSource(p.RemoteConfig, p.Update, false); err != nil {
+		if err := m.addSource(p.Remote, p.Update, false); err != nil {
 			return err
 		}
 	}

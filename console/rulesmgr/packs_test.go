@@ -10,9 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/config"
-	"llm-guard/internal/rulebundle"
 )
 
 func packFile(t *testing.T, path, version, action string) {
@@ -29,8 +28,8 @@ func TestPackReviewInstallAndOfflineRollback(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(t.TempDir(), "pack.yaml")
 			packFile(t, path, "v1", "observe")
-			source := config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}
-			packs := []config.PackConfig{{RemoteConfig: source, Update: mode}}
+			source := rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}
+			packs := []rulebundle.Pack{{Remote: source, Update: mode}}
 			start := func() *Manager {
 				m, err := NewWithSources(dir, false, t.TempDir(), false, packs, nil)
 				if err != nil {
@@ -103,7 +102,7 @@ func TestRemoteRetainsLastGoodCatalog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "remote.yaml")
 	writeRules(t, dir, "ignored.yaml", []byte("broken: true"))
 	packFile(t, path, "one", "observe")
-	remote := &config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}
+	remote := &rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}
 	m, err := NewWithSources(dir, false, t.TempDir(), false, nil, remote)
 	if err != nil {
 		t.Fatal(err)
@@ -145,9 +144,9 @@ func TestPackPollingAfterModeChange(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "pack.yaml")
 	packFile(t, path, "first", "observe")
-	cfg := config.PackConfig{RemoteConfig: config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}, Update: "manual"}
+	cfg := rulebundle.Pack{Remote: rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}, Update: "manual"}
 	start := func() *Manager {
-		m, err := NewWithSources(dir, false, t.TempDir(), false, []config.PackConfig{cfg}, nil)
+		m, err := NewWithSources(dir, false, t.TempDir(), false, []rulebundle.Pack{cfg}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,8 +168,8 @@ func TestLocalPackSourceInsideRulesDir(t *testing.T) {
 	path := filepath.Join(dir, "team.yaml")
 	packFile(t, path, "v1", "observe")
 	writeRules(t, dir, "project.yaml", []byte("version: 2\nrules: [{id: email, override: true, action: disabled}]"))
-	cfg := config.PackConfig{RemoteConfig: config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}, Update: "manual"}
-	m, err := NewWithSources(dir, false, t.TempDir(), false, []config.PackConfig{cfg}, nil)
+	cfg := rulebundle.Pack{Remote: rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}, Update: "manual"}
+	m, err := NewWithSources(dir, false, t.TempDir(), false, []rulebundle.Pack{cfg}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +187,7 @@ func TestRemoteLastFetchSurvivesOfflineRestart(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "team.yaml")
 	packFile(t, path, "v1", "observe")
-	cfg := &config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}
+	cfg := &rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}
 	m, err := NewWithSources(dir, false, t.TempDir(), false, nil, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +215,8 @@ func TestPackFailureKeepsDiskErrorVisible(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(t.TempDir(), "team.yaml")
 	packFile(t, path, "one", "observe")
-	p := config.PackConfig{RemoteConfig: config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}, Update: "auto"}
-	m, err := NewWithSources(dir, false, t.TempDir(), false, []config.PackConfig{p}, nil)
+	p := rulebundle.Pack{Remote: rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}, Update: "auto"}
+	m, err := NewWithSources(dir, false, t.TempDir(), false, []rulebundle.Pack{p}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +242,7 @@ func TestPackFailureKeepsDiskErrorVisible(t *testing.T) {
 
 func TestBundleBootstrapIsOneCatalogInConfigOrder(t *testing.T) {
 	dir, upstream := t.TempDir(), t.TempDir()
-	mk := func(name, action string) config.RemoteConfig {
+	mk := func(name, action string) rulebundle.Remote {
 		path := filepath.Join(upstream, name+".yaml")
 		b := rulebundle.Bundle{Format: 1, Name: name, Version: "release/1", Files: []rulebundle.File{
 			{Name: "policy.yaml", Content: fmt.Sprintf("version: 2\nrules: [{id: email, override: true, action: %s}]\n", action)},
@@ -255,9 +254,9 @@ func TestBundleBootstrapIsOneCatalogInConfigOrder(t *testing.T) {
 		if err = os.WriteFile(path, data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		return config.RemoteConfig{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: config.SourceInterval(time.Minute)}
+		return rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}, Interval: rulebundle.Interval(time.Minute)}
 	}
-	packs := []config.PackConfig{{RemoteConfig: mk("first", "disabled"), Update: "manual"}, {RemoteConfig: mk("second", "observe"), Update: "manual"}}
+	packs := []rulebundle.Pack{{Remote: mk("first", "disabled"), Update: "manual"}, {Remote: mk("second", "observe"), Update: "manual"}}
 	remote := mk("common", "bad")
 	if _, err := NewWithSources(dir, false, t.TempDir(), false, packs, &remote); err == nil {
 		t.Fatal("invalid final bundle installed")

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -23,13 +24,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/andreeyka/llm-guard/engine/ruleset"
-	"llm-guard/internal/config"
-	"llm-guard/internal/endpoints"
 )
 
 // Snapshot is immutable after publication. Consumers retain it for a whole flow.
@@ -127,7 +127,7 @@ func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, op
 	return NewWithSources(ruleDir, optionalRules, endpointDir, optionalEndpoints, nil, nil, listeners...)
 }
 
-func NewWithSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []config.PackConfig, remote *config.RemoteConfig, listeners ...func(Change)) (*Manager, error) {
+func NewWithSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []rulebundle.Pack, remote *rulebundle.Remote, listeners ...func(Change)) (*Manager, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, listeners: listeners}
 	if err := m.initSources(packs, remote); err != nil {
 		return nil, err
@@ -143,7 +143,7 @@ func Check(ruleDir string, optionalRules bool, endpointDir string, optionalEndpo
 	return CheckSources(ruleDir, optionalRules, endpointDir, optionalEndpoints, nil, nil)
 }
 
-func CheckSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []config.PackConfig, remote *config.RemoteConfig) (Status, error) {
+func CheckSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []rulebundle.Pack, remote *rulebundle.Remote) (Status, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, readOnly: true}
 	if err := m.initSources(packs, remote); err != nil {
 		m.failed(TriggerManual, nil, err)

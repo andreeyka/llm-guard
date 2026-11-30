@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/alerts"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulehistory"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/alerts"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulehistory"
-	"llm-guard/internal/rulesmgr"
 )
 
 //go:embed web

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 func TestRuleAnalyticsHonourJournalPrivacy(t *testing.T) {

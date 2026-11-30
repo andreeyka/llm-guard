@@ -3,8 +3,7 @@ package alerts
 import (
 	"context"
 	"encoding/json"
-	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +27,7 @@ func TestWebhook(t *testing.T) {
 				http.Error(w, "sensitive response", 503)
 			}))
 			defer server.Close()
-			cfg := config.DefaultAlerts()
+			cfg := DefaultConfig()
 			cfg.Webhook.URL = server.URL + "/secret-token"
 			cfg.Webhook.Format = format
 			d := New(cfg, time.Now)

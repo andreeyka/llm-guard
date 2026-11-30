@@ -1,7 +1,7 @@
 package guard
 
 import (
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"net/http"
 	"net/url"
 	"os"

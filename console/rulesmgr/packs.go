@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"llm-guard/internal/rulebundle"
 )
 
 var ErrPackPreview = errors.New("Набор или каталог изменился. Просмотрите изменения заново.")

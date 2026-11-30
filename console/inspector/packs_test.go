@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 type packRecorder struct {

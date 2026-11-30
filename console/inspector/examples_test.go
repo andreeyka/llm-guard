@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 func TestSnippetUsesVerifiedNestedFieldAndWireCoordinates(t *testing.T) {

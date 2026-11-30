@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 
+	"github.com/andreeyka/llm-guard/console/journal"
 	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
 )
 
 func TestObserveRulesRecordWithoutMasking(t *testing.T) {

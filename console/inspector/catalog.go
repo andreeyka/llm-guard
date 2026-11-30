@@ -7,10 +7,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
 )
 
 // WithCatalog also exposes the currently loaded rules before their first exchange.

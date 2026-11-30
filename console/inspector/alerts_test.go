@@ -2,7 +2,7 @@ package inspector
 
 import (
 	"encoding/json"
-	"llm-guard/internal/alerts"
+	"github.com/andreeyka/llm-guard/console/alerts"
 	"net/http/httptest"
 	"testing"
 )

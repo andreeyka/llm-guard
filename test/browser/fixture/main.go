@@ -22,9 +22,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/inspector"
+	"github.com/andreeyka/llm-guard/console/journal"
 	"llm-guard/internal/access"
-	"llm-guard/internal/inspector"
-	"llm-guard/internal/journal"
 )
 
 // fixtureConsoleKey is the synthetic key of the console served on 127.0.0.1:19443.

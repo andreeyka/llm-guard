@@ -14,11 +14,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/detect"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/endpoints"
-	"llm-guard/internal/rulesmgr"
 )
 
 // The editor endpoints exist only with rules.console: write, next to the switch.

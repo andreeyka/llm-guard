@@ -1,14 +1,16 @@
 package inspector
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"llm-guard/internal/access"
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 const (
@@ -23,10 +25,7 @@ type authFixture struct {
 }
 
 func newAuthFixture(t *testing.T) *authFixture {
-	key, err := access.ParseKey("LLM_GUARD_ADMIN_KEY", consoleKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := hexKey(consoleKey)
 	f := &authFixture{t: t, now: time.Unix(1_800_000_000, 0)}
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses"}}
 	inner := NewHandler(store, func() Status { return Status{ConsoleAuth: true} })
@@ -151,4 +150,18 @@ func TestConsoleSessionRejectsCrossSiteAndMalformedRequests(t *testing.T) {
 	if curl := f.do(http.MethodPost, sessionPath, body, map[string]string{"Content-Type": "application/json"}); curl.Code != 204 {
 		t.Fatalf("non-browser client: %d", curl.Code)
 	}
+}
+
+// hexKey is the test credential: the host's access.Key compares the decoded
+// bytes by digest, which equal hex strings model exactly.
+type hexKey string
+
+func (k hexKey) Match(presented string) bool {
+	return subtle.ConstantTimeCompare([]byte(k), []byte(strings.ToLower(presented))) == 1
+}
+
+func (k hexKey) Derive(label string) []byte {
+	m := hmac.New(sha256.New, []byte(k))
+	m.Write([]byte(label))
+	return m.Sum(nil)
 }

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/rulesmgr"
 )
 
 type promotionRecorder struct {

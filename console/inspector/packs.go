@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine/catalog"
 	"github.com/andreeyka/llm-guard/engine/domain"
-	"llm-guard/internal/rulesmgr"
 )
 
 type packRuleChange struct {

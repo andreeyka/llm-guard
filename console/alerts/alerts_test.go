@@ -3,9 +3,8 @@ package alerts
 import (
 	"context"
 	"errors"
-	"llm-guard/internal/config"
-	"llm-guard/internal/journal"
-	"llm-guard/internal/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"testing"
 	"time"
 )
@@ -21,7 +20,7 @@ func (j *fakeJournal) AlertStats(context.Context, time.Time) (journal.AlertStats
 
 func TestConditionsAndCooldown(t *testing.T) {
 	now := time.Unix(10000, 0)
-	cfg := config.DefaultAlerts()
+	cfg := DefaultConfig()
 	j := &fakeJournal{stats: journal.AlertStats{Flows: 10, Skipped: 2, BaselineHours: 24, HasBaselineTraffic: true, Rules: []journal.AlertRule{{Rule: "a", Hour: 60, Previous: 480, Day: 100, FalseHits: 21}, {Rule: "b", Previous: 480}}}}
 	d := New(cfg, func() time.Time { return now })
 	check := func(want int) {
@@ -60,7 +59,7 @@ func TestConditionsAndCooldown(t *testing.T) {
 	check(0)
 }
 func TestReloadEdges(t *testing.T) {
-	cfg := config.DefaultAlerts()
+	cfg := DefaultConfig()
 	cfg.Webhook.URL = "https://example.test"
 	now := time.Now()
 	d := New(cfg, func() time.Time { return now })
@@ -75,7 +74,7 @@ func TestReloadEdges(t *testing.T) {
 }
 
 func TestHistoryLimitAndOverflow(t *testing.T) {
-	cfg := config.DefaultAlerts()
+	cfg := DefaultConfig()
 	cfg.Webhook.URL = "https://example.test"
 	d := New(cfg, time.Now)
 	for i := 0; i < 110; i++ {
@@ -99,7 +98,7 @@ func TestSpikeBaseline(t *testing.T) {
 		{"old journal without baseline traffic", 24, false, false}, {"new rule with established traffic", 6, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := New(config.DefaultAlerts(), time.Now)
+			d := New(DefaultConfig(), time.Now)
 			j := &fakeJournal{stats: journal.AlertStats{Flows: 1, BaselineHours: tc.hours, HasBaselineTraffic: tc.traffic, Rules: []journal.AlertRule{{Rule: "email", Hour: 32}, {Rule: "quiet", Previous: 960}}}}
 			d.evaluate(t.Context(), j)
 			s := d.Snapshot()

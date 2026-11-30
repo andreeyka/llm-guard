@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/journal"
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 type fixtureStore struct {

@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
-	"llm-guard/internal/rulesmgr"
 	"net"
 	"net/http"
 	"net/http/httptest"
