@@ -217,7 +217,10 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 		return errors.New("unsupported websocket scheme")
 	}
 	target.User = nil
-	dialReq := req.Clone(req.Context())
+	// Bound the entire upstream setup, including a configured proxy handshake.
+	ctx, cancel := context.WithTimeout(req.Context(), wsHandshakeTimeout)
+	defer cancel()
+	dialReq := req.Clone(ctx)
 	dialReq.URL = &target
 	dialReq.Host = target.Host
 
@@ -227,7 +230,7 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 	connCtx.closeAfterResponse = true
 
 	// 步骤 1: 获取上游连接
-	plainConn, err := h.proxy.getUpstreamConn(req.Context(), dialReq)
+	plainConn, err := h.proxy.getUpstreamConn(ctx, dialReq)
 	if err != nil {
 		writeUpstreamFailure(res, nil, err)
 		return err
@@ -261,7 +264,7 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 	}
 
 	upstreamHeader := cloneHeaderWithoutWSHandshake(req.Header)
-	serverWS, response, err := dialer.DialContext(req.Context(), target.String(), upstreamHeader)
+	serverWS, response, err := dialer.DialContext(ctx, target.String(), upstreamHeader)
 	if err != nil {
 		writeUpstreamFailure(res, response, err)
 		return err

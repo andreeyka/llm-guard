@@ -21,7 +21,12 @@ import (
 
 func wsTestProxy(t *testing.T, addons ...Addon) *websocket.Dialer {
 	t.Helper()
-	p, err := NewProxy(&Options{CaRootPath: t.TempDir(), SslInsecure: true})
+	return wsTestProxyOptions(t, &Options{CaRootPath: t.TempDir(), SslInsecure: true}, addons...)
+}
+
+func wsTestProxyOptions(t *testing.T, options *Options, addons ...Addon) *websocket.Dialer {
+	t.Helper()
+	p, err := NewProxy(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,8 +243,10 @@ func TestWebSocketHandshakeTimeout(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
 	defer s.Close()
 	defer close(release)
-	d := wsTestProxy(t)
+	observe := &wsObserveFlow{flows: make(chan *Flow, 1)}
+	d := wsTestProxy(t, observe)
 	wsFailure(t, d, wsURL(s), 504, "upstream_timeout")
+	wsWaitFlowDone(t, observe)
 }
 
 func TestWebSocketPassThroughStreamsFrames(t *testing.T) {
@@ -391,6 +398,115 @@ func TestWebSocketRejectedUpgradeClosesTLSTunnel(t *testing.T) {
 			}
 			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 				t.Fatalf("connection remained open: %v", err)
+			}
+		})
+	}
+}
+
+// wsObserveFlow lets timeout tests wait for serve's final defer, without
+// counting unrelated goroutines belonging to the test HTTP servers.
+type wsObserveFlow struct {
+	BaseAddon
+	flows chan *Flow
+}
+
+func (a *wsObserveFlow) Requestheaders(f *Flow) {
+	if isWebSocketUpgrade(f.Request.raw) {
+		a.flows <- f
+	}
+}
+func wsWaitFlowDone(t *testing.T, a *wsObserveFlow) {
+	t.Helper()
+	select {
+	case f := <-a.flows:
+		select {
+		case <-f.Done():
+		case <-time.After(time.Second):
+			t.Fatal("WebSocket handler did not finish")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WebSocket handler did not start")
+	}
+}
+
+func wsAbsoluteUpgrade(t *testing.T, d *websocket.Dialer, target string) (net.Conn, *http.Response, error) {
+	t.Helper()
+	proxyURL, err := d.Proxy(&http.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", proxyURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &http.Request{Method: "GET", URL: u, Host: u.Host, Header: http.Header{
+		"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="},
+	}}
+	if err = req.WriteProxy(conn); err != nil {
+		return conn, nil, err
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), req)
+	return conn, res, err
+}
+
+func TestWebSocketUpstreamProxyHandshakeTimeout(t *testing.T) {
+	old := wsHandshakeTimeout
+	wsHandshakeTimeout = 100 * time.Millisecond
+	defer func() { wsHandshakeTimeout = old }()
+	for _, scheme := range []string{"http", "https", "socks5"} {
+		t.Run(scheme, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			accepted := make(chan net.Conn, 1)
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- c
+				defer c.Close()
+				io.Copy(io.Discard, c)
+			}()
+			defer func() {
+				ln.Close()
+				select {
+				case c := <-accepted:
+					c.Close()
+				default:
+				}
+				<-stopped
+			}()
+			observe := &wsObserveFlow{flows: make(chan *Flow, 1)}
+			d := wsTestProxyOptions(t, &Options{CaRootPath: t.TempDir(), Upstream: scheme + "://" + ln.Addr().String(), SslInsecure: true}, observe)
+			started := time.Now()
+			_, res, err := wsAbsoluteUpgrade(t, d, "ws://127.0.0.1:1/socket")
+			if err != nil {
+				t.Fatalf("upstream proxy did not time out: %v", err)
+			}
+			defer res.Body.Close()
+			body, _ := io.ReadAll(res.Body)
+			if res.StatusCode != 504 || !strings.Contains(string(body), "upstream_timeout") {
+				t.Fatalf("%s: %s", res.Status, body)
+			}
+			if time.Since(started) > time.Second {
+				t.Fatal("upstream proxy exceeded handshake timeout allowance")
+			}
+			wsWaitFlowDone(t, observe)
+			select {
+			case <-stopped:
+			case <-time.After(time.Second):
+				t.Fatal("upstream proxy connection remained open")
 			}
 		})
 	}

@@ -134,8 +134,11 @@ REL-PROXY-09: each message pump recovers panics, logs the stack and returns a
 1011 `internal_error` close to the client and relay. Both pumps finish before
 `End`, which is now deferred so handler panics also release relay resources.
 
-REL-PROXY-10: upstream handshakes use the request context, a 30-second timeout
-and TLS 1.2 minimum. Before client upgrade, refusal yields 502
+REL-PROXY-10: upstream handshakes use the request context, a shared 30-second timeout
+and TLS 1.2 minimum. The deadline covers `getUpstreamConn` as well as the
+WebSocket handshake, including HTTP CONNECT, HTTPS and SOCKS5 upstream
+proxies. Tests cover silent proxies of all three types and wait for the flow
+to finish and the upstream connection to close. Before client upgrade, refusal yields 502
 `upstream_refused_upgrade`, timeout yields 504 `upstream_timeout`, and other
 connection failures yield 502 `upstream_unavailable`. Responses are JSON with
 `Connection: close`; upstream response bodies and headers are not forwarded.
