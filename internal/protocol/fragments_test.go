@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func TestFragmentSelection(t *testing.T) {

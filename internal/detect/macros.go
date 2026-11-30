@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"llm-guard/internal/alias"
-	"llm-guard/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/alias"
+	"github.com/andreeyka/llm-guard/engine/geocoord"
 )
 
 // Macro is a named expression that a rule pattern writes as {{name}}. Long

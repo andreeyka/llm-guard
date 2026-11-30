@@ -24,10 +24,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/config"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
 	"llm-guard/rules"
 )

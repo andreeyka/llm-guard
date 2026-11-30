@@ -1,7 +1,7 @@
 package detect
 
 import (
-	"llm-guard/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
 	"strings"
 )
 

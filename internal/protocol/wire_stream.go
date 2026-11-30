@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"strings"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/payload"
-	"llm-guard/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/payload"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
 )
 
 type heldFrame struct {

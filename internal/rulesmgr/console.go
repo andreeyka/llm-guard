@@ -13,9 +13,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 )
 
 // RulesFile is the layer the console owns. It applies on top of every

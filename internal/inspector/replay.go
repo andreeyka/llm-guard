@@ -4,8 +4,8 @@ import (
 	"cmp"
 	"context"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/endpoints"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/protocol"

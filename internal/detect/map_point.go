@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"llm-guard/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/geocoord"
 )
 
 // A map link carries its point in well-known places. The uri grammar splits

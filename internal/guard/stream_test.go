@@ -3,11 +3,11 @@ package guard
 import (
 	"bytes"
 	"fmt"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/state"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/protocol"
-	"llm-guard/internal/state"
 	"net/http"
 	"strings"
 	"testing"

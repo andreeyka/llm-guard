@@ -2,8 +2,8 @@ package detect
 
 import (
 	"context"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
 	"math/rand"
 	"reflect"
 	"regexp"

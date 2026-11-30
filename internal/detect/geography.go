@@ -8,7 +8,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
-	"llm-guard/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/geocoord"
 )
 
 func publicDomainName(raw string) bool {

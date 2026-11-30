@@ -3,9 +3,9 @@ package guard
 import (
 	"context"
 	"fmt"
+	"github.com/andreeyka/llm-guard/engine/payload"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/payload"
 	"llm-guard/internal/rulesmgr"
 	"os"
 	"path/filepath"
@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/protocol"
 )
 

@@ -2,8 +2,8 @@ package payload
 
 import (
 	"context"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/placeholder"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
 	"sort"
 	"strings"
 )

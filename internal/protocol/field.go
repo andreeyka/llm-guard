@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/geocoord"
 )
 
 // Field is one value that the rules read: a text the wire format selects, a

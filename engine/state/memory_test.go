@@ -2,7 +2,7 @@ package state
 
 import (
 	"context"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"testing"
 	"time"
 )

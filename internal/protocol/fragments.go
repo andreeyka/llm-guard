@@ -3,7 +3,7 @@ package protocol
 import (
 	"context"
 	"errors"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"strconv"
 )
 

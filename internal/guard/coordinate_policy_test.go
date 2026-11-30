@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
 )
 
 // A structure is one field at the path of its object or array, read by the

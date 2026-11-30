@@ -2,7 +2,7 @@ package catalog
 
 import (
 	"fmt"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"maps"
 	"slices"
 	"strconv"

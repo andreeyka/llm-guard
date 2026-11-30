@@ -3,8 +3,8 @@ package guard
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"io"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/protocol"
 	"strings"
 	"testing"

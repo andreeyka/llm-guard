@@ -14,8 +14,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/geocoord"
 )
 
 // Candidate contains only complete renderings. Register every form together so a

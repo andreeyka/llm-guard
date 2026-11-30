@@ -1,9 +1,9 @@
 package detect
 
 import (
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/placeholder"
 	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
-	"llm-guard/internal/placeholder"
 	"regexp"
 	"sort"
 	"strings"

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/rulebundle"
 )
 

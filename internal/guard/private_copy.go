@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/payload"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
-	"llm-guard/internal/payload"
 	"llm-guard/internal/protocol"
 )
 

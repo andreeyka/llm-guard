@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 
 	"gopkg.in/yaml.v3"
 )

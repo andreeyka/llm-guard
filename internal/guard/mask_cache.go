@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 )
 
 // One store owns both kinds of records, including staged records and entries

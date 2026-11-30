@@ -2,8 +2,8 @@ package detect
 
 import (
 	"errors"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
-	"llm-guard/internal/domain"
 	"regexp"
 	"regexp/syntax"
 	"slices"

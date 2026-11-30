@@ -5,8 +5,8 @@ import (
 	"encoding/binary"
 	"slices"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/protocol"
 )
 

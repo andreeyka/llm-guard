@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/alerts"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"llm-guard/internal/rulehistory"
 	"llm-guard/internal/rulesmgr"

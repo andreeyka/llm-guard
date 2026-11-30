@@ -7,10 +7,10 @@ import (
 	"net/netip"
 	"os"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/access"
 	"llm-guard/internal/acmeip"
 	"llm-guard/internal/config"
-	"llm-guard/internal/domain"
 )
 
 // certificates serves the shared certificate to both listeners. It is either

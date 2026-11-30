@@ -2,7 +2,7 @@ package guard
 
 import (
 	"encoding/json"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/endpoints"
 	"mime"
 	"net/http"

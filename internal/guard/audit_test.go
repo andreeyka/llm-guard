@@ -3,10 +3,10 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"io"
-	"llm-guard/internal/domain"
 	"llm-guard/internal/journal"
 	"net/http"
 	"path/filepath"

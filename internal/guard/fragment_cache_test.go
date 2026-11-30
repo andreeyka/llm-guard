@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"llm-guard/internal/domain"
-	"llm-guard/internal/state"
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/state"
 )
 
 func cacheForFragments(t *testing.T) *maskCache {

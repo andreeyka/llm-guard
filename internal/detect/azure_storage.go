@@ -2,7 +2,7 @@ package detect
 
 import (
 	"encoding/base64"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"net/url"
 	"strings"
 	"time"

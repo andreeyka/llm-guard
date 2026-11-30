@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 // Member names of a point, with true for longitude.

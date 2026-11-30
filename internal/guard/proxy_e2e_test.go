@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
-	"llm-guard/internal/domain"
 )
 
 // Each case traverses the real proxy listener and an independent HTTP server.

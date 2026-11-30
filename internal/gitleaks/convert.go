@@ -10,9 +10,9 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"llm-guard/internal/catalog"
 	"llm-guard/internal/detect"
-	"llm-guard/internal/domain"
 
 	"gopkg.in/yaml.v3"
 )

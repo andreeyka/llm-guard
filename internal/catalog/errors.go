@@ -2,7 +2,7 @@ package catalog
 
 import (
 	"fmt"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 // ConfigErrorKind is a closed, non-sensitive configuration failure vocabulary.

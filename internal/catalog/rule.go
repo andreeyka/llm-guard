@@ -3,7 +3,7 @@ package catalog
 import (
 	"errors"
 	"fmt"
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"maps"
 	"math"
 	"reflect"

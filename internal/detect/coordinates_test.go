@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 func TestCoordinateNotations(t *testing.T) {

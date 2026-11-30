@@ -3,8 +3,8 @@ package catalog
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/andreeyka/llm-guard/engine/domain"
 	"io/fs"
-	"llm-guard/internal/domain"
 	catalogdata "llm-guard/rules"
 	"maps"
 	"slices"

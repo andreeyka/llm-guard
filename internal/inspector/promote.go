@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"slices"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 type promotionIDs []domain.RuleID

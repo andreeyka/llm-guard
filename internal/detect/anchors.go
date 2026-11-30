@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"llm-guard/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/domain"
 )
 
 // Each side of a witness is bounded by both an alphabet and a maximum
