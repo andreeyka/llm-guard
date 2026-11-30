@@ -160,3 +160,8 @@ That socket was opened through getUpstreamConn and DialControl; no second
 socket is opened for TLS. TestAbsoluteHTTPSDialControl checks masking, early
 addon refusal, one controlled socket on success, and zero sockets when the
 control refuses, with both plain and public TLS entry settings.
+
+The record-version regression requires a successful MITM handshake in both
+certificate modes, rather than treating a handshake error as success.
+TestTargetFailedConnectClosesConnection verifies that a failed CONNECT closes
+the entry connection: a subsequent keep-alive request cannot inherit its authority.

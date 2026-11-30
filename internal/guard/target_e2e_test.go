@@ -159,8 +159,8 @@ func TestTLSRecordVersionStillIntercepted(t *testing.T) {
 				t.Fatalf("ClientHello escaped interception: %d connections, %d bytes", accepted.Load(), wire.Load())
 			}
 			if err != nil {
-				return
-			} // Closing an unsupported record is fail-closed.
+				t.Fatalf("MITM handshake failed: %v", err)
+			}
 			if _, err := c.ConnectionState().PeerCertificates[0].Verify(x509.VerifyOptions{Roots: roots, DNSName: "127.0.0.1"}); err != nil {
 				t.Fatalf("not a MITM certificate: %v", err)
 			}
@@ -310,5 +310,39 @@ func TestAbsoluteHTTPSDialControl(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A failed CONNECT closes the entry connection, so a subsequent request
+// cannot inherit its authority on keep-alive.
+func TestTargetFailedConnectClosesConnection(t *testing.T) {
+	var controls atomic.Int64
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), DialControl: func(string, string, syscall.RawConn) error {
+		controls.Add(1)
+		return errors.New("test: CONNECT denied")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dialTest(t, serveTestProxy(t, p))
+	defer c.Close()
+	br := bufio.NewReader(c)
+	fmt.Fprint(c, "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n")
+	r, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != 502 || !r.Close {
+		t.Fatalf("CONNECT status=%d close=%v", r.StatusCode, r.Close)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("connection not closed: %v", err)
+	}
+	if controls.Load() != 1 {
+		t.Fatalf("dial attempts: %d", controls.Load())
 	}
 }
