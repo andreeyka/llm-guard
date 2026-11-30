@@ -112,3 +112,87 @@ func (p Pairs) Clone() Pairs {
 func (p Pairs) sameMappings(other Pairs) bool {
 	return maps.Equal(p.values, other.values) && maps.Equal(p.aliases, other.aliases) && maps.Equal(p.groups, other.groups)
 }
+
+// Entry is one replacement pair with its alias membership and provenance, the
+// form a snapshot crosses a store or API boundary in. Group is the
+// lexicographically smallest form of the alias; it is empty for a marker.
+type Entry struct {
+	Marker    domain.Placeholder
+	Original  domain.SecretText
+	AliasType domain.EntityType
+	Group     domain.Placeholder
+	Source    PairSource
+	// Sourced is false when the pair has no recorded first occurrence.
+	Sourced bool
+}
+
+// Entries returns a detached copy of every pair, in no particular order.
+func (p Pairs) Entries() []Entry {
+	out := make([]Entry, 0, len(p.values))
+	for k, v := range p.values {
+		e := Entry{Marker: k, Original: v}
+		if kind, ok := p.aliases[k]; ok {
+			e.AliasType, e.Group = kind, p.groups[k]
+		}
+		e.Source, e.Sourced = p.Source(k)
+		out = append(out, e)
+	}
+	return out
+}
+
+// PairsFromEntries rebuilds pairs from Entries. Markers must be unique and
+// nonempty; every alias form names a group that is itself a form of the same
+// alias type, and provenance belongs to the group. Anything else is invalid.
+func PairsFromEntries(entries []Entry) (Pairs, error) {
+	var p Pairs
+	invalid := errors.New("invalid replacement pairs")
+	for _, e := range entries {
+		if e.Marker == "" || e.Original.Reveal() == "" {
+			return Pairs{}, invalid
+		}
+		if _, dup := p.values[e.Marker]; dup {
+			return Pairs{}, invalid
+		}
+		if (e.AliasType == "") != (e.Group == "") {
+			return Pairs{}, invalid
+		}
+		if p.values == nil {
+			p.values = make(map[domain.Placeholder]domain.SecretText, len(entries))
+		}
+		p.values[e.Marker] = e.Original
+		if e.AliasType != "" {
+			if p.aliases == nil {
+				p.aliases = make(map[domain.Placeholder]domain.EntityType)
+				p.groups = make(map[domain.Placeholder]domain.Placeholder)
+			}
+			p.aliases[e.Marker], p.groups[e.Marker] = e.AliasType, e.Group
+		}
+	}
+	for _, e := range entries {
+		if e.AliasType != "" && (p.aliases[e.Group] != e.AliasType || p.groups[e.Group] != e.Group || e.Group > e.Marker) {
+			return Pairs{}, invalid
+		}
+		if !e.Sourced {
+			continue
+		}
+		key := e.Marker
+		if e.Group != "" {
+			key = e.Group
+		}
+		if old, ok := p.sources[key]; ok && old != e.Source {
+			return Pairs{}, invalid
+		}
+		if p.sources == nil {
+			p.sources = make(map[domain.Placeholder]PairSource)
+		}
+		p.sources[key] = e.Source
+	}
+	return p, nil
+}
+
+// SameMappings reports whether both hold the same markers, originals and
+// alias groups, ignoring provenance.
+func (p Pairs) SameMappings(other Pairs) bool { return p.sameMappings(other) }
+
+// Len is the number of pairs.
+func (p Pairs) Len() int { return len(p.values) }

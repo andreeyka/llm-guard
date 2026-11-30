@@ -1,7 +1,7 @@
-// Package engine defines the host-independent masking engine contract.
-//
-// This revision contains fail-closed stubs, not a working engine. Operations
-// return not_implemented and zero refusal results. No constructor succeeds.
+// Package engine is the host-independent masking engine: it finds secrets and
+// personal data in AI provider requests with YAML rules and named registries,
+// replaces them with markers or aliases, and restores them in buffered and
+// streamed responses. docs/engine/contract.md is the normative contract.
 //
 // Compile creates immutable Policy; New owns caches. Begin pins policy before
 // body reading; Mask runs exactly once. Restore or StartStream/Push/Stream.Finish
@@ -26,7 +26,7 @@
 //
 // Tenant/Client are trusted at Begin. Backend includes actual provider, format and
 // credential identity; it may be bound later with BindBackend for a parentless
-// request. Parent-ID requests require a known Backend before Mask/history load.
+// request. AttemptID may likewise be bound once later with BindAttempt. Parent-ID requests require a known Backend before Mask/history load.
 // Rebinding a different backend refuses, including credential failover retries.
 // If the host cannot attest credentials, it must disable continuity/persistence.
 // Engine API alone cannot establish which credential a host eventually selected.
@@ -36,7 +36,9 @@
 // Verify checks format/operation/digest and never calls Mask again. Digest is not
 // authentication. Host supplies bounded decompressed input, actual response media
 // type/status/framing, contexts and deadlines, and handles transport closure.
-// Auto framing is explicit; omitted framing refuses.
+// Auto framing is explicit; omitted framing refuses. EndpointID names the
+// endpoint in the namespace of rule scopes (see Endpoints, DefaultEndpoint).
+// DefaultBudget is the single source of calibrated budget defaults.
 //
 // Cancellation is cooperative, not regexp preemption. Client cancellation aborts
 // output but still requires bounded cleanup. WrittenBytes, when mapped to engine

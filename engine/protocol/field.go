@@ -146,3 +146,13 @@ func validAxis(s string, longitude bool) bool {
 	n, err := strconv.ParseFloat(s, 64)
 	return err == nil && n >= -limit && n <= limit && validJSONWire([]byte(s))
 }
+
+// PartSpans returns, for a structure, the byte range of each of its numbers
+// in the JSON text that holds them, in the order of Parts.
+func (f Field) PartSpans() []domain.Span {
+	spans := make([]domain.Span, len(f.parts))
+	for i, p := range f.parts {
+		spans[i] = domain.Span{Start: domain.ByteOffset(p.node.start), End: domain.ByteOffset(p.node.end)}
+	}
+	return spans
+}

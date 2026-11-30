@@ -110,3 +110,30 @@ func (e *sseJSONEvent) wireEdit(edit domain.BodyEdit) (domain.BodyEdit, error) {
 	}
 	return domain.BodyEdit{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 }
+
+// parseBareEvent reads one complete JSON event pushed without SSE framing.
+// The whole chunk is the payload, so edits map to the chunk unchanged. An
+// untyped format also accepts the [DONE] sentinel; a typed one names the
+// event by its "type" member.
+func parseBareEvent(wire []byte, untyped bool) (*sseJSONEvent, error) {
+	trimmed := bytes.TrimSpace(wire)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if untyped && bytes.Equal(trimmed, []byte("[DONE]")) {
+		return &sseJSONEvent{kind: "[DONE]"}, nil
+	}
+	root, err := parseJSONSpans(wire)
+	if err != nil {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+	object, ok := root.(*jsonObject)
+	if !ok {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+	kind, ok := stringValue(object.field("type"))
+	if !untyped && (!ok || kind == "") {
+		return nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
+	}
+	return &sseJSONEvent{kind: kind, object: object, spans: []sseDataSpan{{payloadEnd: len(wire)}}}, nil
+}

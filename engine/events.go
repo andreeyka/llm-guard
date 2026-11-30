@@ -3,6 +3,10 @@ package engine
 import (
 	"context"
 	"time"
+	"unicode/utf8"
+
+	"github.com/andreeyka/llm-guard/engine/domain"
+	"github.com/andreeyka/llm-guard/engine/maskcore"
 )
 
 // CaptureMode controls payload disclosure; zero captures metadata only.
@@ -32,6 +36,11 @@ type Span struct{ Start, End int }
 // Finding describes a rule match without depending on journal persistence IDs.
 // Original/Replacement are populated only under CapturePolicy (or explicit portal
 // evaluation capture). SourceParts/Frames preserve cross-frame provenance.
+// Direction is "request" or "response". Request findings have ID "q<n>",
+// observed ones "o<n>", response restorations "r<n>"; the ID is unique within
+// its exchange. Source is the input byte span, Output the span of the
+// replacement (request) or the restored value (response) in engine output,
+// Decoded the span inside the decoded field text.
 type Finding struct {
 	ID, Direction, Path, RuleID            string
 	Revision                               Revision
@@ -72,7 +81,8 @@ type ValueFingerprint struct{ Value, KeyID string }
 // raw callback errors are not emitted. This optional analytics failure does not
 // change masking decisions or bypass audit requirements. Evaluate has no trusted
 // scope and does not call this service. Complete distinct analytics beyond retained
-// findings requires host capture limits sufficient for that workload.
+// findings requires host capture limits sufficient for that workload. Without
+// an EventSink nothing is retained and the callback is not called.
 type Fingerprinter interface {
 	Fingerprint(context.Context, FingerprintRequest) (ValueFingerprint, error)
 }
@@ -117,6 +127,18 @@ type Shadowed struct {
 	Count    uint64
 }
 
+// Event kinds. Every event of an exchange is a cumulative snapshot of what is
+// known at that point: a consumer keeps the latest event per ExchangeID and
+// never adds counts or findings across events.
+const (
+	EventRequest  = "request"  // after Mask, successful or not
+	EventResponse = "response" // after Restore or Stream.Finish, before the host delivers its tail
+	EventFinish   = "finish"   // after Exchange.Finish: delivery outcome and confirmation
+)
+
+// EventSchema is the version of the Event layout.
+const EventSchema uint32 = 1
+
 // Event is an immutable snapshot owned by its recipient. Schema is the event
 // schema version, independent of policy revision and durable store codecs.
 type Event struct {
@@ -133,6 +155,7 @@ type Event struct {
 	Findings                          []Finding
 	Shadowed                          []Shadowed // At most CapturePolicy.MaxFindings entries; counts remain untruncated.
 	RequestFindings, ObservedFindings uint64     // Totals before capture truncation.
+	ResponseFindings                  uint64     // Restorations before capture truncation and delivery filtering.
 	ShadowedTruncated                 bool
 	Capture                           *Capture
 	Delivery                          Delivery
@@ -147,4 +170,144 @@ type Event struct {
 // terminal engine fault. A nil error from an ordinary sink does not imply fsync.
 type EventSink interface {
 	Emit(context.Context, Event) error
+}
+
+// spanOf returns nil for an absent coordinate. The core marks absence with
+// an empty span at zero; a real finding always covers at least one byte.
+func spanOf(s domain.Span) *Span {
+	if s.Start == 0 && s.End == 0 {
+		return nil
+	}
+	return &Span{Start: int(s.Start), End: int(s.End)}
+}
+
+func spans(in []domain.Span) []Span {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Span, len(in))
+	for i, s := range in {
+		out[i] = Span{Start: int(s.Start), End: int(s.End)}
+	}
+	return out
+}
+
+// finding converts an occurrence. Values are copied only when withValues.
+func finding(o domain.Occurrence, rev Revision, withValues bool) Finding {
+	f := Finding{ID: o.ID, Direction: o.Direction, Path: o.Path, RuleID: string(o.RuleID), Revision: rev, EntityType: string(o.Type),
+		Source: spanOf(o.Source), Output: spanOf(o.Result), Decoded: spanOf(o.Decoded), SourceParts: spans(o.SourceParts),
+		Frames: append([]int(nil), o.Frames...), Observed: o.Observed, CoveredBy: string(o.CoveredBy)}
+	if len(o.Frames) > 0 {
+		f.Frame = o.Frames[0]
+	}
+	if o.Origin != nil {
+		f.SourceExchangeID, f.SourceID, f.SourceRevision = o.Origin.ExchangeID, o.Origin.OccurrenceID, Revision(o.Origin.RuleVersion)
+	}
+	if withValues {
+		f.Original, f.Replacement = o.Original.Reveal(), string(o.Replacement)
+	}
+	return f
+}
+
+// capturedStage keeps one processing stage within the capture policy: its
+// measured total always, and a bounded prefix only when the policy may keep
+// a body at all.
+type capturedStage struct {
+	total   uint64
+	visited bool
+	body    []byte
+	limit   uint64
+	keep    bool
+	// The private-copy verdict of the body as it was at checked bytes.
+	checked  uint64
+	verified bool
+	clean    bool
+}
+
+func newStage(p CapturePolicy) capturedStage {
+	return capturedStage{limit: p.MaxBodyBytes, keep: p.Mode != CaptureMetadata && p.MaxBodyBytes > 0}
+}
+
+func (c *capturedStage) add(b []byte) {
+	c.visited = true
+	c.total += uint64(len(b))
+	if c.keep && uint64(len(c.body)) <= c.limit {
+		n := min(uint64(len(b)), c.limit+1-uint64(len(c.body)))
+		c.body = append(c.body, b[:n]...)
+	}
+}
+
+func (c *capturedStage) truncated() bool { return c.total > c.limit }
+
+// redactedCheck runs the all-member private-copy scan on a whole captured
+// body; a truncated body, a failure or any finding withholds it.
+type redactedCheck func(body []byte) bool
+
+// captured renders a stage under the policy. Originals keep a UTF-8 safe
+// prefix; redacted keeps only a complete body that passes the check.
+func (c *capturedStage) captured(p CapturePolicy, check redactedCheck) (CapturedBody, bool) {
+	if p.Mode == CaptureRedacted && c.keep && !c.truncated() && check != nil && (!c.verified || c.checked != c.total) {
+		c.verified, c.checked, c.clean = true, c.total, check(c.body)
+	}
+	out := CapturedBody{TotalBytes: c.total, TotalBytesKnown: c.visited}
+	if !c.visited || !c.keep {
+		return out, c.visited && c.total > 0
+	}
+	switch p.Mode {
+	case CaptureOriginals:
+		b := c.body
+		if uint64(len(b)) > c.limit {
+			b = b[:c.limit]
+		}
+		truncated := c.truncated()
+		if truncated {
+			for len(b) > 0 && !utf8.FullRune(b[lastRuneStart(b):]) {
+				b = b[:lastRuneStart(b)]
+			}
+		}
+		out.Body, out.Available, out.Truncated = append([]byte(nil), b...), true, truncated
+		return out, false
+	case CaptureRedacted:
+		if c.truncated() || !c.verified || c.checked != c.total || !c.clean {
+			return out, true
+		}
+		out.Body, out.Available = append([]byte(nil), c.body...), true
+		return out, false
+	}
+	return out, true
+}
+
+func lastRuneStart(b []byte) int {
+	i := len(b) - 1
+	for i > 0 && !utf8.RuneStart(b[i]) {
+		i--
+	}
+	return max(i, 0)
+}
+
+// timing converts measured request phases into the optional event form.
+func durationPtr(d time.Duration) *time.Duration { return &d }
+
+func cacheTiming(t *Timing, use maskcore.CacheUse, enabled bool) {
+	if !enabled || use.Lookups == 0 {
+		return
+	}
+	t.Cache = durationPtr(use.Elapsed)
+	hit := use.Hits > 0
+	t.CacheHit = &hit
+}
+
+func cloneTiming(t Timing) Timing {
+	c := func(d *time.Duration) *time.Duration {
+		if d == nil {
+			return nil
+		}
+		return durationPtr(*d)
+	}
+	out := Timing{Processing: c(t.Processing), Mask: c(t.Mask), Observe: c(t.Observe), Cache: c(t.Cache)}
+	if t.CacheHit != nil {
+		hit := *t.CacheHit
+		out.CacheHit = &hit
+	}
+	return out
 }
