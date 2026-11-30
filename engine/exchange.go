@@ -822,11 +822,13 @@ func (x *Exchange) restore(ctx context.Context, info ResponseInfo, body []byte) 
 	}
 	shape := classifyResponse(info, nil, false)
 	switch {
-	case shape == passResponse:
+	case info.StatusCode < 200 || info.StatusCode > 299:
 		return pass(nil)
 	case !x.restores():
 		x.resp = response{done: true, delivered: true}
 		return ResponseResult{Action: Deliver, Body: bytes.Clone(body)}
+	case shape == passResponse:
+		return pass(nil)
 	case uint64(len(body)) > x.p.budget.MaxBodyBytes:
 		return pass(fault(CodeBodyLimit, StageRestore))
 	}

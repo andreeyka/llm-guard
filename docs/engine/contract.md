@@ -264,7 +264,8 @@ ID реестра совпадают со встроенной таблицей 
 `FramingInvalid` = 0; `Auto` — явный opt-in. Движок не переводит форматы.
 
 - **Без восстановления.** `count_tokens` и прочие не-`generate`, redact и observe
-  — `Deliver` без изменений. Non-2xx и media type вне JSON/SSE — `PassUpstream`
+  — для 2xx `Deliver` без изменений при любом media type в обоих путях.
+  Non-2xx, а при восстановлении также media type вне JSON/SSE — `PassUpstream`
   без Fault; пустой MediaType считается non-JSON. Тело больше `MaxBodyBytes` —
   `PassUpstream` с `body_limit`.
 - **Framing.** `RawSSE` принимает любые разрезы байтов. `JSONDocument` — одно
@@ -278,7 +279,9 @@ ID реестра совпадают со встроенной таблицей 
 
   | Условие | Restore и StartStream |
   |---|---|
-  | Non-2xx или media type вне JSON/SSE | PassUpstream |
+  | Non-2xx | PassUpstream |
+  | 2xx, обмен без восстановления | Deliver при любом media type |
+  | Восстанавливающий обмен, media type вне JSON/SSE | PassUpstream |
   | Допущенный ответ, RawSSE | Восстановление SSE, в том числе при JSON media type |
   | Допущенный ответ, JSONDocument | Восстановление JSON, в том числе при SSE media type |
   | Допущенный ответ, Auto | Определение по байтам, описанное выше |

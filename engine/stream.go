@@ -44,7 +44,8 @@ type StreamStart struct {
 }
 
 // StartStream chooses the streaming response path after successful Mask. Non-2xx
-// and non-SSE/non-JSON media types start in PassUpstream mode; metadata validation
+// responses start in PassUpstream mode, as do non-SSE/non-JSON media types
+// when restoration is required; metadata validation
 // (including explicit framing and matching format) still precedes this decision.
 // A masked request whose streaming the request did not declare (Begin.Streaming
 // or "stream": true) was not checked for restorable streaming and refuses.
@@ -63,10 +64,12 @@ func (x *Exchange) StartStream(ctx context.Context, info ResponseInfo) StreamSta
 	s := &Stream{x: x, info: info, framing: info.Framing, progress: x.e.deps.Clock()}
 	shape := classifyResponse(info, nil, false)
 	switch {
-	case shape == passResponse:
+	case info.StatusCode < 200 || info.StatusCode > 299:
 		s.mode = streamPass
 	case !x.restores():
 		s.mode = streamTransparent
+	case shape == passResponse:
+		s.mode = streamPass
 	case shape == sseResponse:
 		s.ws = x.wireStream(ctx, false)
 	case shape == jsonResponse:
