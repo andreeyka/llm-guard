@@ -81,6 +81,10 @@ type ConnContext struct {
 	Intercept  bool          `json:"intercept"` // Indicates whether to parse HTTPS
 	FlowCount  atomic.Uint32 `json:"-"`         // Number of HTTP requests made on the same connection
 
+	// Authority is the host:port of the CONNECT that opened this tunnel;
+	// every request inside it is delivered there, whatever its Host says.
+	Authority string `json:"authority"`
+
 	proxy              *Proxy
 	closeAfterResponse bool                        // after http response, http server will close the connection
 	dialFn             func(context.Context) error // when begin request, if there no ServerConn, use this func to dial

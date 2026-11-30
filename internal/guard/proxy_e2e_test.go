@@ -22,7 +22,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/andreeyka/llm-guard/engine/domain"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -31,22 +30,13 @@ import (
 // Each case traverses the real proxy listener and an independent HTTP server.
 // An EPERM from socket creation identifies a restricted runner, not a passing E2E.
 func TestProxyEndToEnd(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-		t.Skipf("loopback unavailable: %v", err)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
 	a, _ := fixtureAddon(t)
 	var key [32]byte
 	for i := range key {
 		key[i] = byte(i)
 	}
 	a.key = domain.NewSessionKey(key)
-	p, e := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
+	p, e := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -107,33 +97,12 @@ func TestProxyEndToEnd(t *testing.T) {
 	// Isolated test process trusts only fixture CAs on both TLS legs.
 	t.Setenv("GODEBUG", "x509usefallbackroots=1")
 	trustForTest(secure.Certificate(), &ca)
-	done := make(chan error, 1)
-	go func() { done <- p.Start() }()
-	defer func() {
-		p.Close()
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("proxy did not stop")
-		}
-	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		c, e := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if e == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(e)
-		}
-		time.Sleep(time.Millisecond * 10)
-	}
+	addr := serveTestProxy(t, p)
 	u, _ := url.Parse("http://" + addr)
 	dialer := &net.Dialer{}
 	tr := &http.Transport{Proxy: http.ProxyURL(u), DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}, DisableKeepAlives: true}
 	t.Cleanup(tr.CloseIdleConnections)
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	client := testClient(t, tr)
 	post := func(server, path, body string) (*http.Response, error) {
 		req, err := http.NewRequest("POST", server+path, strings.NewReader(body))
 		if err != nil {
@@ -265,43 +234,16 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr := l.Addr().String()
-			l.Close()
-			p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
+			p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 			if err != nil {
 				t.Fatal(err)
 			}
 			p.AddAddon(a)
-			done := make(chan error, 1)
-			go func() { done <- p.Start() }()
-			defer func() {
-				p.Close()
-				select {
-				case <-done:
-				case <-time.After(2 * time.Second):
-					t.Error("proxy did not stop")
-				}
-			}()
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-				if err == nil {
-					c.Close()
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal(err)
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
+			addr := serveTestProxy(t, p)
 			pu, _ := url.Parse("http://" + addr)
 			tr := &http.Transport{Proxy: http.ProxyURL(pu), DisableKeepAlives: true}
 			defer tr.CloseIdleConnections()
-			client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+			client := testClient(t, tr)
 			large := []byte(`{"input":"` + strings.Repeat("a", 270) + `"}`)
 			zipped, err := encode(large, "gzip")
 			if err != nil {

@@ -64,3 +64,15 @@ handleWSS dials ws:// for a plain tunnel instead of always wss://. The guard
 tests TestTunnelHeaderNeverBypassesGuard, TestTunnelKeepsOtherProtocols and
 TestWebSocketTransport cover large and split headers, WebSocket upgrades and
 raw tunnels through CONNECT; TestPlainHTTP covers the classification.
+
+Every request inside a CONNECT tunnel is delivered to the CONNECT target,
+while addons judge it by its Host. ConnContext.Authority keeps the CONNECT
+authority, and attacker.ServeHTTP answers 421 Misdirected Request, before any
+addon or upstream write, when the Host header or an absolute request URL names
+another authority (compared without case, a final dot or the scheme's default
+port). The guard test TestTunnelHostMustMatchAuthority checks that the
+provider reads no byte; TestCanonicalAuthority covers the comparison.
+
+Proxy.Serve(ln) starts the proxy on a listener the caller already opened.
+Tests use it instead of choosing a free port, closing it and listening again,
+which another process could take in between.

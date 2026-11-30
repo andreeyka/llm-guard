@@ -3,10 +3,6 @@ package guard
 import (
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
-	"net"
-	"syscall"
-	"time"
 
 	"bytes"
 	"encoding/json"
@@ -237,20 +233,11 @@ func TestSyntheticProviderMatrix(t *testing.T) {
 // operation paths are registered; all destinations and responses stay local.
 func TestSyntheticProviderMatrixNative(t *testing.T) {
 	for _, policy := range []string{"block", "pass"} {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-			t.Skipf("loopback unavailable: %v", err)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := listener.Addr().String()
-		listener.Close()
-		t.Run(policy, func(t *testing.T) { nativeProviderMatrix(t, policy, addr) })
+		t.Run(policy, func(t *testing.T) { nativeProviderMatrix(t, policy) })
 	}
 }
 
-func nativeProviderMatrix(t *testing.T, policy, addr string) {
+func nativeProviderMatrix(t *testing.T, policy string) {
 	var err error
 	mux := http.NewServeMux()
 	upstream := httptest.NewTLSServer(mux)
@@ -283,42 +270,21 @@ func nativeProviderMatrix(t *testing.T, policy, addr string) {
 	}
 	// The upstream is a one-off httptest certificate. The client validates the
 	// downstream TLS certificate against the generated, test-only proxy CA.
-	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), SslInsecure: true, StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
 	p.AddAddon(a)
-	done := make(chan error, 1)
-	go func() { done <- p.Start() }()
-	defer func() {
-		p.Close()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("proxy shutdown timed out")
-		}
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		conn, e := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-		if e == nil {
-			conn.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(e)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	addr := serveTestProxy(t, p)
 	ca := p.GetCertificate()
 	pool := x509.NewCertPool()
 	pool.AddCert(&ca)
 	pu, _ := url.Parse("http://" + addr)
 	tr := &http.Transport{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
-	client := http.Client{Transport: tr, Timeout: 5 * time.Second}
+	client := testClient(t, tr)
 	// Each handler has an immutable case. The case is selected by
 	// query parameters which intentionally do not affect endpoint matching.
 	for _, op := range ops {

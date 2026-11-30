@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -99,8 +100,8 @@ func websocketGuard(t *testing.T, source string, provider *echoProvider) (string
 func dialThroughProxy(t *testing.T, proxyAddr string, roots *x509.CertPool, target string) (*websocket.Conn, int, error) {
 	t.Helper()
 	pu, _ := url.Parse("http://" + proxyAddr)
-	d := websocket.Dialer{Proxy: http.ProxyURL(pu), HandshakeTimeout: 10 * time.Second, TLSClientConfig: &tls.Config{RootCAs: roots}}
-	c, res, err := d.Dial(target, nil)
+	d := websocket.Dialer{Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	c, res, err := d.DialContext(t.Context(), target, nil)
 	status := 0
 	if res != nil {
 		status = res.StatusCode
@@ -111,7 +112,8 @@ func dialThroughProxy(t *testing.T, proxyAddr string, roots *x509.CertPool, targ
 func echoOnce(t *testing.T, c *websocket.Conn) {
 	t.Helper()
 	defer c.Close()
-	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	stop := context.AfterFunc(t.Context(), func() { c.Close() })
+	defer stop()
 	if err := c.WriteMessage(websocket.TextMessage, []byte("frame "+canaryEmail)); err != nil {
 		t.Fatal(err)
 	}

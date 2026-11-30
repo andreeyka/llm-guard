@@ -158,8 +158,8 @@ func TestCacheExpiresWhileIdle(t *testing.T) {
 	w := Turn{Cache: c}
 	w.retain([32]byte{}, "sample", 10)
 	w.PublishCache()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	// Expiry runs on its own goroutine; wait for it as long as the test may.
+	for t.Context().Err() == nil {
 		c.mu.Lock()
 		size, count := c.bytes, c.count
 		c.mu.Unlock()
