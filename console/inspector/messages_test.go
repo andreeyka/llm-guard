@@ -1,9 +1,14 @@
 package inspector
 
 import (
+	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/andreeyka/llm-guard/console/journal"
 )
 
 func summary(c Conversation) string {
@@ -51,4 +56,100 @@ func TestParseTruncatedConversation(t *testing.T) {
 	if _, found := ParseConversation(`{"prompt":"x"}`); found {
 		t.Fatal("unknown shape reported as a conversation")
 	}
+}
+
+func conversationTextBytes(c Conversation) int {
+	n := 0
+	for _, m := range c.Messages {
+		for _, p := range m.Parts {
+			n += len(p.Text)
+		}
+	}
+	return n
+}
+
+func checkDeepConversation(t *testing.T, body string) {
+	t.Helper()
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	c, found := ParseConversation(body)
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("input=%d allocated=%d elapsed=%s text=%d", len(body), allocated, elapsed, conversationTextBytes(c))
+	if allocated >= 64<<20 {
+		t.Errorf("allocated %d bytes, want <64 MiB", allocated)
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("parse took %s, want <2s", elapsed)
+	}
+	if !found || !c.Complete || len(c.Messages) != 1 {
+		t.Errorf("found=%t complete=%t messages=%d", found, c.Complete, len(c.Messages))
+	}
+	if n := conversationTextBytes(c); n > 4*journal.BodyLimit {
+		t.Errorf("text bytes=%d exceed budget", n)
+	}
+}
+
+func TestParseConversationDeepObjectIsLinear(t *testing.T) {
+	deep := strings.Repeat("[", 9990) + strings.Repeat("0,", 50000) + "0" + strings.Repeat("]", 9990)
+	checkDeepConversation(t, `{"messages":[{"type":"custom","x":`+deep+`}]}`)
+}
+
+func TestParseConversationDeepPartsIsLinear(t *testing.T) {
+	deep := strings.Repeat("[", 9990) + strings.Repeat("0,", 50000) + "0" + strings.Repeat("]", 9990)
+	checkDeepConversation(t, `{"messages":[`+deep+`]}`)
+}
+
+func TestParseConversationBudgetMarksIncomplete(t *testing.T) {
+	arg := strings.Repeat("x", 1024)
+	msg := `{"type":"function_call","name":"f","arguments":"` + arg + `"}`
+	c, found := ParseConversation(`{"input":[` + strings.Repeat(msg+",", 599) + msg + `]}`)
+	if !found || c.Complete {
+		t.Errorf("found=%t complete=%t", found, c.Complete)
+	}
+	if n := conversationTextBytes(c); n > 4*journal.BodyLimit {
+		t.Errorf("text bytes=%d exceed budget", n)
+	}
+	if len(c.Messages) == 0 || c.Messages[0].Parts[0].Text != arg {
+		t.Fatal("first message was lost")
+	}
+}
+
+func TestParseConversationCompactJSON(t *testing.T) {
+	c, _ := ParseConversation(`{"messages":[{"type":"custom","x":"<>&"}]}`)
+	if got := c.Messages[0].Parts[0].Text; got != `{"type":"custom","x":"<>&"}` {
+		t.Fatalf("unexpected JSON: %q", got)
+	}
+}
+
+func TestParseConversationWidePartsBudget(t *testing.T) {
+	const prefix, suffix = `{"messages":[[`, `]]}`
+	count := (journal.BodyLimit - len(prefix) - len(suffix) + 1) / 2
+	body := prefix + strings.Repeat("0,", count-1) + "0" + suffix
+	if len(body) > journal.BodyLimit {
+		t.Fatal("fixture exceeds journal body limit")
+	}
+	c, found := ParseConversation(body)
+	if !found || c.Complete {
+		t.Errorf("found=%t complete=%t", found, c.Complete)
+	}
+	if len(c.Messages) != 1 || len(c.Messages[0].Parts) == 0 {
+		t.Fatal("preceding parts were lost")
+	}
+	for _, part := range c.Messages[0].Parts {
+		if part.Kind != "other" || part.Text != "0" {
+			t.Fatalf("unexpected part: %+v", part)
+		}
+	}
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > 4*journal.BodyLimit {
+		t.Errorf("conversation JSON=%d bytes exceeds display budget", len(encoded))
+	}
+	t.Logf("input=%d parts=%d JSON=%d", len(body), len(c.Messages[0].Parts), len(encoded))
 }

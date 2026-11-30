@@ -3,6 +3,15 @@ package inspector
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/andreeyka/llm-guard/console/journal"
+)
+
+const (
+	// Account for fixed part metadata as well as text, including empty media parts.
+	conversationPartBytes = 32
+	maxPartsDepth         = 8
+	maxConversationBytes  = 4 * journal.BodyLimit
 )
 
 // Message is one conversation turn extracted from a stored request body.
@@ -21,7 +30,7 @@ type Part struct {
 }
 
 // Conversation is the request body as a list of messages. Complete is false
-// when the journal truncated the body: the messages before the cut are kept.
+// when the body or display budget is truncated: preceding messages are kept.
 type Conversation struct {
 	Messages []Message `json:"messages"`
 	Complete bool      `json:"complete"`
@@ -42,15 +51,31 @@ func ParseConversation(body string) (Conversation, bool) {
 	if p.out == nil {
 		p.out = []Message{}
 	}
-	return Conversation{Messages: p.out, Complete: complete}, p.found
+	return Conversation{Messages: p.out, Complete: complete && !p.truncated}, p.found
 }
 
 type conversationParser struct {
-	out   []Message
-	found bool
+	out       []Message
+	found     bool
+	bytes     int
+	truncated bool
 }
 
 func (p *conversationParser) add(role string, parts []Part) {
+	if p.truncated {
+		return
+	}
+	kept := 0
+	for _, part := range parts {
+		cost := len(part.Text) + conversationPartBytes
+		if cost > maxConversationBytes-p.bytes {
+			p.truncated = true
+			break
+		}
+		p.bytes += cost
+		kept++
+	}
+	parts = parts[:kept]
 	if len(parts) == 0 {
 		return
 	}
@@ -78,7 +103,7 @@ func (p *conversationParser) fields(dec *json.Decoder, depth int) error {
 			var v any
 			if err = dec.Decode(&v); err == nil {
 				p.found = true
-				p.add("system", parts(v))
+				p.add("system", p.parts(v, 0, nil))
 			}
 		default:
 			err = skip(dec)
@@ -157,7 +182,7 @@ func (p *conversationParser) items(dec *json.Decoder) error {
 		if m, ok := item.(map[string]any); ok {
 			p.item(m)
 		} else {
-			p.add("user", parts(item))
+			p.add("user", p.parts(item, 0, nil))
 		}
 	}
 	_, err = dec.Token()
@@ -178,7 +203,7 @@ func (p *conversationParser) item(m map[string]any) {
 		p.add("tool", []Part{{Kind: "tool_result", Name: str(m["call_id"], ""), Text: text(m["output"])}})
 		return
 	case "reasoning":
-		p.add("assistant", []Part{{Kind: "reasoning", Text: joinTexts(m["summary"])}})
+		p.add("assistant", []Part{{Kind: "reasoning", Text: p.joinTexts(m["summary"], 0)}})
 		return
 	case "", "message":
 	default:
@@ -187,10 +212,10 @@ func (p *conversationParser) item(m map[string]any) {
 	}
 	var ps []Part
 	if c, ok := m["content"]; ok {
-		ps = parts(c)
+		ps = p.parts(c, 0, ps)
 	}
 	if c, ok := m["parts"]; ok {
-		ps = append(ps, parts(c)...)
+		ps = p.parts(c, 0, ps)
 	}
 	if calls, ok := m["tool_calls"].([]any); ok {
 		for _, c := range calls {
@@ -211,37 +236,39 @@ func (p *conversationParser) item(m map[string]any) {
 }
 
 // parts normalizes the content shapes of all supported formats.
-func parts(v any) []Part {
+func (p *conversationParser) parts(v any, depth int, out []Part) []Part {
+	if depth > maxPartsDepth {
+		return append(out, Part{Kind: "other", Text: text(v)})
+	}
 	switch c := v.(type) {
 	case nil:
-		return nil
-	case string:
-		if c == "" {
-			return nil
-		}
-		return []Part{{Kind: "text", Text: c}}
-	case []any:
-		var out []Part
-		for _, x := range c {
-			out = append(out, parts(x)...)
-		}
 		return out
+	case string:
+		if c != "" {
+			out = append(out, Part{Kind: "text", Text: c})
+		}
+	case []any:
+		for _, x := range c {
+			out = p.parts(x, depth+1, out)
+		}
 	case map[string]any:
 		if ps, ok := c["parts"]; ok {
-			return parts(ps)
+			return p.parts(ps, depth+1, out)
 		}
-		return []Part{block(c)}
+		out = append(out, p.block(c, depth))
+	default:
+		out = append(out, Part{Kind: "other", Text: text(v)})
 	}
-	return []Part{{Kind: "other", Text: text(v)}}
+	return out
 }
 
-func block(m map[string]any) Part {
+func (p *conversationParser) block(m map[string]any, depth int) Part {
 	typ, _ := m["type"].(string)
 	switch {
 	case typ == "tool_use" || typ == "server_tool_use":
 		return Part{Kind: "tool_call", Name: str(m["name"], ""), Text: text(m["input"])}
 	case typ == "tool_result":
-		return Part{Kind: "tool_result", Name: str(m["tool_use_id"], ""), Text: joinTexts(m["content"])}
+		return Part{Kind: "tool_result", Name: str(m["tool_use_id"], ""), Text: p.joinTexts(m["content"], depth+1)}
 	case typ == "thinking":
 		return Part{Kind: "reasoning", Text: str(m["thinking"], "")}
 	case m["functionCall"] != nil:
@@ -262,9 +289,9 @@ func block(m map[string]any) Part {
 	return Part{Kind: "other", Name: typ, Text: text(m)}
 }
 
-func joinTexts(v any) string {
+func (p *conversationParser) joinTexts(v any, depth int) string {
 	var b []string
-	for _, p := range parts(v) {
+	for _, p := range p.parts(v, depth, nil) {
 		b = append(b, p.Text)
 	}
 	return strings.Join(b, "\n")
@@ -293,9 +320,11 @@ func text(v any) string {
 	if v == nil {
 		return ""
 	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return ""
 	}
-	return string(b)
+	return strings.TrimSuffix(b.String(), "\n")
 }
