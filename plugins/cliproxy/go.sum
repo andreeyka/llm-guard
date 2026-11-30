@@ -1,5 +1,9 @@
 github.com/MoeForge/moego v0.1.0-alpha.5 h1:/pFyEhm0GYdOGfwawNjzLx+DoDQVoCI0dLsu8Sbpac8=
 github.com/MoeForge/moego v0.1.0-alpha.5/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
+github.com/andreeyka/llm-guard/console v0.1.0 h1:zdNCueAasGcNNqPo/jy4AHzww6A8OovPGjHqACd1pvQ=
+github.com/andreeyka/llm-guard/console v0.1.0/go.mod h1:RwjZ8607xq/cZKhFK/Wo4fdf7EkY4CEdknUCx5GFdxU=
+github.com/andreeyka/llm-guard/engine v0.1.0 h1:xiwZPG1Z7LxM/nV4ALs0HDTdCdmVal5PUb3Mpt43BWQ=
+github.com/andreeyka/llm-guard/engine v0.1.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
 github.com/mattn/go-sqlite3 v1.14.32 h1:JD12Ag3oLy1zQA+BNn74xRgaBbdhbNIDYvQUEuuErjs=
 github.com/mattn/go-sqlite3 v1.14.32/go.mod h1:Uh1q+B4BYcTPb+yiD3kU8Ct7aC0hY9fxUwlHK0RXw+Y=
 github.com/router-for-me/CLIProxyAPI/v8 v8.1.8 h1:AQ21LB3zuh0Kez1uPSjGFrgLVEwipJ3jITPEjMxi2MA=
