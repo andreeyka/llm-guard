@@ -1,0 +1,20 @@
+{
+  "id": "chatgpt-codex-thread-usage",
+  "url": "https://chatgpt.com/backend-api/wham/usage/thread_usage/query",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "thread_ids": [
+          "t1"
+        ],
+        "note": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

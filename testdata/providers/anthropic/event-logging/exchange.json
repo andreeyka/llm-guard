@@ -1,0 +1,29 @@
+{
+  "id": "anthropic-event-logging",
+  "url": "https://api.anthropic.com/api/event_logging/batch",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "events": [
+          {
+            "event_type": "ClaudeCodeInternalEvent",
+            "event_data": {
+              "event_name": "tengu_api_error",
+              "session_id": "s1",
+              "additional_metadata": "{\"error\":\"401 for ada@lab.test\"}",
+              "env": {
+                "platform": "linux"
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

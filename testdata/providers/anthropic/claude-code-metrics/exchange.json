@@ -1,0 +1,25 @@
+{
+  "id": "anthropic-claude-code-metrics",
+  "url": "https://api.anthropic.com/api/claude_code/metrics",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resource_attributes": {
+          "user.email": "ada@lab.test"
+        },
+        "metrics": [
+          {
+            "name": "claude_code.session.count",
+            "value": 1
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

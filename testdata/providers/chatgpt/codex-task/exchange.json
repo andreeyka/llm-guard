@@ -1,0 +1,17 @@
+{
+  "id": "chatgpt-codex-task",
+  "url": "https://chatgpt.com/backend-api/wham/tasks/task_fixture",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "title": "about ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

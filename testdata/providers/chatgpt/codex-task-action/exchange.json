@@ -1,0 +1,28 @@
+{
+  "id": "chatgpt-codex-task-action",
+  "url": "https://chatgpt.com/backend-api/wham/tasks/task_fixture/turns",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "input_items": [
+          {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "content_type": "text",
+                "text": "ada@lab.test"
+              }
+            ]
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

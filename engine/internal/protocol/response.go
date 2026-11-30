@@ -83,6 +83,10 @@ func (r *responseRestorer) chat(root *jsonObject) error {
 	choices, _ := jsonArrayItems(root.field("choices"))
 	for _, item := range choices {
 		choice, _ := item.(*jsonObject)
+		// A legacy completion or FIM answer carries its text in the choice.
+		if err := r.text(choice.field("text")); err != nil {
+			return err
+		}
 		message, _ := choice.field("message").(*jsonObject)
 		content := message.field("content")
 		if err := r.text(content); err != nil {

@@ -220,6 +220,10 @@ const (
 	WireFormatClaude          WireFormat = "claude"
 	WireFormatGemini          WireFormat = "gemini"
 	WireFormatGeminiCLI       WireFormat = "gemini-cli"
+	// WireFormatJSON is any JSON object whose every string value is user
+	// data: telemetry, cloud tasks and other operations without a model
+	// protocol of their own.
+	WireFormatJSON WireFormat = "json"
 )
 
 func (w WireFormat) Description() string {
@@ -238,6 +242,8 @@ func (w WireFormat) Description() string {
 		return "Gemini payload"
 	case WireFormatGeminiCLI:
 		return "Gemini CLI payload"
+	case WireFormatJSON:
+		return "JSON document"
 	default:
 		return ""
 	}

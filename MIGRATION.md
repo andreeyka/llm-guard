@@ -185,7 +185,7 @@ Gemini `:countTokens`, WebSocket `/v1/realtime`.
 пользуются агенты, внесены в каталог и маскируются: `count_tokens`,
 `responses/compact` и `input_tokens`, Codex `compact`, conversations,
 completions и FIM, embeddings, Gemini `countTokens`/`embedContent`, Claude на
-Vertex AI. Их ответы, кроме генерации, не восстанавливаются. Файлы и пакеты
+Vertex AI. Восстанавливаются ответы генерации и completions/FIM, остальные доставляются как есть. Файлы и пакеты
 (загрузки, batches) отклоняются (`file_operation`).
 
 ```yaml
@@ -202,6 +202,18 @@ uninspected_operations:
 Хост, на котором рядом с AI API работают другие сервисы, после добавления
 записи в `endpoints.d/` защищается целиком. Подробнее —
 [Операции провайдера](docs/configuration.md#операции-провайдера-и-отказ-по-умолчанию).
+
+Вызовы Codex CLI на `chatgpt.com` помимо `codex/responses` (облачные задачи
+`wham/tasks`, usage, настройки, memories, аналитика) и телеметрия, флаги,
+метрики и отзывы Claude Code (`api/event_logging`, `api/eval`,
+`api/claude_code/metrics`, `api/claude_cli_feedback`) маскируются как
+JSON-документы (формат `json`: каждое строковое значение проверяется
+правилами). Ответы устаревших completions и FIM восстанавливаются.
+
+Остальной веб ChatGPT на `chatgpt.com` получает отказ. `intercept.bypass:
+['chatgpt.com']` снимает защиту со всего хоста, включая Codex. Чтобы
+пользоваться вебом ChatGPT без прокси, исключите `chatgpt.com` в настройках
+прокси браузера, а не в `intercept.bypass`.
 
 ## 2. Прокси: история продолжений
 
