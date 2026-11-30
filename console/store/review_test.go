@@ -398,22 +398,44 @@ func TestConcurrentRenewAndPrune(t *testing.T) {
 	}
 }
 
+// TestMultiprocessCrash: two processes write the same database, then the
+// child is killed while it writes in a loop. The writers take turns by a
+// handshake over the child's stdin/stdout: a child that re-takes the write
+// lock in a tight loop starves the other writer past the busy timeout on a
+// loaded machine, which is SQLite's documented behaviour, not what this
+// test is about.
 func TestMultiprocessCrash(t *testing.T) {
 	if path := os.Getenv("S10_CRASH_DB"); path != "" {
 		s := openTest(t, path, keys(), nil)
-		if err := s.Publish(t.Context(), scope, "child-start", snapshot()); err != nil {
-			t.Fatal(err)
-		}
+		in := bufio.NewScanner(os.Stdin)
 		fmt.Println("READY")
-		for i := 0; ; i++ {
-			if err := s.Publish(t.Context(), scope, fmt.Sprint("child-", i), snapshot()); err != nil {
-				t.Fatal(err)
+		for i := 0; in.Scan(); i++ {
+			switch in.Text() {
+			case "one":
+				if err := s.Publish(t.Context(), scope, fmt.Sprint("child-", i), snapshot()); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Println("DONE")
+			case "loop":
+				for j := 0; ; j++ {
+					if err := s.Publish(t.Context(), scope, fmt.Sprint("child-loop-", j), snapshot()); err != nil {
+						t.Fatal(err)
+					}
+					if j == 0 {
+						fmt.Println("LOOPING")
+					}
+				}
 			}
 		}
+		return
 	}
 	path := filepath.Join(t.TempDir(), "state.db")
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMultiprocessCrash$")
 	cmd.Env = append(os.Environ(), "S10_CRASH_DB="+path)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -428,15 +450,27 @@ func TestMultiprocessCrash(t *testing.T) {
 		}
 	}()
 	scanner := bufio.NewScanner(stdout)
-	if !scanner.Scan() || scanner.Text() != "READY" {
-		t.Fatal("child did not become ready", scanner.Err())
+	expect := func(line string) {
+		t.Helper()
+		if !scanner.Scan() || scanner.Text() != line {
+			t.Fatalf("child: want %s, got %q %v", line, scanner.Text(), scanner.Err())
+		}
 	}
+	expect("READY")
 	s := openTest(t, path, keys(), nil)
 	for i := 0; i < 8; i++ {
+		if _, err = fmt.Fprintln(stdin, "one"); err != nil {
+			t.Fatal(err)
+		}
+		expect("DONE")
 		if err = s.Publish(t.Context(), scope, fmt.Sprint("parent-", i), snapshot()); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if _, err = fmt.Fprintln(stdin, "loop"); err != nil {
+		t.Fatal(err)
+	}
+	expect("LOOPING")
 	if err = cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -467,8 +501,10 @@ func TestMultiprocessCrash(t *testing.T) {
 		t.Fatal("partial epoch counter", refs, actualRefs)
 	}
 	for i := 0; i < 8; i++ {
-		if _, ok, err := s.Load(t.Context(), scope, fmt.Sprint("parent-", i)); err != nil || !ok {
-			t.Fatal("committed row lost", i, err)
+		for _, id := range []string{fmt.Sprint("parent-", i), fmt.Sprint("child-", i)} {
+			if _, ok, err := s.Load(t.Context(), scope, id); err != nil || !ok {
+				t.Fatal("committed row lost", id, err)
+			}
 		}
 	}
 }
