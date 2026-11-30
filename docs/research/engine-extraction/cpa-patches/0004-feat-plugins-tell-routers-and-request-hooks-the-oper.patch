@@ -1,0 +1,220 @@
+From 0616b9e83f7454f60c3c8d90cf9bb8e21e0c0794 Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:35:03 +0400
+Subject: [PATCH 4/6] feat(plugins): tell routers and request hooks the
+ operation
+
+route_operation (execute, stream or count) is now set on the model route
+request metadata and stamped with the selected executor before request
+hooks. Routers can leave token counting to the regular path: Gemini uses
+one path pattern for generateContent and countTokens, so request_path
+alone cannot tell them apart.
+---
+ sdk/api/handlers/handlers_execution.go        |  8 +++--
+ sdk/api/handlers/handlers_route_metadata.go   | 17 +++++++++--
+ .../handlers/handlers_route_metadata_test.go  | 29 +++++++++++++++++--
+ sdk/api/handlers/handlers_routing.go          |  1 +
+ sdk/api/handlers/handlers_stream.go           |  2 +-
+ sdk/api/handlers/model_execution.go           |  4 ++-
+ sdk/pluginapi/types.go                        |  8 +++++
+ 7 files changed, 60 insertions(+), 9 deletions(-)
+
+diff --git a/sdk/api/handlers/handlers_execution.go b/sdk/api/handlers/handlers_execution.go
+index 9515be27..0f07eabd 100644
+--- a/sdk/api/handlers/handlers_execution.go
++++ b/sdk/api/handlers/handlers_execution.go
+@@ -116,7 +116,7 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
+ 	opts.Metadata = reqMeta
+ 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
+ 	var interceptErr *interfaces.ErrorMessage
+-	opts.Metadata = stampExecutionRoute(opts.Metadata, "")
++	opts.Metadata = stampExecutionRoute(opts.Metadata, "", pluginapi.RouteOperationExecute)
+ 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+ 	if interceptErr != nil {
+ 		lifecycle.completeError(ctx, interceptErr)
+@@ -161,6 +161,7 @@ func (h *BaseAPIHandler) ExecuteCountWithAuthManager(ctx context.Context, handle
+ }
+ 
+ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handlerType, modelName string, rawJSON []byte, alt string, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
++	execOptions.routeOperation = pluginapi.RouteOperationCount
+ 	originalRequestedModel := modelName
+ 	if errMsg := h.requiredPluginsError(); errMsg != nil {
+ 		return nil, nil, errMsg
+@@ -219,7 +220,7 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
+ 	opts.Metadata = reqMeta
+ 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
+ 	var interceptErr *interfaces.ErrorMessage
+-	opts.Metadata = stampExecutionRoute(opts.Metadata, "")
++	opts.Metadata = stampExecutionRoute(opts.Metadata, "", pluginapi.RouteOperationCount)
+ 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, handlerType, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+ 	if interceptErr != nil {
+ 		lifecycle.completeError(ctx, interceptErr)
+@@ -322,6 +323,7 @@ func (h *BaseAPIHandler) executeWithPluginExecutor(ctx context.Context, entryPro
+ }
+ 
+ func (h *BaseAPIHandler) countWithPluginExecutor(ctx context.Context, handlerType, modelName, originalRequestedModel string, rawJSON []byte, alt, executorPluginID string, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
++	execOptions.routeOperation = pluginapi.RouteOperationCount
+ 	grant := execOptions.homeLocalExecutor
+ 	if h.AuthManager != nil && h.AuthManager.HomeEnabled() && grant == nil {
+ 		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: fmt.Errorf("plugin executor routing is unavailable while Home is enabled")}
+@@ -404,7 +406,7 @@ func (h *BaseAPIHandler) preparePluginExecutorRequest(ctx context.Context, entry
+ 		ProxyURL:                  execOptions.ProxyURL,
+ 	}
+ 	lifecycle := h.newRequestLifecycleTracker(ctx, entryProtocol, modelName, originalRequestedModel, stream, opts.Metadata, execOptions.SkipInterceptorPluginID)
+-	opts.Metadata = stampExecutionRoute(opts.Metadata, execOptions.routeExecutorPluginID)
++	opts.Metadata = stampExecutionRoute(opts.Metadata, execOptions.routeExecutorPluginID, routeOperation(execOptions, stream))
+ 	req, opts, interceptErr := h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+ 	return req, opts, lifecycle, interceptErr
+ }
+diff --git a/sdk/api/handlers/handlers_route_metadata.go b/sdk/api/handlers/handlers_route_metadata.go
+index 4b6cafcb..ab2d7404 100644
+--- a/sdk/api/handlers/handlers_route_metadata.go
++++ b/sdk/api/handlers/handlers_route_metadata.go
+@@ -10,10 +10,11 @@ import (
+ 
+ // stampExecutionRoute records the final route in request metadata before request
+ // interceptors run. Existing values are always overwritten so they cannot be forged.
+-func stampExecutionRoute(meta map[string]any, executorPluginID string) map[string]any {
++func stampExecutionRoute(meta map[string]any, executorPluginID, operation string) map[string]any {
+ 	if meta == nil {
+-		meta = make(map[string]any, 3)
++		meta = make(map[string]any, 4)
+ 	}
++	meta[pluginapi.RouteOperationMetadataKey] = operation
+ 	kind := pluginapi.RouteTargetKindProvider
+ 	if executorPluginID != "" {
+ 		kind = pluginapi.RouteTargetKindPluginExecutor
+@@ -40,3 +41,15 @@ func newRouteID() string {
+ 	_, _ = rand.Read(b[:])
+ 	return hex.EncodeToString(b[:])
+ }
++
++// routeOperation names the operation of a model execution for routers and request hooks.
++func routeOperation(execOptions modelExecutionOptions, stream bool) string {
++	switch {
++	case execOptions.routeOperation != "":
++		return execOptions.routeOperation
++	case stream:
++		return pluginapi.RouteOperationStream
++	default:
++		return pluginapi.RouteOperationExecute
++	}
++}
+diff --git a/sdk/api/handlers/handlers_route_metadata_test.go b/sdk/api/handlers/handlers_route_metadata_test.go
+index e0e49be7..90b90799 100644
+--- a/sdk/api/handlers/handlers_route_metadata_test.go
++++ b/sdk/api/handlers/handlers_route_metadata_test.go
+@@ -15,17 +15,20 @@ func TestStampExecutionRouteOverwritesForgedValues(t *testing.T) {
+ 		pluginapi.RouteIDMetadataKey:          "forged",
+ 		pluginapi.ExecutionAttemptMetadataKey: int64(9),
+ 	}
+-	got := stampExecutionRoute(meta, "")
++	got := stampExecutionRoute(meta, "", pluginapi.RouteOperationCount)
+ 	if got[pluginapi.SelectedExecutorMetadataKey] != "" || got[pluginapi.RouteTargetKindMetadataKey] != pluginapi.RouteTargetKindProvider {
+ 		t.Fatalf("provider stamp = %#v", got)
+ 	}
+ 	if id, _ := got[pluginapi.RouteIDMetadataKey].(string); len(id) != 24 || id == "forged" {
+ 		t.Fatalf("route id = %#v", got[pluginapi.RouteIDMetadataKey])
+ 	}
++	if got[pluginapi.RouteOperationMetadataKey] != pluginapi.RouteOperationCount {
++		t.Fatalf("operation = %#v", got[pluginapi.RouteOperationMetadataKey])
++	}
+ 	if _, ok := got[pluginapi.ExecutionAttemptMetadataKey]; ok {
+ 		t.Fatal("stale execution attempt survived the route stamp")
+ 	}
+-	got = stampExecutionRoute(nil, "llm-guard")
++	got = stampExecutionRoute(nil, "llm-guard", pluginapi.RouteOperationStream)
+ 	if got[pluginapi.SelectedExecutorMetadataKey] != "llm-guard" || got[pluginapi.RouteTargetKindMetadataKey] != pluginapi.RouteTargetKindPluginExecutor {
+ 		t.Fatalf("plugin stamp = %#v", got)
+ 	}
+@@ -68,3 +71,25 @@ func (h *metadataRecordingInterceptorHost) InterceptResponse(context.Context, pl
+ func (h *metadataRecordingInterceptorHost) InterceptStreamChunk(context.Context, pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
+ 	return pluginapi.StreamChunkInterceptResponse{}
+ }
++
++type operationRecordingRouter struct{ ops []any }
++
++func (r *operationRecordingRouter) RouteModel(_ context.Context, req pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, bool) {
++	r.ops = append(r.ops, req.Metadata[pluginapi.RouteOperationMetadataKey])
++	return pluginapi.ModelRouteResponse{}, false
++}
++func (r *operationRecordingRouter) HasModelRouters() bool { return true }
++
++func TestModelRouteSeesOperation(t *testing.T) {
++	router := &operationRecordingRouter{}
++	h := &BaseAPIHandler{ModelRouterHost: router}
++	h.executeWithAuthManagerFormats(context.Background(), "gemini", "", "m", []byte(`{}`), "", false, modelExecutionOptions{})
++	h.executeCountWithAuthManager(context.Background(), "gemini", "m", []byte(`{}`), "", modelExecutionOptions{})
++	_, _, errChan := h.executeStreamWithAuthManagerFormats(context.Background(), "gemini", "", "m", []byte(`{}`), "", false, modelExecutionOptions{})
++	for range errChan {
++	}
++	want := []any{pluginapi.RouteOperationExecute, pluginapi.RouteOperationCount, pluginapi.RouteOperationStream}
++	if len(router.ops) != 3 || router.ops[0] != want[0] || router.ops[1] != want[1] || router.ops[2] != want[2] {
++		t.Fatalf("route operations = %#v, want %#v", router.ops, want)
++	}
++}
+diff --git a/sdk/api/handlers/handlers_routing.go b/sdk/api/handlers/handlers_routing.go
+index 66ca92da..c85aea79 100644
+--- a/sdk/api/handlers/handlers_routing.go
++++ b/sdk/api/handlers/handlers_routing.go
+@@ -404,6 +404,7 @@ func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, mode
+ 	meta := requestExecutionMetadata(ctx)
+ 	addCallerScopeMetadata(meta, execOptions.CallerScope)
+ 	meta[coreexecutor.RequestedModelMetadataKey] = modelName
++	meta[pluginapi.RouteOperationMetadataKey] = routeOperation(execOptions, stream)
+ 	addModelExecutionSourceMetadata(meta, execOptions.InternalSource)
+ 	resp, ok, errRoute := routeModel(ctx, host, pluginapi.ModelRouteRequest{
+ 		SourceFormat:   handlerType,
+diff --git a/sdk/api/handlers/handlers_stream.go b/sdk/api/handlers/handlers_stream.go
+index 043c5bc2..cb3aa3b5 100644
+--- a/sdk/api/handlers/handlers_stream.go
++++ b/sdk/api/handlers/handlers_stream.go
+@@ -436,7 +436,7 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
+ 	opts.Metadata = reqMeta
+ 	ctx = enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata)
+ 	var interceptErr *interfaces.ErrorMessage
+-	opts.Metadata = stampExecutionRoute(opts.Metadata, "")
++	opts.Metadata = stampExecutionRoute(opts.Metadata, "", pluginapi.RouteOperationStream)
+ 	req, opts, interceptErr = h.applyRequestInterceptorsBeforeAuth(ctx, entryProtocol, originalRequestedModel, lifecycle.requestID(), req, opts, execOptions.SkipInterceptorPluginID)
+ 	if interceptErr != nil {
+ 		lifecycle.completeError(ctx, interceptErr)
+diff --git a/sdk/api/handlers/model_execution.go b/sdk/api/handlers/model_execution.go
+index bb605c1e..91a41df3 100644
+--- a/sdk/api/handlers/model_execution.go
++++ b/sdk/api/handlers/model_execution.go
+@@ -20,7 +20,9 @@ const (
+ 
+ type modelExecutionOptions struct {
+ 	// routeExecutorPluginID is the plugin executor chosen by model routing ("" = provider).
+-	routeExecutorPluginID   string
++	routeExecutorPluginID string
++	// routeOperation overrides the execute/stream operation (set to count for token counting).
++	routeOperation          string
+ 	Headers                 http.Header
+ 	Query                   url.Values
+ 	InternalSource          bool
+diff --git a/sdk/pluginapi/types.go b/sdk/pluginapi/types.go
+index 3ca854f0..bedeb6b3 100644
+--- a/sdk/pluginapi/types.go
++++ b/sdk/pluginapi/types.go
+@@ -1478,9 +1478,17 @@ const (
+ 	RouteIDMetadataKey = "route_id"
+ 	// ExecutionAttemptMetadataKey is the 1-based after-auth attempt (credential selection) number.
+ 	ExecutionAttemptMetadataKey = "execution_attempt"
++	// RouteOperationMetadataKey is RouteOperationExecute, RouteOperationStream or
++	// RouteOperationCount. It is also set on ModelRouteRequest.Metadata, so routers can
++	// tell token counting apart from generation (Gemini uses one path pattern for both).
++	RouteOperationMetadataKey = "route_operation"
+ 
+ 	RouteTargetKindPluginExecutor = "plugin_executor"
+ 	RouteTargetKindProvider       = "provider"
++
++	RouteOperationExecute = "execute"
++	RouteOperationStream  = "stream"
++	RouteOperationCount   = "count"
+ )
+ 
+ // RequestTransformRequest describes a request payload transformation.
+-- 
+2.53.0
+

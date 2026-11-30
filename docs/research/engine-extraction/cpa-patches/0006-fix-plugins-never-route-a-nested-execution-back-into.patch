@@ -1,0 +1,60 @@
+From a7e56f67a3fe76915a987c662c68966db9ff08cb Mon Sep 17 00:00:00 2001
+From: Andreeyka <3373442+andreeyka@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 11:45:48 +0400
+Subject: [PATCH 6/6] fix(plugins): never route a nested execution back into a
+ caller executor
+
+Skipping the routers of the caller chain is not enough: a third plugin's
+router can still pick the executor of a plugin that is already calling
+back into model execution. Such a target is now ignored in nested
+executions, so the request falls through to the next router or the
+regular provider path instead of failing in the caller's executor.
+---
+ internal/pluginhost/model_router.go  |  5 +++++
+ internal/pluginhost/required_test.go | 17 +++++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/internal/pluginhost/model_router.go b/internal/pluginhost/model_router.go
+index 486dccb2..0542810a 100644
+--- a/internal/pluginhost/model_router.go
++++ b/internal/pluginhost/model_router.go
+@@ -92,6 +92,11 @@ func (h *Host) RouteModelExceptAll(ctx context.Context, req pluginapi.ModelRoute
+ 			}
+ 			return resp, true, nil
+ 		case pluginapi.ModelRouteTargetSelf, pluginapi.ModelRouteTargetExecutor:
++			if skip[resp.Target] {
++				// A nested execution must not be routed back into an executor of its caller chain.
++				log.WithFields(log.Fields{"plugin_id": record.id, "target_plugin_id": resp.Target}).Debug("pluginhost: model router target is a caller of this nested execution; skipped")
++				continue
++			}
+ 			if !h.executorPluginReady(resp.Target, nextReq) {
+ 				log.WithFields(log.Fields{"plugin_id": record.id, "target_plugin_id": resp.Target}).Warn("pluginhost: model router returned unavailable executor plugin")
+ 				if h.isRequiredPlugin(record.id) {
+diff --git a/internal/pluginhost/required_test.go b/internal/pluginhost/required_test.go
+index 983a5821..d87b17ac 100644
+--- a/internal/pluginhost/required_test.go
++++ b/internal/pluginhost/required_test.go
+@@ -175,3 +175,20 @@ func TestRouteModelExceptAllSkipsNestedChain(t *testing.T) {
+ 		t.Fatalf("RouteModelExceptAll(guard) = %#v, %v, %v; want reductant", resp, ok, err)
+ 	}
+ }
++
++func TestRouteModelExceptAllIgnoresRouteBackIntoCallerExecutor(t *testing.T) {
++	host := newRouteModelHostWithRecords(
++		capabilityRecord{id: "observer", priority: 200, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{
++			ModelRouter: modelRouterFunc(func(context.Context, pluginapi.ModelRouteRequest) (pluginapi.ModelRouteResponse, error) {
++				return pluginapi.ModelRouteResponse{Handled: true, TargetKind: pluginapi.ModelRouteTargetExecutor, Target: "guard"}, nil
++			}),
++		}}},
++		capabilityRecord{id: "guard", priority: 100, plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{Executor: &fakeExecutor{identifier: "g"}}}},
++	)
++	if resp, ok, err := host.RouteModelExceptAll(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, nil); err != nil || !ok || resp.Target != "guard" {
++		t.Fatalf("outer route = %#v, %v, %v; want guard", resp, ok, err)
++	}
++	if resp, ok, err := host.RouteModelExceptAll(context.Background(), pluginapi.ModelRouteRequest{RequestedModel: "m"}, []string{"guard"}); err != nil || ok || resp.Handled {
++		t.Fatalf("nested route = %#v, %v, %v; want no route back into guard", resp, ok, err)
++	}
++}
+-- 
+2.53.0
+
