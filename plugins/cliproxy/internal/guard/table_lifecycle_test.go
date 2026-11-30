@@ -160,3 +160,50 @@ func TestRetainRejectsTerminalEntry(t *testing.T) {
 	}
 	tab.release(e)
 }
+
+func TestEntryOpAnnotatePanicReleasesAdmission(t *testing.T) {
+	cfg, err := ParseConfig([]byte("data_dir: " + t.TempDir() + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := newRuntime(cfg, &fakeEngine{}, "")
+	if !rt.acquire() {
+		t.Fatal("admission failed")
+	}
+	tab := newTable(func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), time.Second)
+	})
+	x := &fakeExchange{}
+	e := newEntry(rt, x, exchangeKey{}, wireFormat{}, engine.Generate, time.Now())
+	var calls atomic.Int32
+	e.annotate = func(ctx context.Context) context.Context {
+		if calls.Add(1) == 1 {
+			panic("annotation failed")
+		}
+		return ctx
+	}
+	tab.insert(e)
+	panicked := false
+	func() {
+		defer func() { panicked = recover() != nil }()
+		entryOp(context.Background(), tab, e, "annotate", time.Second, func(context.Context) bool {
+			t.Error("operation ran despite annotation panic")
+			return true
+		})
+	}()
+	if !panicked {
+		t.Fatal("annotation panic was not exercised")
+	}
+	tab.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
+	tab.release(e) // Drop the caller's reference, as the RPC handler does.
+	e.mu.Lock()
+	refs := e.refs
+	e.mu.Unlock()
+	if refs != 0 {
+		t.Fatalf("annotation panic leaked %d references (active=%d)", refs, rt.active())
+	}
+	waitLifecycle(t, func() bool { return rt.active() == 0 })
+	if len(x.finished()) != 1 {
+		t.Fatalf("Finish calls = %d, want 1", len(x.finished()))
+	}
+}

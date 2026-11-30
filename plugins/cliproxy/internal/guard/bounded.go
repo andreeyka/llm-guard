@@ -95,12 +95,14 @@ func deliver[T any](v T, panicked bool) (T, boundedOutcome) {
 // Each exchange runs its operations sequentially, so background work is
 // bounded by the admission slots.
 func entryOp[T any](ctx context.Context, t *table, e *entry, name string, d time.Duration, fn func(context.Context) T) (T, boundedOutcome) {
+	// Annotate under the caller's reference: a panic must not leak a worker reference.
+	ctx = e.ctx(ctx)
 	// The caller must already own a reference; false means it broke that rule.
 	if !e.tryHold() {
 		var zero T
 		return zero, boundedTimeout
 	}
-	return bounded(e.ctx(ctx), d, func(ctx context.Context) T {
+	return bounded(ctx, d, func(ctx context.Context) T {
 		start := time.Now()
 		defer func() {
 			t.timings.observe(name, time.Since(start))
