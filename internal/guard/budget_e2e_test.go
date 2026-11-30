@@ -62,6 +62,12 @@ func (p *recordingProvider) received() (int, [][]byte) {
 // startGuardProxy serves addon on a real proxy listener and returns its address.
 func startGuardProxy(t *testing.T, addon proxy.Addon, maxBody int64) string {
 	t.Helper()
+	return startGuardProxyCA(t, addon, maxBody, t.TempDir())
+}
+
+// startGuardProxyCA keeps the MITM CA in caDir, for clients that verify it.
+func startGuardProxyCA(t *testing.T, addon proxy.Addon, maxBody int64, caDir string) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("loopback unavailable: %v", err)
@@ -71,7 +77,7 @@ func startGuardProxy(t *testing.T, addon proxy.Addon, maxBody int64) string {
 	}
 	addr := listener.Addr().String()
 	listener.Close()
-	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), StreamLargeBodies: maxBody + 1})
+	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: caDir, StreamLargeBodies: maxBody + 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,9 +192,9 @@ func TestTwoMiBHistoriesMaskedByDefault(t *testing.T) {
 	}
 }
 
-// websocketUpgradeThroughProxy sends a WebSocket handshake through the
-// proxy in absolute form and returns the status line and body.
-func websocketUpgradeThroughProxy(t *testing.T, proxyAddr, target string) (int, string) {
+// rawUpgrade sends a WebSocket handshake with the given header lines through
+// the proxy in absolute form and returns the status and body.
+func rawUpgrade(t *testing.T, proxyAddr, target, headers string) (int, string) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
 	if err != nil {
@@ -197,7 +203,7 @@ func websocketUpgradeThroughProxy(t *testing.T, proxyAddr, target string) (int, 
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	u, _ := url.Parse(target)
-	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", target, u.Host)
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n%sSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", target, u.Host, headers)
 	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +211,10 @@ func websocketUpgradeThroughProxy(t *testing.T, proxyAddr, target string) (int, 
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	return res.StatusCode, string(b)
+}
+
+func websocketUpgradeThroughProxy(t *testing.T, proxyAddr, target string) (int, string) {
+	return rawUpgrade(t, proxyAddr, target, "Connection: Upgrade\r\nUpgrade: websocket\r\n")
 }
 
 // Messages of a WebSocket session are not masked, so an upgrade to a
