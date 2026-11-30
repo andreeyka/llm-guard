@@ -4,7 +4,8 @@
 v0.1.0 30 ноября 2026** (см. «Выпуск v0.1.0» в конце). Теги ставятся после
 слияния в `main` и только с согласия владельца на push. Порядок обязателен:
 `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`. Тег прокси
-(корневой модуль `llm-guard`) — отдельное решение владельца.
+`v0.1.0` (корневой модуль `llm-guard`) ставится последним и только по решению
+владельца (шаг 4).
 
 ## Модули и версии
 
@@ -13,7 +14,7 @@ v0.1.0 30 ноября 2026** (см. «Выпуск v0.1.0» в конце). Т�
 | `github.com/andreeyka/llm-guard/engine` | `engine/v0.1.0` | только yaml.v3, x/net, x/text |
 | `github.com/andreeyka/llm-guard/console` | `console/v0.1.0` | engine v0.1.0 |
 | `github.com/andreeyka/llm-guard/plugins/cliproxy` | `plugins/cliproxy/v0.1.0` + артефакт `.so` | engine v0.1.0, console v0.1.0, CPA SDK v8.1.8 |
-| `llm-guard` (прокси, корень) | решение владельца | engine v0.1.0, console v0.1.0 |
+| `llm-guard` (прокси, корень) | `v0.1.0`, по решению владельца | engine v0.1.0, console v0.1.0 |
 
 Префикс тега — путь каталога модуля, так Go находит вложенный модуль. v0 —
 поверхность ещё меняется; ломающие изменения v0.x описываются в MIGRATION.md.
@@ -24,9 +25,9 @@ v0.1.0 30 ноября 2026** (см. «Выпуск v0.1.0» в конце). Т�
 на соседние каталоги. Внешний потребитель `replace` зависимого модуля не
 применяет, поэтому одного тега мало. В выпуске `require` меняется на
 опубликованные версии, а `replace` на соседей удаляется. После v0.1.0 так
-устроены `console` и `plugins/cliproxy`; корень остаётся на `replace` до решения
-владельца. **`go.work` остаётся**: в рабочей копии модули из `use` важнее
-`require`, и разработка продолжает собирать соседние каталоги.
+устроены `console`, `plugins/cliproxy` и корень. **`go.work` остаётся**: в
+рабочей копии модули из `use` важнее `require`, и разработка продолжает
+собирать соседние каталоги.
 
 ## 0. Перед тегами
 
@@ -134,20 +135,6 @@ git push origin plugins/cliproxy/v0.1.0 release/v0.1.0
 - с `go.work` зависимости `engine` и `console` записаны как `(devel)`;
 - в git worktree (`.git` — файл, а не каталог) Go не вшивает `vcs.*` вовсе.
 
-## После тегов: вливание в main
-
-Ветка `release/v0.1.0` вливается в `main` через PR **обычным merge-коммитом**,
-не squash и не rebase. В ней коммиты публикации (`console/go.{mod,sum}` и
-`plugins/cliproxy/go.{mod,sum}`) и, если нужно, правки этой инструкции. Коммиты
-под тегами `console/v0.1.0` и `plugins/cliproxy/v0.1.0` должны стать предками
-`main`: squash или rebase оставят в `main` копии, а теги — на коммитах вне его
-истории. Защиты веток в приватном репозитории на бесплатном плане нет, поэтому
-прямой push в `main` технически пройдёт; его не делают.
-
-После вливания `go.work` продолжает собирать соседние каталоги (проверено с
-`GOPROXY=off`). `GOWORK=off` в `console` и `plugins/cliproxy` берёт v0.1.0 из git
-и требует `GOPRIVATE`.
-
 ## 4. Прокси (корень), по решению владельца
 
 ```sh
@@ -155,11 +142,40 @@ go mod edit -require=github.com/andreeyka/llm-guard/engine@v0.1.0 \
             -require=github.com/andreeyka/llm-guard/console@v0.1.0 \
             -dropreplace=github.com/andreeyka/llm-guard/engine \
             -dropreplace=github.com/andreeyka/llm-guard/console
-GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go test -p 1 ./...
+GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go vet ./...
+GOWORK=off go test -p 1 ./... && GOWORK=off go test -p 1 -tags acceptance ./test/acceptance/
+git commit -am "release: proxy requires engine and console v0.1.0"
+git tag -a v0.1.0 -m "llm-guard v0.1.0"
+git push origin v0.1.0 release/v0.1.0
 ```
 
 `replace github.com/lqqyt2423/go-mitmproxy => ./third_party/go-mitmproxy`
 остаётся: это транспортный fork внутри приложения, а не соседний модуль.
+
+Путь корневого модуля — `llm-guard`, а не `github.com/andreeyka/llm-guard`,
+поэтому тег `v0.1.0` версионирует приложение: прокси собирается из checkout
+тега (`go build ./cmd/llm-guard`). `go get` и `go install …@v0.1.0` для него не
+работают: мешают и путь модуля, и `replace` на fork. Бинарник из чистого клона
+на теге несёт `mod llm-guard v0.1.0` и `vcs.revision` коммита тега.
+
+Тег в корне не мешает потребителям вложенных модулей. Go проверяет корень как
+модуль-кандидат для `github.com/andreeyka/llm-guard/...`, но не находит в нём
+их пакетов: каталоги со своим `go.mod` в модуль корня не входят. Поэтому Go
+берёт `engine/v0.1.0`, `console/v0.1.0` и `plugins/cliproxy/v0.1.0`.
+
+## После тегов: вливание в main
+
+Ветка `release/v0.1.0` вливается в `main` через PR **обычным merge-коммитом**,
+не squash и не rebase. В ней коммиты публикации (`go.mod` и `go.sum` модулей
+`console`, `plugins/cliproxy` и, если решено, корня) и, если нужно, правки этой
+инструкции. Коммиты под тегами должны стать предками `main`: squash или rebase
+оставят в `main` копии, а теги — на коммитах вне его истории. Защиты веток в
+приватном репозитории на бесплатном плане нет, поэтому прямой push в `main`
+технически пройдёт; его не делают.
+
+После вливания `go.work` продолжает собирать соседние каталоги (проверено с
+`GOPROXY=off`). Сборка с `GOWORK=off` в `console`, `plugins/cliproxy` и корне
+берёт v0.1.0 из git и требует `GOPRIVATE`.
 
 ## Проверено в S19 (симуляция)
 
@@ -187,6 +203,7 @@ GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go test -p 1 .
 | `engine` | `engine/v0.1.0` | `fb60c9e` (слияние #24) | `h1:xiwZPG1Z7LxM/nV4ALs0HDTdCdmVal5PUb3Mpt43BWQ=` |
 | `console` | `console/v0.1.0` | `ec92f20` | `h1:zdNCueAasGcNNqPo/jy4AHzww6A8OovPGjHqACd1pvQ=` |
 | `plugins/cliproxy` | `plugins/cliproxy/v0.1.0` | `6778067` | `h1:UMSmeuSxg9u4RTJZJyMAtI6cPsR3hd7+/+G1Upi2i9Y=` |
+| корень `llm-guard` (прокси) | `v0.1.0` | `9c12f91` | — (приложение, зависимостью не подключается) |
 
 - `engine` и `console` скачаны через `GOPRIVATE` и git; содержимое модулей
   побайтно совпадает с каталогами на тегах. Внешний модуль собирает
@@ -200,7 +217,13 @@ GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go test -p 1 .
 - Стенд CPA `dbe641f` + 0001–0009 (`EXPECT=mask`, 14 сценариев) прогнан на этом
   же бинарнике: `.so` стенда, собранный из клона тега, совпал с артефактом по
   SHA-256. Утечек нет, исходы сценариев те же, что в шаге 0.
-- Корень (прокси) не тегирован — решение владельца (шаг 4).
+- Корень: тег поставлен по решению владельца отдельным PR после #25. Сборка с
+  `GOWORK=off`, `vet`, тесты и acceptance против опубликованных `engine` и
+  `console` зелёные. Бинарник из свежего клона на теге несёт
+  `mod llm-guard v0.1.0`, `vcs.revision=9c12f91…`, `vcs.modified=false`.
+  Потребителя `engine`, `console` и `plugins/cliproxy` проверили дважды: до push
+  тега на локальном зеркале и после push на GitHub (`go mod tidy`, сборка,
+  `engine@latest`, явные `@v0.1.0`).
 
 ## Если что-то пошло не так
 

@@ -141,4 +141,4 @@ NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
 | [Движок](docs/engine/contract.md) | публичный API `engine` и `engine/rules`, гарантии и коды отказа |
 | [Консоль](docs/console/contract.md) | API консоли, входы L/M/S, [постоянная история](docs/console/state.md) |
 | [Плагин CPA](docs/plugins/cliproxy.md) | развёртывание с чистого checkout, конфигурация, портал, стенд |
-| [Выпуск](docs/release.md) | теги `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0`, `require` на опубликованные версии |
+| [Выпуск](docs/release.md) | теги `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0` → `v0.1.0` (прокси), `require` на опубликованные версии |
