@@ -266,3 +266,20 @@ func TestFingerprintMigrationRetriesBusyCheckpoint(t *testing.T) {
 	defer s.Close()
 	assertNoFingerprintOnDisk(t, dir, salt)
 }
+
+// Simulate a process exit after publishing the file but before syncing its
+// directory. The retry must preserve this key and make its name durable.
+func TestFingerprintKeyRetryAfterPublication(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "published-key")
+	must(t, os.Mkdir(dir, 0700))
+	key := bytes.Repeat([]byte{71}, 32)
+	path := filepath.Join(dir, "fingerprint.key")
+	must(t, os.WriteFile(path, key, 0600))
+	k := FileKeys{Dir: dir, Epoch: "1"}
+	must(t, k.createFingerprintKey(key))
+	got, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(got, key) {
+		t.Fatal("retry replaced published key")
+	}
+}

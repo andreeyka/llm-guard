@@ -104,7 +104,8 @@ func writeKeyFile(dir, name string, b []byte) (bool, error) {
 	}
 	path := filepath.Join(dir, name)
 	if _, err := os.Lstat(path); err == nil {
-		return false, nil
+		// A previous process may have exited after Link but before directory Sync.
+		return false, syncKeyDirectory(dir)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
@@ -127,15 +128,19 @@ func writeKeyFile(dir, name string, b []byte) (bool, error) {
 		return false, err
 	}
 	created := err == nil
+	return created, syncKeyDirectory(dir)
+}
+
+func syncKeyDirectory(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer d.Close()
 	if err = d.Sync(); err != nil {
-		return false, fmt.Errorf("sync journal key: %w", err)
+		return fmt.Errorf("sync journal key: %w", err)
 	}
-	return created, nil
+	return nil
 }
 
 // DefaultKeyDir is a sibling, never a child, of the journal directory.
