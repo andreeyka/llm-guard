@@ -236,7 +236,7 @@ plugins:
         remote: null            # удалённый источник (как rules.remote прокси)
         layers:                 # порядок важен: поздние слои переопределяют ранние
           - name: local
-            path: rules/local.yaml   # относительно data_dir, выход за его пределы запрещён
+            path: rules/local.yaml   # только относительно data_dir; абсолютные пути и выход через .. или симлинк запрещены
           - name: inline
             yaml: |
               ...
@@ -252,7 +252,7 @@ plugins:
         backend: ""             # пространство имён истории; пусто — продолжения не работают
         path: history-v2.sqlite # только для sqlite: абсолютный или относительно data_dir
         epoch: "1"              # только для sqlite: текущая эпоха ключа хранилища
-        readers: 0              # 0 — значения хранилища по умолчанию
+        readers: 0              # эти пять лимитов >= 0; 0 — значения хранилища по умолчанию
         max_pairs: 0
         max_snapshot_bytes: 0
         max_entries_per_chain: 0
@@ -262,7 +262,7 @@ plugins:
         dir: journal            # абсолютный или относительно data_dir; каталог 0700
         key_dir: keys/journal   # ключи шифрования и fingerprint.key (по умолчанию data_dir/keys/journal): абсолютный или относительно data_dir, вне dir; каталог 0700, ключи 0600
         key_epoch: "1"          # базовая эпоха ключа журнала, 1–64 символа [A-Za-z0-9_-]; смена — ротация (docs/console/journal.md)
-        ttl: 720h               # хранение записей журнала (30 дней, как в прокси)
+        ttl: 720h               # хранение записей журнала; отрицательные значения запрещены, 0 — 30 дней
         capture: metadata       # metadata | redacted | originals
         max_body_bytes: 0
         max_findings: 0
@@ -372,6 +372,49 @@ Management Center видит только начальные настройки 
 
 Точка подключения портала (S13) — `(*guard.Plugin).Rules()` (`*rulesmgr.Manager`): все операции записи менеджера (SaveRule, SetActionsFor, DeleteRule, Promote, исключения) сразу попадают в движок.
 
+Параметры `portal.*` проверяются до изменения движка и журнала: неверный кандидат
+при reconfigure отклоняется со счётчиком `reconfigure_rejected:portal_invalid`,
+а прежние runtime, политика, журнал и портал продолжают работать. При первом
+старте ошибка портала оставляет LLM-трафик с маскированием включённым и отмечается
+как `portal_unavailable`. Сбой активации после принятия кандидата (например,
+недоступность сервиса консоли или занятый порт) закрывает прежний портал с отдельным
+бюджетом `limits.drain_timeout`; затем оставшиеся соединения закрываются принудительно.
+
+TLS-сертификат и `portal.tls_key` читаются однократно при подготовке кандидата,
+каждый не больше 1 MiB. Ключ должен быть обычным файлом без записи для группы
+и без любых прав для остальных (`perm & 0o027 == 0`): `0600` и `0640` допустимы,
+`0644` и `0660` отвергаются. Симлинки TLS-файлов разрешены, проверяется открытый
+конечный файл; это поддерживает симлинки certbot и Kubernetes Secrets. Для
+Kubernetes Secret стандартный `defaultMode: 0644` не подходит для `tls_key`:
+задайте `defaultMode` или `items[].mode` равным `0400`, `0440`, `0600` или `0640`
+и обеспечьте процессу доступ от владельца или разрешённой группы. Меняйте режим
+в манифесте Secret volume, а не через `chmod` внутри read-only mount. Например,
+фрагмент Pod spec с группой, которой разрешено читать ключ:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: cliproxy
+      image: your-cliproxy-image
+      volumeMounts:
+        - name: portal-tls
+          mountPath: /etc/llm-guard/tls
+          readOnly: true
+  volumes:
+    - name: portal-tls
+      secret:
+        secretName: portal-tls
+        defaultMode: 0440
+```
+
+Укажите `portal.tls_cert: /etc/llm-guard/tls/tls.crt` и
+`portal.tls_key: /etc/llm-guard/tls/tls.key`. Пара сертификата
+и ключа проверяется до принятия кандидата и используется без повторного чтения.
+
 **Reconfigure.** CPA вызывает `plugin.reconfigure` при каждом применении своей конфигурации. Если процессные ресурсы не изменились (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`, `rules.packs`/`remote`), движок переиспользуется, а политика публикуется через Reload: продолжения из памяти не теряются. Смена ресурсов строит новый движок; старый закрывается, когда закреплённые за ним обмены закончились.
 
 ## Management API
@@ -436,6 +479,10 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 ## Миграция
 
 ### Аудит v0.1.0
+
+- Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
+- Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации. Для `rules.layers[].path` перенесите файлы под `data_dir` и используйте относительный путь: абсолютные пути и выход через симлинки больше не допускаются.
+- Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.
 
 - Каталог `data_dir/keys` с доступом группы или остальных пользователей теперь отвергается: перед обновлением выполните `chmod 700 <data_dir>/keys`. Для `marker.key`, `history-index.key` и `history-epoch-*.key` требуются обычные файлы по 32 байта с правами не шире 0600. Симлинки на каталог и файлы ключей замените настоящими каталогом и файлами, сохранив исходные байты ключей; не генерируйте новые ключи для существующей истории.
 

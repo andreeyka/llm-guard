@@ -15,6 +15,7 @@ package guard
 import (
 	"context"
 	"github.com/andreeyka/llm-guard/console"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -206,14 +207,30 @@ type registration struct {
 func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registration, *pluginabi.Error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 
 	prev := p.runtime()
 	previousPortal := p.currentPortal()
-	next := p.build(ctx, req.ConfigYAML, prev)
+	cfg, configErr := ParseConfig(req.ConfigYAML)
+	var plan *portalPlan
+	var portalErr error
+	var next *runtime
+	if configErr != nil {
+		next = newRuntime(cfg, nil, "config_invalid")
+	} else {
+		plan, portalErr = planPortal(cfg)
+		if portalErr != nil {
+			slog.Warn("console configuration rejected", "reason", portalErr.Error())
+		}
+		if portalErr != nil && prev.ready() {
+			next = newRuntime(cfg, nil, "portal_invalid")
+		} else {
+			next = p.buildConfigured(ctx, cfg, prev)
+		}
+	}
 	p.gate.Lock()
 	accepted := next.ready() || !prev.ready()
 	if accepted {
+		p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 		p.rt.Store(next)
 		if prev != next {
 			p.retired[prev] = struct{}{}
@@ -226,13 +243,23 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	p.gate.Unlock()
 	// Settings with process-wide effect follow the accepted runtime only
 	// (review: a rejected candidate must not switch audit or the journal).
-	p.applyJournal(next.cfg)
 	p.startReaper()
-	pctx, pcancel := context.WithTimeout(ctx, next.cfg.Limits.DrainTimeout)
-	err := p.configurePortal(pctx, next.cfg)
-	pcancel()
-	if err != nil {
-		_ = p.replacePortal(pctx)
+	var err error
+	if accepted {
+		p.applyJournal(next.cfg)
+		err = portalErr
+		if err == nil {
+			pctx, pcancel := context.WithTimeout(ctx, next.cfg.Limits.DrainTimeout)
+			err = p.configurePortal(pctx, next.cfg, plan)
+			pcancel()
+		}
+		if err != nil && p.currentPortal() != nil {
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), next.cfg.Limits.DrainTimeout)
+			if rerr := p.replacePortal(rctx); rerr != nil {
+				slog.Warn("console teardown after failed reconfigure", "error", rerr)
+			}
+			rcancel()
+		}
 	}
 	if accepted && prev != next {
 		replaced := previousPortal != nil && previousPortal != p.currentPortal()
@@ -248,14 +275,16 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 			p.retire(prev)
 		})
 	}
-	p.portalMu.Lock()
-	p.portalFault = ""
-	if err != nil {
-		p.portalFault = "portal_unavailable"
-	} else if next.cfg.Portal.Enabled && p.schema.Load() < console.MinCPAPluginSchema {
-		p.portalFault = "incompatible_plugin_schema"
+	if accepted {
+		p.portalMu.Lock()
+		p.portalFault = ""
+		if err != nil {
+			p.portalFault = "portal_unavailable"
+		} else if next.cfg.Portal.Enabled && p.schema.Load() < console.MinCPAPluginSchema {
+			p.portalFault = "incompatible_plugin_schema"
+		}
+		p.portalMu.Unlock()
 	}
-	p.portalMu.Unlock()
 	return registration{
 		SchemaVersion: p.schema.Load(),
 		Metadata:      metadata(),
@@ -272,6 +301,12 @@ func (p *Plugin) build(ctx context.Context, raw []byte, prev *runtime) *runtime 
 	if err != nil {
 		return newRuntime(cfg, nil, "config_invalid")
 	}
+	return p.buildConfigured(ctx, cfg, prev)
+}
+
+// buildConfigured runs only after configuration and portal preparation succeed
+// (or on first start, when portal failure must not disable LLM traffic).
+func (p *Plugin) buildConfigured(ctx context.Context, cfg Config, prev *runtime) *runtime {
 	var eng Engine
 	guardErr := func() (err error) {
 		defer func() {
