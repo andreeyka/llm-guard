@@ -256,15 +256,25 @@ func evaluationProblem(err error) ruleProblem {
 
 // draftPolicies compiles the catalog in service, the catalog with the draft
 // and the draft alone through the public engine API.
-func (h handlers) draftPolicies(ctx context.Context, d *rulesmgr.Draft) (current, candidate, alone *engine.Policy, err error) {
-	if current, err = h.eval.Policy(ctx, d.Current.Revision, d.Current.Spec()); err != nil {
+func (h handlers) draftPolicies(ctx context.Context, d *rulesmgr.Draft, exceptions bool) (current, candidate, alone *engine.Policy, err error) {
+	if current, err = h.draftCurrentPolicy(ctx, d, exceptions); err != nil {
 		return
 	}
-	if candidate, err = h.eval.Compile(ctx, d.Candidate.Spec()); err != nil {
+	spec := d.Candidate.Spec()
+	spec.IgnoreExceptions = !exceptions
+	if candidate, err = h.eval.Compile(ctx, spec); err != nil {
 		return
 	}
-	alone, err = h.eval.Compile(ctx, d.Alone)
+	spec = d.Alone
+	spec.IgnoreExceptions = !exceptions
+	alone, err = h.eval.Compile(ctx, spec)
 	return
+}
+
+func (h handlers) draftCurrentPolicy(ctx context.Context, d *rulesmgr.Draft, exceptions bool) (*engine.Policy, error) {
+	spec := d.Current.Spec()
+	spec.IgnoreExceptions = !exceptions
+	return h.eval.Policy(ctx, d.Current.Revision, spec)
 }
 
 func selector(f *rules.FieldSelector) *engine.SampleSelector {

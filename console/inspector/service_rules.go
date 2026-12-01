@@ -61,6 +61,15 @@ func hasExamples(source string) bool {
 	return ok
 }
 
+// visibleSourceVersion withholds hashes of private or unavailable sources.
+// Exception lists are not rule mappings and therefore fail closed in hasExamples.
+func visibleSourceVersion(version, source string, revealed bool) string {
+	if !revealed && (source == "" || hasExamples(source)) {
+		return ""
+	}
+	return version
+}
+
 func modelJSON(source string) json.RawMessage {
 	m, err := ruleModel(source)
 	if err != nil {
@@ -141,7 +150,8 @@ func (s *Services) changed(a *applied) console.ChangeResult {
 }
 
 func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Catalog, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpRulesCatalog); err != nil {
+	p, err := s.authorize(ctx, req.Meta, console.OpRulesCatalog)
+	if err != nil {
 		return console.Catalog{}, err
 	}
 	rows, err := s.h.reader.Rules(ctx)
@@ -150,6 +160,9 @@ func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Ca
 	}
 	out := console.Catalog{Meta: s.meta(), Revision: s.revision(), Rules: make([]console.Rule, 0, len(rows))}
 	for _, r := range rows {
+		if !r.Active {
+			r.Revision = visiblePolicyRevision(r.Revision, has(p, console.ScopeReveal))
+		}
 		rule := console.Rule{ID: r.ID, Revision: r.Revision, Version: r.Version, Title: r.Title, Category: r.Category,
 			Scope: console.RuleScope{Endpoints: nonNil(r.Scope.Endpoints), Paths: nonNil(r.Scope.Paths), ExcludePaths: nonNil(r.Scope.ExcludePaths)},
 			Tags:  nonNil(r.Tags), Types: nonNil(r.Types), Pack: r.Pack, Set: r.Set, File: r.File,
@@ -215,6 +228,7 @@ func (s *Services) Source(ctx context.Context, req console.RuleRequest) (console
 		Patch: src.Patch, Editable: src.Editable && has(p, console.ScopeEdit), Console: src.Console, Pack: src.Pack, Set: src.Set, File: src.File, Source: "control"}
 	if !has(p, console.ScopeReveal) {
 		// A read view: examples are withheld, and saving it back is refused.
+		out.Version = visibleSourceVersion(src.Version, src.YAML, false)
 		out.YAML, out.BaseYAML, out.Patch, out.Editable = withoutExamples(src.YAML), withoutExamples(src.BaseYAML), "", false
 	}
 	out.Model = modelJSON(out.YAML)
@@ -238,32 +252,40 @@ func (s *Services) Validate(ctx context.Context, req console.DraftRequest) (cons
 	if err := s.requireControl(); err != nil {
 		return console.Validation{}, err
 	}
-	return s.validate(ctx, req)
+	_, v, err := s.validate(ctx, req)
+	return v, err
 }
 
-func (s *Services) validate(ctx context.Context, req console.DraftRequest) (console.Validation, error) {
+func (s *Services) validate(ctx context.Context, req console.DraftRequest) (*rulesmgr.Draft, console.Validation, error) {
 	timeout, err := limitsTimeout(req.Limits, draftTimeout)
 	if err != nil {
-		return console.Validation{}, err
+		return nil, console.Validation{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if len(req.Source) > maxRuleSource {
-		return console.Validation{}, console.Fail(console.ErrInvalid, "rule source too large")
+		return nil, console.Validation{}, console.Fail(console.ErrInvalid, "rule source too large")
+	}
+	p, _ := console.PrincipalFromContext(ctx)
+	if err := s.examplesGuard(p, req.Source); err != nil {
+		return nil, console.Validation{}, err
 	}
 	out := console.Validation{Meta: s.meta(), Problems: []console.Problem{}, Captures: []string{}}
-	_, err = s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
+	d, err := s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
 	out.Problems = problemsOf(err)
-	// The editor checks the rule's examples with the exceptions of the catalog in service.
-	policy, err := s.policy(ctx)
+	// Invalid drafts still carry the snapshot used for their diagnostics.
+	if d == nil || d.Current == nil {
+		return nil, console.Validation{}, console.Fail(console.ErrUnavailable, "rule control returned no draft snapshot")
+	}
+	policy, err := s.h.draftCurrentPolicy(ctx, d, has(p, console.ScopeReveal))
 	if err != nil {
-		return console.Validation{}, mapped(err)
+		return nil, console.Validation{}, mapped(err)
 	}
 	res, err := s.h.eval.Evaluate(ctx, policy, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(req.Source)}})
 	if err != nil {
 		// A refused, failed or timed-out editor evaluation is an error, never
 		// a valid rule: without the engine's checks validity is unknown.
-		return console.Validation{}, mapped(err)
+		return nil, console.Validation{}, mapped(err)
 	}
 	ed := res.Editor
 	out.ExpandedPattern, out.Captures = ed.ExpandedPattern, nonNil(slices.Clone(ed.CaptureNames))
@@ -271,7 +293,7 @@ func (s *Services) validate(ctx context.Context, req console.DraftRequest) (cons
 		out.Problems = append(out.Problems, console.Problem{Code: cmpOr(d.Code, console.CodeInvalid), Message: d.Message, Field: d.Field, Rule: d.Rule, File: d.File, Detail: d.Detail})
 	}
 	out.Valid = ed.Valid && len(out.Problems) == 0
-	return out, nil
+	return d, out, nil
 }
 
 // evaluationInput turns the request's input into an engine case: a whole
@@ -380,13 +402,12 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	}
 	ctx, cancel := context.WithTimeout(ctx, lim.timeout)
 	defer cancel()
-	v, err := s.validate(ctx, req)
+	d, v, err := s.validate(ctx, req)
 	if err != nil {
 		return console.DraftResult{}, err
 	}
-	out := console.DraftResult{Meta: s.meta(), Revision: s.revision(), Validation: v, Shadowed: []console.SampleFinding{}, Lost: []console.SampleFinding{}}
-	d, err := s.h.control.Draft([]byte(req.Source), rules.RuleID(req.Replaces))
-	if err != nil {
+	out := console.DraftResult{Meta: s.meta(), Revision: d.Current.Revision, Validation: v, Shadowed: []console.SampleFinding{}, Lost: []console.SampleFinding{}}
+	if d.Candidate == nil {
 		return out, nil
 	}
 	canonical, err := yaml.Marshal(d.Rule)
@@ -401,7 +422,8 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 	if err != nil {
 		return console.DraftResult{}, err
 	}
-	current, candidate, solo, err := s.h.draftPolicies(ctx, d)
+	p, _ := console.PrincipalFromContext(ctx)
+	current, candidate, solo, err := s.h.draftPolicies(ctx, d, has(p, console.ScopeReveal))
 	if err != nil {
 		return console.DraftResult{}, mapped(err)
 	}
@@ -450,7 +472,7 @@ func (s *Services) Draft(ctx context.Context, req console.DraftRequest) (console
 
 // Examples checks positive and negative examples of a draft rule in isolation.
 func (s *Services) Examples(ctx context.Context, req console.ExamplesRequest) (console.ExamplesResult, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpRulesExamples); err != nil {
+	if _, err := s.authorize(ctx, req.Meta, console.OpRulesExamples, console.ScopeReveal); err != nil {
 		return console.ExamplesResult{}, err
 	}
 	if err := s.requireControl(); err != nil {
@@ -518,7 +540,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	if err != nil {
 		return console.BacktestResult{}, mapped(err)
 	}
-	current, candidate, _, err := s.h.draftPolicies(ctx, d)
+	current, candidate, _, err := s.h.draftPolicies(ctx, d, true)
 	if err != nil {
 		return console.BacktestResult{}, mapped(err)
 	}
@@ -526,7 +548,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	examples := min(maxExamples, lim.maxResults)
 	id := string(d.Rule.ID)
 	before, after, observed := map[string]int64{}, map[string]int64{}, map[string]int64{}
-	out := console.BacktestResult{Meta: s.meta(), Revision: s.revision(), SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
+	out := console.BacktestResult{Meta: s.meta(), Revision: d.Current.Revision, SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
 	counts, err := s.h.replay(journal.WithOriginals(ctx), limit, current, candidate, req.IncludeObserve || d.Rule.Action == rules.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
@@ -625,14 +647,22 @@ func (s *Services) SetActions(ctx context.Context, req console.ActionsRequest) (
 	return s.changed(id), nil
 }
 
-// readViewGuard refuses to save over a rule whose examples a read view hid.
+// examplesGuard treats rule examples as reveal data for every editor operation.
+func (s *Services) examplesGuard(p console.Principal, source string) error {
+	if !has(p, console.ScopeReveal) && hasExamples(source) {
+		return &console.ServiceError{Kind: console.ErrForbidden, Field: "examples", Message: "rule examples require the reveal scope"}
+	}
+	return nil
+}
+
+// readViewGuard protects existing examples even if the submitted view hid them.
 func (s *Services) readViewGuard(ctx context.Context, rule string) error {
 	p, _ := console.PrincipalFromContext(ctx)
 	if has(p, console.ScopeReveal) {
 		return nil
 	}
-	if src, err := s.h.control.Source(rules.RuleID(rule)); err == nil && hasExamples(src.YAML) {
-		return console.Fail(console.ErrForbidden, "the rule has examples; saving needs the reveal scope")
+	if src, err := s.h.control.Source(rules.RuleID(rule)); err == nil {
+		return s.examplesGuard(p, src.YAML)
 	}
 	return nil
 }
@@ -645,6 +675,10 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 	if len(req.Source) > maxRuleSource {
 		return console.ChangeResult{}, console.Fail(console.ErrInvalid, "rule source too large")
 	}
+	p, _ := console.PrincipalFromContext(ctx)
+	if err := s.examplesGuard(p, req.Source); err != nil {
+		return console.ChangeResult{}, err
+	}
 	rule, err := rules.DecodeRule([]byte(req.Source))
 	if err != nil {
 		return console.ChangeResult{}, mapped(err)
@@ -653,6 +687,11 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 		return console.ChangeResult{}, mapped(rulesmgr.ErrRename)
 	}
 	replaces := rules.RuleID(req.Rule)
+	if !req.Create {
+		if err := s.readViewGuard(ctx, req.Rule); err != nil {
+			return console.ChangeResult{}, err
+		}
+	}
 	switch {
 	case req.Create && req.ExpectedVersion != "":
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "a new rule has no version"}
@@ -660,10 +699,6 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 		replaces = ""
 	case req.ExpectedVersion == "":
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "expected_version is required"}
-	default:
-		if err := s.readViewGuard(ctx, req.Rule); err != nil {
-			return console.ChangeResult{}, err
-		}
 	}
 	if _, err := s.h.control.SaveRuleAtVersion([]byte(req.Source), replaces, req.ExpectedVersion, audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
@@ -676,14 +711,13 @@ func (s *Services) Delete(ctx context.Context, req console.DeleteRuleRequest) (c
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	src, err := s.h.control.Source(rules.RuleID(req.Rule))
-	if err != nil {
-		return console.ChangeResult{}, mapped(err)
+	if err := s.readViewGuard(ctx, req.Rule); err != nil {
+		return console.ChangeResult{}, err
 	}
-	if req.ExpectedVersion == "" || req.ExpectedVersion != src.Version {
+	if req.ExpectedVersion == "" {
 		return console.ChangeResult{}, mapped(rulesmgr.ErrRuleChanged)
 	}
-	if err := s.h.control.DeleteRule(rules.RuleID(req.Rule), audit); err != nil {
+	if err := s.h.control.DeleteRuleAtVersion(rules.RuleID(req.Rule), req.ExpectedVersion, audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
 	}
 	return s.changed(id), nil
@@ -744,8 +778,11 @@ func (s *Services) Exceptions(ctx context.Context, req console.ListRequest) (con
 		if e.Console {
 			source = "console"
 		}
-		full := exceptionYAML(e.Exception, true)
-		out.Items = append(out.Items, console.Exception{ID: strconv.Itoa(start + i), YAML: exceptionYAML(e.Exception, has(p, console.ScopeReveal)), Source: source, Version: shortHash(full)})
+		version := ""
+		if has(p, console.ScopeReveal) {
+			version = shortHash(exceptionYAML(e.Exception, true))
+		}
+		out.Items = append(out.Items, console.Exception{ID: strconv.Itoa(start + i), YAML: exceptionYAML(e.Exception, has(p, console.ScopeReveal)), Source: source, Version: version})
 	}
 	if end < len(all) {
 		out.Next = s.cursor(scope, strconv.Itoa(end))
@@ -758,8 +795,11 @@ func (s *Services) exceptionChange(ctx context.Context, req console.ExceptionReq
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	var e rules.Exception
-	if err := yaml.Unmarshal([]byte(req.Exception.YAML), &e); err != nil || len(req.Exception.YAML) > maxAuditBody {
+	if len(req.Exception.YAML) > maxAuditBody {
+		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "exception.yaml", Message: "exception too large"}
+	}
+	e, err := rules.DecodeException([]byte(req.Exception.YAML))
+	if err != nil {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "exception.yaml", Message: "invalid exception"}
 	}
 	if err := apply(e, audit); err != nil {
@@ -929,6 +969,8 @@ func (s *Services) History(ctx context.Context, req console.HistoryRequest) (con
 		h := console.HistoryEntry{Sequence: e.Seq, Trigger: e.Trigger, Rule: e.Rule, Target: e.Target, Change: e.Change, Before: e.Before, After: e.After,
 			BeforeVersion: e.BeforeVersion, AfterVersion: e.AfterVersion, BeforeExpires: e.BeforeExpires, AfterExpires: e.AfterExpires, Audit: auditOf(e)}
 		if !revealed {
+			h.BeforeVersion = visibleSourceVersion(e.BeforeVersion, e.Before, false)
+			h.AfterVersion = visibleSourceVersion(e.AfterVersion, e.After, false)
 			h.Before, h.After = withoutExamples(e.Before), withoutExamples(e.After)
 		}
 		out.Items = append(out.Items, h)

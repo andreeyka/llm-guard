@@ -35,6 +35,8 @@ type Snapshot struct {
 	Endpoints *endpoints.Catalog
 
 	in inputs
+	// revisionSalt is private control metadata, not a rule or engine setting.
+	revisionSalt []byte
 }
 
 // inputs is everything a snapshot is built from, as read from disk.
@@ -103,6 +105,8 @@ type Change struct {
 }
 
 type Manager struct {
+	// salt is immutable after construction and binds revisions to this instance.
+	salt []byte
 	// Local pack sources in the project directory are polled separately.
 	excluded                         []string
 	sources                          []*managedSource
@@ -147,6 +151,9 @@ func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, op
 
 func NewWithSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []rulebundle.Pack, remote *rulebundle.Remote, listeners ...func(Change)) (*Manager, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, listeners: listeners}
+	if err := m.initRevisionSalt(); err != nil {
+		return nil, err
+	}
 	if err := m.initSources(packs, remote); err != nil {
 		return nil, err
 	}
@@ -163,6 +170,9 @@ func Check(ruleDir string, optionalRules bool, endpointDir string, optionalEndpo
 
 func CheckSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []rulebundle.Pack, remote *rulebundle.Remote) (Status, error) {
 	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, readOnly: true}
+	if err := m.initRevisionSalt(); err != nil {
+		return Status{}, err
+	}
 	if err := m.initSources(packs, remote); err != nil {
 		m.failed(TriggerManual, nil, err)
 		return m.Status(), err
@@ -552,7 +562,7 @@ func (m *Manager) recordChange(c Change) {
 // the bundles and project layers in order, then the console layer. Layer names
 // are logical (pack/file), never host paths.
 func (s *Snapshot) Spec() engine.PolicySpec {
-	spec := engine.PolicySpec{Builtins: rules.FS}
+	spec := engine.PolicySpec{Builtins: rules.FS, RevisionSalt: slices.Clone(s.revisionSalt)}
 	for _, f := range slices.Concat(s.in.bundles, s.in.layers) {
 		name := f.Name
 		if f.Pack != "" {
@@ -573,11 +583,11 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 	if in.console != nil {
 		console = &rules.LayerFile{Name: RulesFile, Data: in.console}
 	}
-	set, err := rules.Compile(rules.Input{Layers: slices.Concat(in.bundles, in.layers), Console: console, Bound: []any{in.routes.Entries()}})
+	set, err := rules.Compile(rules.Input{Layers: slices.Concat(in.bundles, in.layers), Console: console, Bound: []any{in.routes.Entries(), m.salt}})
 	if err != nil {
 		return nil, err
 	}
-	return &Snapshot{Set: *set, Endpoints: in.routes, in: in}, nil
+	return &Snapshot{Set: *set, Endpoints: in.routes, in: in, revisionSalt: slices.Clone(m.salt)}, nil
 }
 
 // Watch reloads the rules when their files change on disk, checking every
