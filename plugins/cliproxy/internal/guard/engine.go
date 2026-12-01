@@ -403,7 +403,22 @@ func (r *realEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, e
 	return &reconfiguration{r: r, tx: tx, ctx: ctx, cfg: cfg, policy: policy}, true, nil
 }
 
-func (c *reconfiguration) Stage(context.Context) error { return c.tx.Stage() }
+func (c *reconfiguration) Stage(ctx context.Context) error {
+	if err := c.tx.Stage(); err != nil {
+		if fallbackErr := c.tx.Fallback(); fallbackErr != nil {
+			return err
+		}
+		// A disk write failure must not prevent applying cfg to the running
+		// catalog. Keep the manager lock across rollback and recompilation.
+		policy, err := compilePolicy(ctx, c.cfg, c.tx.Snapshot())
+		if err != nil {
+			return err
+		}
+		c.policy = policy
+		return c.tx.Stage()
+	}
+	return nil
+}
 func (c *reconfiguration) Commit() error {
 	err := c.tx.Commit(func() error { return c.r.publish(c.ctx, c.cfg, c.policy) })
 	c.committed = err == nil

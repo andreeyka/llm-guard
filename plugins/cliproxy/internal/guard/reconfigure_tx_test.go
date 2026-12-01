@@ -498,3 +498,41 @@ func TestReconfigurePanicReleasesLocks(t *testing.T) {
 	}
 }
 
+func TestReconfigureStageFailureKeepsConfigAvailable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires unprivileged filesystem permissions")
+	}
+	h := newRealHarness(t, "")
+	r := h.p.runtime().eng.(*realEngine)
+	snapshot := r.rules.Snapshot()
+	count := historyCount(t, r)
+	addDiskRule(t, h)
+	dir := filepath.Join(h.dataDir, "rules")
+	raw := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
+	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	h.register("mode: redact\n")
+	if h.p.runtime().cfg.Mode != engine.RedactMode || h.p.runtime().eng != r {
+		t.Fatal("stage failure rejected the config-only reconfigure")
+	}
+	if r.rules.Snapshot() != snapshot || historyCount(t, r) != count {
+		t.Fatal("stage fallback published disk rules or history")
+	}
+	if h.p.counters.get("rules_reload_failed") != 1 || h.p.counters.get("reconfigure_rejected:engine_unavailable") != 0 {
+		t.Fatal("stage failure was not reported as a rules reload failure")
+	}
+	policy, err := compilePolicy(context.Background(), h.p.runtime().cfg, snapshot)
+	if err != nil || r.Status().Revision != policy.Revision() {
+		t.Fatal("fallback policy does not match running rules", err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, rulesmgr.RulesFile))
+	if err != nil || string(after) != string(raw) {
+		t.Fatal("stage changed the console file", err)
+	}
+}
+

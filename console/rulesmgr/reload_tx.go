@@ -46,6 +46,8 @@ type diskEffects struct{ stage, rollback func() error }
 // that order on the initiating goroutine. Close alone aborts without a trace.
 // The publisher is bypassed: Commit's apply callback replaces it.
 type ReloadTx struct {
+	stageErr                                    error
+	rollbackFailed                              bool
 	m                                           *Manager
 	next                                        *Snapshot
 	changes                                     []Change
@@ -106,6 +108,7 @@ func (m *Manager) prepareReload(trigger Trigger, audit Audit) *ReloadTx {
 		tx.effects = diskEffects{
 			stage: func() error {
 				if err := m.writeConsole(next); err != nil {
+					tx.expiryFailure = next != loaded
 					return err
 				}
 				wrote = true
@@ -155,7 +158,7 @@ func (tx *ReloadTx) DiskErr() error { return tx.diskErr }
 var errTxState = errors.New("rules transaction is closed, failed, or out of order")
 
 // Stage performs reversible disk effects. A failure rolls them back and leaves
-// the transaction eligible only for Close.
+// the transaction eligible only for Close or an explicit Fallback.
 func (tx *ReloadTx) Stage() error {
 	if tx.closed || tx.failed || tx.committed || tx.staged {
 		return errTxState
@@ -164,9 +167,29 @@ func (tx *ReloadTx) Stage() error {
 	if tx.effects.stage != nil {
 		if err := tx.effects.stage(); err != nil {
 			tx.failed = true
-			return errors.Join(err, tx.rollback())
+			tx.stageErr = err
+			rollbackErr := tx.rollback()
+			tx.rollbackFailed = rollbackErr != nil
+			return errors.Join(err, rollbackErr)
 		}
 	}
+	return nil
+}
+
+// Fallback discards a disk candidate after a failed Stage and successful
+// rollback, retaining the manager lock. Snapshot becomes the running catalog;
+// the caller must prepare its policy again, then Stage, Commit and Close.
+// The stage error is recorded only on committed Close, just like a read error.
+// Startup transactions and failures with an incomplete rollback cannot fall back.
+func (tx *ReloadTx) Fallback() error {
+	if tx.closed || tx.committed || !tx.failed || tx.stageErr == nil || tx.rollbackFailed || tx.m.Snapshot() == nil {
+		return errTxState
+	}
+	tx.next = tx.m.Snapshot()
+	tx.diskErr = tx.stageErr
+	tx.stageErr = nil
+	tx.changes, tx.effects = nil, diskEffects{}
+	tx.failed, tx.migrated = false, false
 	return nil
 }
 

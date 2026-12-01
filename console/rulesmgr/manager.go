@@ -496,7 +496,6 @@ func (m *Manager) applyTx(tx *ReloadTx) error {
 			// Ordinary reloads retain their failure status and expiry retry.
 			// Explicit transactions stay silent when their candidate aborts.
 			tx.diskErr = err
-			tx.expiryFailure = len(tx.changes) > 1
 			tx.recordDiskError()
 		}
 		return err

@@ -366,7 +366,12 @@ func (c *candidate) fail(err error) {
 	c.err = err
 	c.rt = newRuntime(c.rt.cfg, nil, faultCode(err))
 }
-func (c *candidate) stage(ctx context.Context) error {
+func (c *candidate) stage(ctx context.Context) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = &engine.Fault{Code: "engine_panic"}
+		}
+	}()
 	if c.prep != nil {
 		return c.prep.Stage(ctx)
 	}

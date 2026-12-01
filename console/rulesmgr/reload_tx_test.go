@@ -269,3 +269,103 @@ func TestPrepareDefersStartupListeners(t *testing.T) {
 		t.Fatal("startup missing")
 	}
 }
+
+func TestReloadTxStageFallbackDefersFailure(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(map[bool]string{false: "abort", true: "commit"}[commit], func(t *testing.T) {
+			m, raw, _ := txFixture(t)
+			before := m.Snapshot()
+			m.statusMu.Lock()
+			status := m.status
+			m.statusMu.Unlock()
+			calls := 0
+			m.OnChange(func(Change) { calls++ })
+			tx := m.BeginReload(TriggerSignal)
+			defer tx.Close()
+			// Force migration failure after the console write. Rollback must
+			// restore that write and retain the external legacy-file edit.
+			external := []byte(`{"version":1,"actions":{}}`)
+			if err := os.WriteFile(filepath.Join(m.Dir(), ActionsFile), external, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Stage(); !errors.Is(err, ErrConsoleChanged) {
+				t.Fatal(err)
+			}
+			if err := tx.Fallback(); err != nil {
+				t.Fatal(err)
+			}
+			// Status itself takes m.mu; inspect the stored status while this
+			// transaction owns that lock, without recursively acquiring it.
+			m.statusMu.Lock()
+			unchanged := reflect.DeepEqual(status, m.status)
+			m.statusMu.Unlock()
+			if tx.Snapshot() != before || !errors.Is(tx.DiskErr(), ErrConsoleChanged) || !unchanged {
+				t.Fatal("fallback changed status or chose the rejected candidate")
+			}
+			if tx.Fallback() == nil {
+				t.Fatal("fallback allowed twice")
+			}
+			if commit {
+				if err := tx.Stage(); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx.Close()
+			if m.Snapshot() != before || calls != 0 {
+				t.Fatal("fallback published disk rules")
+			}
+			if (m.Status().Error != nil) != commit || m.retryExpiryReload != "" {
+				t.Fatal("legacy failure attributed to expiry or reported before commit")
+			}
+			for name, want := range map[string][]byte{RulesFile: raw, ActionsFile: external} {
+				got, err := os.ReadFile(filepath.Join(m.Dir(), name))
+				if err != nil || string(got) != string(want) {
+					t.Fatalf("%s not preserved: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestReloadTxFallbackRejectsUnsafeStates(t *testing.T) {
+	m, _, _ := txFixture(t)
+	tx := m.BeginReload(TriggerSignal)
+	defer tx.Close()
+	if tx.Fallback() == nil {
+		t.Fatal("fallback allowed before stage failure")
+	}
+	tx.effects = diskEffects{
+		stage:    func() error { return errors.New("write failed") },
+		rollback: func() error { return errors.New("rollback failed") },
+	}
+	if tx.Stage() == nil || tx.Fallback() == nil {
+		t.Fatal("fallback allowed after failed rollback")
+	}
+	tx.Close()
+	if tx.Fallback() == nil {
+		t.Fatal("fallback allowed after close")
+	}
+}
+
+func TestPublisherLegacyStageFailureIsNotExpiry(t *testing.T) {
+	m, raw, _ := txFixture(t)
+	m.SetPublisher(func(Change) (func() error, error) {
+		// The loaded candidate also contains expiry, but migration is what fails.
+		err := os.WriteFile(filepath.Join(m.Dir(), ActionsFile), []byte(`{"version":1,"actions":{}}`), 0600)
+		return nil, err
+	})
+	if err := m.Reload(); !errors.Is(err, ErrConsoleChanged) {
+		t.Fatal(err)
+	}
+	if m.retryExpiryReload != "" || m.Status().Error == nil {
+		t.Fatal("legacy stage failure was recorded as an expiry failure")
+	}
+	after, err := os.ReadFile(filepath.Join(m.Dir(), RulesFile))
+	if err != nil || string(after) != string(raw) {
+		t.Fatal("console write was not rolled back", err)
+	}
+}
+
