@@ -69,8 +69,8 @@ func (f *fakeEngine) Status() engine.Status {
 }
 func (f *fakeEngine) Close(context.Context) error { f.closed.Store(true); return nil }
 
-// Reconfigure never reuses: tests rebuild through their factory.
-func (f *fakeEngine) Reconfigure(context.Context, Config) (bool, error) { return false, nil }
+// Prepare never reuses: tests rebuild through their factory.
+func (f *fakeEngine) Prepare(context.Context, Config) (Prepared, bool, error) { return nil, false, nil }
 
 func (f *fakeEngine) all() []*fakeExchange {
 	f.mu.Lock()
@@ -397,7 +397,14 @@ func newHarness(t *testing.T, yaml string) *harness {
 	t.Helper()
 	eng := &fakeEngine{}
 	h := &harness{t: t, eng: eng, host: newFakeHost()}
-	h.p = New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
+	h.p = New(Options{Factory: func(ctx context.Context, _ Config, res Resources) (Engine, error) {
+		if res.Fingerprinter != nil {
+			if _, err := res.Fingerprinter(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return eng, nil
+	}})
 	h.p.SetHost(h.host)
 	h.register(yaml)
 	t.Cleanup(func() {
