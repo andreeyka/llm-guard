@@ -128,13 +128,16 @@ type Coverage struct {
 // Compilation never reads CWD or downloads rules. Layers and named checks, boundaries,
 // macros and structures are compiled into one policy.
 type PolicySpec struct {
-	Layers   []Layer
-	Builtins fs.FS
-	Mode     Mode
-	Style    Style
-	Failure  FailurePolicy
-	Budget   BudgetPolicy
-	Capture  CapturePolicy
+	// IgnoreExceptions compiles the rules without any catalog exception, for
+	// previews by principals who may not see exceptions. False preserves exceptions.
+	IgnoreExceptions bool
+	Layers           []Layer
+	Builtins         fs.FS
+	Mode             Mode
+	Style            Style
+	Failure          FailurePolicy
+	Budget           BudgetPolicy
+	Capture          CapturePolicy
 	// ProviderCredentials decides on requests that hand the provider a
 	// credential of its own to use, such as the token of an MCP server it
 	// calls (the provider_credential role of the format registry). Empty
@@ -173,12 +176,13 @@ type Policy struct {
 
 // settings is the part of a policy outside its rules that Revision covers.
 type settings struct {
-	Mode    Mode
-	Style   Style
-	Failure FailurePolicy
-	Budget  BudgetPolicy
-	Capture CapturePolicy
-	Creds   CredentialPolicy
+	IgnoreExceptions bool
+	Mode             Mode
+	Style            Style
+	Failure          FailurePolicy
+	Budget           BudgetPolicy
+	Capture          CapturePolicy
+	Creds            CredentialPolicy
 }
 
 // Compile validates and snapshots configuration. Errors are *Fault with
@@ -226,7 +230,7 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 		builtins = builtin.FS
 	}
 	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
-	set, err := ruleset.Compile(ruleset.Input{Context: ctx, Builtins: builtins, Layers: files, Bound: []any{settings{mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
+	set, err := ruleset.Compile(ruleset.Input{Context: ctx, Builtins: builtins, Layers: files, IgnoreExceptions: spec.IgnoreExceptions, Bound: []any{settings{spec.IgnoreExceptions, mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
 	if err := ctx.Err(); err != nil {
 		return nil, contextFault(StageCompile, err)
 	}

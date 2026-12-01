@@ -21,6 +21,8 @@ import (
 
 // Input is everything a rule set is compiled from.
 type Input struct {
+	// IgnoreExceptions removes all catalog exceptions before examples and detection.
+	IgnoreExceptions bool
 	// Context cancels example validation; nil uses context.Background().
 	Context context.Context
 	// Builtins holds the built-in catalog the layers apply to.
@@ -87,6 +89,9 @@ func Compile(in Input) (*Set, error) {
 				configured[rule.ID] = rule.Action
 			}
 		}
+	}
+	if in.IgnoreExceptions {
+		full.Exceptions = nil
 	}
 	if err = checkExamples(ctx, full); err != nil {
 		return nil, err
