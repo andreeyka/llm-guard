@@ -103,9 +103,9 @@ func TestSchemaV2Migrates(t *testing.T) {
 	if err := s.Publish(t.Context(), scope, "old", snapshot()); err != nil {
 		t.Fatal(err)
 	}
-	// Recreate the v2 database layout. Snapshot envelopes remain v2 across
+	// Recreate the v2 database layout. Snapshot envelopes remain unchanged across
 	// this schema-only migration; assert that explicitly below.
-	if _, err := s.db.Exec("DROP TABLE IF EXISTS state_epoch_usage; UPDATE state_meta SET version=2; PRAGMA user_version=0"); err != nil {
+	if _, err := s.db.Exec("ALTER TABLE state_snapshots DROP COLUMN base; ALTER TABLE state_snapshots DROP COLUMN depth; DROP TABLE IF EXISTS state_epoch_usage; UPDATE state_meta SET version=2; PRAGMA user_version=0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -122,7 +122,7 @@ func TestSchemaV2Migrates(t *testing.T) {
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&pragma); err != nil {
 		t.Fatal(err)
 	}
-	if version != 3 || pragma != 3 || envelope != 2 {
+	if version != 4 || pragma != 4 || envelope != snapshotVersion {
 		t.Fatalf("versions: schema=%d pragma=%d envelope=%d", version, pragma, envelope)
 	}
 	if got := usage(t, s, "one"); got != 0 {

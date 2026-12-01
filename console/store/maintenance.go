@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"errors"
 	"time"
@@ -82,22 +83,29 @@ func (s *Store) rewrapChain(ctx context.Context, tx *sql.Tx, scope engine.Scope,
 	if err != nil {
 		return databaseError(ctx, err)
 	}
+
+	nodeKeys := make(map[string]cipher.AEAD)
 	for _, id := range ids {
-		p, ok, e := s.load(ctx, tx, scope, id, now)
+		n, e := s.readNode(ctx, tx, scope, id)
 		if e != nil {
 			return e
 		}
-		if !ok {
+		if n.chain != chain {
 			return ErrCorrupt
 		}
-		epoch, body, e := s.seal(ctx, tx, scope, id, p)
+		p, e := s.unsealNode(ctx, scope, n, nodeKeys, 0)
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, "UPDATE state_snapshots SET epoch=?,body=? WHERE scope=? AND response=?", epoch, body, s.scopeKey(scope), id); e != nil {
+		epoch, body, e := s.seal(ctx, tx, scope, id, p, n.base.String, n.depth)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, "UPDATE state_snapshots SET version=?,epoch=?,body=? WHERE scope=? AND response=?", snapshotVersion, epoch, body, s.scopeKey(scope), id); e != nil {
 			return databaseError(ctx, e)
 		}
 	}
+
 	rows, err = tx.QueryContext(ctx, "SELECT CASE WHEN length(completed)=64 THEN completed ELSE NULL END FROM state_renewals WHERE scope=? AND chain=? AND epoch!=?", s.scopeKey(scope), chain, current.ID)
 	if err != nil {
 		return databaseError(ctx, err)
