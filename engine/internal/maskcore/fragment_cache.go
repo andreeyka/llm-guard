@@ -37,9 +37,14 @@ type fragmentPatch struct {
 }
 
 func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *Turn, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, bool, error) {
-	// Each selector gets a separate keyed namespace. Reuse its hasher for the
-	// entire array, including duplicate items first encountered in this turn.
-	hashers := make(map[string]hash.Hash, 3)
+	// Each selector and fragment kind gets a separate keyed namespace so an
+	// array member name (Index == -2) can never collide with an array element
+	// carrying the same bytes. Reuse each hasher for the entire turn.
+	type fragmentScope struct {
+		field string
+		isKey bool
+	}
+	hashers := make(map[fragmentScope]hash.Hash, 4)
 	var hits []domain.Occurrence
 	var patches []fragmentPatch
 	var processed, source int
@@ -48,10 +53,15 @@ func (t *Turn) maskFragments(ctx context.Context, engine *detect.Engine, stage *
 		if err := budget.ChargeItemHash(len(raw)); err != nil {
 			return f.FinishValidation(format, raw, err)
 		}
-		h := hashers[f.Field]
+		scope := fragmentScope{field: f.Field, isKey: f.Index == -2}
+		h := hashers[scope]
 		if h == nil {
-			h = t.Cache.hasher(t.Key, t.Revision, format, f.Field)
-			hashers[f.Field] = h
+			selector := f.Field
+			if scope.isKey {
+				selector += "/~key"
+			}
+			h = t.Cache.hasher(t.Key, t.Revision, format, selector)
+			hashers[scope] = h
 		}
 		h.Reset()
 		h.Write(raw)

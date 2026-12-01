@@ -387,7 +387,7 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 		if f.Structure != "" {
 			fe.Field.SourceParts = spans(f.PartSpans())
 		}
-		ctx := detect.FieldContext{Endpoint: in.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
+		ctx := detect.FieldContext{Endpoint: in.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure, Immutable: f.Immutable}
 		var applied []domain.Finding
 		for i, engine := range engines {
 			res, err := engine.DetectField(ev.ctx, f.Text, budgets[i], ctx)
@@ -637,7 +637,7 @@ func (ev evaluation) hitExample(r HitExampleRequest) (*HitExampleResult, *Fault)
 		return nil, invalid("hit span")
 	}
 	budget, _ := domain.NewWorkBudget(ev.primary.work.Limits(len(text)))
-	found, err := ev.primary.set.Engine.DetectField(ev.ctx, text, budget, detect.FieldContext{Endpoint: in.endpoint, Path: field.Path, Key: field.Key})
+	found, err := ev.primary.set.Engine.DetectField(ev.ctx, text, budget, detect.FieldContext{Endpoint: in.endpoint, Path: field.Path, Key: field.Key, Immutable: field.Immutable})
 	if err != nil {
 		return nil, coreFault(StageEvaluate, err)
 	}

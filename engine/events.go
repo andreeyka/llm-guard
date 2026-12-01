@@ -276,7 +276,9 @@ func (c *capturedStage) addRequest(format Format, b []byte) bool {
 	return n > 0
 }
 
-func (c *capturedStage) truncated() bool { return c.total > c.limit }
+func (c *capturedStage) truncated() bool {
+	return c.total > c.limit || uint64(len(c.body)) > c.limit
+}
 
 // redactedCheck runs the all-member private-copy scan on a whole captured
 // body; a truncated body, a failure or any finding withholds it.

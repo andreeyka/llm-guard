@@ -159,6 +159,7 @@ const (
 	schemaMap
 	schemaScalar
 	schemaToken
+	schemaMediaType
 	schemaDependencies
 )
 
@@ -170,9 +171,10 @@ var schemaKeywords = func() map[string]schemaKind {
 	for _, k := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains", "minProperties", "maxProperties", "readOnly", "writeOnly", "deprecated", "nullable"} {
 		m[k] = schemaScalar
 	}
-	for _, k := range []string{"type", "format", "contentEncoding", "contentMediaType"} {
+	for _, k := range []string{"type", "format", "contentEncoding"} {
 		m[k] = schemaToken
 	}
+	m["contentMediaType"] = schemaMediaType
 	for _, k := range []string{"items", "prefixItems", "additionalItems", "contains", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema"} {
 		m[k] = schemaChild
 	}
@@ -207,6 +209,8 @@ func (r *redaction) schema(v any, path string) {
 				scalar(key)(r, v.fields, path)
 			case schemaToken:
 				token(key)(r, v.fields, path)
+			case schemaMediaType:
+				mediaType(key)(r, v.fields, path)
 			case schemaChild:
 				r.schema(child, p)
 			case schemaMap, schemaDependencies:

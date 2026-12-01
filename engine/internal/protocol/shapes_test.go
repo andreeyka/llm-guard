@@ -418,10 +418,90 @@ func TestEncodedOpaquePayload(t *testing.T) {
 		valid bool
 	}{
 		{"data:image/png;base64,YWJjZA==", true},
-		{"data:text/plain,secret", false}, {"data:image/png;base64,a b", false},
+		{"data:image/svg+xml;base64,YWJjZA==", true},
+		{"data:application/vnd.api+json;base64,QQ==", true},
+		{"data:image/png;charset=utf-8;base64,QQ==", true},
+		{"data:text/plain;CHARSET=US-ASCII;BASE64,QQ==", true},
+		{"data:;base64,QQ==", true},
+		{"data:;base64,", true},
+		{"data:text/plain,secret", false},
+		{"data:image/png;base64,a b", false},
+		{"data:AKIAIOSFODNN7EXAMPLE;base64,", false},
+		{"data:image/png;secret=AKIAIOSFODNN7EXAMPLE;base64,QQ==", false},
+		{"data:image/png;charset=utf-8;secret=AKIAIOSFODNN7EXAMPLE;base64,QQ==", false},
+		{"data:image/png; charset=utf-8;base64,QQ==", false},
+		{"data:image/png;charset=;base64,QQ==", false},
+		{"data:image/;base64,QQ==", false},
+		{"data:/png;base64,QQ==", false},
+		{"data:;charset=utf-8;base64,QQ==", false},
+		{"data:image/png;foo=bar;base64,QQ==", false},
+		{"data:image/png;charset=" + strings.Repeat("a", 65) + ";base64,QQ==", false},
 	} {
 		if got := encodedDataURL(tc.s); got != tc.valid {
-			t.Errorf("%q: %v", tc.s, got)
+			t.Errorf("encodedDataURL(%q): %v, want %v", tc.s, got, tc.valid)
+		}
+	}
+}
+
+func TestMimeTypeTextAndPredictionValidation(t *testing.T) {
+	for _, tc := range []struct {
+		s     string
+		valid bool
+	}{
+		{"image/png", true},
+		{"image/svg+xml", true},
+		{"application/ld+json", true},
+		{"application/vnd.api+json", true},
+		{"text/x.enum", true},
+		{"text/plain; charset=utf-8", true},
+		{"text/plain;charset=utf-8", true},
+		{"text/plain; CHARSET=ISO-8859-1", true},
+		{"", false},
+		{"image", false},
+		{"image/", false},
+		{"/png", false},
+		{"image/png/extra", false},
+		{"image/png; foo=bar", false},
+		{"image/png; charset=", false},
+		{"image/png; charset=utf 8", false},
+		{"image/svg+xml; charset=utf-8; extra=1", false},
+		{"+/+", false},
+		{"AKIAIOSFODNN7EXAMPLE", false},
+	} {
+		if got := mimeTypeText(tc.s); got != tc.valid {
+			t.Errorf("mimeTypeText(%q): %v, want %v", tc.s, got, tc.valid)
+		}
+	}
+	if identifierText("image/svg+xml") {
+		t.Error("identifierText must remain strict and reject '+'")
+	}
+
+	// predictionOf must reject objects with 2 keys where "content" is absent.
+	for _, bad := range []string{
+		`{"messages":[],"prediction":{"type":"content","evil":"AKIAIOSFODNN7EXAMPLE"}}`,
+		`{"messages":[],"prediction":{"type":"content","extra":"secret"}}`,
+		`{"messages":[],"prediction":{"type":"other","content":"ok"}}`,
+		`{"messages":[],"prediction":{"type":"content"}}`,
+	} {
+		doc, err := PrepareRequestDocument([]byte(bad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := doc.RedactFields(domain.WireFormatOpenAIChat, func(Field) ([]domain.BodyEdit, error) { return nil, nil }); err == nil {
+			t.Errorf("accepted invalid prediction: %s", bad)
+		}
+	}
+	for _, good := range []string{
+		`{"messages":[],"prediction":{"type":"content","content":"hello"}}`,
+		`{"messages":[],"prediction":{"type":"content","content":null}}`,
+		`{"messages":[],"prediction":null}`,
+	} {
+		doc, err := PrepareRequestDocument([]byte(good))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := doc.RedactFields(domain.WireFormatOpenAIChat, func(Field) ([]domain.BodyEdit, error) { return nil, nil }); err != nil {
+			t.Errorf("rejected valid prediction %s: %v", good, err)
 		}
 	}
 }

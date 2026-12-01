@@ -79,8 +79,13 @@ func opaque(key string) partHandler {
 // mediaPayload also accepts the data URL envelope used by uploaded files.
 func mediaPayload(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
-		if v, ok := m[key].(*jsonString); ok && encodedDataURL(v.value) {
-			return false
+		if v, ok := m[key].(*jsonString); ok {
+			if prefix, ok := encodedDataURLHeader(v.value); ok {
+				if prefix != "" {
+					r.immutableText(prefix, joinPath(path, key))
+				}
+				return false
+			}
 		}
 		return opaque(key)(r, m, path)
 	}
@@ -113,7 +118,11 @@ func optionString(key string) partHandler {
 func mediaURL(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
 		if v, ok := m[key].(*jsonString); ok && len(v.value) >= 5 && strings.EqualFold(v.value[:5], "data:") {
-			if !encodedDataURL(v.value) {
+			if prefix, ok := encodedDataURLHeader(v.value); ok {
+				if prefix != "" {
+					r.immutableText(prefix, joinPath(path, key))
+				}
+			} else {
 				r.invalid()
 			}
 			return false
@@ -151,18 +160,108 @@ func encodedPayload(s string) bool {
 }
 
 func encodedDataURL(s string) bool {
+	_, ok := encodedDataURLHeader(s)
+	return ok
+}
+
+func encodedDataURLHeader(s string) (string, bool) {
 	if len(s) < 5 || !strings.EqualFold(s[:5], "data:") {
-		return false
+		return "", false
 	}
 	header, data, ok := strings.Cut(s[5:], ",")
-	return ok && strings.HasSuffix(strings.ToLower(header), ";base64") && encodedPayload(data)
+	if !ok || len(header) < len(";base64") || !strings.EqualFold(header[len(header)-len(";base64"):], ";base64") {
+		return "", false
+	}
+	prefix := header[:len(header)-len(";base64")]
+	if prefix != "" && !parseMediaType(prefix, false) {
+		return "", false
+	}
+	if !encodedPayload(data) {
+		return "", false
+	}
+	return prefix, true
+}
+
+// mediaType checks a member holding an RFC 6838 MIME media type (type/subtype
+// with an optional charset parameter). Null stands for an absent value.
+func mediaType(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		switch v := m[key].(type) {
+		case nil, jsonNull:
+			return false
+		case *jsonString:
+			if !mimeTypeText(v.value) {
+				r.invalid()
+				return false
+			}
+			r.immutableText(v.value, joinPath(path, key))
+		default:
+			r.invalid()
+		}
+		return false
+	}
+}
+
+func mimeTypeText(s string) bool {
+	return parseMediaType(s, true)
+}
+
+func parseMediaType(s string, allowSpace bool) bool {
+	if s == "" || len(s) > 256 {
+		return false
+	}
+	media, param, hasParam := strings.Cut(s, ";")
+	typ, sub, ok := strings.Cut(media, "/")
+	if !ok || !mimeToken(typ) || !mimeToken(sub) {
+		return false
+	}
+	if !hasParam {
+		return true
+	}
+	if allowSpace {
+		for len(param) > 0 && param[0] == ' ' {
+			param = param[1:]
+		}
+	}
+	name, val, ok := strings.Cut(param, "=")
+	return ok && strings.EqualFold(name, "charset") && charsetToken(val)
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+}
+
+func mimeToken(s string) bool {
+	if len(s) == 0 || len(s) > 127 || !isASCIIAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlnum(c) && c != '.' && c != '_' && c != '+' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func charsetToken(s string) bool {
+	if len(s) == 0 || len(s) > 64 || !isASCIIAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIIAlnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 var imageURLShape = shape{"url": mediaURL("url"), "detail": token("detail")}
 var audioDataShape = shape{"data": opaque("data"), "format": token("format")}
 var fileShape = shape{"file_id": identifierOf("file_id"), "file_data": mediaPayload("file_data"), "filename": stringOf("filename")}
-var inlineDataShape = shape{"data": opaque("data"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
-var fileDataShape = shape{"fileUri": mediaURL("fileUri"), "file_uri": mediaURL("file_uri"), "mimeType": token("mimeType"), "mime_type": token("mime_type")}
+var inlineDataShape = shape{"data": opaque("data"), "mimeType": mediaType("mimeType"), "mime_type": mediaType("mime_type")}
+var fileDataShape = shape{"fileUri": mediaURL("fileUri"), "file_uri": mediaURL("file_uri"), "mimeType": mediaType("mimeType"), "mime_type": mediaType("mime_type")}
 var screenshotShape = shape{"type": token("type"), "image_url": mediaURL("image_url"), "file_id": identifierOf("file_id")}
 var citationShape = shape{"type": token("type"), "cited_text": stringOf("cited_text"), "document_title": stringOf("document_title"), "title": stringOf("title"), "url": mediaURL("url"), "encrypted_index": opaque("encrypted_index"), "document_index": scalar("document_index"), "start_char_index": scalar("start_char_index"), "end_char_index": scalar("end_char_index"), "start_page_number": scalar("start_page_number"), "end_page_number": scalar("end_page_number"), "start_block_index": scalar("start_block_index"), "end_block_index": scalar("end_block_index"), "search_result_index": scalar("search_result_index")}
 var searchResultShape = shape{"type": token("type"), "url": mediaURL("url"), "title": stringOf("title"), "page_age": optionString("page_age"), "encrypted_content": opaque("encrypted_content")}
@@ -228,9 +327,9 @@ func requiredArguments(key string) partHandler {
 }
 
 var documentSources = map[string]shape{
-	"text":    {"type": token("type"), "media_type": token("media_type"), "data": stringOf("data")},
+	"text":    {"type": token("type"), "media_type": mediaType("media_type"), "data": stringOf("data")},
 	"content": {"type": token("type"), "content": contentOf("content")},
-	"base64":  {"type": token("type"), "media_type": token("media_type"), "data": opaque("data")},
+	"base64":  {"type": token("type"), "media_type": mediaType("media_type"), "data": opaque("data")},
 	"url":     {"type": token("type"), "url": mediaURL("url")},
 	"file":    {"type": token("type"), "file_id": identifierOf("file_id")},
 }
@@ -814,7 +913,7 @@ func predictionOf(key string) partHandler {
 		case jsonNull:
 			return false
 		case *jsonObject:
-			if typ, _ := stringValue(v.field("type")); typ != "content" || len(v.keys) != 2 {
+			if typ, _ := stringValue(v.field("type")); typ != "content" || len(v.keys) != 2 || v.field("content") == nil {
 				r.invalid()
 				return false
 			}
@@ -1038,7 +1137,10 @@ func generationShape() shape {
 	for _, key := range []string{"temperature", "topP", "top_p", "topK", "top_k", "candidateCount", "candidate_count", "maxOutputTokens", "max_output_tokens", "seed", "presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty", "responseLogprobs", "response_logprobs", "logprobs", "audioTimestamp", "audio_timestamp"} {
 		s[key] = scalar(key)
 	}
-	for _, key := range []string{"responseMimeType", "response_mime_type", "responseModalities", "response_modalities", "thinkingConfig", "thinking_config", "mediaResolution", "media_resolution"} {
+	for _, key := range []string{"responseMimeType", "response_mime_type"} {
+		s[key] = mediaType(key)
+	}
+	for _, key := range []string{"responseModalities", "response_modalities", "thinkingConfig", "thinking_config", "mediaResolution", "media_resolution"} {
 		s[key] = token(key)
 	}
 	for _, key := range []string{"speechConfig", "speech_config"} {
