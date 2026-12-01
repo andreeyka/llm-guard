@@ -235,3 +235,62 @@ func TestAuthPeerZonesAndUnknownShareFailureBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthBlockedPeerSurvivesCapacityChurn(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	for i := 0; i < 10; i++ {
+		loginRequest(a, "192.0.2.1:1", "wrong")
+	}
+	for i := 0; i < 2000; i++ {
+		loginRequest(a, fmt.Sprintf("198.51.%d.%d:1", i/256, i%256), "wrong")
+	}
+	if w := loginRequest(a, "192.0.2.1:2", "secret"); w.Code != 429 {
+		t.Fatal("blocked peer evicted", w.Code)
+	}
+	if len(a.failures.byIP) > 1024 {
+		t.Fatal(len(a.failures.byIP))
+	}
+}
+func TestAuthFullBlockedMapRejectsNewPeers(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := New(testKey("secret"), func() time.Time { return now })
+	for i := 0; i < 1024; i++ {
+		r := httptest.NewRequest("GET", "https://local.test/", nil)
+		r.RemoteAddr = fmt.Sprintf("198.51.%d.%d:1", i/256, i%256)
+		for j := 0; j < 10; j++ {
+			a.Fail(r, "test failure")
+		}
+	}
+	for _, peer := range []string{"203.0.113.1:1", "203.0.113.2:1", "unknown"} {
+		w := loginRequest(a, peer, "secret")
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" {
+			t.Fatal(peer, w.Code, w.Header())
+		}
+	}
+	if len(a.failures.byIP) != 1024 {
+		t.Fatal("map changed", len(a.failures.byIP))
+	}
+	now = now.Add(time.Minute)
+	if w := loginRequest(a, "203.0.113.1:1", "secret"); w.Code != 204 {
+		t.Fatal("expired capacity", w.Code)
+	}
+}
+func TestAuthCapacityEvictsExpiredBeforeActive(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	f := Failures{now: func() time.Time { return now }}
+	r := httptest.NewRequest("GET", "https://local.test/", nil)
+	r.RemoteAddr = "192.0.2.1:1"
+	f.Fail(r, "test failure")
+	old := peerIP(r)
+	now = now.Add(time.Second)
+	for i := 0; i < 1023; i++ {
+		r.RemoteAddr = fmt.Sprintf("198.51.%d.%d:1", i/256, i%256)
+		f.Fail(r, "test failure")
+	}
+	now = now.Add(59 * time.Second)
+	r.RemoteAddr = "203.0.113.1:1"
+	f.Fail(r, "test failure")
+	if len(f.byIP) != 1024 || f.byIP[old] != nil {
+		t.Fatal("did not preserve active windows while evicting expired")
+	}
+}

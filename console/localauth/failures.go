@@ -24,6 +24,7 @@ type Failures struct {
 	byIP       map[netip.Addr]*window
 	lastLog    time.Time
 	suppressed uint64
+	overflow   window
 }
 
 func (f *Failures) clock() time.Time {
@@ -51,7 +52,7 @@ func (f *Failures) Blocked(r *http.Request) (time.Duration, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock()
-	w := f.byIP[peerIP(r)]
+	w := f.entry(peerIP(r), now, false)
 	if w == nil || !now.Before(w.start.Add(time.Minute)) || w.count < 10 {
 		return 0, false
 	}
@@ -67,23 +68,52 @@ func (f *Failures) Fail(r *http.Request, what string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock()
-	ip := peerIP(r)
-	w := f.byIP[ip]
-	if w == nil {
-		if f.byIP == nil {
-			f.byIP = make(map[netip.Addr]*window)
-		}
-		if len(f.byIP) >= 1024 {
-			clear(f.byIP)
-		}
-		w = &window{start: now}
-		f.byIP[ip] = w
-	} else if !now.Before(w.start.Add(time.Minute)) {
+	w := f.entry(peerIP(r), now, true)
+	if !now.Before(w.start.Add(time.Minute)) {
 		*w = window{start: now}
 	}
 	w.count++
 	f.log(now, r, what)
 }
+
+// entry is called with mu held. Capacity pressure never evicts a live block.
+// The fixed overflow window refuses unknown keys while every slot is blocked.
+func (f *Failures) entry(ip netip.Addr, now time.Time, create bool) *window {
+	if w := f.byIP[ip]; w != nil {
+		return w
+	}
+	if len(f.byIP) >= 1024 {
+		for key, w := range f.byIP {
+			if !now.Before(w.start.Add(time.Minute)) {
+				delete(f.byIP, key)
+			}
+		}
+		if len(f.byIP) >= 1024 {
+			for key, w := range f.byIP {
+				if w.count < 10 {
+					delete(f.byIP, key)
+					break
+				}
+			}
+		}
+		if len(f.byIP) >= 1024 {
+			if f.overflow.count == 0 || !now.Before(f.overflow.start.Add(time.Minute)) {
+				f.overflow = window{start: now, count: 10}
+			}
+			return &f.overflow
+		}
+	}
+	if !create {
+		return nil
+	}
+	if f.byIP == nil {
+		f.byIP = make(map[netip.Addr]*window)
+	}
+	w := &window{start: now}
+	f.byIP[ip] = w
+	return w
+}
+
 func (f *Failures) log(now time.Time, r *http.Request, what string) {
 	if !f.lastLog.IsZero() && now.Sub(f.lastLog) < 10*time.Second {
 		f.suppressed++
