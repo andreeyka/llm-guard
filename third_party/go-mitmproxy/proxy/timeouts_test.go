@@ -389,8 +389,8 @@ func TestUpstreamTLSHandshakeClientCancellation(t *testing.T) {
 }
 
 func TestRequestBodyIdleTimeout(t *testing.T) {
-	for _, kind := range []string{"stalled", "partial", "live"} {
-		live := kind == "live"
+	for _, kind := range []string{"stalled", "partial", "live", "near-limit"} {
+		live := kind == "live" || kind == "near-limit"
 		for _, limit := range []int64{2, 1024} {
 			t.Run(fmt.Sprintf("%s/limit=%d", kind, limit), func(t *testing.T) {
 				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -416,11 +416,20 @@ func TestRequestBodyIdleTimeout(t *testing.T) {
 					io.WriteString(c, "01")
 				}
 				if live {
-					for _, b := range []byte("0123456789") {
+					for i, b := range []byte("0123456789") {
 						if _, err := c.Write([]byte{b}); err != nil {
 							t.Fatal(err)
 						}
-						time.Sleep(60 * time.Millisecond)
+						if kind == "near-limit" {
+							if i == 0 {
+								time.Sleep(50 * time.Millisecond)
+							}
+							if i == 1 {
+								time.Sleep(225 * time.Millisecond)
+							}
+						} else {
+							time.Sleep(60 * time.Millisecond)
+						}
 					}
 				}
 				c.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -593,5 +602,31 @@ func TestEarlyRefusalClosesStalledBody(t *testing.T) {
 				t.Fatalf("connection not closed: %v", err)
 			}
 		})
+	}
+}
+
+type deadlineCounter struct {
+	*httptest.ResponseRecorder
+	calls int
+	last  time.Time
+}
+
+func (w *deadlineCounter) SetReadDeadline(deadline time.Time) error {
+	w.calls++
+	w.last = deadline
+	return nil
+}
+func TestBodyDeadlineUpdatesAreCoalesced(t *testing.T) {
+	w := &deadlineCounter{ResponseRecorder: httptest.NewRecorder()}
+	r := &idleBodyReader{src: strings.NewReader(strings.Repeat("x", 100)), controller: http.NewResponseController(w), timeout: time.Hour, remaining: 100}
+	b := make([]byte, 1)
+	for range 100 {
+		if _, err := r.Read(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.release()
+	if w.calls > 2 || !w.last.IsZero() {
+		t.Fatalf("100 immediate reads: deadline updates=%d last=%v", w.calls, w.last)
 	}
 }

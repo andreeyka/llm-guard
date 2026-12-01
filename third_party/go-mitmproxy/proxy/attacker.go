@@ -907,12 +907,17 @@ type idleBodyReader struct {
 	remaining        int64
 	mu               sync.Mutex
 	finished, failed bool
+	nextRefresh      time.Time
+	lastProgress     time.Time
+	refreshTimer     *time.Timer
 }
 
 func (r *idleBodyReader) Read(p []byte) (int, error) {
 	r.mu.Lock()
-	if r.controller != nil && !r.finished && !r.failed {
-		r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	if r.controller != nil && !r.finished && !r.failed && r.nextRefresh.IsZero() {
+		now := time.Now()
+		r.lastProgress = now
+		r.refresh(now)
 	}
 	r.mu.Unlock()
 	n, err := r.src.Read(p)
@@ -921,12 +926,26 @@ func (r *idleBodyReader) Read(p []byte) (int, error) {
 	if r.remaining >= 0 {
 		r.remaining -= int64(n)
 	}
+	wasFinished := r.finished
 	r.finished = r.finished || err == io.EOF || r.remaining == 0
 	r.failed = r.failed || (err != nil && err != io.EOF)
 	if r.controller != nil && !r.failed {
-		// Time spent processing buffered bytes or delivering a response is not
-		// time spent waiting for the client's next body bytes.
-		r.controller.SetReadDeadline(time.Time{})
+		if r.finished && !wasFinished {
+			r.stopRefresh()
+			// A completed body must not time out response generation or delivery.
+			r.controller.SetReadDeadline(time.Time{})
+		} else if !r.finished && n > 0 {
+			now := time.Now()
+			r.lastProgress = now
+			if !now.Before(r.nextRefresh) {
+				r.stopRefresh()
+				r.refresh(now)
+			} else if r.refreshTimer == nil {
+				// Preserve progress within this window without an early timeout or
+				// a deadline update for every network read.
+				r.refreshTimer = time.AfterFunc(r.nextRefresh.Sub(now), r.flushProgress)
+			}
+		}
 	}
 	return n, err
 }
@@ -934,6 +953,7 @@ func (r *idleBodyReader) Read(p []byte) (int, error) {
 func (r *idleBodyReader) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stopRefresh()
 	if !r.finished && !r.failed {
 		// net/http may drain an unread tail after an early upstream response.
 		// Bound that cleanup too; preserve an already expired deadline on failure.
@@ -948,4 +968,32 @@ func armBodyReadDeadline(res http.ResponseWriter, req *http.Request, timeout tim
 	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
 		http.NewResponseController(res).SetReadDeadline(time.Now().Add(timeout))
 	}
+}
+
+// refresh is called under mu, at most once per quarter-timeout window.
+func (r *idleBodyReader) refresh(now time.Time) {
+	r.nextRefresh = now.Add(r.timeout / 4)
+	r.controller.SetReadDeadline(r.lastProgress.Add(r.timeout))
+}
+
+func (r *idleBodyReader) stopRefresh() {
+	if r.refreshTimer != nil {
+		r.refreshTimer.Stop()
+		r.refreshTimer = nil
+	}
+}
+
+func (r *idleBodyReader) flushProgress() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.controller == nil || r.finished || r.failed {
+		return
+	}
+	now := time.Now()
+	// An already-running callback may have been superseded by a direct refresh.
+	if now.Before(r.nextRefresh) {
+		return
+	}
+	r.refreshTimer = nil
+	r.refresh(now)
 }

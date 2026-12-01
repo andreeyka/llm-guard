@@ -365,3 +365,18 @@ then manages deadlines on the normal reading path.
 TestProxyFilterClosesStalledBody exercises real ProxyFilter 407 responses for
 POST/CONNECT and body sizes 0, 1000 and 300000. TestEarlyRefusalClosesStalledBody
 covers Requestheaders refusal and 421 inside CONNECT with an incomplete body.
+
+## PX-5 re-review: coalesce request body deadline updates
+
+Keep the deadline between partial body reads and clear it only when the body
+finishes. Refresh at most once per IdleTimeout/4 window. If progress arrives
+within the window, one deferred refresh uses the latest successful read time;
+this avoids both premature expiry and additional timeout grace. Cancel pending
+refreshes on completion and handler teardown, under the existing mutex, so no
+callback uses a recycled response writer.
+
+TestBodyDeadlineUpdatesAreCoalesced checks that 100 immediate one-byte reads
+need only arming and final clearing. TestRequestBodyIdleTimeout/near-limit
+covers progress within the batching window followed by a pause near the limit.
+BenchmarkProxyUpload streams a generated 256 MiB body through h1 and h2 for
+repeatable before/after transport measurements, without a 256 MiB allocation.
