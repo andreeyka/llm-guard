@@ -1,10 +1,13 @@
 package rulesmgr
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -392,5 +395,85 @@ func TestBeginReloadPanicReleasesLock(t *testing.T) {
 	m.now = time.Now
 	if err := m.Reload(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReloadAndExpiryLogsOmitRuleSecrets(t *testing.T) {
+	dir := t.TempDir()
+	m, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+
+	// 1. Reload failure with a secret inside an invalid regex pattern.
+	const regexSecret = "CANARY_REGEX_SECRET_123"
+	brokenRegex := doc(strings.Replace(added, "FOO[0-9]+", "["+regexSecret, 1))
+	writeRules(t, dir, "broken.yaml", brokenRegex)
+	err = m.Reload()
+	if err == nil {
+		t.Fatal("expected invalid regex reload error")
+	}
+	if !strings.Contains(err.Error(), regexSecret) {
+		t.Fatalf("expected raw error to carry detail for regression coverage, got: %v", err)
+	}
+	logs := logBuf.String()
+	if strings.Contains(logs, regexSecret) {
+		t.Fatalf("reload log leaked regex secret: %s", logs)
+	}
+	for _, want := range []string{"trigger=signal", "file=broken.yaml", "kind=invalid_regex"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("reload log missing %q: %s", want, logs)
+		}
+	}
+
+	// 2. Reload failure with a secret inside broken YAML.
+	logBuf.Reset()
+	const yamlSecret = "CANARY_YAML_SECRET_456"
+	writeRules(t, dir, "broken.yaml", []byte("version: 2\nrules:\n  - id: bad-yaml\n    "+yamlSecret+": [unclosed\n"))
+	if err = m.Reload(); err == nil {
+		t.Fatal("expected invalid YAML reload error")
+	}
+	logs = logBuf.String()
+	if strings.Contains(logs, yamlSecret) {
+		t.Fatalf("reload log leaked YAML secret: %s", logs)
+	}
+	if !strings.Contains(logs, "file=broken.yaml") || !strings.Contains(logs, "trigger=signal") || !strings.Contains(logs, "kind=invalid_yaml") {
+		t.Fatalf("reload log missing filename/trigger/kind: %s", logs)
+	}
+
+	// 3. Expiry compilation failure with a secret inside an invalid regex pattern.
+	if err = os.Remove(filepath.Join(dir, "broken.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	const expirySecret = "CANARY_EXPIRY_SECRET_789"
+	now := time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)
+	writeRules(t, dir, "local.yaml", doc(strings.Replace(added, "FOO[0-9]+", "["+expirySecret, 1)))
+	writeRules(t, dir, RulesFile, doc("{id: local-foo, override: true, action: disabled, expires: 2099-01-02T00:00:00Z}"))
+	m2, err := New(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2.now = func() time.Time { return now }
+	logBuf.Reset()
+	err = m2.expire()
+	if err == nil {
+		t.Fatal("expected expiry compilation failure")
+	}
+	if !strings.Contains(err.Error(), expirySecret) {
+		t.Fatalf("expected raw expiry error to carry detail for regression coverage, got: %v", err)
+	}
+	logs = logBuf.String()
+	if strings.Contains(logs, expirySecret) {
+		t.Fatalf("expiry log leaked regex secret: %s", logs)
+	}
+	for _, want := range []string{"temporary rule switches could not expire", "file=local.yaml", "kind=invalid_regex"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expiry log missing %q: %s", want, logs)
+		}
 	}
 }

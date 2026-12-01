@@ -284,6 +284,11 @@ func (m *Manager) RunSources(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range m.sources {
 		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					slog.Error("rule source refresh panicked", "trigger", s.trigger(), "source", s.display)
+				}
+			}()
 			every := time.Duration(s.config.Interval)
 			timer := time.NewTimer(every)
 			defer timer.Stop()
@@ -293,10 +298,19 @@ func (m *Manager) RunSources(ctx context.Context) {
 					return
 				case <-timer.C:
 				}
-				m.refreshSource(ctx, s)
+				m.refreshSourceSafe(ctx, s)
 				timer.Reset(every)
 			}
 		})
 	}
 	wg.Wait()
+}
+
+func (m *Manager) refreshSourceSafe(ctx context.Context, s *managedSource) {
+	defer func() {
+		if recover() != nil {
+			slog.Error("rule source refresh panicked", "trigger", s.trigger(), "source", s.display)
+		}
+	}()
+	m.refreshSource(ctx, s)
 }

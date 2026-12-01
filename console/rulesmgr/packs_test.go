@@ -1,12 +1,17 @@
 package rulesmgr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,5 +278,96 @@ func TestBundleBootstrapIsOneCatalogInConfigOrder(t *testing.T) {
 	src := m.Snapshot().Sources["email"]
 	if rule.Action != rules.Enforce || src.Pack != "second@release/1" || !slices.Equal(src.Layers, []string{"first@release/1/policy.yaml", "second@release/1/policy.yaml", "common@release/1/policy.yaml"}) {
 		t.Fatal(src, rule.Action)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestRunSourcesRecoversPanic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "pack.yaml")
+	packFile(t, path, "v1", "observe")
+	cfg := rulebundle.Pack{
+		Remote: rulebundle.Remote{
+			Location: rulebundle.Source{Source: path, InsecureUnsigned: true},
+			Interval: rulebundle.Interval(10 * time.Millisecond),
+		},
+		Update: "auto",
+	}
+	m, err := NewWithSources(dir, false, t.TempDir(), false, []rulebundle.Pack{cfg}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf syncBuffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+
+	const panicSecret = "CANARY_PANIC_SECRET_XYZ"
+	var calls atomic.Int32
+	panicked := make(chan struct{})
+	recovered := make(chan struct{})
+	m.OnChange(func(Change) {
+		switch calls.Add(1) {
+		case 1:
+			close(panicked)
+			panic(panicSecret)
+		case 2:
+			close(recovered)
+		}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.RunSources(ctx)
+	}()
+
+	packFile(t, path, "v2", "disabled")
+	select {
+	case <-panicked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for panicking refresh")
+	}
+
+	// Polling should continue after the panic is recovered and the manager lock is released.
+	packFile(t, path, "v3", "enforce")
+	select {
+	case <-recovered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for subsequent refresh after recovered panic")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunSources did not exit after context cancellation")
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "rule source refresh panicked") {
+		t.Fatalf("expected panic recovery log, got: %s", logs)
+	}
+	if strings.Contains(logs, panicSecret) {
+		t.Fatalf("panic payload leaked into log output: %s", logs)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -181,39 +182,114 @@ func newClient(src Source, control func(string, string, syscall.RawConn) error) 
 	if !src.PrivateNetwork {
 		dialer.Control = control
 	}
-	transport := &http.Transport{
-		DialContext: dialer.DialContext, ForceAttemptHTTP2: true,
-		TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
-		MaxIdleConns: 100, ExpectContinueTimeout: time.Second,
-	}
+	direct := newBaseTransport(dialer.DialContext)
+	var rt http.RoundTripper = direct
 	if src.EnvironmentProxy {
-		transport.Proxy = http.ProxyFromEnvironment
-		if u, err := src.location(); err == nil && u != nil {
-			if proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && proxy != nil {
-				port := proxy.Port()
-				if port == "" {
-					switch proxy.Scheme {
-					case "https":
-						port = "443"
-					case "socks5", "socks5h":
-						port = "1080"
-					default:
-						port = "80"
-					}
-				}
-				proxyAddress := net.JoinHostPort(proxy.Hostname(), port)
-				proxyDialer := *dialer
-				proxyDialer.Control = nil
-				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-					if address == proxyAddress {
-						return proxyDialer.DialContext(ctx, network, address)
-					}
-					return dialer.DialContext(ctx, network, address)
-				}
-			}
+		proxyDialer := *dialer
+		proxyDialer.Control = nil
+		rt = &envProxyRoundTripper{
+			direct:      direct,
+			proxyDialer: &proxyDialer,
 		}
 	}
-	return &http.Client{Transport: transport, CheckRedirect: checkRedirect}
+	return &http.Client{Transport: rt, CheckRedirect: checkRedirect}
+}
+
+func newBaseTransport(dialContext func(context.Context, string, string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		DialContext:           dialContext,
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          100,
+		ExpectContinueTimeout: time.Second,
+	}
+}
+
+func canonicalProxyAddr(proxy *url.URL) string {
+	port := proxy.Port()
+	if port == "" {
+		switch strings.ToLower(proxy.Scheme) {
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(proxy.Hostname()), port)
+}
+
+type envProxyRoundTripper struct {
+	direct      *http.Transport
+	proxyDialer *net.Dialer
+
+	mu      sync.Mutex
+	proxies map[string]*http.Transport
+}
+
+func (rt *envProxyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxyURL, err := http.ProxyFromEnvironment(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL == nil {
+		return rt.direct.RoundTrip(req)
+	}
+	return rt.proxyTransport(proxyURL).RoundTrip(req)
+}
+
+func (rt *envProxyRoundTripper) proxyTransport(proxyURL *url.URL) *http.Transport {
+	key := proxyURL.String()
+	rt.mu.Lock()
+	tr := rt.proxies[key]
+	rt.mu.Unlock()
+	if tr != nil {
+		return tr
+	}
+	fixed := *proxyURL
+	if proxyURL.User != nil {
+		user := *proxyURL.User
+		fixed.User = &user
+	}
+	proxyAddr := canonicalProxyAddr(&fixed)
+	dialer := rt.proxyDialer
+	created := newBaseTransport(func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !strings.EqualFold(address, proxyAddr) {
+			return nil, egress.ErrDestination
+		}
+		return dialer.DialContext(ctx, network, address)
+	})
+	created.Proxy = http.ProxyURL(&fixed)
+	if rt.direct.TLSClientConfig != nil {
+		created.TLSClientConfig = rt.direct.TLSClientConfig.Clone()
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if existing := rt.proxies[key]; existing != nil {
+		return existing
+	}
+	if rt.proxies == nil {
+		rt.proxies = map[string]*http.Transport{}
+	}
+	if len(rt.proxies) < 16 {
+		rt.proxies[key] = created
+	}
+	return created
+}
+
+func (rt *envProxyRoundTripper) CloseIdleConnections() {
+	rt.direct.CloseIdleConnections()
+	rt.mu.Lock()
+	proxies := make([]*http.Transport, 0, len(rt.proxies))
+	for _, tr := range rt.proxies {
+		proxies = append(proxies, tr)
+	}
+	rt.mu.Unlock()
+	for _, tr := range proxies {
+		tr.CloseIdleConnections()
+	}
 }
 
 func checkRedirect(req *http.Request, via []*http.Request) error {

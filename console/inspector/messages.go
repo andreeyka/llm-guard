@@ -62,32 +62,43 @@ type conversationParser struct {
 }
 
 func (p *conversationParser) add(role string, parts []Part) {
-	if p.truncated {
+	if p.truncated || len(parts) == 0 {
 		return
 	}
+	if role == "" {
+		role = "user"
+	}
+	msgCost := len(role) + conversationPartBytes
+	if msgCost > maxConversationBytes-p.bytes {
+		p.truncated = true
+		return
+	}
+	rem := maxConversationBytes - p.bytes - msgCost
 	kept := 0
+	partsCost := 0
 	for _, part := range parts {
-		cost := len(part.Text) + conversationPartBytes
-		if cost > maxConversationBytes-p.bytes {
+		cost := len(part.Kind) + len(part.Name) + len(part.Text) + conversationPartBytes
+		if cost > rem-partsCost {
 			p.truncated = true
 			break
 		}
-		p.bytes += cost
+		partsCost += cost
 		kept++
 	}
 	parts = parts[:kept]
 	if len(parts) == 0 {
 		return
 	}
-	if role == "" {
-		role = "user"
-	}
+	p.bytes += msgCost + partsCost
 	p.out = append(p.out, Message{Role: role, Parts: parts})
 }
 
 // fields reads the members of an object whose opening brace was consumed.
 func (p *conversationParser) fields(dec *json.Decoder, depth int) error {
 	for dec.More() {
+		if p.truncated {
+			return nil
+		}
 		t, err := dec.Token()
 		if err != nil {
 			return err
@@ -110,6 +121,9 @@ func (p *conversationParser) fields(dec *json.Decoder, depth int) error {
 		}
 		if err != nil {
 			return err
+		}
+		if p.truncated {
+			return nil
 		}
 	}
 	_, err := dec.Token()
@@ -158,6 +172,9 @@ func skip(dec *json.Decoder) error {
 // items decodes a message array one element at a time, keeping each complete
 // element when a later one is cut. A plain string is a single user message.
 func (p *conversationParser) items(dec *json.Decoder) error {
+	if p.truncated {
+		return nil
+	}
 	t, err := dec.Token()
 	if err != nil {
 		return err
@@ -175,6 +192,9 @@ func (p *conversationParser) items(dec *json.Decoder) error {
 		return nil
 	}
 	for dec.More() {
+		if p.truncated {
+			return nil
+		}
 		var item any
 		if err := dec.Decode(&item); err != nil {
 			return err
@@ -183,6 +203,9 @@ func (p *conversationParser) items(dec *json.Decoder) error {
 			p.item(m)
 		} else {
 			p.add("user", p.parts(item, 0, nil))
+		}
+		if p.truncated {
+			return nil
 		}
 	}
 	_, err = dec.Token()
@@ -237,6 +260,9 @@ func (p *conversationParser) item(m map[string]any) {
 
 // parts normalizes the content shapes of all supported formats.
 func (p *conversationParser) parts(v any, depth int, out []Part) []Part {
+	if p.truncated {
+		return out
+	}
 	if depth > maxPartsDepth {
 		return append(out, Part{Kind: "other", Text: text(v)})
 	}
@@ -249,6 +275,9 @@ func (p *conversationParser) parts(v any, depth int, out []Part) []Part {
 		}
 	case []any:
 		for _, x := range c {
+			if p.truncated {
+				break
+			}
 			out = p.parts(x, depth+1, out)
 		}
 	case map[string]any:

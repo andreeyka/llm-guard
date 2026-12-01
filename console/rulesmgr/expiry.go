@@ -131,7 +131,7 @@ func (m *Manager) setExpiryError(err error, files map[string]string) {
 	}
 	m.statusMu.Unlock()
 	if err != nil && (previous == nil || previous.Error() != err.Error()) {
-		slog.Warn("temporary rule switches could not expire", "error", err)
+		slog.Warn("temporary rule switches could not expire", problemLogAttrs(Describe(err), err)...)
 	}
 }
 

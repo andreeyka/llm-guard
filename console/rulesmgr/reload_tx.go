@@ -230,6 +230,20 @@ func (tx *ReloadTx) Commit(apply func() error) error {
 	return nil
 }
 
+// problemLogAttrs returns structured slog attributes for a reload or expiry
+// failure without exposing rule patterns, YAML snippets, or ConfigError.Detail.
+func problemLogAttrs(p *Problem, err error) []any {
+	var attrs []any
+	if p != nil {
+		attrs = append(attrs, "kind", p.Kind, "file", p.File, "rule", p.Rule, "field", p.Field)
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		attrs = append(attrs, "op", pathErr.Op, "path", pathErr.Path, "os_err", pathErr.Err)
+	}
+	return attrs
+}
+
 func (tx *ReloadTx) recordDiskError() {
 	m := tx.m
 	m.retryExpiryReload = ""
@@ -239,8 +253,10 @@ func (tx *ReloadTx) recordDiskError() {
 		return
 	}
 	m.failed(tx.trigger, tx.files, tx.diskErr)
-	m.reportProblem(Describe(tx.diskErr))
-	slog.Warn("rules not reloaded, the running catalog stays", "trigger", tx.trigger, "error", tx.diskErr)
+	p := Describe(tx.diskErr)
+	m.reportProblem(p)
+	attrs := append([]any{"trigger", tx.trigger}, problemLogAttrs(p, tx.diskErr)...)
+	slog.Warn("rules not reloaded, the running catalog stays", attrs...)
 }
 
 // Close completes notifications outside the plugin admission gate, then

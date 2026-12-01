@@ -153,3 +153,74 @@ func TestParseConversationWidePartsBudget(t *testing.T) {
 	}
 	t.Logf("input=%d parts=%d JSON=%d", len(body), len(c.Messages[0].Parts), len(encoded))
 }
+
+func TestParseConversationToolCallIDAmplificationBudget(t *testing.T) {
+	id := strings.Repeat("x", 64<<10)
+	prefix := `{"messages":[{"role":"tool","tool_call_id":"` + id + `","content":[`
+	suffix := `]}]}`
+	// Fill up to journal.BodyLimit (~128 KiB) with 1-byte "a" elements (4 bytes each: `"a",`).
+	count := (journal.BodyLimit - len(prefix) - len(suffix) + 1) / 4
+	if count < 10000 {
+		t.Fatalf("expected thousands of content elements, got %d", count)
+	}
+	body := prefix + strings.Repeat(`"a",`, count-1) + `"a"` + suffix
+	if len(body) > journal.BodyLimit {
+		t.Fatalf("fixture %d exceeds journal body limit %d", len(body), journal.BodyLimit)
+	}
+	page, found := ParseConversation(body)
+	if !found || page.Complete {
+		t.Fatalf("found=%t complete=%t, want found=true complete=false", found, page.Complete)
+	}
+	if len(page.Messages) != 1 || len(page.Messages[0].Parts) == 0 {
+		t.Fatalf("expected truncated first message with kept parts, got %d messages", len(page.Messages))
+	}
+	encoded, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxConversationBytes {
+		t.Fatalf("conversation JSON=%d bytes exceeds budget %d", len(encoded), maxConversationBytes)
+	}
+	t.Logf("input=%d elements=%d kept=%d JSON=%d", len(body), count, len(page.Messages[0].Parts), len(encoded))
+}
+
+func TestParseConversationHugeRoleBudget(t *testing.T) {
+	t.Run("single role exceeds budget", func(t *testing.T) {
+		hugeRole := strings.Repeat("r", maxConversationBytes)
+		body := `{"messages":[{"role":"` + hugeRole + `","content":"hi"},{"role":"user","content":"later"}]}`
+		page, found := ParseConversation(body)
+		if !found || page.Complete {
+			t.Fatalf("found=%t complete=%t, want found=true complete=false", found, page.Complete)
+		}
+		if len(page.Messages) != 0 {
+			t.Fatalf("expected 0 messages when role exceeds budget, got %d", len(page.Messages))
+		}
+		encoded, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) > maxConversationBytes {
+			t.Fatalf("conversation JSON=%d bytes exceeds budget %d", len(encoded), maxConversationBytes)
+		}
+	})
+
+	t.Run("many large roles bounded", func(t *testing.T) {
+		bigRole := strings.Repeat("r", 64<<10)
+		msg := `{"role":"` + bigRole + `","content":"a"}`
+		body := `{"messages":[` + strings.Repeat(msg+",", 15) + msg + `]}`
+		page, found := ParseConversation(body)
+		if !found || page.Complete {
+			t.Fatalf("found=%t complete=%t, want found=true complete=false", found, page.Complete)
+		}
+		if len(page.Messages) == 0 {
+			t.Fatal("expected preceding messages before budget limit")
+		}
+		encoded, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) > maxConversationBytes {
+			t.Fatalf("conversation JSON=%d bytes exceeds budget %d", len(encoded), maxConversationBytes)
+		}
+	})
+}

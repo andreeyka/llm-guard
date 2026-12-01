@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -304,5 +307,182 @@ func TestEnvironmentProxyOptIn(t *testing.T) {
 	defer client.CloseIdleConnections()
 	if _, err := client.Get(src.Source); !errors.Is(err, egress.ErrDestination) {
 		t.Fatalf("direct source: %v", err)
+	}
+}
+
+func runIsolatedProxySubtest(t *testing.T, testName string) bool {
+	t.Helper()
+	if os.Getenv("CO6_PROXY_TEST") == testName {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$", "-test.v")
+	cmd.Env = append(os.Environ(), "CO6_PROXY_TEST="+testName)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return false
+}
+
+func TestEnvironmentProxyRefusesNoProxyRedirectToProxyAddress(t *testing.T) {
+	if !runIsolatedProxySubtest(t, "TestEnvironmentProxyRefusesNoProxyRedirectToProxyAddress") {
+		return
+	}
+	var proxyAddr atomic.Value
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Redirect directly to the proxy's own loopback host:port, which is in NO_PROXY.
+		w.Header().Set("Connection", "close")
+		http.Redirect(w, r, "https://"+proxyAddr.Load().(string)+"/secret", http.StatusFound)
+	}))
+	defer first.Close()
+	firstURL, _ := url.Parse(first.URL)
+
+	var accepted atomic.Int32
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Errorf("unexpected non-CONNECT request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("proxy response writer does not implement Hijacker")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		upstream, err := net.Dial("tcp", firstURL.Host)
+		if err != nil {
+			t.Errorf("dial first server: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		clientConn, _, err := hj.Hijack()
+		if err != nil {
+			upstream.Close()
+			t.Errorf("hijack proxy connection: %v", err)
+			return
+		}
+		defer clientConn.Close()
+		defer upstream.Close()
+		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = io.Copy(upstream, clientConn)
+			_ = upstream.Close()
+		}()
+		_, _ = io.Copy(clientConn, upstream)
+		_ = clientConn.Close()
+		<-done
+	}))
+	proxy.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	proxy.Start()
+	defer proxy.Close()
+	proxyAddr.Store(proxy.Listener.Addr().String())
+
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", proxy.URL)
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	t.Setenv("no_proxy", "127.0.0.1")
+
+	src := Source{Source: "https://192.0.2.1/bundle", EnvironmentProxy: true}
+	client := newClient(src, egress.Control(nil))
+	defer client.CloseIdleConnections()
+	tlsCfg := first.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tlsCfg.ServerName = "127.0.0.1"
+	client.Transport.(*envProxyRoundTripper).direct.TLSClientConfig = tlsCfg
+
+	_, err := client.Get(src.Source)
+	if !errors.Is(err, egress.ErrDestination) {
+		t.Fatalf("NO_PROXY redirect to proxy host:port: got %v, want ErrDestination", err)
+	}
+	if got := accepted.Load(); got != 1 {
+		t.Fatalf("expected only 1 connection (initial CONNECT) to proxy, got %d", got)
+	}
+}
+
+func TestEnvironmentProxyUppercaseHostname(t *testing.T) {
+	if !runIsolatedProxySubtest(t, "TestEnvironmentProxyUppercaseHostname") {
+		return
+	}
+	requests := make(chan string, 2)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.Host
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	_, port, err := net.SplitHostPort(proxy.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperProxy := "http://LOCALHOST:" + port
+	t.Setenv("HTTPS_PROXY", upperProxy)
+	t.Setenv("https_proxy", upperProxy)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	src := Source{Source: "https://192.0.2.1/bundle", EnvironmentProxy: true}
+	client := newClient(src, egress.Control(nil))
+	defer client.CloseIdleConnections()
+	_, err = client.Get(src.Source)
+	select {
+	case got := <-requests:
+		if got != "CONNECT 192.0.2.1:443" {
+			t.Fatalf("unexpected proxy request %q", got)
+		}
+	default:
+		t.Fatalf("uppercase proxy hostname %q was not reached: %v", upperProxy, err)
+	}
+}
+
+func TestEnvironmentProxyNoProxyRedirectsToProxiedURL(t *testing.T) {
+	if !runIsolatedProxySubtest(t, "TestEnvironmentProxyNoProxyRedirectsToProxiedURL") {
+		return
+	}
+	requests := make(chan string, 2)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.Host
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://192.0.2.1/bundle", http.StatusFound)
+	}))
+	defer first.Close()
+	firstURL, _ := url.Parse(first.URL)
+
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", proxy.URL)
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	t.Setenv("no_proxy", "127.0.0.1")
+
+	// Allow only the initial NO_PROXY test server directly; the loopback proxy
+	// must only be reached via the per-request proxy dialer after the redirect.
+	control := func(network, address string, conn syscall.RawConn) error {
+		if address == firstURL.Host {
+			return nil
+		}
+		return egress.Control(nil)(network, address, conn)
+	}
+
+	src := Source{Source: first.URL + "/start", EnvironmentProxy: true}
+	client := newClient(src, control)
+	defer client.CloseIdleConnections()
+	client.Transport.(*envProxyRoundTripper).direct.TLSClientConfig = first.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+
+	_, err := client.Get(src.Source)
+	select {
+	case got := <-requests:
+		if got != "CONNECT 192.0.2.1:443" {
+			t.Fatalf("unexpected proxy request %q", got)
+		}
+	default:
+		t.Fatalf("redirect from NO_PROXY source did not reach proxy: %v", err)
 	}
 }
