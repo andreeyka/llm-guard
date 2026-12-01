@@ -38,7 +38,7 @@ func TestDocumentRoundTrip(t *testing.T) {
 		{domain.WireFormatGemini, `{"contents":[{"parts":[{"text":"TEXT"}]}]}`, `{"candidates":[{"content":{"parts":[{"text":"TEXT"}]}}]}`},
 	} {
 		var turn Turn
-		raw := []byte(`x\/y \u0026 ada@lab.test [~gZ12345678~]`)
+		raw := []byte(`x\/y \u0026 ada@lab.test [dlp:user:12345678]`)
 		before := bytes.ReplaceAll([]byte(tc.req), []byte("TEXT"), raw)
 		masked, e := turn.Mask(t.Context(), eng, domain.Mask, tc.format, before)
 		if e != nil {
@@ -61,8 +61,8 @@ func TestDocumentRoundTrip(t *testing.T) {
 
 // A restored snapshot can contain older tokens alongside newly minted ones.
 func TestMixedMarkerHistory(t *testing.T) {
-	const legacy = "~gDabc12345~"
-	const unknown = "~gDabc98765~"
+	const legacy = "<GODLP_DOMAIN_NAME_abc12345>"
+	const unknown = "<GODLP_DOMAIN_NAME_abc98765>"
 	var tr Turn
 	oldDomain, _ := domain.NewSecretText("old.test")
 	if err := tr.Snapshot.Pairs.Remember(legacy, oldDomain); err != nil {
@@ -83,7 +83,7 @@ func TestMixedMarkerHistory(t *testing.T) {
 	}
 
 	delta := func(s string) string { return wireDelta(domain.WireFormatOpenAIChat, 0, s) }
-	const first = "~gD"
+	const first = "<GODLP_DOMAIN_"
 	events := delta(first) + delta(strings.TrimPrefix(legacy, first)+" "+string(current)+" "+unknown)
 	got, err = io.ReadAll(protocol.NewWireStream(t.Context(), strings.NewReader(events), domain.WireFormatOpenAIChat, &tr, 2048))
 	if err != nil || string(got) != delta("old.test")+delta(" new.test "+unknown) {

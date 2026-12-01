@@ -15,7 +15,7 @@ import (
 const (
 	ownIDBytes      = 6
 	readableIDWidth = ownIDBytes * 4 / 3
-	compactIDWidth  = 8 // Old typed and tilde envelopes.
+	compactIDWidth  = 8 // Old typed envelopes.
 	readableStart   = "[dlp:"
 	legacyIDWidth   = 32
 	wideIDWidth     = 22
@@ -47,7 +47,10 @@ var anchoredEnvelope = regexp.MustCompile(`\A(?:` + envelope.String() + `)`)
 // envelopeStarts are the bytes every envelope begins with. The grammar is an
 // alternation without a common literal prefix, so the regexp package cannot
 // skip ahead on its own and would run its slowest engine over every byte.
-const envelopeStarts = "<~["
+const envelopeStarts = "<["
+
+// Delimiters bounds the readable, legacy Go and foreign marker envelopes.
+const Delimiters = "<>[]"
 
 func wireLabel(entity domain.EntityType) string {
 	return strings.ToUpper(string(entity))
@@ -84,7 +87,6 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 	expression := ownEnvelopeStart + "(?:(" + strings.Join(legacyLabels, "|") + ")_(" + legacyIDPattern +
 		")|(" + strings.Join(typedLabels, "|") + ")_(" + compactIDPattern + "|" + wideIDPattern +
 		"))>|<GDLP_(PII|SECRETS|PROMPT_INJECTION|OUTPUT_POLICY)_([0-9A-F]{12}(?:_[1-9][0-9]{0,18})?)>"
-	expression += `|~g([A-Za-z])(` + compactIDPattern + `)~`
 	expression += "|" + regexp.QuoteMeta(readableStart) + "(" + strings.Join(readableLabels, "|") + "):([A-Za-z0-9_-]{" + strconv.Itoa(readableIDWidth) + `})\]`
 	return regexp.MustCompile(expression), formats
 }
@@ -241,30 +243,12 @@ func findEnvelopes(text string, limit int, spend func(int) bool) [][]int {
 // is a continuation of the codec grammar, not another token scanner.
 func IncompleteOwnSuffix(text string) domain.ByteOffset {
 	window := max(0, len(text)-(MaxOwnTokenBytes-1))
-	last := strings.LastIndexAny(text[window:], "<~[")
+	last := strings.LastIndexAny(text[window:], envelopeStarts)
 	if last < 0 {
 		return domain.ByteOffset(len(text))
 	}
 	start := window + last
 	suffix := text[start:]
-	if suffix[0] == '~' {
-		// A closing delimiter belongs to the completed token, even at a chunk edge.
-		if start >= 11 {
-			if _, ok := Parse(text[start-11 : start+1]); ok {
-				return domain.ByteOffset(len(text))
-			}
-		}
-		if suffix == "~" || suffix == "~g" {
-			return domain.ByteOffset(start)
-		}
-		if strings.HasPrefix(suffix, "~g") && len(suffix) <= 11 {
-			completed := suffix + strings.Repeat("A", 11-len(suffix)) + "~"
-			if _, ok := Parse(completed); ok {
-				return domain.ByteOffset(start)
-			}
-		}
-		return domain.ByteOffset(len(text))
-	}
 	closing := ">"
 	if suffix[0] == '[' {
 		closing = "]"
@@ -291,8 +275,6 @@ func tokenAt(text string, match []int) Token {
 		typedID
 		foreignCategory
 		foreignID
-		tildeCode
-		tildeID
 		readableLabel
 		readableID
 	)
@@ -306,10 +288,6 @@ func tokenAt(text string, match []int) Token {
 		token.Type = labelTypes[group(readableLabel)]
 		token.Category = token.Type.Category()
 		token.ID = group(readableID)
-	case match[2*tildeCode] >= 0:
-		token.Type = codeTypes[group(tildeCode)]
-		token.Category = token.Type.Category()
-		token.ID = group(tildeID)
 	case match[2*legacyCategory] >= 0:
 		token.Category = domain.Category(group(legacyCategory))
 		token.ID = group(legacyID)
