@@ -13,9 +13,11 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console"
+	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
@@ -227,6 +229,7 @@ func TestValidateDraftExceptionDiagnosticsContainNoValues(t *testing.T) {
 
 func TestServicesDraftCompilesOnce(t *testing.T) {
 	f := newServiceFixture(t)
+	withoutEvaluationDeadline(f)
 	initial := f.manager.Snapshot().Revision
 	c := &countingDraftControl{RuleControl: f.manager}
 	c.after = func() {
@@ -247,6 +250,25 @@ func TestServicesDraftCompilesOnce(t *testing.T) {
 	if out.Revision != initial || len(out.Current.Findings) == 0 {
 		t.Errorf("mixed snapshots: %+v", out)
 	}
+}
+
+// Snapshot consistency tests exercise the real engine but not production wall
+// clock limits: a busy race runner must not turn them into timeout tests.
+type untimedEvaluator struct{ service *evaluation.Service }
+
+func (e untimedEvaluator) Evaluate(ctx context.Context, p *engine.Policy, req engine.EvaluationRequest) engine.EvaluationResult {
+	res, err := e.service.Evaluate(context.WithoutCancel(ctx), p, req)
+	if err != nil {
+		res.Fault = evaluation.Fault(err)
+		res.Accepted = false
+	}
+	return res
+}
+
+func withoutEvaluationDeadline(f *serviceFixture) {
+	f.svc.h.eval = evaluation.New(untimedEvaluator{f.svc.h.eval}, func(ctx context.Context, spec engine.PolicySpec) (*engine.Policy, error) {
+		return engine.Compile(context.WithoutCancel(ctx), spec)
+	})
 }
 
 func TestContractHandlerRequiresJSON(t *testing.T) {
