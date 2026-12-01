@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -277,6 +278,14 @@ func TestSyntheticProviderMatrixNative(t *testing.T) {
 
 func nativeProviderMatrix(t *testing.T, policy string) {
 	var err error
+	catalog, err := endpoints.Load(endpoints.Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streams := make(map[string]bool)
+	for _, entry := range catalog.Entries() {
+		streams[entry.ID] = entry.Stream
+	}
 	mux := http.NewServeMux()
 	upstream := httptest.NewTLSServer(mux)
 	defer upstream.Close()
@@ -289,7 +298,7 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Keep the provider path, including Gemini's operation suffix for SSE admission.
+		// Keep the provider path and its registry-declared streaming behavior.
 		path := "/" + op.ID + u.EscapedPath()
 		option := "format: " + op.Format
 		if op.refusal() != "" {
@@ -297,6 +306,9 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 		}
 		if op.Operation != "" {
 			option += ", operation: " + op.Operation
+		}
+		if streams[op.ID] {
+			option += ", stream: true"
 		}
 		fmt.Fprintf(&yaml, "  - {id: local-%s, url: '%s%s', %s}\n", op.ID, upstream.URL, path, option)
 	}

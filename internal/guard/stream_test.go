@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -70,6 +72,134 @@ func TestStreamWire(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestStreamResponseCodings(t *testing.T) {
+	for _, coding := range []string{"GZIP", "DEFLATE", "gzip, br", "multiple"} {
+		t.Run(coding, func(t *testing.T) {
+			a, _ := fixtureAddon(t)
+			f, token := streamTurn(t, a, engine.OpenAIChat)
+			raw := []byte(wireDelta(engine.OpenAIChat, 0, token))
+			wire := rawDeflate(t, raw)
+			if coding == "GZIP" {
+				var err error
+				wire, err = encode(raw, []string{"gzip"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if coding == "gzip, br" || coding == "multiple" {
+				var err error
+				wire, err = encode(raw, []string{"gzip", "br"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "Content-Encoding": {coding}}}
+			if coding == "multiple" {
+				f.Response.Header["Content-Encoding"] = []string{"identity, GZIP", "BR"}
+			}
+			a.Responseheaders(f)
+			out, err := io.ReadAll(a.StreamResponseModifier(f, bytes.NewReader(wire)))
+			if err != nil || string(out) != wireDelta(engine.OpenAIChat, 0, "lab.test") {
+				t.Fatalf("output=%q err=%v", out, err)
+			}
+			if f.Response.Header.Get("Content-Encoding") != "" {
+				t.Fatal("coding not removed")
+			}
+			a.FlowFinished(f, int64(len(out)), true)
+		})
+	}
+}
+
+func TestVertexStreamRawPredictStreaming(t *testing.T) {
+	a, _ := fixtureAddon(t)
+	f := flowFor("/v1/projects/p/locations/l/publishers/anthropic/models/claude:streamRawPredict", `{"messages":[{"role":"user","content":"ada@lab.test"}]}`)
+	f.Request.URL.Host = "us-central1-aiplatform.googleapis.com"
+	a.Requestheaders(f)
+	a.Request(f)
+	if f.Response != nil {
+		t.Fatalf("refused: %s", f.Response.Body)
+	}
+	token := markerIn(t, string(f.Request.Body), "domain")
+	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+	a.Responseheaders(f)
+	r := a.StreamResponseModifier(f, strings.NewReader(wireDelta(engine.Claude, 0, token)))
+	if r == nil {
+		t.Fatalf("stream refused: %s", f.Response.Body)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil || string(out) != wireDelta(engine.Claude, 0, "lab.test") {
+		t.Fatalf("output=%q err=%v", out, err)
+	}
+	a.FlowFinished(f, int64(len(out)), true)
+}
+
+func TestStreamResponseCodingFailureKeepsWire(t *testing.T) {
+	for _, cs := range [][]string{{"compress"}, {"gzip"}, {"gzip", "br"}} {
+		a, _ := fixtureAddon(t)
+		f, _ := streamTurn(t, a, engine.OpenAIChat)
+		wire := []byte("not a gzip header, with unread trailing bytes")
+		if len(cs) == 2 {
+			var err error
+			wire, err = encode(wire, []string{"br"})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "Content-Encoding": {strings.Join(cs, ", ")}}}
+		header := f.Response.Header.Clone()
+		a.Responseheaders(f)
+		out, err := io.ReadAll(a.StreamResponseModifier(f, iotest.OneByteReader(bytes.NewReader(wire))))
+		if err != nil || !bytes.Equal(out, wire) || f.Response.Header.Get("Content-Encoding") != header.Get("Content-Encoding") || a.flow(f).reason != "unsupported_stream_encoding" {
+			t.Fatalf("%v: output=%q error=%v header=%v", cs, out, err, f.Response.Header)
+		}
+		a.FlowFinished(f, int64(len(out)), true)
+	}
+}
+
+func TestCustomStreamRequiresRegistryFlag(t *testing.T) {
+	for _, flag := range []string{"", ", stream: false", ", stream: true"} {
+		t.Run(flag, func(t *testing.T) {
+			dir := t.TempDir()
+			const path = "/team/models/demo:streamGenerateContent"
+			doc := "endpoints:\n  - {id: custom-stream, url: 'https://custom.test" + path + "', format: gemini" + flag + "}\n"
+			if err := os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(doc), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := newAddon(t, fixtureConfig(t), m, Services{State: memoryStore(t, nil)})
+			f := flowFor(path, streamRequests[engine.Gemini][1])
+			f.Request.URL.Host = "custom.test"
+			a.Requestheaders(f)
+			a.Request(f)
+			if f.Response != nil {
+				t.Fatalf("request refused: %s", f.Response.Body)
+			}
+			token := markerIn(t, string(f.Request.Body), "domain")
+			f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+			a.Responseheaders(f)
+			r := a.StreamResponseModifier(f, strings.NewReader(wireDelta(engine.Gemini, 0, token)))
+			if flag != ", stream: true" {
+				if r != nil || f.Response.StatusCode != 502 || string(f.Response.Body) != `{"reason":"unsupported_stream"}` {
+					t.Fatalf("reader=%T response=%+v", r, f.Response)
+				}
+				a.FlowFinished(f, int64(len(f.Response.Body)), true)
+				return
+			}
+			if r == nil {
+				t.Fatalf("stream refused: %+v", f.Response)
+			}
+			out, err := io.ReadAll(r)
+			if err != nil || string(out) != wireDelta(engine.Gemini, 0, "lab.test") {
+				t.Fatalf("output=%q error=%v", out, err)
+			}
+			a.FlowFinished(f, int64(len(out)), true)
+		})
 	}
 }
 
@@ -171,7 +301,7 @@ func TestClaudeStreamExpiryAndEncoding(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	hist.Prune()
 	raw := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"B\"}}\n\n" + wireDelta(engine.Claude, 0, token) + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	zipped, e := encode([]byte(raw), "gzip")
+	zipped, e := encode([]byte(raw), []string{"gzip"})
 	if e != nil {
 		t.Fatal(e)
 	}
