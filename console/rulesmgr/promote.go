@@ -173,19 +173,26 @@ func installProjectFile(dir, target string, data []byte, mode os.FileMode, expec
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staged)
+	defer removeStaged(staged)
 	path := filepath.Join(dir, target)
 	if expected == "" {
 		// Link is a create-if-absent operation, even if an editor races this write.
 		if err = os.Link(staged, path); errors.Is(err, os.ErrExist) {
 			return changed
 		}
+		if err == nil {
+			syncInstalledDir(dir)
+		}
 		return err
 	}
 	if err = checkFileHash(path, expected, changed); err != nil {
 		return err
 	}
-	return os.Rename(staged, path)
+	if err := os.Rename(staged, path); err != nil {
+		return err
+	}
+	syncInstalledDir(dir)
+	return nil
 }
 
 // Check both files after staging the remaining console entries. In particular,

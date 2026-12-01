@@ -21,6 +21,9 @@ func promotionManager(t *testing.T, files map[string][]byte) *Manager {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0640); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(filepath.Join(dir, name), 0640); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m, err := New(dir, false)
 	if err != nil {
