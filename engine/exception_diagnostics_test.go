@@ -10,11 +10,16 @@ import (
 )
 
 func TestIgnoreExceptionsDiagnosticsDoNotRevealEntries(t *testing.T) {
-	for _, entry := range []string{
-		"{tk-secret}", "{tk-secret: note}", "{value: {tk-secret: note}}",
-		"{value: tk-secret, types: [tk-secret]}", "{pattern: '[tk-secret'}",
-		"{value: tk-secret, pattern: tk-secret}", "tk-secret",
+	for _, tc := range []struct{ entry, field string }{
+		{"{tk-secret}", "exceptions[0]"},
+		{"{tk-secret: note}", "exceptions[0]"},
+		{"{value: {tk-secret: note}}", "exceptions[0].value"},
+		{"{value: tk-secret, types: [tk-secret]}", "exceptions[0].types[0]"},
+		{"{pattern: '[tk-secret'}", "exceptions[0].pattern"},
+		{"{value: tk-secret, pattern: tk-secret}", "exceptions[0]"},
+		{"tk-secret", "exceptions[0]"},
 	} {
+		entry := tc.entry
 		for _, ignore := range []bool{false, true} {
 			spec := ignoreExceptionsSpec()
 			spec.IgnoreExceptions = ignore
@@ -31,8 +36,8 @@ func TestIgnoreExceptionsDiagnosticsDoNotRevealEntries(t *testing.T) {
 			if strings.Contains(string(data), "tk-secret") || strings.Contains(err.Error(), "tk-secret") {
 				t.Errorf("entry=%q ignore=%v: leaked diagnostic %s, error %v", entry, ignore, data, err)
 			}
-			if fault.Diagnostics[0].Field != "exceptions[0]" {
-				t.Errorf("entry=%q: field=%q, want exceptions[0]", entry, fault.Diagnostics[0].Field)
+			if fault.Diagnostics[0].Field != tc.field {
+				t.Errorf("entry=%q: field=%q, want %q", entry, fault.Diagnostics[0].Field, tc.field)
 			}
 		}
 	}

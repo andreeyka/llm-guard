@@ -97,9 +97,27 @@ func decodeExceptions(node *yaml.Node) ([]Exception, error) {
 
 func decodeException(node *yaml.Node, index int) (Exception, error) {
 	path := fmt.Sprintf("exceptions[%d]", index)
-	// Exception keys can themselves be secrets; report only the entry path.
-	if !matchYAMLShape(node, reflect.TypeFor[Exception]()) {
-		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path, Detail: "unknown field or wrong value type"}
+	shape := reflect.TypeFor[Exception]()
+	// Only schema names may enter a diagnostic path. Unknown keys can be secrets.
+	if node.Kind == yaml.MappingNode {
+		fields := reflect.VisibleFields(shape)
+		for i := 0; i < len(node.Content); i += 2 {
+			key := node.Content[i]
+			known := false
+			for _, field := range fields {
+				name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+				if field.IsExported() && name != "" && name != "-" && key.Value == name {
+					known = true
+					break
+				}
+			}
+			if !known || key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
+				return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path, Detail: "unknown field or wrong value type"}
+			}
+		}
+	}
+	if field, ok := shapeMismatch(node, shape, path); !ok {
+		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: field, Detail: "unknown field or wrong value type"}
 	}
 	// Check keys while omitted and empty selectors are still distinguishable.
 	var selector string
@@ -118,12 +136,12 @@ func decodeException(node *yaml.Node, index int) (Exception, error) {
 		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path}
 	}
 	if selector != "" && entry.Value == "" && entry.Pattern == "" {
-		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path, Detail: "empty selector"}
+		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path + "." + selector, Detail: "empty selector"}
 	}
 	if _, err := entry.Compile(index); err != nil {
 		var configErr *ConfigError
 		if errors.As(err, &configErr) {
-			return Exception{}, &ConfigError{Kind: configErr.Kind, Field: path}
+			return Exception{}, &ConfigError{Kind: configErr.Kind, Field: configErr.Field}
 		}
 		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path}
 	}
