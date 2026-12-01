@@ -41,6 +41,10 @@ type Options struct {
 	// MaxDeltaDepth bounds delta ancestry; zero selects min(32, MaxEntriesPerChain).
 	// It must be positive after defaulting and cannot exceed MaxEntriesPerChain
 	// or 65536. A publication beyond this depth becomes a full checkpoint.
+	// With m new pairs per turn and k turns, retained pairs grow approximately
+	// as m*(k + k*k/(2*(MaxDeltaDepth+1))). At depth 32, representative five-pair
+	// turns use about 8.6 MB at 1000 turns and 0.8-0.9 GB at 10000 turns.
+	// For long sessions, increase depth (costlier reads) or lower MaxEntriesPerChain.
 	MaxDeltaDepth      int
 	MaxPairs           int
 	MaxSnapshotBytes   int
