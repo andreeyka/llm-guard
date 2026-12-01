@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -208,5 +212,102 @@ func TestStreamConfirmsWrittenRestorations(t *testing.T) {
 	if !ev.ConfirmationKnown || ev.ConfirmedThrough != uint64(written) || ev.ResponseFindings != 2 || len(restored) != 1 || len(out) <= written {
 		data, _ := json.Marshal(ev)
 		t.Fatalf("confirmation: %s", data)
+	}
+}
+
+func TestStreamStartFaultReturns502(t *testing.T) {
+	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := journal.NewWriter(store, true, true)
+	defer w.Close()
+	a := journaled(t, nil, w, true, true)
+	f := startTurn(a, "/v1/chat/completions", `{"messages":[{"role":"user","content":"ada@lab.test"}]}`)
+	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+	a.Responseheaders(f)
+	r := a.StreamResponseModifier(f, strings.NewReader("data: secret\n\n"))
+	if r != nil || f.Response.StatusCode != 502 || !strings.Contains(string(f.Response.Body), engine.CodeUnsupportedStream) {
+		t.Fatalf("reader=%T response=%+v", r, f.Response)
+	}
+	a.FlowFinished(f, int64(len(f.Response.Body)), true)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.Flow(t.Context(), f.Id.String())
+	if err != nil || record.Reason != engine.CodeUnsupportedStream {
+		t.Fatalf("journal reason=%q err=%v", record.Reason, err)
+	}
+}
+
+type abortStreamAddon struct{ *Addon }
+
+func (a *abortStreamAddon) StreamResponseModifier(f *proxy.Flow, r io.Reader) io.Reader {
+	out := a.Addon.StreamResponseModifier(f, r)
+	if s, ok := out.(*engineStream); ok {
+		return &abortAfterRead{s: s}
+	}
+	return out
+}
+
+type abortAfterRead struct {
+	s         *engineStream
+	delivered bool
+}
+
+func (r *abortAfterRead) Read(p []byte) (int, error) {
+	if r.delivered {
+		r.s.take(r.s.stream.Finish(withFlow(r.s.fl.ctx, r.s.fl), engine.StreamEnd{Kind: engine.DeadlineExceeded}))
+	}
+	n, e := r.s.Read(p)
+	if n > 0 {
+		r.delivered = true
+	}
+	return n, e
+}
+
+func TestStreamAbortBreaksTransport(t *testing.T) {
+	release := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, wireDelta(engine.OpenAIResponses, 0, "hello"))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer s.Close()
+	defer close(release)
+	a := guardWithEndpoint(t, "{}", &recordingProvider{Server: s})
+	addr := startGuardProxy(t, &abortStreamAddon{a}, 1<<20)
+	u, _ := url.Parse("http://" + addr)
+	tr := &http.Transport{Proxy: http.ProxyURL(u)}
+	defer tr.CloseIdleConnections()
+	resp, e := testClient(t, tr).Post(s.URL+"/v1/responses", "application/json", strings.NewReader(`{"input":"ada@lab.test","stream":true}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if len(b) == 0 || e == nil {
+		t.Fatalf("body=%q error=%v", b, e)
+	}
+}
+
+func TestStreamStartFaultWireReturns502(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: secret\n\n")
+	}))
+	defer s.Close()
+	a := guardWithEndpoint(t, "{}", &recordingProvider{Server: s})
+	addr := startGuardProxy(t, a, 1<<20)
+	status, b := postThroughProxy(t, addr, s.URL+"/v1/responses", []byte(`{"input":"ada@lab.test"}`))
+	var reason struct {
+		Reason string `json:"reason"`
+	}
+	err := json.Unmarshal(b, &reason)
+	if status != 502 || err != nil || reason.Reason != engine.CodeUnsupportedStream {
+		t.Fatalf("status=%d body=%q err=%v", status, b, err)
 	}
 }

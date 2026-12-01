@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
@@ -64,6 +65,11 @@ type attacker struct {
 	h2Server *http2.Server
 	client   *http.Client
 	listener *attackerListener
+	h2Mu     sync.Mutex
+	h2Closed bool
+	// The value records whether ServeConn has reached its first ConnState callback.
+	h2Conns map[*tls.Conn]bool
+	h2WG    sync.WaitGroup
 }
 
 func newAttacker(proxy *Proxy) (*attacker, error) {
@@ -73,8 +79,9 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 	}
 
 	a := &attacker{
-		proxy: proxy,
-		ca:    ca,
+		proxy:   proxy,
+		h2Conns: make(map[*tls.Conn]bool),
+		ca:      ca,
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:              proxy.realUpstreamProxy(),
@@ -98,7 +105,26 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 	}
 
 	a.server = &http.Server{
-		Handler: a,
+		Handler:           a,
+		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
+		IdleTimeout:       proxy.Opts.IdleTimeout,
+		ConnState: func(c net.Conn, state http.ConnState) {
+			tc, ok := c.(*tls.Conn)
+			if !ok {
+				return
+			}
+			a.h2Mu.Lock()
+			ready, exists := a.h2Conns[tc]
+			reject := exists && !ready && a.h2Closed
+			if exists {
+				a.h2Conns[tc] = true
+			}
+			a.h2Mu.Unlock()
+			// A connection starting during shutdown may miss ConfigureServer's GOAWAY snapshot. It has no requests yet.
+			if reject {
+				tc.Close()
+			}
+		},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*attackerConn).connCtx)
 		},
@@ -108,6 +134,10 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 		MaxConcurrentStreams: 100, // todo: wait for remote server setting
 	}
 
+	// ConfigureServer also registers manually served H2 connections for GOAWAY.
+	if err := http2.ConfigureServer(a.server, a.h2Server); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -130,6 +160,15 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 	connCtx.ClientConn.NegotiatedProtocol = clientTlsConn.ConnectionState().NegotiatedProtocol
 
 	if connCtx.ClientConn.NegotiatedProtocol == "h2" && connCtx.ServerConn != nil {
+		a.h2Mu.Lock()
+		if a.h2Closed {
+			a.h2Mu.Unlock()
+			clientTlsConn.Close()
+			return
+		}
+		a.h2Conns[clientTlsConn] = false
+		a.h2WG.Add(1)
+		a.h2Mu.Unlock()
 		connCtx.ServerConn.client = &http.Client{
 			Transport: &http2.Transport{
 				DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
@@ -146,10 +185,21 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 		ctx := context.WithValue(context.Background(), connContextKey, connCtx)
 		ctx, cancel := context.WithCancel(ctx)
 		go func() {
-			<-connCtx.ClientConn.Conn.(*wrapClientConn).closeChan
-			cancel()
+			select {
+			case <-connCtx.ClientConn.Conn.(*wrapClientConn).closeChan:
+				cancel()
+			case <-ctx.Done():
+			}
 		}()
 		go func() {
+			defer a.h2WG.Done()
+			defer func() {
+				cancel()
+				clientTlsConn.Close()
+				a.h2Mu.Lock()
+				delete(a.h2Conns, clientTlsConn)
+				a.h2Mu.Unlock()
+			}()
 			a.h2Server.ServeConn(clientTlsConn, &http2.ServeConnOpts{
 				Context:    ctx,
 				Handler:    a,
@@ -166,6 +216,7 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 }
 
 func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	armBodyReadDeadline(res, req, a.proxy.Opts.IdleTimeout)
 	// An HTTP/2 extended CONNECT (RFC 8441) opens a WebSocket inside a stream.
 	// The WebSocket handler serves only HTTP/1.1 upgrades, so such a request
 	// is refused before any addon or upstream write instead of reaching the
@@ -249,6 +300,11 @@ func connectTLSName(authority, sni string) (string, error) {
 
 // send clientHello to server, server handshake
 func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext) error {
+	if timeout := a.proxy.Opts.HandshakeTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	proxy := a.proxy
 	clientHello := connCtx.ClientConn.clientHello
 	serverConn := connCtx.ServerConn
@@ -352,6 +408,8 @@ func (a *attacker) httpsDial(ctx context.Context, req *http.Request) (net.Conn, 
 }
 
 func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Conn) {
+	ctx, cancel := context.WithTimeout(ctx, a.proxy.Opts.HandshakeTimeout)
+	defer cancel()
 	connCtx := cconn.(*wrapClientConn).connCtx
 	log := log.WithFields(log.Fields{
 		"in":   "Proxy.attacker.httpsTlsDial",
@@ -444,11 +502,14 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 	case <-clientHandshakeDoneChan:
 	}
 
+	cconn.SetReadDeadline(time.Time{})
 	// will go to attacker.ServeHTTP
 	a.serveConn(clientTlsConn, connCtx)
 }
 
 func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *http.Request) {
+	ctx, cancel := context.WithTimeout(ctx, a.proxy.Opts.HandshakeTimeout)
+	defer cancel()
 	connCtx := cconn.(*wrapClientConn).connCtx
 	log := log.WithFields(log.Fields{
 		"in":   "Proxy.attacker.httpsLazyAttack",
@@ -482,6 +543,7 @@ func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *htt
 		return
 	}
 
+	cconn.SetReadDeadline(time.Time{})
 	// will go to attacker.ServeHTTP
 	a.initHttpsDialFn(req)
 	a.serveConn(clientTlsConn, connCtx)
@@ -514,27 +576,27 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			err := copyResponseStream(delivery, body)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if response.BodyReader != nil {
 			err := copyResponseStream(delivery, response.BodyReader)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if len(response.Body) > 0 {
 			_, err := delivery.Write(response.Body)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if delivery.written != delivery.confirmed || delivery.written == 0 {
 			if err := delivery.FlushError(); err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		delivery.complete = true
@@ -543,6 +605,9 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	// when addons panic
 	defer func() {
 		if err := recover(); err != nil {
+			if err == http.ErrAbortHandler {
+				panic(err)
+			}
 			log.Warnf("Recovered: %v\n%s", err, debug.Stack())
 		}
 	}()
@@ -573,10 +638,17 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	// Bound each body read, not the total upload or response duration.
+	var body io.Reader = req.Body
+	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
+		idle := &idleBodyReader{src: req.Body, controller: http.NewResponseController(res), timeout: proxy.Opts.IdleTimeout, remaining: req.ContentLength}
+		defer idle.release()
+		body = idle
+	}
 	// Read request body
-	var reqBody io.Reader = req.Body
+	var reqBody io.Reader = body
 	if !f.Stream {
-		reqBuf, r, err := helper.ReaderToBuffer(req.Body, proxy.Opts.StreamLargeBodies)
+		reqBuf, r, err := helper.ReaderToBuffer(body, proxy.Opts.StreamLargeBodies)
 		reqBody = r
 		if err != nil {
 			for _, addon := range proxy.Addons {
@@ -785,4 +857,143 @@ func copyResponseStream(res http.ResponseWriter, r io.Reader) error {
 			return err
 		}
 	}
+}
+
+// stopH2Admission serializes shutdown with registration before any Wait.
+func (a *attacker) stopH2Admission() {
+	a.h2Mu.Lock()
+	a.h2Closed = true
+	a.h2Mu.Unlock()
+}
+
+func (a *attacker) closeH2() {
+	a.h2Mu.Lock()
+	a.h2Closed = true
+	conns := make([]*tls.Conn, 0, len(a.h2Conns))
+	for c := range a.h2Conns {
+		conns = append(conns, c)
+	}
+	a.h2Mu.Unlock()
+	// Close outside the lock: connection callbacks belong to addons.
+	// A forced stop must not wait for TLS close_notify writes to a stalled peer.
+	for _, c := range conns {
+		c.NetConn().Close()
+	}
+	a.h2WG.Wait()
+}
+
+// Shutdown on a.server initiates GOAWAY; wait for ServeConn to drain.
+func (a *attacker) shutdownH2(ctx context.Context) error {
+	a.stopH2Admission()
+	done := make(chan struct{})
+	go func() { a.h2WG.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		a.closeH2()
+		return ctx.Err()
+	}
+}
+
+// idleBodyReader keeps deadlines local to body reads. ResponseController applies
+// them to one HTTP/2 stream, rather than to the shared connection.
+// The mutex also prevents a transport's late body read from using a response
+// writer after the handler has returned.
+type idleBodyReader struct {
+	src              io.Reader
+	controller       *http.ResponseController
+	timeout          time.Duration
+	remaining        int64
+	mu               sync.Mutex
+	finished, failed bool
+	nextRefresh      time.Time
+	lastProgress     time.Time
+	refreshTimer     *time.Timer
+}
+
+func (r *idleBodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	if r.controller != nil && !r.finished && !r.failed && r.nextRefresh.IsZero() {
+		now := time.Now()
+		r.lastProgress = now
+		r.refresh(now)
+	}
+	r.mu.Unlock()
+	n, err := r.src.Read(p)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remaining >= 0 {
+		r.remaining -= int64(n)
+	}
+	wasFinished := r.finished
+	r.finished = r.finished || err == io.EOF || r.remaining == 0
+	r.failed = r.failed || (err != nil && err != io.EOF)
+	if r.controller != nil && !r.failed {
+		if r.finished && !wasFinished {
+			r.stopRefresh()
+			// A completed body must not time out response generation or delivery.
+			r.controller.SetReadDeadline(time.Time{})
+		} else if !r.finished && n > 0 {
+			now := time.Now()
+			r.lastProgress = now
+			if !now.Before(r.nextRefresh) {
+				r.stopRefresh()
+				r.refresh(now)
+			} else if r.refreshTimer == nil {
+				// Preserve progress within this window without an early timeout or
+				// a deadline update for every network read.
+				r.refreshTimer = time.AfterFunc(r.nextRefresh.Sub(now), r.flushProgress)
+			}
+		}
+	}
+	return n, err
+}
+
+func (r *idleBodyReader) release() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopRefresh()
+	if !r.finished && !r.failed {
+		// net/http may drain an unread tail after an early upstream response.
+		// Bound that cleanup too; preserve an already expired deadline on failure.
+		r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	}
+	r.controller = nil
+}
+
+// Early refusals may make net/http drain an unread body while writing headers
+// or closing the request. Arm the deadline before any filter or addon can reply.
+func armBodyReadDeadline(res http.ResponseWriter, req *http.Request, timeout time.Duration) {
+	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
+		http.NewResponseController(res).SetReadDeadline(time.Now().Add(timeout))
+	}
+}
+
+// refresh is called under mu, at most once per quarter-timeout window.
+func (r *idleBodyReader) refresh(now time.Time) {
+	r.nextRefresh = now.Add(r.timeout / 4)
+	r.controller.SetReadDeadline(r.lastProgress.Add(r.timeout))
+}
+
+func (r *idleBodyReader) stopRefresh() {
+	if r.refreshTimer != nil {
+		r.refreshTimer.Stop()
+		r.refreshTimer = nil
+	}
+}
+
+func (r *idleBodyReader) flushProgress() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.controller == nil || r.finished || r.failed {
+		return
+	}
+	now := time.Now()
+	// An already-running callback may have been superseded by a direct refresh.
+	if now.Before(r.nextRefresh) {
+		return
+	}
+	r.refreshTimer = nil
+	r.refresh(now)
 }

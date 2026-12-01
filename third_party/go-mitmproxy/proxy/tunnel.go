@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -83,6 +84,7 @@ func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.
 		logger.Error(err)
 		return
 	}
+	cconn.SetReadDeadline(time.Time{})
 	if !isHTTP {
 		if e.proxy.Opts.DenyRawTunnel {
 			cconn.Close()

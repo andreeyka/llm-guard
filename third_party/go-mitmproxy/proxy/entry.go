@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
 	log "github.com/sirupsen/logrus"
@@ -141,6 +142,7 @@ func newEntry(proxy *Proxy) *entry {
 		Addr:              proxy.Opts.Addr,
 		Handler:           e,
 		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
+		IdleTimeout:       proxy.Opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*wrapClientConn).connCtx)
 		},
@@ -182,6 +184,7 @@ func (e *entry) shutdown(ctx context.Context) error {
 }
 
 func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	armBodyReadDeadline(res, req, e.proxy.Opts.IdleTimeout)
 	proxy := e.proxy
 
 	log := log.WithFields(log.Fields{
@@ -281,6 +284,8 @@ func (e *entry) establishConnection(res http.ResponseWriter, f *Flow) (net.Conn,
 		res.WriteHeader(502)
 		return nil, err
 	}
+	// Hijacker may return a connection with the request-body deadline still set.
+	cconn.SetReadDeadline(time.Time{})
 	_, err = io.WriteString(cconn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	if err != nil {
 		cconn.Close()
@@ -351,6 +356,7 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()
@@ -381,6 +387,7 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()

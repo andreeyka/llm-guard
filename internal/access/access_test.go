@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"github.com/lqqyt2423/go-mitmproxy/proxy"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -196,5 +199,76 @@ func TestCertificatesReload(t *testing.T) {
 	}
 	if _, err := LoadCertificates(filepath.Join(dir, "missing"), keyFile); err == nil {
 		t.Fatal("missing file")
+	}
+}
+
+func TestProxyFilterClosesRefused(t *testing.T) {
+	key, _ := ParseKey("K", syntheticKey)
+	for _, tc := range []struct {
+		method, target, auth string
+		status               int
+	}{
+		{"CONNECT", "api.test:443", "", 407},
+		{"GET", "http://api.test/", basic("u", syntheticKey), 405},
+		{"CONNECT", "api.test:22", basic("u", syntheticKey), 403},
+	} {
+		r := httptest.NewRequest(tc.method, tc.target, nil)
+		if tc.method == "CONNECT" {
+			r.Host = tc.target
+		}
+		r.Header.Set("Proxy-Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		ProxyFilter(key, []int{443})(w, r)
+		if w.Code != tc.status || w.Header().Get("Connection") != "close" {
+			t.Errorf("status=%d Connection=%q", w.Code, w.Header().Get("Connection"))
+		}
+	}
+}
+
+func TestProxyFilterClosesStalledBody(t *testing.T) {
+	key, _ := ParseKey("K", syntheticKey)
+	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), IdleTimeout: 100 * time.Millisecond, ReadHeaderTimeout: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetEntryFilter(ProxyFilter(key, []int{443}))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.Serve(ln) }()
+	defer func() { p.Close(); <-done }()
+	for _, method := range []string{"POST", "CONNECT"} {
+		for _, size := range []int{0, 1000, 300000} {
+			t.Run(fmt.Sprintf("%s/%d", method, size), func(t *testing.T) {
+				c, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(time.Second))
+				target := "http://api.test/"
+				if method == "CONNECT" {
+					target = "api.test:443"
+				}
+				fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: api.test:443\r\nContent-Length: %d\r\n\r\n", method, target, size)
+				br := bufio.NewReader(c)
+				res, err := http.ReadResponse(br, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.StatusCode != 407 || !res.Close {
+					t.Fatalf("status=%d close=%v", res.StatusCode, res.Close)
+				}
+				if _, err := io.Copy(io.Discard, res.Body); err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if _, err := br.ReadByte(); err != io.EOF {
+					t.Fatalf("connection not closed after refusal: %v", err)
+				}
+			})
+		}
 	}
 }

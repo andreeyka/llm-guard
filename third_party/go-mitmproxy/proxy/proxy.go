@@ -32,8 +32,12 @@ type Options struct {
 	TLSConfig *tls.Config
 	// DialControl vets every upstream connection after name resolution.
 	DialControl func(network, address string, c syscall.RawConn) error
-	// ReadHeaderTimeout bounds the TLS handshake and request headers on the entry.
+	// ReadHeaderTimeout bounds entry TLS and headers on entry/intercepted HTTP connections.
 	ReadHeaderTimeout time.Duration
+	// IdleTimeout bounds idle keep-alive and individual request-body reads, never response duration.
+	IdleTimeout time.Duration
+	// HandshakeTimeout bounds CONNECT protocol detection and TLS handshakes.
+	HandshakeTimeout time.Duration
 }
 
 type Proxy struct {
@@ -59,6 +63,15 @@ var Version = "1.9.5"
 func NewProxy(opts *Options) (*Proxy, error) {
 	if opts.DialControl != nil && opts.Upstream != "" {
 		return nil, errors.New("proxy: Upstream cannot be combined with DialControl: the upstream proxy resolves and dials the destination")
+	}
+	if opts.ReadHeaderTimeout <= 0 {
+		opts.ReadHeaderTimeout = 30 * time.Second
+	}
+	if opts.IdleTimeout <= 0 {
+		opts.IdleTimeout = 2 * time.Minute
+	}
+	if opts.HandshakeTimeout <= 0 {
+		opts.HandshakeTimeout = 30 * time.Second
 	}
 	if opts.StreamLargeBodies <= 0 {
 		opts.StreamLargeBodies = 1024 * 1024 * 5 // default: 5mb
@@ -107,9 +120,9 @@ func (proxy *Proxy) Serve(ln net.Listener) error {
 	return proxy.entry.serve(ln)
 }
 
-// Close stops the entry and the attacker that serves intercepted
-// connections: no goroutine of the proxy outlives it.
+// Close stops the HTTP servers and forcibly closes intercepted HTTP/2 connections.
 func (proxy *Proxy) Close() error {
+	proxy.attacker.closeH2()
 	err := proxy.entry.close()
 	if e := proxy.attacker.server.Close(); err == nil {
 		err = e
@@ -117,10 +130,22 @@ func (proxy *Proxy) Close() error {
 	return err
 }
 
-// Shutdown stops the entry and the attacker gracefully.
+// Shutdown drains both HTTP servers and intercepted HTTP/2 connections.
+// On context expiry it closes remaining HTTP/2 connections; callers should
+// also call Close to force outstanding HTTP/1.1 requests to stop.
 func (proxy *Proxy) Shutdown(ctx context.Context) error {
-	err := proxy.entry.shutdown(ctx)
-	if e := proxy.attacker.server.Shutdown(ctx); err == nil {
+	proxy.attacker.stopH2Admission()
+	// Initiate both shutdowns together so GOAWAY does not wait for entry requests.
+	results := make(chan error, 2)
+	go func() { results <- proxy.entry.shutdown(ctx) }()
+	go func() { results <- proxy.attacker.server.Shutdown(ctx) }()
+	var err error
+	for range 2 {
+		if e := <-results; err == nil {
+			err = e
+		}
+	}
+	if e := proxy.attacker.shutdownH2(ctx); err == nil {
 		err = e
 	}
 	return err

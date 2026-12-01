@@ -310,3 +310,87 @@ The obsolete closeAfterResponse field and its HTTP/WebSocket assignments were
 removed after review: wrapServerConn.Close no longer reads it. This supersedes
 the PX-3 flag workaround; HTTP response framing and WebSocket ownership still
 control downstream closure.
+
+## PX-5: connection timeouts, stream failures, and HTTP/2 shutdown
+
+- Default ReadHeaderTimeout to 30 seconds, IdleTimeout to two minutes, and
+  HandshakeTimeout to 30 seconds. Apply header/idle limits to both HTTP servers.
+  Bound post-CONNECT protocol detection and both TLS handshakes; clear the read
+  deadline before handing the connection to HTTP or raw transfer. The common
+  serverTlsHandshake applies the timeout to lazy upstream TLS too, retaining
+  the parent request context so client cancellation still stops the handshake.
+- Abort a response on stream read/write/flush errors with http.ErrAbortHandler.
+  Preserve that sentinel through the addon panic recovery so net/http closes
+  HTTP/1.1 or resets the H2 stream; FlowFinished still runs with incomplete delivery.
+- Track manually served TLS H2 connections and reject admission during shutdown.
+  ConfigureServer registers the existing manual ServeConn path for graceful
+  GOAWAY; it does not move these wrapped connections through TLSNextProto.
+  Wait for ServeConn completion; close remaining H2 connections on context expiry
+  or Close. A first ConnState callback rejects startup racing with shutdown.
+- Regression coverage in proxy/timeouts_test.go includes partial CONNECT/TLS,
+  idle entry/tunnel clients, slow headers, active streams outliving idle deadlines,
+  broken response readers, H2 close/idle shutdown/drain/deadline and single service.
+
+## PX-5 review: timeout defaults
+
+Normalize nonpositive ReadHeaderTimeout, IdleTimeout and HandshakeTimeout to
+public defaults in NewProxy. Negative durations no longer immediately expire
+CONNECT handshakes. TestNegativeTimeoutDefaults covers the three options.
+
+## PX-5 review: request body idle reads and HTTP/2 regressions
+
+Bound each request-body read with IdleTimeout through ResponseController, for
+buffered and streaming forwarding alike. Clear the deadline after successful
+reads so processing and response delivery are not timed as body inactivity;
+retain expired deadlines on errors and bound net/http's unread-tail cleanup.
+The wrapper is local to proxy reads, leaving net/http's original Body intact.
+Serialize deadline calls with handler teardown so a late transport read cannot
+access a recycled response writer. HTTP/2 deadlines apply to one stream.
+
+TestRequestBodyIdleTimeout covers absent/partial bodies and progressing uploads
+past the timeout, with buffered and streamed forwarding and a slow response.
+TestHTTP2RequestBodyIdleTimeout verifies stream isolation. TestHTTP2IdleTimeout
+covers connections before and after a request, allowing the GOAWAY grace period;
+TestHTTP2ReplyAbortsOnlyStream checks INTERNAL_ERROR/RST_STREAM, incomplete
+FlowFinished, and a successful connection Ping afterward.
+
+## PX-5 re-review: bound unread bodies on early refusals
+
+Arm a body read deadline at the beginning of entry.ServeHTTP and
+attacker.ServeHTTP, before authentication, requestTarget and addon callbacks.
+This bounds net/http's synchronous unread-body drain both while writing an
+early response and when closing a refused request. Existing idleBodyReader
+then manages deadlines on the normal reading path.
+
+TestProxyFilterClosesStalledBody exercises real ProxyFilter 407 responses for
+POST/CONNECT and body sizes 0, 1000 and 300000. TestEarlyRefusalClosesStalledBody
+covers Requestheaders refusal and 421 inside CONNECT with an incomplete body.
+
+## PX-5 re-review: coalesce request body deadline updates
+
+Keep the deadline between partial body reads and clear it only when the body
+finishes. Refresh at most once per IdleTimeout/4 window. If progress arrives
+within the window, one deferred refresh uses the latest successful read time;
+this avoids both premature expiry and additional timeout grace. Cancel pending
+refreshes on completion and handler teardown, under the existing mutex, so no
+callback uses a recycled response writer.
+
+TestBodyDeadlineUpdatesAreCoalesced checks that 100 immediate one-byte reads
+need only arming and final clearing. TestRequestBodyIdleTimeout/near-limit
+covers progress within the batching window followed by a pause near the limit.
+BenchmarkProxyUpload streams a generated 256 MiB body through h1 and h2 for
+repeatable before/after transport measurements, without a 256 MiB allocation.
+
+## PX-5 third review: clear CONNECT body deadlines after Hijack
+
+Explicitly clear the read deadline immediately after a successful CONNECT
+Hijack, before writing the established response or handing off the tunnel.
+Early refusals retain their body deadline; intercepted CONNECT still installs
+its separate handshake deadline afterward. WebSocket Upgrade already clears
+all deadlines in gorilla/websocket, so that path needs no duplicate reset.
+
+TestHijackedConnectClearsBodyDeadline and TestHijackedWebSocketClearsBodyDeadline
+keep admitted sessions with Content-Length alive beyond IdleTimeout (WebSocket
+both at entry and inside CONNECT). TestHijackedConnectClearsRetainedDeadline
+uses a conforming Hijacker that retains its deadline: current Go net/http
+clears deadlines internally, but the Hijacker API does not guarantee that.

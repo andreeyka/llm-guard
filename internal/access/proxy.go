@@ -21,17 +21,20 @@ func ProxyFilter(key Key, ports []int) func(http.ResponseWriter, *http.Request) 
 		if !key.Match(proxyPassword(r.Header.Get("Proxy-Authorization"))) {
 			slog.Warn("proxy authentication failed", "remote", r.RemoteAddr)
 			w.Header().Set("Proxy-Authenticate", `Basic realm="llm-guard"`)
+			w.Header().Set("Connection", "close")
 			http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
 			return false
 		}
 		r.Header.Del("Proxy-Authorization")
 		if r.Method != http.MethodConnect {
+			w.Header().Set("Connection", "close")
 			http.Error(w, "only CONNECT tunnels are allowed", http.StatusMethodNotAllowed)
 			return false
 		}
 		_, port, err := net.SplitHostPort(r.Host)
 		n, convErr := strconv.Atoi(port)
 		if err != nil || convErr != nil || !slices.Contains(ports, n) {
+			w.Header().Set("Connection", "close")
 			http.Error(w, "destination port is not allowed", http.StatusForbidden)
 			return false
 		}
