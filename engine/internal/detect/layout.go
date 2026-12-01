@@ -144,7 +144,7 @@ func (l compiledLayout) compileOpaquePattern(id domain.RuleID, source string) (*
 		return nil, configError(catalog.ConfigErrorInvalidRegex, id)
 	}
 	targets := make(map[captureIndex]struct{}, l.targetCount)
-	reserved := []rune{'<', '>', '~'}
+	reserved := []rune(placeholder.Delimiters)
 	separated := true
 	for _, part := range l.parts {
 		if part.literal != "" {
@@ -159,7 +159,7 @@ func (l compiledLayout) compileOpaquePattern(id domain.RuleID, source string) (*
 		separated = false
 	}
 	if !addOpaqueAlternatives(expr, targets, envelope, reserved) {
-		return nil, configError(catalog.ConfigErrorInvalidLayout, id)
+		return nil, layoutError(id, "layout.opaque_tokens", fmt.Sprintf("hidden captures must be nonempty and exclude delimiters and literal separators %q", string(reserved)))
 	}
 	matcher, err := regexp.Compile(expr.String())
 	if err != nil {

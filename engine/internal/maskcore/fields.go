@@ -104,6 +104,19 @@ func (t *Turn) read(ctx context.Context, engine *detect.Engine, f protocol.Field
 	if err != nil || t.issued == nil || len(result.Findings) == 0 {
 		return result, err
 	}
+	if f.Structure != "" {
+		spans, err := issuedAliasSpans(f.Text, t.issued, b)
+		if err != nil {
+			return domain.ScanResult{}, err
+		}
+		for _, span := range spans {
+			if span.Start == 0 && int(span.End) == len(f.Text) {
+				result.Findings = nil
+				break
+			}
+		}
+		return result, nil
+	}
 	return protectAliasSpans(f.Text, t.issued, result, b)
 }
 
@@ -114,22 +127,12 @@ func (t *Turn) fieldContext(f protocol.Field) detect.FieldContext {
 // protectAliasSpans removes issued aliases from the findings, keeping both
 // sides of a fresh capture that only partly overlaps an alias.
 func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.ScanResult, b *domain.WorkBudget) (domain.ScanResult, error) {
-	if err := b.ChargeVerification(len(text), 1); err != nil {
-		return domain.ScanResult{}, err
-	}
-	remaining, err := b.RemainingTokens()
+	opaque, err := issuedAliasSpans(text, matcher, b)
 	if err != nil {
 		return domain.ScanResult{}, err
-	}
-	opaque, err := matcher.Spans(text, "", remaining)
-	if err != nil {
-		return domain.ScanResult{}, b.Reject()
 	}
 	if len(opaque) == 0 {
 		return found, nil
-	}
-	if err := b.ChargeTokens(len(opaque)); err != nil {
-		return domain.ScanResult{}, err
 	}
 	var open []domain.Finding
 	i := 0
@@ -151,4 +154,23 @@ func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.
 	}
 	found.Findings = open
 	return found, nil
+}
+
+// issuedAliasSpans shares verification and token accounting for text and structures.
+func issuedAliasSpans(text string, matcher *payload.AliasMatcher, b *domain.WorkBudget) ([]domain.Span, error) {
+	if err := b.ChargeVerification(len(text), 1); err != nil {
+		return nil, err
+	}
+	remaining, err := b.RemainingTokens()
+	if err != nil {
+		return nil, err
+	}
+	spans, err := matcher.Spans(text, "", remaining)
+	if err != nil {
+		return nil, b.Reject()
+	}
+	if err := b.ChargeTokens(len(spans)); err != nil {
+		return nil, err
+	}
+	return spans, nil
 }
