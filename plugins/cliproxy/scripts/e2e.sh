@@ -131,16 +131,24 @@ EOF
 # stop terminates CPA and the fake upstream and waits until they are gone:
 # a lingering CPA keeps the auth bolt database locked for the next start.
 stop() {
+	[ -n "${STAND:-}" ] || return 0
 	local f pid
 	for f in "$RUN/cpa.pid" "$RUN/fakeup.pid"; do
 		[ -f "$f" ] || continue
-		pid=$(cat "$f")
-		kill "$pid" 2>/dev/null
-		for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
-		kill -9 "$pid" 2>/dev/null
+		pid=$(cat "$f" 2>/dev/null || true)
+		if [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$pid" =~ [1-9] ]]; then
+			kill "$pid" 2>/dev/null || true
+			for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+			kill -9 "$pid" 2>/dev/null || true
+		fi
 		rm -f "$f"
 	done
 }
+
+cleanup() { local rc=$?; stop; exit "$rc"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # restart_cpa CPA_BIN CONFIG — restart CPA only; the fake upstream, the plugin
 # data_dir and the auth dir (credential-identity.key) survive.
