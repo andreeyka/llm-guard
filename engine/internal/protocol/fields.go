@@ -145,25 +145,74 @@ func VisitJSON(raw []byte, visit func(Field) error) error {
 	return w.walk(root, "", "")
 }
 
-// Tool declarations and schemas can nest. Description text belongs to the
-// model context, while function names, schema keys and enum values are syntax.
-func (r *redaction) descriptions(v any, path string) {
-	switch value := v.(type) {
+// schemaKeywords separates syntax and subschemas from model-readable data.
+// Unknown keywords are read whole; property names remain immutable syntax.
+type schemaKind uint8
+
+const (
+	schemaSyntax schemaKind = iota + 1
+	schemaChild
+	schemaMap
+)
+
+var schemaKeywords = func() map[string]schemaKind {
+	m := map[string]schemaKind{}
+	for _, k := range []string{"type", "format", "$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "id", "$anchor", "$dynamicAnchor", "$recursiveAnchor", "$vocabulary", "pattern", "required", "dependentRequired", "propertyOrdering", "property_ordering", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains", "minProperties", "maxProperties", "readOnly", "writeOnly", "deprecated", "nullable", "contentEncoding", "contentMediaType"} {
+		m[k] = schemaSyntax
+	}
+	for _, k := range []string{"items", "prefixItems", "additionalItems", "contains", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema"} {
+		m[k] = schemaChild
+	}
+	for _, k := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"} {
+		m[k] = schemaMap
+	}
+	return m
+}()
+
+func schemaOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		before := len(r.edits)
+		r.schema(m[key], joinPath(path, key))
+		return len(r.edits) > before
+	}
+}
+
+func (r *redaction) schema(v any, path string) {
+	if r.err != nil {
+		return
+	}
+	switch v := v.(type) {
 	case *jsonObject:
-		for _, key := range value.keys {
-			p := joinPath(path, key)
-			if key == "description" {
-				if node, ok := value.field(key).(*jsonString); ok {
-					r.text(node, p)
-					continue
+		for _, key := range v.keys {
+			p, child := joinPath(path, key), v.fields[key]
+			r.immutableText(key, memberPath(p))
+			switch schemaKeywords[key] {
+			case schemaSyntax:
+				r.immutableValue(child, p)
+			case schemaChild:
+				r.schema(child, p)
+			case schemaMap:
+				if entries, ok := child.(*jsonObject); ok {
+					for _, name := range entries.keys {
+						at := joinPath(p, name)
+						r.immutableText(name, memberPath(at))
+						r.schema(entries.fields[name], at)
+					}
+				} else {
+					r.schema(child, p)
 				}
+			default:
+				r.readWholeValue(child, p, key)
 			}
-			r.descriptions(value.field(key), p)
 		}
 	case *jsonArray:
-		for i, child := range value.items {
-			r.descriptions(child, indexPath(path, i))
+		for i, child := range v.items {
+			r.schema(child, indexPath(path, i))
 		}
+	default:
+		// Boolean schemas contain no text. Legacy dependencies arrays carry
+		// property names; malformed scalar schemas must not bypass rules.
+		r.immutableValue(v, path)
 	}
 }
 

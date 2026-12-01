@@ -288,7 +288,7 @@ func init() { requestMembers = requestMemberRegistry() }
 func requestMemberRegistry() map[domain.WireFormat]shape {
 	return map[domain.WireFormat]shape{
 		domain.WireFormatOpenAIResponses: {
-			"input": itemsOf("input"), "instructions": contentOf("instructions"), "tools": descriptionsOf("tools"), "text": responsesText,
+			"input": itemsOf("input"), "instructions": contentOf("instructions"), "tools": toolsOf("tools"), "text": responsesText,
 			// The items of a conversation (POST /v1/conversations and its
 			// /items) are input items.
 			"items": itemsOf("items"),
@@ -309,7 +309,7 @@ func requestMemberRegistry() map[domain.WireFormat]shape {
 			"temperature": scalar("temperature"), "tool_choice": token("tool_choice"), "top_logprobs": scalar("top_logprobs"), "top_p": scalar("top_p"), "truncation": token("truncation"),
 		},
 		domain.WireFormatOpenAIChat: {
-			"messages": itemsOf("messages"), "tools": descriptionsOf("tools"),
+			"messages": itemsOf("messages"), "tools": toolsOf("tools"),
 
 			// Legacy completions (prompt, suffix) and embeddings (input) share
 			// the members of this format.
@@ -325,8 +325,8 @@ func requestMemberRegistry() map[domain.WireFormat]shape {
 			"stop":               stopOf("stop"),
 			"prediction":         predictionOf("prediction"),
 			"web_search_options": readWhole("web_search_options"),
-			"response_format":    descriptionsOf("response_format"),
-			"functions":          descriptionsOf("functions"),
+			"response_format":    outputFormatOf("response_format", chatOutputShape),
+			"functions":          listOf("functions", functionToolShape),
 
 			"model": token("model"), "audio": token("audio"), "frequency_penalty": scalar("frequency_penalty"), "function_call": token("function_call"), "logit_bias": token("logit_bias"),
 			"logprobs": scalar("logprobs"), "max_completion_tokens": scalar("max_completion_tokens"), "max_tokens": scalar("max_tokens"), "modalities": token("modalities"), "n": scalar("n"),
@@ -336,13 +336,13 @@ func requestMemberRegistry() map[domain.WireFormat]shape {
 			"top_p": scalar("top_p"), "verbosity": token("verbosity"),
 		},
 		domain.WireFormatClaude: {
-			"messages": itemsOf("messages"), "system": contentOf("system"), "tools": descriptionsOf("tools"),
+			"messages": itemsOf("messages"), "system": contentOf("system"), "tools": toolsOf("tools"),
 
 			"metadata":       stringMapOf("metadata"),
 			"stop_sequences": stopOf("stop_sequences"),
 			"mcp_servers":    exceptCredentials(readWhole("mcp_servers")),
-			"output_format":  descriptionsOf("output_format"),
-			"output_config":  descriptionsOf("output_config"),
+			"output_format":  objectOf("output_format", outputFormatShape),
+			"output_config":  objectOf("output_config", outputConfigShape),
 
 			"container": token("container"),
 			"thread":    token("thread"),
@@ -358,7 +358,7 @@ func requestMemberRegistry() map[domain.WireFormat]shape {
 // geminiRequestMembers lists the top-level members of a Gemini or Vertex AI request in both
 // spellings the JSON mapping of its protocol accepts.
 func geminiRequestMembers() map[string]partHandler {
-	m := map[string]partHandler{"contents": itemsOf("contents"), "tools": descriptionsOf("tools"), "model": token("model"), "title": stringOf("title")}
+	m := map[string]partHandler{"contents": itemsOf("contents"), "tools": toolsOf("tools"), "model": token("model"), "title": stringOf("title")}
 	for _, names := range [][2]string{
 		{"systemInstruction", "system_instruction"}, {"generationConfig", "generation_config"},
 		{"cachedContent", "cached_content"}, {"labels", "labels"}, {"toolConfig", "tool_config"},
@@ -477,14 +477,105 @@ func itemsOf(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool { return r.itemsField(m, key, path) }
 }
 
-// responsesText retains the schema selection until the tools/schema stream.
-func responsesText(r *redaction, m map[string]any, path string) bool {
-	f := object(m["text"]).field("format")
-	before := len(r.edits)
-	if str(object(f).field("type")) == "json_schema" {
-		r.descriptions(f, joinPath(joinPath(path, "text"), "format"))
+// Tool declarations share the same closed forms as other request objects.
+// Hosted tools declare only stable syntax; their evolving payload is read whole.
+var functionToolShape = shape{
+	"type": token("type"), "name": token("name"), "description": stringOf("description"),
+	"parameters": schemaOf("parameters"), "strict": scalar("strict"),
+}
+var customToolShape = shape{
+	"type": token("type"), "name": token("name"), "description": stringOf("description"), "format": readWhole("format"),
+}
+var claudeToolShape = shape{
+	"type": token("type"), "name": token("name"), "description": stringOf("description"),
+	"input_schema": schemaOf("input_schema"), "cache_control": token("cache_control"),
+}
+var mcpDeclarationShape = shape{
+	"name": token("name"), "description": stringOf("description"),
+	"input_schema": schemaOf("input_schema"), "inputSchema": schemaOf("inputSchema"),
+	"annotations": readWhole("annotations"),
+}
+var hostedToolShape = shape{
+	"type": token("type"), "name": token("name"),
+	"cache_control": token("cache_control"), "max_uses": scalar("max_uses"),
+}
+var mcpToolShape = shape{
+	"type": token("type"), "server_label": token("server_label"), "connector_id": identifierOf("connector_id"),
+	"server_url": optionString("server_url"), "require_approval": readWhole("require_approval"), "allowed_tools": readWhole("allowed_tools"),
+}
+var geminiFunctionShape = shape{
+	"name": token("name"), "description": stringOf("description"), "behavior": token("behavior"),
+	"parameters": schemaOf("parameters"), "parametersJsonSchema": schemaOf("parametersJsonSchema"), "parameters_json_schema": schemaOf("parameters_json_schema"),
+	"response": schemaOf("response"), "responseJsonSchema": schemaOf("responseJsonSchema"), "response_json_schema": schemaOf("response_json_schema"),
+}
+var geminiToolShape = shape{
+	"functionDeclarations":  listOf("functionDeclarations", geminiFunctionShape),
+	"function_declarations": listOf("function_declarations", geminiFunctionShape),
+}
+var outputFormatShape = shape{
+	"type": token("type"), "name": token("name"), "description": stringOf("description"), "schema": schemaOf("schema"), "strict": scalar("strict"),
+}
+var chatOutputShape = shape{"type": token("type"), "json_schema": objectOf("json_schema", outputFormatShape)}
+var outputConfigShape = shape{"format": objectOf("format", outputFormatShape), "type": token("type"), "schema": schemaOf("schema")}
+var formatSyntaxShape = shape{"type": token("type")}
+var responsesTextShape = shape{"format": outputFormatOf("format", outputFormatShape), "verbosity": token("verbosity")}
+
+// Only json_schema declares schema/name syntax; other formats read extensions
+// whole, even if an extension happens to reuse one of those member names.
+func outputFormatOf(key string, schemaShape shape) partHandler {
+	return objectHandler(key, func(r *redaction, o *jsonObject, path string) bool {
+		s := formatSyntaxShape
+		if str(o.field("type")) == "json_schema" {
+			s = schemaShape
+		}
+		return r.object(s, o, path)
+	})
+}
+
+var toolShapes = map[domain.WireFormat]map[string]shape{
+	domain.WireFormatOpenAIChat: {
+		"function": {"type": token("type"), "function": objectOf("function", functionToolShape)},
+		"custom":   {"type": token("type"), "custom": objectOf("custom", customToolShape)},
+	},
+	domain.WireFormatOpenAIResponses: {"function": functionToolShape, "custom": customToolShape, "mcp": mcpToolShape},
+	domain.WireFormatClaude:          {"": claudeToolShape, "custom": claudeToolShape},
+}
+
+// Versioned Claude server types form families; no payload fields are exempted.
+var claudeHostedToolPrefixes = []string{"web_search_", "web_fetch_", "bash_", "text_editor_", "computer_", "code_execution_", "memory_"}
+
+func init() {
+	for _, typ := range []string{"web_search", "web_search_preview", "web_search_preview_2025_03_11", "file_search", "code_interpreter", "image_generation", "computer_use_preview", "local_shell", "shell", "apply_patch"} {
+		toolShapes[domain.WireFormatOpenAIResponses][typ] = hostedToolShape
 	}
-	return len(r.edits) > before
+}
+
+// toolsOf walks request-level declarations, where providerCredentials applies.
+// Conversation additional_tools uses the same tool shapes without that exemption.
+func toolsOf(key string) partHandler {
+	return exceptCredentials(listHandler(key, (*redaction).tool))
+}
+
+func (r *redaction) tool(o *jsonObject, path string) bool {
+	if r.format == domain.WireFormatGemini {
+		return r.object(geminiToolShape, o, path)
+	}
+	typ := str(o.field("type"))
+	if r.format == domain.WireFormatClaude {
+		for _, prefix := range claudeHostedToolPrefixes {
+			if strings.HasPrefix(typ, prefix) {
+				return r.object(hostedToolShape, o, path)
+			}
+		}
+	}
+	if s, ok := toolShapes[r.format][typ]; ok {
+		return r.object(s, o, path)
+	}
+	return r.readWholeValue(o, path, "")
+}
+
+func responsesText(r *redaction, m map[string]any, path string) bool {
+	return objectOf("text", responsesTextShape)(r, m, path)
 }
 
 // stringOf reads a member holding one string; null stands for none.
@@ -758,8 +849,8 @@ func init() {
 		"mcp_call":                extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
 		"mcp_approval_request":    extended(hostedCall, shape{"arguments": encodedArgumentsOf("arguments")}),
 		"mcp_approval_response":   extended(hostedCall, shape{"approve": scalar("approve"), "reason": stringOf("reason")}),
-		"mcp_list_tools":          extended(hostedCall, shape{"tools": descriptionsOf("tools"), "error": stringOf("error")}),
-		"additional_tools":        extended(hostedCall, shape{"role": token("role"), "tools": descriptionsOf("tools")}),
+		"mcp_list_tools":          extended(hostedCall, shape{"tools": listOf("tools", mcpDeclarationShape), "error": stringOf("error")}),
+		"additional_tools":        extended(hostedCall, shape{"role": token("role"), "tools": listHandler("tools", (*redaction).tool)}),
 		"image_generation_call":   extended(hostedCall, shape{"result": opaque("result")}),
 		"computer_call_output":    extended(hostedCall, shape{"output": objectOf("output", screenshotShape)}),
 		"item_reference":          hostedCall, "compaction": extended(hostedCall, shape{"encrypted_content": opaque("encrypted_content")}),
@@ -767,14 +858,6 @@ func init() {
 	}
 	for _, typ := range []string{"web_search_call", "computer_call", "local_shell_call", "local_shell_call_output", "shell_call", "shell_call_output", "apply_patch_call", "apply_patch_call_output", "file_search_call", "code_interpreter_call"} {
 		responsesItems[typ] = hostedCall
-	}
-}
-
-func descriptionsOf(key string) partHandler {
-	return func(r *redaction, m map[string]any, path string) bool {
-		before := len(r.edits)
-		r.descriptions(m[key], joinPath(path, key))
-		return len(r.edits) > before
 	}
 }
 
@@ -930,7 +1013,7 @@ func generationShape() shape {
 		s[key] = stopOf(key)
 	}
 	for _, key := range []string{"responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema"} {
-		s[key] = descriptionsOf(key)
+		s[key] = schemaOf(key)
 	}
 	for _, key := range []string{"temperature", "topP", "top_p", "topK", "top_k", "candidateCount", "candidate_count", "maxOutputTokens", "max_output_tokens", "seed", "presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty", "responseLogprobs", "response_logprobs", "logprobs", "audioTimestamp", "audio_timestamp"} {
 		s[key] = scalar(key)
