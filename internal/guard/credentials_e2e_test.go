@@ -72,7 +72,8 @@ func TestProviderCredentialsReachProviderNotJournal(t *testing.T) {
 			}
 			provider := newRecordingProvider(t)
 			a := guardWithEndpoint(t, source, provider, w)
-			addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
+			addr, shutdown := startGuardProxyShutdown(t, a, a.cfg.MaxBodyBytes)
+			defer shutdown()
 			var statuses []int
 			for _, req := range []struct{ path, body string }{{"/v1/messages", claude}, {"/v1/responses", responses}} {
 				status, reply := postThroughProxy(t, addr, provider.URL+req.path, []byte(req.body))
@@ -81,6 +82,7 @@ func TestProviderCredentialsReachProviderNotJournal(t *testing.T) {
 					t.Fatalf("%s: %d %s", req.path, status, reply)
 				}
 			}
+			shutdown()
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +93,11 @@ func TestProviderCredentialsReachProviderNotJournal(t *testing.T) {
 				}
 			} else {
 				if n != 2 {
-					t.Fatalf("provider read %d requests (%v)", n, statuses)
+					sizes := make([]int, len(bodies))
+					for i, body := range bodies {
+						sizes[i] = len(body)
+					}
+					t.Fatalf("provider read %d requests (%v); body sizes %v; journal records %d", n, statuses, sizes, len(fullRecords(t, store)))
 				}
 				// Claude carries the token once, the Responses MCP tool twice.
 				for i, want := range []int{1, 2} {

@@ -260,7 +260,8 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 		t.Fatal("console key equals the project key")
 	}
 	t.Setenv("LLM_GUARD_ADMIN_KEY", testAdminKey)
-	if k, _ := consoleKey(nil, project, keyPath, io.Discard); !k.Match(testAdminKey) {
+	admin, _ := access.ParseKey("LLM_GUARD_ADMIN_KEY", testAdminKey)
+	if k, _ := consoleKey(&admin, project, keyPath, io.Discard); !k.Match(testAdminKey) {
 		t.Fatal("LLM_GUARD_ADMIN_KEY is not used in local mode")
 	}
 
