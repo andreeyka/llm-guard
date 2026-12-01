@@ -2,6 +2,8 @@ package store
 
 import "fmt"
 
+const schemaVersion = 3
+
 var ddl = schemaDDL()
 
 func schemaDDL() string {
@@ -13,6 +15,7 @@ CREATE INDEX IF NOT EXISTS state_expiry ON state_chains(expires);
 CREATE TABLE IF NOT EXISTS state_snapshots(scope TEXT NOT NULL,response TEXT NOT NULL,chain TEXT NOT NULL,version INTEGER NOT NULL,epoch TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(scope,response),FOREIGN KEY(scope,chain) REFERENCES state_chains(scope,chain) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS state_snapshot_chain ON state_snapshots(scope,chain);
 CREATE TABLE IF NOT EXISTS state_renewals(scope TEXT NOT NULL,chain TEXT NOT NULL,completed TEXT NOT NULL,epoch TEXT NOT NULL,proof BLOB NOT NULL,PRIMARY KEY(scope,chain,completed),FOREIGN KEY(scope,chain) REFERENCES state_chains(scope,chain) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS state_epoch_usage(epoch TEXT PRIMARY KEY,seals INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS state_epochs(epoch TEXT PRIMARY KEY,refs INTEGER NOT NULL DEFAULT 0 CHECK(refs>=0));
 `
 	// All names are fixed program constants. Counters are updated by SQLite, in
