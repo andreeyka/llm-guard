@@ -401,3 +401,25 @@ clears deadlines internally, but the Hijacker API does not guarantee that.
 with default options and a temporary CA directory. This matches the production
 handler's required proxy configuration, including request-body idle deadlines,
 in both the parent test and its `GODEBUG=http2xconnect=1` subprocess.
+
+## PX-8: CA persistence and certificate renewal
+
+SEC-MITM-18: root and leaf serials use positive random 128-bit integers.
+New CA directories are owner-only (0700); the private key is written through
+an owner-only temporary file, synced, closed and atomically renamed (0600).
+Public certificate files use the same atomic path with mode 0644. Existing CA
+files still load without changing permissions. Leaves include their parsed
+certificate, never outlive the root, and are replaced in the cache within
+24 hours of expiry. This does not rotate an expiring root CA.
+
+Tests cover file permissions under umask 022, 200 concurrent leaf serials,
+root serials, cached leaf renewal and retention, and the root expiry bound.
+
+## PX-8 review follow-up: durable rename and root-bound leaf caching
+
+After atomically renaming a CA file, sync its directory so the new name is
+persisted too; propagate directory open/sync errors. A still-valid cached leaf
+whose expiry already reaches the root's expiry is reused even within the
+24-hour renewal margin, since signing again cannot extend its lifetime.
+Compare at X.509's second precision; expired cached leaves are not reused.
+`TestGetCertCachesLeafUntilRootExpiry` covers these cache boundaries.

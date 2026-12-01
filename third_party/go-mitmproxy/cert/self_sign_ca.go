@@ -27,6 +27,8 @@ import (
 // https://docs.mitmproxy.org/stable/concepts-certificates/
 // https://github.com/mitmproxy/mitmproxy/blob/master/mitmproxy/certs.py
 
+const leafRenewMargin = 24 * time.Hour
+
 var errCaNotFound = errors.New("ca not found")
 
 type SelfSignCA struct {
@@ -40,14 +42,29 @@ type SelfSignCA struct {
 	cacheMu sync.Mutex
 }
 
+// randomSerial returns a positive serial with 128 bits of randomness.
+func randomSerial() (*big.Int, error) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 128)
+	limit.Sub(limit, big.NewInt(1))
+	n, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return nil, err
+	}
+	return n.Add(n, big.NewInt(1)), nil
+}
+
 func createCert() (*rsa.PrivateKey, *x509.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, nil, err
+	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano() / 100000),
+		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   "mitmproxy",
 			Organization: []string{"mitmproxy"},
@@ -146,7 +163,7 @@ func getStorePath(path string) (string, error) {
 	stat, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			err = os.MkdirAll(path, os.ModePerm)
+			err = os.MkdirAll(path, 0o700)
 			if err != nil {
 				return "", err
 			}
@@ -266,36 +283,46 @@ func (ca *SelfSignCA) saveCertTo(out io.Writer) error {
 	return pem.Encode(out, &pem.Block{Type: "CERTIFICATE", Bytes: ca.RootCert.Raw})
 }
 
-func (ca *SelfSignCA) save() error {
-	file, err := os.Create(ca.caFile())
+// writeAtomic leaves the previous file intact on write or rename failure.
+func writeAtomic(name string, mode os.FileMode, write func(io.Writer) error) error {
+	file, err := os.CreateTemp(filepath.Dir(name), ".mitmproxy-ca-*.tmp")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(file.Name())
 	defer file.Close()
-	return ca.saveTo(file)
+	if err := write(file); err != nil {
+		return err
+	}
+	if err := file.Chmod(mode); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), name); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func (ca *SelfSignCA) save() error {
+	return writeAtomic(ca.caFile(), 0o600, ca.saveTo)
 }
 
 func (ca *SelfSignCA) saveCert() error {
-	file, err := os.Create(ca.caCertFile())
-	if err != nil {
+	if err := writeAtomic(ca.caCertFile(), 0o644, ca.saveCertTo); err != nil {
 		return err
 	}
-	defer file.Close()
-	err = ca.saveCertTo(file)
-	if err != nil {
-		return err
-	}
-
-	cerFile, err := os.Create(ca.caCertCerFile())
-	if err != nil {
-		return err
-	}
-	defer cerFile.Close()
-	err = ca.saveCertTo(cerFile)
-	if err != nil {
-		return err
-	}
-	return err
+	return writeAtomic(ca.caCertCerFile(), 0o644, ca.saveCertTo)
 }
 
 func (ca *SelfSignCA) GetRootCA() *x509.Certificate {
@@ -305,9 +332,17 @@ func (ca *SelfSignCA) GetRootCA() *x509.Certificate {
 func (ca *SelfSignCA) GetCert(commonName string) (*tls.Certificate, error) {
 	ca.cacheMu.Lock()
 	if val, ok := ca.cache.Get(commonName); ok {
-		ca.cacheMu.Unlock()
-		log.Debugf("ca GetCert: %v", commonName)
-		return val.(*tls.Certificate), nil
+		cert := val.(*tls.Certificate)
+		// Renewing cannot extend a leaf already capped at root expiry.
+		// Match X.509's second precision for roots created in memory too.
+		if cert.Leaf != nil && time.Until(cert.Leaf.NotAfter) > 0 &&
+			(time.Until(cert.Leaf.NotAfter) > leafRenewMargin ||
+				cert.Leaf.NotAfter.Equal(ca.RootCert.NotAfter.Truncate(time.Second))) {
+			ca.cacheMu.Unlock()
+			log.Debugf("ca GetCert: %v", commonName)
+			return cert, nil
+		}
+		ca.cache.Remove(commonName)
 	}
 	ca.cacheMu.Unlock()
 
@@ -331,14 +366,22 @@ func (ca *SelfSignCA) GetCert(commonName string) (*tls.Certificate, error) {
 // TODO: 是否应该支持多个 SubjectAltName
 func (ca *SelfSignCA) DummyCert(commonName string) (*tls.Certificate, error) {
 	log.Debugf("ca DummyCert: %v", commonName)
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, err
+	}
+	notAfter := time.Now().Add(365 * 24 * time.Hour)
+	if ca.RootCert.NotAfter.Before(notAfter) {
+		notAfter = ca.RootCert.NotAfter
+	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano() / 100000),
+		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:   commonName,
 			Organization: []string{"mitmproxy"},
 		},
 		NotBefore:          time.Now().Add(-time.Hour * 48),
-		NotAfter:           time.Now().Add(time.Hour * 24 * 365),
+		NotAfter:           notAfter,
 		SignatureAlgorithm: x509.SHA256WithRSA,
 		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 	}
@@ -355,7 +398,12 @@ func (ca *SelfSignCA) DummyCert(commonName string) (*tls.Certificate, error) {
 		return nil, err
 	}
 
+	leaf, err := x509.ParseCertificate(certBytes)
+	if err != nil {
+		return nil, err
+	}
 	cert := &tls.Certificate{
+		Leaf:        leaf,
 		Certificate: [][]byte{certBytes},
 		PrivateKey:  &ca.PrivateKey,
 	}

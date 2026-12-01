@@ -26,6 +26,7 @@ tls:
 mode: mask
 mask_style: classic  # classic | enhanced
 on_unsupported: block  # default; pass forwards unmasked requests (unsafe)
+provider_credentials: block  # reject provider/MCP credentials in request bodies
 ca_dir: .llm-guard-ca
 # One owner per proxy with a stable name, as in config.production.example.yaml:
 # continuations (previous_response_id, also inside a WebSocket session) need
