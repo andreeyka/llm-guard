@@ -58,7 +58,7 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			}
 			for pos, v := range items(object(c.field("content")).field("parts")) {
 				part := object(v)
-				if part == nil || part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true {
+				if part == nil || signedPart(s.format, part) {
 					continue
 				}
 				if e := r.lane(s, k+"/text", f, part.field("text"), false); e != nil {
@@ -271,6 +271,7 @@ var chatDeltaLanes = []struct {
 }{
 	{[]string{"content"}, false},
 	{[]string{"refusal"}, false},
+	{[]string{"audio", "transcript"}, false},
 	{[]string{"function_call", "arguments"}, true},
 	{[]string{"tool_calls", "*", "function", "arguments"}, true},
 	{[]string{"tool_calls", "*", "custom", "input"}, false},

@@ -188,7 +188,7 @@ func (r *redaction) parts(parts []any, path string) bool {
 func (r *redaction) part(o *jsonObject, path string) bool {
 	m := o.fields
 	before := len(r.edits)
-	signed := r.format == domain.WireFormatGemini && (m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true) || r.format == domain.WireFormatClaude && str(m["type"]) == "thinking" && m["signature"] != nil
+	signed := signedPart(r.format, o)
 	if signed && r.restore != nil {
 		return false
 	}
@@ -213,6 +213,12 @@ func (r *redaction) part(o *jsonObject, path string) bool {
 		handler = r.restore.partShape(r.format, typ, handler)
 	}
 	return r.object(handler, o, path)
+}
+
+// Signed parts must not be rewritten or assigned a restoring stream lane.
+func signedPart(format domain.WireFormat, part *jsonObject) bool {
+	return format == domain.WireFormatGemini && (part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true) ||
+		format == domain.WireFormatClaude && str(part.field("type")) == "thinking" && part.field("signature") != nil
 }
 
 // contentField redacts a value that is either plain text or a list of parts.

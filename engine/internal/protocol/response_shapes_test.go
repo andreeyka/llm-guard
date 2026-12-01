@@ -106,6 +106,32 @@ func TestResponseParityWithRequestRegistry(t *testing.T) {
 	for name, f := range responsesItemFixtures {
 		check(domain.WireFormatOpenAIResponses, "item/"+name, f)
 	}
+	messageMembers := map[string]string{
+		"role": `"assistant"`, "content": `"@@"`, "name": `"@@"`, "refusal": `"@@"`,
+		"function_call": `{"name":"f","arguments":"{\"a\":\"@@\"}"}`,
+		"tool_calls":    `[{"type":"function","function":{"name":"f","arguments":"{\"a\":\"@@\"}"}}]`,
+		"tool_call_id":  `"c"`, "audio": `{"id":"a"}`,
+	}
+	for member := range chatMessageShape {
+		value, ok := messageMembers[member]
+		if !ok {
+			t.Errorf("Chat member %q has no parity fixture", member)
+			continue
+		}
+		check(domain.WireFormatOpenAIChat, "message/"+member, fixture{body: `{"messages":[{"` + member + `":` + value + `}]}`})
+	}
+	toolCalls := map[string]string{
+		"function": `{"type":"function","id":"c","function":{"name":"f","arguments":"{\"a\":\"@@\"}"}}`,
+		"custom":   `{"type":"custom","id":"c","custom":{"name":"f","input":"@@"}}`,
+	}
+	for typ := range chatToolCalls {
+		call, ok := toolCalls[typ]
+		if !ok {
+			t.Errorf("Chat tool call %q has no parity fixture", typ)
+			continue
+		}
+		check(domain.WireFormatOpenAIChat, "tool_call/"+typ, fixture{body: `{"messages":[{"tool_calls":[` + call + `]}]}`})
+	}
 }
 
 func checkResponseStreamParity(t *testing.T, format domain.WireFormat, body string, resolver payload.Resolver, replacement, original string) {
@@ -393,6 +419,14 @@ func TestResponseEmptyJSONOutput(t *testing.T) {
 	}
 }
 
+func TestResponseNullJSONOutput(t *testing.T) {
+	body := `{"text":{"format":{"type":"json_schema"}},"output":[{"type":"message","content":[{"type":"output_text","text":null},{"type":"output_text"}]}]}`
+	got, hits, err := DemaskObserved(t.Context(), []byte(body), domain.WireFormatOpenAIResponses, syntheticResolver{})
+	if err != nil || string(got) != body || len(hits) != 0 {
+		t.Fatalf("absent optional text: %s, hits %v, error %v", got, hits, err)
+	}
+}
+
 func TestResponseStreamAnnotationsParity(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -444,5 +478,29 @@ func TestResponseStreamAnnotationsParity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResponseChatAudioTranscript(t *testing.T) {
+	body := `{"choices":[{"message":{"audio":{"id":"KEEP","data":"KEEP","expires_at":42,"transcript":"@@"}}}]}`
+	input := strings.ReplaceAll(strings.ReplaceAll(body, "@@", responseMarker), "KEEP", responseMarker)
+	want := strings.ReplaceAll(strings.ReplaceAll(body, "@@", "lab.test"), "KEEP", responseMarker)
+	got, hits, err := DemaskObserved(t.Context(), []byte(input), domain.WireFormatOpenAIChat, syntheticResolver{})
+	if err != nil || string(got) != want || len(hits) != 1 {
+		t.Errorf("buffer: %s, hits %v, error %v", got, hits, err)
+	}
+	frame := func(piece string) string {
+		return fmt.Sprintf("data: {\"choices\":[{\"index\":0,\"delta\":{\"audio\":{\"id\":%q,\"data\":%q,\"transcript\":%q}}}]}\n\n", responseMarker, responseMarker, piece)
+	}
+	s := NewPushStream(t.Context(), domain.WireFormatOpenAIChat, syntheticResolver{}, StreamOptions{MaxPendingBytes: 65536, MaxPendingFrames: 100})
+	s.Feed(t.Context(), []byte(frame("[dlp:dom")+frame("ain:XXXXXXXX]")+"data: [DONE]\n\n"))
+	s.End(t.Context(), io.EOF)
+	output := string(bytes.Join(s.Take(), nil))
+	if s.PassThrough() || !strings.Contains(output, "lab.test") || len(s.Restored()) != 1 || strings.Count(output, responseMarker) != 4 {
+		t.Fatalf("stream: %s, hits %v, error %v", output, s.Restored(), s.Cause())
+	}
+	h := s.Restored()[0]
+	if h.Path != "/choices/0/delta/audio/transcript" || h.Original.Reveal() != "lab.test" || len(h.SourceParts) != 2 {
+		t.Errorf("metadata: %+v", h)
 	}
 }

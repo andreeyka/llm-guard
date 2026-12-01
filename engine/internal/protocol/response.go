@@ -103,10 +103,20 @@ func (r *responseRestorer) chat(root *jsonObject) error {
 	return r.walk(domain.WireFormatOpenAIChat, shape{"choices": listHandler("choices", func(w *redaction, choice *jsonObject, path string) bool {
 		w.stringField(choice.fields, "text", joinPath(path, "text"))
 		if message := object(choice.field("message")); message != nil {
-			return w.object(chatMessageShape, message, joinPath(path, "message"))
+			messageShape := chatMessageShape
+			if message.field("audio") != nil {
+				messageShape = extended(messageShape, shape{"audio": objectOf("audio", chatResponseAudioShape)})
+			}
+			return w.object(messageShape, message, joinPath(path, "message"))
 		}
 		return false
 	})}, root)
+}
+
+// Response audio adds a model-generated transcript to the request's audio ID.
+var chatResponseAudioShape = shape{
+	"id": identifierOf("id"), "data": opaque("data"),
+	"expires_at": scalar("expires_at"), "transcript": stringOf("transcript"),
 }
 
 func (r *responseRestorer) responses(root *jsonObject) error {
@@ -128,6 +138,10 @@ func (r *responseRestorer) partShape(format domain.WireFormat, typ string, base 
 }
 
 func (r *responseRestorer) outputText(value any) error {
+	switch value.(type) {
+	case nil, jsonNull:
+		return nil // absent optional text, as in the shared text handler
+	}
 	if text, ok := stringValue(value); ok && text == "" {
 		return nil
 	}
