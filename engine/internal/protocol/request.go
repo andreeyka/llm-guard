@@ -75,10 +75,12 @@ func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 type redaction struct {
 	format domain.WireFormat
 	visit  FieldVisitor
-	hits   []string
-	edits  []domain.BodyEdit
-	err    error
-	skip   map[*jsonString]bool // provider credentials, never read
+	// restore selects response mode: reuse shapes without request validation.
+	restore *responseRestorer
+	hits    []string
+	edits   []domain.BodyEdit
+	err     error
+	skip    map[*jsonString]bool // provider credentials, never read
 }
 
 // stringValue returns the decoded text of a JSON string node.
@@ -186,7 +188,10 @@ func (r *redaction) parts(parts []any, path string) bool {
 func (r *redaction) part(o *jsonObject, path string) bool {
 	m := o.fields
 	before := len(r.edits)
-	signed := r.format == domain.WireFormatGemini && (m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true) || r.format == domain.WireFormatClaude && str(m["type"]) == "thinking" && m["signature"] != nil
+	signed := signedPart(r.format, o)
+	if signed && r.restore != nil {
+		return false
+	}
 	defer func() {
 		if signed && len(r.edits) > before {
 			r.err = &domain.Error{Code: domain.ErrorCodeInvalidOpaqueComponent}
@@ -198,10 +203,22 @@ func (r *redaction) part(o *jsonObject, path string) bool {
 	typ, _ := stringValue(m["type"])
 	handler, ok := partRegistry[r.format][typ]
 	if !ok {
+		if r.restore != nil {
+			return r.readWholeValue(o, path, "")
+		}
 		r.invalid()
 		return false
 	}
+	if r.restore != nil {
+		handler = r.restore.partShape(r.format, typ, handler)
+	}
 	return r.object(handler, o, path)
+}
+
+// Signed parts must not be rewritten or assigned a restoring stream lane.
+func signedPart(format domain.WireFormat, part *jsonObject) bool {
+	return format == domain.WireFormatGemini && (part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true) ||
+		format == domain.WireFormatClaude && str(part.field("type")) == "thinking" && part.field("signature") != nil
 }
 
 // contentField redacts a value that is either plain text or a list of parts.
@@ -248,6 +265,9 @@ func (r *redaction) field(node *jsonString, f Field) error {
 	if r.err != nil {
 		return r.err
 	}
+	if r.restore != nil {
+		return r.restore.textAt(node, f.Path)
+	}
 	if r.visit == nil {
 		return nil
 	}
@@ -263,6 +283,9 @@ func (r *redaction) field(node *jsonString, f Field) error {
 func (r *redaction) structure(f Field) error {
 	if r.err != nil {
 		return r.err
+	}
+	if r.restore != nil {
+		return r.restore.structure(f)
 	}
 	if r.visit == nil {
 		return nil

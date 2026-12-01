@@ -7,7 +7,11 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
-func (r *redaction) invalid() { r.err = &domain.Error{Code: domain.ErrorCodeInvalidInput} }
+func (r *redaction) invalid() {
+	if r.restore == nil {
+		r.err = &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+}
 
 // fieldWalker enumerates the fields of a JSON value: each string with the
 // member that holds it, and each structure. Other numbers carry no text.

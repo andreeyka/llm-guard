@@ -144,6 +144,18 @@ func responsesStreamSupport(root *jsonObject) (supported, extended bool) {
 }
 
 func (r *redaction) toolArguments(value any, path string) bool {
+	if r.err != nil {
+		return false
+	}
+	if r.restore != nil {
+		if r.restore.partial {
+			if text, ok := stringValue(value); ok && text == "" {
+				return false
+			}
+		}
+		r.err = r.restore.jsonObjectText(value)
+		return false
+	}
 	node, ok := value.(*jsonString)
 	if !ok {
 		r.invalid()
