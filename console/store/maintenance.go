@@ -90,7 +90,7 @@ func (s *Store) rewrapChain(ctx context.Context, tx *sql.Tx, scope engine.Scope,
 		if !ok {
 			return ErrCorrupt
 		}
-		epoch, body, e := s.seal(ctx, scope, id, p)
+		epoch, body, e := s.seal(ctx, tx, scope, id, p)
 		if e != nil {
 			return e
 		}

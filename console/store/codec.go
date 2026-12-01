@@ -6,13 +6,18 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"encoding/binary"
 	"sort"
 
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-const schemaVersion = 2
+const snapshotVersion = 2
+
+// sealBudget counts committed snapshot encryptions per immutable epoch ID.
+// Tests may lower it before opening stores; production never changes it.
+var sealBudget int64 = 1 << 30
 
 // StorageKey is a data-encryption key, never an engine marker/HMAC key.
 // IDs are immutable epochs; Bytes must be 32 bytes and must not be logged.
@@ -77,7 +82,7 @@ func (s *Store) encode(p engine.StateSnapshot) ([]byte, error) {
 		return nil, err
 	}
 	b := make([]byte, 0, size)
-	b = binary.BigEndian.AppendUint32(b, schemaVersion)
+	b = binary.BigEndian.AppendUint32(b, snapshotVersion)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(p.Pairs)))
 	b = binary.BigEndian.AppendUint32(b, uint32(len(p.ChainID)))
 	b = append(b, p.ChainID...)
@@ -99,7 +104,7 @@ func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
 	if chainSize == 0 || chainSize > 1024 || uint64(chainSize) > uint64(len(data)-12) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	if version != schemaVersion || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
+	if version != snapshotVersion || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	p := engine.StateSnapshot{ChainID: string(data[12 : 12+int(chainSize)]), Pairs: make([]engine.ReplacementPair, int(n))}
@@ -134,7 +139,7 @@ func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
 func associated(scope string, chain, id, epoch string) []byte {
 	var b bytes.Buffer
 	b.WriteString("llm-guard/state/snapshot\x00")
-	binary.Write(&b, binary.BigEndian, uint32(schemaVersion))
+	binary.Write(&b, binary.BigEndian, uint32(snapshotVersion))
 	for _, v := range []string{scope, chain, id, epoch} {
 		putString(&b, v)
 	}
@@ -154,7 +159,7 @@ func aead(key StorageKey) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) (string, []byte, error) {
+func (s *Store) seal(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, p engine.StateSnapshot) (string, []byte, error) {
 	data, err := s.encode(p)
 	if err != nil {
 		return "", nil, err
@@ -168,6 +173,17 @@ func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engin
 	if err != nil {
 		return "", nil, err
 	}
+	// Usage and ciphertext commit together. Rolled-back ciphertext is never
+	// returned to callers; this counts persisted encryptions, not Seal calls.
+	var used int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO state_epoch_usage VALUES(?,1)
+ON CONFLICT(epoch) DO UPDATE SET seals=seals+1 RETURNING seals`, key.ID).Scan(&used)
+	if err != nil {
+		return "", nil, databaseError(ctx, err)
+	}
+	if used > sealBudget {
+		return "", nil, ErrRotationRequired
+	}
 	nonce := make([]byte, a.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
 		return "", nil, ErrStorage
@@ -176,7 +192,7 @@ func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engin
 }
 
 func (s *Store) unseal(ctx context.Context, scope engine.Scope, id, chain, epoch string, version int, body []byte) (engine.StateSnapshot, error) {
-	if version != schemaVersion || len(body) > s.opts.MaxSnapshotBytes+28 {
+	if version != snapshotVersion || len(body) > s.opts.MaxSnapshotBytes+28 {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	key, err := s.opts.Keys.Lookup(ctx, scope, epoch)

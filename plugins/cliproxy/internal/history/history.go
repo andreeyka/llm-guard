@@ -95,7 +95,7 @@ func Open(ctx context.Context, c guard.StoreConfig) (engine.StateStore, func() e
 		defer close(done)
 		_ = s.Run(runCtx)
 	})
-	return s, sync.OnceValue(func() error {
+	return withRotationReport(s, report), sync.OnceValue(func() error {
 		cancel()
 		<-done
 		return s.Close()
