@@ -68,7 +68,7 @@ port_busy() {
 
 valid_ipv4() {
     local a b c d
-    [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    [[ $1 =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
     a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} c=${BASH_REMATCH[3]} d=${BASH_REMATCH[4]}
     (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 ))
 }
@@ -371,16 +371,16 @@ selftest() (
     unset PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL BYPASS MASK_STYLE MASK_DOMAIN RULES_CONSOLE TRUSTED_CLIENT
     work=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/public-selftest.XXXXXX")
     trap 'rm -rf "$work"' EXIT
-    for value in 127.0.0.1 001.002.003.004 255.255.255.255 ::1 2001:db8::1 ::ffff:192.0.2.1; do
+    for value in 0.0.0.0 127.0.0.1 255.255.255.255 ::1 2001:db8::1 ::ffff:192.0.2.1; do
         valid_ip "$value" || fail "valid_ip rejected valid input"
     done
-    for value in '' 256.1.1.1 1.2.3 1.2.3.4444 "1.2.3.4'" $'1.2.3.4\nmode: observe' 'fe80::1%eth0' 'ip: value'; do
+    for value in '' 001.002.003.004 1.2.3.04 256.1.1.1 1.2.3 1.2.3.4444 "1.2.3.4'" $'1.2.3.4\nmode: observe' 'fe80::1%eth0' 'ip: value'; do
         if valid_ip "$value"; then fail "valid_ip accepted invalid input"; fi
     done
     for value in :443 localhost:8080 127.0.0.1:00080 '[::1]:443' '[::ffff:192.0.2.1]:65535'; do
         valid_listen "$value" || fail "valid_listen rejected valid input"
     done
-    for value in :0 :65536 "localhost':443" $'localhost:443\nmode: observe' example.com:443 '[::1]:-1'; do
+    for value in 001.002.003.004:443 1.2.3.04:80 :0 :65536 "localhost':443" $'localhost:443\nmode: observe' example.com:443 '[::1]:-1'; do
         if valid_listen "$value"; then fail "valid_listen accepted invalid input"; fi
     done
     for value in '' ops@example.com ops+acme@example.co.uk; do
