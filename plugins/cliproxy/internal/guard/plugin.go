@@ -17,7 +17,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -378,8 +377,9 @@ func (c *candidate) fail(err error) {
 	// verbatim; all other failures retain their safe fault code.
 	reason := code
 	var pathErr *os.PathError
-	if err != nil && strings.HasPrefix(err.Error(), "rule history: ") {
-		reason = err.Error()
+	var historyErr *ruleHistoryError
+	if errors.As(err, &historyErr) {
+		reason = historyErr.Error()
 	} else if errors.As(err, &pathErr) {
 		reason = pathErr.Error()
 	}

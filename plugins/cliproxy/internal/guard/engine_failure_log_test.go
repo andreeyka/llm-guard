@@ -75,6 +75,7 @@ func TestEngineFailureLogOmitsRuleValues(t *testing.T) {
 	for _, failure := range []error{
 		&engine.Fault{Code: "invalid_policy", Diagnostics: []engine.Diagnostic{{Message: "private-rule-value"}}},
 		errors.New("rules: private-rule-value"),
+		errors.New("rule history: private-rule-value"),
 	} {
 		p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return nil, failure }})
 		logs.Reset()
