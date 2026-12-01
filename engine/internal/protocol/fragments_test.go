@@ -16,7 +16,7 @@ func TestFragmentSelection(t *testing.T) {
 		selected = append(selected, f.Path()+"="+string(raw[f.Start:f.End]))
 		return nil
 	})
-	want := []string{`/tools=[{}]`, `/instructions="read ["`, `/input/0={"content":"a]"}`, `/input/1={"content":"b"}`}
+	want := []string{`/model="x"`, `/store=false`, `/stream=true`, `/tools=[{}]`, `/instructions="read ["`, `/input="input"`, `/input/0={"content":"a]"}`, `/input/1={"content":"b"}`}
 	if !handled || err != nil || !reflect.DeepEqual(selected, want) {
 		t.Fatal(handled, err, selected)
 	}

@@ -120,6 +120,7 @@ field Rule.Tags []string `yaml:"tags,omitempty"`
 field Rule.Title string `yaml:"title,omitempty"`
 field Scope.Endpoints []string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 field Scope.ExcludePaths []string `yaml:"exclude_paths,omitempty" json:"exclude_paths,omitempty"`
+field Scope.Immutable *bool `yaml:"immutable,omitempty" json:"immutable,omitempty"`
 field Scope.Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 field Set.Below Catalog
 field Set.Catalog Catalog

@@ -108,7 +108,7 @@ func (t *Turn) read(ctx context.Context, engine *detect.Engine, f protocol.Field
 }
 
 func (t *Turn) fieldContext(f protocol.Field) detect.FieldContext {
-	return detect.FieldContext{Endpoint: t.Endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
+	return detect.FieldContext{Endpoint: t.Endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure, Immutable: f.Immutable}
 }
 
 // protectAliasSpans removes issued aliases from the findings, keeping both

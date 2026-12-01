@@ -14,8 +14,8 @@ func TestUnknownContentPartsRefuse(t *testing.T) {
 		ok     bool
 		fields int
 	}{
-		{`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x"}},{"type":"text","text":"a"}]}]}`, true, 1},
-		{`{"messages":[{"role":"assistant","content":[{"type":"refusal","refusal":"no"}]}]}`, true, 1},
+		{`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x"}},{"type":"text","text":"a"}]}]}`, true, 13},
+		{`{"messages":[{"role":"assistant","content":[{"type":"refusal","refusal":"no"}]}]}`, true, 8},
 		{`{"messages":[{"role":"user","content":[{"type":"hologram","text":"secret"}]}]}`, false, 0},
 		{`{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","data":"secret"}}]}]}`, false, 0},
 	} {

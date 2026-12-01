@@ -126,12 +126,12 @@ func TestNestedArgumentsAndSignedParts(t *testing.T) {
 		f    domain.WireFormat
 		body string
 	}{
-		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"type":"function","function":{"name":"ada@lab.test","arguments":"{\"who\":\"ada@lab.test\",\"syntax\":\"x\\/y\"}"}}]}]}`},
-		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","name":"ada@lab.test","input":{"who":"ada@lab.test"}}]}]}`},
-		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionCall":{"name":"ada@lab.test","args":{"who":"ada@lab.test"}}}]}]}`},
+		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"type":"function","function":{"name":"synthetic","arguments":"{\"who\":\"ada@lab.test\",\"syntax\":\"x\\/y\"}"}}]}]}`},
+		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","name":"synthetic","input":{"who":"ada@lab.test"}}]}]}`},
+		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionCall":{"name":"synthetic","args":{"who":"ada@lab.test"}}}]}]}`},
 	} {
 		masked, e := tr.Mask(t.Context(), eng, domain.Mask, tc.f, []byte(tc.body))
-		if e != nil || bytes.Count(masked, []byte("ada@lab.test")) != 1 || !bytes.Contains(masked, []byte("[dlp:login:")) {
+		if e != nil || bytes.Contains(masked, []byte("ada@lab.test")) || !bytes.Contains(masked, []byte("[dlp:login:")) {
 			t.Fatal(tc.f, string(masked), e)
 		}
 	}
@@ -155,7 +155,7 @@ func TestToolFieldsBothDirectionsInput(t *testing.T) {
 		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionResponse":{"name":"synthetic","response":{"logs":[["ada@lab.test"],["leo@other.test"]]}}}]}]}`, "/contents/0/parts/0/functionResponse/response/logs/1/0"},
 		{domain.WireFormatOpenAIResponses, `{"tools":[{"type":"function","name":"synthetic","description":"ada@lab.test"}],"input":[{"type":"function_call","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}]}`, "/input/0/arguments/data/1"},
 		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","input":{"subject":"ada@lab.test"}},{"type":"tool_result","content":[{"type":"text","text":"leo@other.test"}]}]}]}`, "/messages/0/content/1/content/0/text"},
-		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"id":"link","function":{"name":"synthetic","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}}]}]}`, "/messages/0/tool_calls/0/function/arguments/data/1"},
+		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"id":"link","type":"function","function":{"name":"synthetic","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}}]}]}`, "/messages/0/tool_calls/0/function/arguments/data/1"},
 	} {
 		tr := Turn{Key: domain.NewSessionKey(key)}
 		got, err := tr.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(tc.body))
