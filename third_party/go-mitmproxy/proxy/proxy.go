@@ -64,13 +64,13 @@ func NewProxy(opts *Options) (*Proxy, error) {
 	if opts.DialControl != nil && opts.Upstream != "" {
 		return nil, errors.New("proxy: Upstream cannot be combined with DialControl: the upstream proxy resolves and dials the destination")
 	}
-	if opts.ReadHeaderTimeout == 0 {
+	if opts.ReadHeaderTimeout <= 0 {
 		opts.ReadHeaderTimeout = 30 * time.Second
 	}
-	if opts.IdleTimeout == 0 {
+	if opts.IdleTimeout <= 0 {
 		opts.IdleTimeout = 2 * time.Minute
 	}
-	if opts.HandshakeTimeout == 0 {
+	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 30 * time.Second
 	}
 	if opts.StreamLargeBodies <= 0 {

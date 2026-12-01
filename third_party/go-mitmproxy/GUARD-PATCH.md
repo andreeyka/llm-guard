@@ -330,3 +330,9 @@ control downstream closure.
 - Regression coverage in proxy/timeouts_test.go includes partial CONNECT/TLS,
   idle entry/tunnel clients, slow headers, active streams outliving idle deadlines,
   broken response readers, H2 close/idle shutdown/drain/deadline and single service.
+
+## PX-5 review: timeout defaults
+
+Normalize nonpositive ReadHeaderTimeout, IdleTimeout and HandshakeTimeout to
+public defaults in NewProxy. Negative durations no longer immediately expire
+CONNECT handshakes. TestNegativeTimeoutDefaults covers the three options.

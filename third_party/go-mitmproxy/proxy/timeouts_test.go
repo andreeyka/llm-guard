@@ -387,3 +387,10 @@ func TestUpstreamTLSHandshakeClientCancellation(t *testing.T) {
 		t.Fatalf("client cancellation did not close upstream before HandshakeTimeout: %v", err)
 	}
 }
+
+func TestNegativeTimeoutDefaults(t *testing.T) {
+	p, _ := px4Proxy(t, &Options{ReadHeaderTimeout: -1, IdleTimeout: -1, HandshakeTimeout: -1})
+	if p.Opts.ReadHeaderTimeout != 30*time.Second || p.Opts.IdleTimeout != 2*time.Minute || p.Opts.HandshakeTimeout != 30*time.Second {
+		t.Fatalf("defaults: %+v", p.Opts)
+	}
+}
