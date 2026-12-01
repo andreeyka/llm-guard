@@ -15,7 +15,7 @@ import (
 func TestContract(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		storetest.Run(t, func(t *testing.T, clock func() time.Time) engine.StateStore {
-			return openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), clock)
+			return openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), clock)
 		})
 	})
 	t.Run("memory", func(t *testing.T) {
@@ -66,7 +66,7 @@ func openTest(t *testing.T, path string, k *testKeys, now func() time.Time) *Sto
 }
 
 func TestRoundTripRestartAndEncryption(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	k := keys()
 	s := openTest(t, path, k, nil)
 	if err := s.Publish(t.Context(), scope, "parent", snapshot()); err != nil {
@@ -88,7 +88,7 @@ func TestRoundTripRestartAndEncryption(t *testing.T) {
 
 func TestPublishAndRenewSemantics(t *testing.T) {
 	now := time.Unix(10000, 0)
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), func() time.Time { return now })
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), func() time.Time { return now })
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
 	}

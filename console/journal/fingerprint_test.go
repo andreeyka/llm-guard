@@ -170,6 +170,7 @@ func legacyFingerprintFixture(t *testing.T) (string, FileKeys, []byte, string) {
 	k := FileKeys{Dir: filepath.Join(root, "keys"), Epoch: "1"}
 	must(t, k.Create())
 	uri := url.URL{Scheme: "file", Path: filepath.Join(dir, "journal.db"), RawQuery: "_journal_mode=WAL&_secure_delete=on&_synchronous=FULL"}
+	must(t, os.WriteFile(filepath.Join(dir, "journal.db"), nil, 0600))
 	db, err := sql.Open(journalDriver, uri.String())
 	must(t, err)
 	db.SetMaxOpenConns(1)

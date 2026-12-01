@@ -7,14 +7,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 	"github.com/andreeyka/llm-guard/engine"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 var (
@@ -93,32 +92,17 @@ func Open(opts Options) (*Store, error) {
 		return nil, ErrKeyUnavailable
 	}
 	s := &Store{opts: opts, indexKey: derive(root, "index-v2"), metadataKey: derive(root, "scope-envelope-v2"), done: make(chan struct{})}
-	path, err := filepath.Abs(opts.Path)
+	path, err := sqlitefile.Prepare(opts.Path, false)
 	if err != nil {
-		return nil, ErrStorage
+		return nil, fmt.Errorf("%w: %v", ErrStorage, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err == nil {
-		err = f.Close()
-	} else if errors.Is(err, os.ErrExist) {
-		var info os.FileInfo
-		info, err = os.Lstat(path)
-		if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0) {
-			return nil, ErrInvalid
-		}
-	}
-	if err != nil {
-		return nil, ErrStorage
-	}
-	u := url.URL{Scheme: "file", Path: path}
-	q := u.Query()
+	q := url.Values{}
 	q.Set("_journal_mode", "WAL")
 	q.Set("_synchronous", "FULL")
 	q.Set("_foreign_keys", "on")
 	q.Set("_busy_timeout", "5000")
 	q.Set("_txlock", "immediate")
-	u.RawQuery = q.Encode()
-	s.db, err = sql.Open("sqlite3", u.String())
+	s.db, err = sql.Open(sqlitefile.Driver, sqlitefile.URI(path, q))
 	if err != nil {
 		return nil, ErrStorage
 	}
@@ -131,8 +115,7 @@ func Open(opts Options) (*Store, error) {
 	q.Set("_query_only", "on")
 	q.Set("_txlock", "deferred")
 	q.Del("_journal_mode")
-	u.RawQuery = q.Encode()
-	s.readDB, err = sql.Open("sqlite3", u.String())
+	s.readDB, err = sql.Open(sqlitefile.Driver, sqlitefile.URI(path, q))
 	if err != nil {
 		s.db.Close()
 		return nil, ErrStorage

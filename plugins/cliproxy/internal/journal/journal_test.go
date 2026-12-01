@@ -71,6 +71,9 @@ func TestConsoleJournalRecordsExchanges(t *testing.T) {
 }
 func testEncryptedExchanges(t *testing.T, audit bool) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
 	cfg := "data_dir: " + dir + "\njournal: {store: console, capture: originals, include_finding_values: true, max_body_bytes: 131072, max_findings: 512}\n"
@@ -134,6 +137,9 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 
 func TestJournalUnavailableKeepsTrafficUnlessAudit(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "journal"), []byte("not a dir"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +162,9 @@ func TestJournalUnavailableKeepsTrafficUnlessAudit(t *testing.T) {
 // request hook answered — no shutdown, no background flush.
 func TestAuditIsDurableOnReturn(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
 	defer p.Shutdown()
@@ -188,6 +197,9 @@ func TestJournalKeyDirectoryConfiguration(t *testing.T) {
 	for _, configured := range []string{"", "vault/journal"} {
 		t.Run(configured, func(t *testing.T) {
 			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			j, err := Open(context.Background(), guard.JournalSpec{DataDir: dir, Config: guard.JournalConfig{Dir: "journal", TTL: time.Hour, KeyDir: configured}})
 			if err != nil {
 				t.Fatal(err)
@@ -213,6 +225,9 @@ func TestJournalKeyDirectoryConfiguration(t *testing.T) {
 		})
 	}
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if j, err := Open(context.Background(), guard.JournalSpec{DataDir: dir, Config: guard.JournalConfig{Dir: "journal", TTL: time.Hour, KeyDir: "journal/vault"}}); err == nil {
 		j.Close()
 		t.Fatal("nested key directory accepted")

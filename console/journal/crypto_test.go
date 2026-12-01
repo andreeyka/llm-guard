@@ -203,6 +203,7 @@ func TestExplicitLegacyClear(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "journal")
 	must(t, os.MkdirAll(dir, 0700))
 	path := filepath.Join(dir, "journal.db")
+	must(t, os.WriteFile(path, nil, 0600))
 	db, e := sql.Open("sqlite3", path)
 	must(t, e)
 	_, e = db.Exec("PRAGMA journal_mode=WAL; CREATE TABLE flows(id TEXT,summary BLOB); INSERT INTO flows VALUES('f','PLAINTEXT_CANARY'); PRAGMA user_version=2")

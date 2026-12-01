@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -410,6 +411,9 @@ func (h *harness) register(yaml string) registration {
 	h.t.Helper()
 	if h.dataDir == "" {
 		h.dataDir = h.t.TempDir()
+		if err := os.Chmod(h.dataDir, 0700); err != nil {
+			h.t.Fatal(err)
+		}
 	}
 	cfg := "data_dir: " + h.dataDir + "\n" + yaml
 	var reg registration

@@ -17,7 +17,7 @@ import (
 )
 
 func TestBinaryStringsAndScope(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	p := snapshot()
 	p.Pairs[0].Original = string([]byte{0, 255, 254, 1})
 	p.Pairs[0].Marker = "m\x00\xff"
@@ -37,7 +37,7 @@ func TestBinaryStringsAndScope(t *testing.T) {
 }
 
 func TestNoPlaintextOnDisk(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	s := openTest(t, filepath.Join(dir, "state.db"), keys(), nil)
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestNoPlaintextOnDisk(t *testing.T) {
 
 func TestRotation(t *testing.T) {
 	k := keys()
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, nil)
 	if err := s.Publish(t.Context(), scope, "old", snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestTampering(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := keys()
 			k.keys["two"] = k.keys["one"]
-			s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
+			s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, nil)
 			p := snapshot()
 			p.ChainID = "original-chain"
 			if err := s.Publish(t.Context(), scope, "p", p); err != nil {
@@ -167,7 +167,7 @@ func TestTampering(t *testing.T) {
 func TestExpiryTamperingFailsClosed(t *testing.T) {
 	for _, future := range []bool{false, true} {
 		t.Run(fmt.Sprint(future), func(t *testing.T) {
-			s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+			s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 			if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 				t.Fatal(err)
 			}
@@ -192,7 +192,7 @@ func TestExpiryTamperingFailsClosed(t *testing.T) {
 }
 
 func TestRenewalTampering(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestRenewalTampering(t *testing.T) {
 }
 
 func TestConcurrentConnections(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	a := openTest(t, path, keys(), nil)
 	b := openTest(t, path, keys(), nil)
 	var wg sync.WaitGroup
@@ -278,7 +278,7 @@ func TestProcessRestart(t *testing.T) {
 		// Deliberately bypass Close: parent must recover committed WAL after exit.
 		os.Exit(0)
 	}
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessRestart$")
 	cmd.Env = append(os.Environ(), "LLMGUARD_S10_RESTART_DB="+path)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -317,7 +317,7 @@ func TestLimitsAndValidation(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
+			o := Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
 			tt.alter(&o)
 			s, err := Open(o)
 			if err != nil {
@@ -335,7 +335,7 @@ func TestLimitsAndValidation(t *testing.T) {
 }
 
 func TestEntryLimitsRollback(t *testing.T) {
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerChain: 2, MaxEntriesPerScope: 3})
+	s, err := Open(Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerChain: 2, MaxEntriesPerScope: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestEntryLimitsRollback(t *testing.T) {
 }
 
 func TestRunLifecycle(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := s.Run(ctx); !errors.Is(err, context.Canceled) {
@@ -400,7 +400,7 @@ func BenchmarkSnapshot(b *testing.B) {
 			for i := range p.Pairs {
 				p.Pairs[i] = engine.ReplacementPair{Marker: fmt.Sprint("marker-", i), Original: "synthetic-secret-for-benchmark"}
 			}
-			s, err := Open(Options{Path: filepath.Join(b.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000, MaxEntriesPerChain: 1000000})
+			s, err := Open(Options{Path: filepath.Join(privateTempDir(b), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000, MaxEntriesPerChain: 1000000})
 			if err != nil {
 				b.Fatal(err)
 			}
