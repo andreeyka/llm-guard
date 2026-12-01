@@ -776,20 +776,9 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	// 检测是否为 SSE 响应，如果是则强制使用流式模式
-	isSSE := strings.Contains(f.Response.Header.Get("Content-Type"), "text/event-stream")
-	if isSSE {
+	// Event streams are forwarded without buffering their bodies.
+	if strings.Contains(f.Response.Header.Get("Content-Type"), "text/event-stream") {
 		f.Stream = true
-		if !proxy.Opts.DisableSSERecording {
-			f.SSE = newSSEData()
-
-			// 触发 SSEStart hook
-			for _, addon := range proxy.Addons {
-				addon.SSEStart(f)
-			}
-
-		}
-		log.Debugf("SSE stream detected for %s", f.Request.URL.String())
 	}
 
 	// Read response body
@@ -815,11 +804,6 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 				addon.Response(f)
 			}
 		}
-	}
-
-	// 如果是 SSE，包装 reader 以实时解析事件
-	if isSSE && !proxy.Opts.DisableSSERecording {
-		resBody = newSSEReader(f, resBody)
 	}
 
 	for _, addon := range proxy.Addons {

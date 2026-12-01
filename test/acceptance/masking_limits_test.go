@@ -85,7 +85,7 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 		Capture: guard.JournalCapture(originals, true)})
 	must(t, err)
 	t.Cleanup(a.Close)
-	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1})
+	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, StreamLargeBodies: cfg.MaxBodyBytes + 1})
 	must(t, err)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
