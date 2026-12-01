@@ -37,12 +37,29 @@ type ReplacementPair struct {
 // slices before retaining/returning them. No codec is required for memory storage;
 // persistent implementations own versioning, encryption and explicit secret codecs.
 type StateSnapshot struct {
-	// memoryBaseID is an untrusted optimization hint; it retains no store nodes.
-	memoryBaseID      string
-	memoryBaseScope   state.Scope
-	memoryBaseChainID string
-	ChainID           string
-	Pairs             []ReplacementPair
+	// baseID is an untrusted optimization hint; it retains no store nodes.
+	baseID      string
+	baseScope   state.Scope
+	baseChainID string
+	ChainID     string
+	Pairs       []ReplacementPair
+}
+
+// WithBase returns a copy with an untrusted optimization hint bound to scope
+// and the current ChainID. Stores call it when loading a snapshot.
+func (s StateSnapshot) WithBase(scope Scope, id string) StateSnapshot {
+	s.baseID, s.baseScope, s.baseChainID = id, stateScope(scope), s.ChainID
+	return s
+}
+
+// Base returns the hint only for its original scope and chain. It grants no
+// access: a store must look up the candidate in its own scope and chain and
+// verify every base pair, including provenance, before storing a delta.
+func (s StateSnapshot) Base(scope Scope) (string, bool) {
+	if s.baseID == "" || s.baseScope != stateScope(scope) || s.baseChainID != s.ChainID {
+		return "", false
+	}
+	return s.baseID, true
 }
 
 // StateStore isolates every key by the entire Scope and response ID. Store TTL is
@@ -161,7 +178,7 @@ var (
 
 func publicSnapshot(s state.Snapshot) StateSnapshot {
 	entries := s.Pairs.Entries()
-	out := StateSnapshot{memoryBaseID: s.BaseID, memoryBaseScope: s.BaseScope, memoryBaseChainID: s.BaseChainID, ChainID: s.ChainID, Pairs: make([]ReplacementPair, len(entries))}
+	out := StateSnapshot{baseID: s.BaseID, baseScope: s.BaseScope, baseChainID: s.BaseChainID, ChainID: s.ChainID, Pairs: make([]ReplacementPair, len(entries))}
 	for i, e := range entries {
 		p := ReplacementPair{Marker: string(e.Marker), Original: e.Original.Reveal(), AliasType: string(e.AliasType), Group: string(e.Group)}
 		if e.Sourced {
@@ -194,7 +211,7 @@ func coreSnapshot(s StateSnapshot) (state.Snapshot, error) {
 	if err != nil {
 		return state.Snapshot{}, errSnapshot
 	}
-	return state.Snapshot{ChainID: s.ChainID, BaseID: s.memoryBaseID, BaseScope: s.memoryBaseScope, BaseChainID: s.memoryBaseChainID, Pairs: pairs}, nil
+	return state.Snapshot{ChainID: s.ChainID, BaseID: s.baseID, BaseScope: s.baseScope, BaseChainID: s.baseChainID, Pairs: pairs}, nil
 }
 
 // KeyMaterial is sensitive marker-generation material, not storage encryption.
