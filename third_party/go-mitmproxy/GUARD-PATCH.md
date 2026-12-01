@@ -414,3 +414,12 @@ certificate, never outlive the root, and are replaced in the cache within
 
 Tests cover file permissions under umask 022, 200 concurrent leaf serials,
 root serials, cached leaf renewal and retention, and the root expiry bound.
+
+## PX-8 review follow-up: durable rename and root-bound leaf caching
+
+After atomically renaming a CA file, sync its directory so the new name is
+persisted too; propagate directory open/sync errors. A still-valid cached leaf
+whose expiry already reaches the root's expiry is reused even within the
+24-hour renewal margin, since signing again cannot extend its lifetime.
+Compare at X.509's second precision; expired cached leaves are not reused.
+`TestGetCertCachesLeafUntilRootExpiry` covers these cache boundaries.

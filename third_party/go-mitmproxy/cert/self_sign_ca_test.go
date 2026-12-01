@@ -119,3 +119,32 @@ func TestLeafNotAfterWithinRoot(t *testing.T) {
 		t.Fatal("missing parsed leaf")
 	}
 }
+
+func TestGetCertCachesLeafUntilRootExpiry(t *testing.T) {
+	ca := memoryCA(t)
+	// X.509 dates have second precision even for an in-memory CA.
+	ca.RootCert.NotAfter = time.Now().Add(time.Hour)
+	first, err := ca.GetCert("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Leaf.NotAfter.Equal(ca.RootCert.NotAfter.Truncate(time.Second)) {
+		t.Fatal("leaf is not bounded by root expiry")
+	}
+	next, err := ca.GetCert("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != first {
+		t.Fatal("reissued a leaf that already reaches root expiry")
+	}
+	first.Leaf.NotAfter = time.Now().Add(-time.Second)
+	ca.RootCert.NotAfter = first.Leaf.NotAfter
+	next, err = ca.GetCert("example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next == first {
+		t.Fatal("reused expired cached leaf")
+	}
+}

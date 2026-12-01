@@ -303,7 +303,15 @@ func writeAtomic(name string, mode os.FileMode, write func(io.Writer) error) err
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), name)
+	if err := os.Rename(file.Name(), name); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func (ca *SelfSignCA) save() error {
@@ -325,7 +333,11 @@ func (ca *SelfSignCA) GetCert(commonName string) (*tls.Certificate, error) {
 	ca.cacheMu.Lock()
 	if val, ok := ca.cache.Get(commonName); ok {
 		cert := val.(*tls.Certificate)
-		if cert.Leaf != nil && time.Until(cert.Leaf.NotAfter) > leafRenewMargin {
+		// Renewing cannot extend a leaf already capped at root expiry.
+		// Match X.509's second precision for roots created in memory too.
+		if cert.Leaf != nil && time.Until(cert.Leaf.NotAfter) > 0 &&
+			(time.Until(cert.Leaf.NotAfter) > leafRenewMargin ||
+				cert.Leaf.NotAfter.Equal(ca.RootCert.NotAfter.Truncate(time.Second))) {
 			ca.cacheMu.Unlock()
 			log.Debugf("ca GetCert: %v", commonName)
 			return cert, nil

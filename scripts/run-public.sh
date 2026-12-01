@@ -94,6 +94,7 @@ valid_listen() {
 }
 
 valid_email() {
+    local LC_ALL=C
     [[ -z $1 ]] && return 0
     [[ ${#1} -le 254 && $1 =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$ ]]
 }
@@ -290,7 +291,7 @@ banner() {
 
     section "ПРОВЕРКА"
     cmd "source $(printf '%q' "$run_dir/env")"
-    cmd "printf 'header = \"Authorization: Bearer %s\"\\n' \"\$LLM_GUARD_ADMIN_KEY\" | curl -K - https://$ip/api/v1/status"
+    cmd "printf 'header = \"Authorization: Bearer %s\"\\n' \"\$LLM_GUARD_ADMIN_KEY\" | curl -K - 'https://$ip/api/v1/status'"
     cmd "curl --proxy '$proxy_url' --cacert ~/llm-guard-ca.pem https://api.openai.com/v1/models"
     say "    ${D}ответ 401 от OpenAI — норма: прокси и CA работают, ключа просто нет${N}"
 
@@ -311,7 +312,7 @@ Description=llm-guard public proxy (tls.acme_ip)
 
 [Service]
 Type=exec
-WorkingDirectory=$run_dir
+WorkingDirectory=${run_dir//%/%%}
 UMask=0077
 ExecStart=/bin/sh -ec '. ./env; exec ./llm-guard -config config.yaml'
 Restart=always
@@ -393,6 +394,11 @@ selftest() (
     done
     valid_run_dir '/path with spaces:ok' || fail "valid_run_dir rejected valid input"
 
+    for value in $(locale -a); do
+        if LC_ALL=$value valid_email 'é@b.co'; then fail "non-ASCII email accepted under $value"; fi
+        LC_ALL=$value valid_email 'ops@example.com' || fail "ASCII email rejected under $value"
+    done
+
     # The fake ss implements the requested filter, with an IPv6 group equal to 443.
     mkdir "$work/bin"
     cat >"$work/bin/ss" <<'SH'
@@ -443,6 +449,9 @@ SH
     grep -Fq '$LLM_GUARD_ADMIN_KEY' "$work/status-command" || fail "banner expanded the console key"
     if grep -q 'test-secret-0123456789' "$work/status-command"; then fail "banner command contains console key"; fi
 
+    bash -O failglob "$work/status-command" >/dev/null || fail "banner URL expanded as a glob"
+    grep -Fxq 'https://[::1]/api/v1/status' "$work/args" || fail "banner URL changed"
+
     # Exercise prepare itself, including untrusted IP discovery, without builds or network.
     run_dir=$work/generated
     bin=$run_dir/llm-guard
@@ -482,6 +491,10 @@ SH
         if (run_dir=$value; write_unit) >/dev/null 2>&1; then fail "invalid unit directory accepted"; fi
     done
     [[ ! -e $unit_file ]] || fail "invalid input wrote unit"
+
+    run_dir="$work/a%hb%%c"
+    write_unit
+    grep -Fxq "WorkingDirectory=$work/a%%hb%%%%c" "$unit_file" || fail "systemd specifiers are not escaped"
 
     # Revisions must be rejected before git or go can do any work.
     printf '#!/usr/bin/env bash\necho invoked >"$TEST_COMMAND_MARKER"\nexit 99\n' >"$work/bin/git"
