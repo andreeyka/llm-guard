@@ -97,8 +97,9 @@ func decodeExceptions(node *yaml.Node) ([]Exception, error) {
 
 func decodeException(node *yaml.Node, index int) (Exception, error) {
 	path := fmt.Sprintf("exceptions[%d]", index)
-	if field, ok := shapeMismatch(node, reflect.TypeFor[Exception](), path); !ok {
-		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: field, Detail: "unknown field or wrong value type"}
+	// Exception keys can themselves be secrets; report only the entry path.
+	if !matchYAMLShape(node, reflect.TypeFor[Exception]()) {
+		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path, Detail: "unknown field or wrong value type"}
 	}
 	// Check keys while omitted and empty selectors are still distinguishable.
 	var selector string
@@ -117,8 +118,14 @@ func decodeException(node *yaml.Node, index int) (Exception, error) {
 		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path}
 	}
 	if selector != "" && entry.Value == "" && entry.Pattern == "" {
-		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path + "." + selector, Detail: "empty selector"}
+		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path, Detail: "empty selector"}
 	}
-	_, err := entry.Compile(index)
-	return entry, err
+	if _, err := entry.Compile(index); err != nil {
+		var configErr *ConfigError
+		if errors.As(err, &configErr) {
+			return Exception{}, &ConfigError{Kind: configErr.Kind, Field: path}
+		}
+		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidRule, Field: path}
+	}
+	return entry, nil
 }
