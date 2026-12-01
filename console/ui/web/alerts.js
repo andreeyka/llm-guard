@@ -7,13 +7,14 @@ const kinds = {
 
 export function Alerts({ result }) {
   const data = result.data
+  const recovered = data && Date.parse(data.webhook.last_success_at) > Date.parse(data.webhook.last_error_at)
   return html`<section class="page">
     <h1>Оповещения</h1>
     ${result.error && html`<${Notice} tone="danger">${result.error}<//>`}
     ${!data && result.loading && html`<${Loading}/>`}
     ${data && html`
       <p>Вебхук: ${data.webhook.configured ? 'настроен' : 'не настроен'}</p>
-      ${data.webhook.last_error && html`<${Notice} tone="warn">Ошибок доставки: ${formatCount(data.webhook.failures)}. Последняя ошибка: ${data.webhook.last_error}<//>`}
+      ${data.webhook.last_error && html`<${Notice} tone=${recovered ? 'info' : 'warn'}>${recovered && 'Соединение с вебхуком восстановлено. '}Ошибок доставки: ${formatCount(data.webhook.failures)}. Последняя ошибка: ${data.webhook.last_error}<//>`}
       ${!data.alerts.length && html`<${Notice}>Оповещений пока нет.<//>`}
       <ul class="history">${data.alerts.map(a => {
         const t = formatTime(a.at)
