@@ -62,9 +62,16 @@ type ReloadTx struct {
 
 // BeginReload rereads the disk catalog without publication or status changes.
 // It holds m.mu until Close; a disk error falls back to the running snapshot.
-func (m *Manager) BeginReload(trigger Trigger) *ReloadTx {
+func (m *Manager) BeginReload(trigger Trigger) (tx *ReloadTx) {
 	m.mu.Lock()
-	tx := m.prepareReload(trigger, Audit{})
+	defer func() {
+		// No transaction owns the lock if catalog preparation panics before
+		// returning its handle. Let the caller recover after releasing it.
+		if tx == nil {
+			m.mu.Unlock()
+		}
+	}()
+	tx = m.prepareReload(trigger, Audit{})
 	tx.ownsLock = true
 	return tx
 }

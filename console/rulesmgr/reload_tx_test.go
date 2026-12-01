@@ -369,3 +369,28 @@ func TestPublisherLegacyStageFailureIsNotExpiry(t *testing.T) {
 	}
 }
 
+func TestBeginReloadPanicReleasesLock(t *testing.T) {
+	m, err := New(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.now = func() time.Time { panic("catalog preparation failed") }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("injected panic did not run")
+			}
+		}()
+		tx := m.BeginReload(TriggerSignal)
+		tx.Close()
+	}()
+	if !m.mu.TryLock() {
+		m.mu.Unlock() // Release the leaked lock so the negative test can finish.
+		t.Fatal("BeginReload leaked the manager lock before returning its handle")
+	}
+	m.mu.Unlock()
+	m.now = time.Now
+	if err := m.Reload(); err != nil {
+		t.Fatal(err)
+	}
+}
