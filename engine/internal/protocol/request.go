@@ -75,10 +75,12 @@ func ApplyBodyEdits(body []byte, edits []domain.BodyEdit) ([]byte, error) {
 type redaction struct {
 	format domain.WireFormat
 	visit  FieldVisitor
-	hits   []string
-	edits  []domain.BodyEdit
-	err    error
-	skip   map[*jsonString]bool // provider credentials, never read
+	// restore selects response mode: reuse shapes without request validation.
+	restore *responseRestorer
+	hits    []string
+	edits   []domain.BodyEdit
+	err     error
+	skip    map[*jsonString]bool // provider credentials, never read
 }
 
 // stringValue returns the decoded text of a JSON string node.
@@ -187,6 +189,9 @@ func (r *redaction) part(o *jsonObject, path string) bool {
 	m := o.fields
 	before := len(r.edits)
 	signed := r.format == domain.WireFormatGemini && (m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true) || r.format == domain.WireFormatClaude && str(m["type"]) == "thinking" && m["signature"] != nil
+	if signed && r.restore != nil {
+		return false
+	}
 	defer func() {
 		if signed && len(r.edits) > before {
 			r.err = &domain.Error{Code: domain.ErrorCodeInvalidOpaqueComponent}
@@ -198,8 +203,14 @@ func (r *redaction) part(o *jsonObject, path string) bool {
 	typ, _ := stringValue(m["type"])
 	handler, ok := partRegistry[r.format][typ]
 	if !ok {
+		if r.restore != nil {
+			return r.readWholeValue(o, path, "")
+		}
 		r.invalid()
 		return false
+	}
+	if r.restore != nil && r.restore.jsonOutput && r.format == domain.WireFormatOpenAIResponses && typ == "output_text" {
+		handler = extended(handler, shape{"text": encodedArgumentsOf("text")})
 	}
 	return r.object(handler, o, path)
 }
@@ -248,6 +259,9 @@ func (r *redaction) field(node *jsonString, f Field) error {
 	if r.err != nil {
 		return r.err
 	}
+	if r.restore != nil {
+		return r.restore.textAt(node, f.Path)
+	}
 	if r.visit == nil {
 		return nil
 	}
@@ -263,6 +277,9 @@ func (r *redaction) field(node *jsonString, f Field) error {
 func (r *redaction) structure(f Field) error {
 	if r.err != nil {
 		return r.err
+	}
+	if r.restore != nil {
+		return r.restore.structure(f)
 	}
 	if r.visit == nil {
 		return nil

@@ -5,11 +5,104 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
+	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
+
+type streamBenchResolver struct{}
+
+func (streamBenchResolver) Resolve(_ context.Context, token domain.Placeholder) (domain.SecretText, bool, error) {
+	if token != "[dlp:domain:XXXXXXXX]" {
+		return domain.SecretText{}, false, nil
+	}
+	v, err := domain.NewSecretText("lab.test")
+	return v, true, err
+}
+
+// BenchmarkStreamRestore uses established lanes in both revisions, including
+// split markers and JSON arguments. New coverage is checked by regression tests.
+func BenchmarkStreamRestore(b *testing.B) {
+	for _, kind := range []string{"chat", "responses", "claude", "gemini", "arguments"} {
+		b.Run(kind, func(b *testing.B) {
+			format := domain.WireFormatOpenAIChat
+			var frames [][]byte
+			add := func(body string) { frames = append(frames, []byte("data: "+body+"\n\n")) }
+			if kind == "claude" {
+				format = domain.WireFormatClaude
+				add(`{"type":"message_start","message":{"id":"m"}}`)
+				add(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+			}
+			if kind == "gemini" {
+				format = domain.WireFormatGemini
+			}
+			if kind == "responses" {
+				format = domain.WireFormatOpenAIResponses
+			}
+			for i := 0; i < 128; i++ {
+				pieces := []string{strings.Repeat("plain text ", 16) + "[dlp:dom", "ain:XXXXXXXX] end "}
+				if kind == "arguments" {
+					pieces = []string{`{"host":"[dlp:dom`, `ain:XXXXXXXX]","note":"` + strings.Repeat("plain text ", 16) + `"}`}
+				}
+				for _, piece := range pieces {
+					switch kind {
+					case "chat":
+						add(fmt.Sprintf(`{"choices":[{"index":0,"delta":{"content":%q}}]}`, piece))
+					case "responses":
+						add(fmt.Sprintf(`{"type":"response.output_text.delta","item_id":"i","delta":%q}`, piece))
+					case "claude":
+						add(fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%q}}`, piece))
+					case "gemini":
+						add(fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"text":%q}]}}]}`, piece))
+					case "arguments":
+						add(fmt.Sprintf(`{"choices":[{"index":%d,"delta":{"tool_calls":[{"index":0,"function":{"arguments":%q}}]}}]}`, i, piece))
+					}
+				}
+				if kind == "arguments" {
+					add(fmt.Sprintf(`{"choices":[{"index":%d,"finish_reason":"tool_calls"}]}`, i))
+				}
+			}
+			switch kind {
+			case "chat", "arguments":
+				add("[DONE]")
+			case "responses":
+				add(`{"type":"response.completed","response":{"id":"r","output":[]}}`)
+			case "claude":
+				add(`{"type":"content_block_stop","index":0}`)
+				add(`{"type":"message_stop"}`)
+			case "gemini":
+				add(`{"candidates":[{"finishReason":"STOP"}]}`)
+			}
+			var size int
+			for _, f := range frames {
+				size += len(f)
+			}
+			b.SetBytes(int64(size * 16))
+			b.ReportAllocs()
+			measureCPU(b, func() {
+				for b.Loop() {
+					// Enough work per sample for the three-iteration comparison script.
+					for repeat := 0; repeat < 16; repeat++ {
+						s := protocol.NewPushStream(context.Background(), format, streamBenchResolver{}, protocol.StreamOptions{MaxPendingBytes: 1 << 20, MaxPendingFrames: 1024})
+						for _, f := range frames {
+							s.Feed(context.Background(), f)
+							s.Take()
+						}
+						s.End(context.Background(), io.EOF)
+						s.Take()
+						if s.PassThrough() || len(s.Restored()) != 128 {
+							b.Fatalf("stream failed: %v (%d restorations)", s.Cause(), len(s.Restored()))
+						}
+					}
+				}
+			})
+		})
+	}
+}
 
 type discardSink struct{}
 

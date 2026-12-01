@@ -88,7 +88,7 @@ func mediaPayload(key string) partHandler {
 
 // immutableText reads a value that cannot be rewritten without losing meaning.
 func (r *redaction) immutableText(text, path string) {
-	if r.err != nil || r.visit == nil {
+	if r.restore != nil || r.err != nil || r.visit == nil {
 		return
 	}
 	edits, err := r.visit(Field{Path: path, Text: text, Immutable: true})
@@ -238,6 +238,9 @@ var documentSources = map[string]shape{
 func (r *redaction) documentSource(o *jsonObject, p string) bool {
 	s, ok := documentSources[str(o.field("type"))]
 	if !ok {
+		if r.restore != nil {
+			return r.readWholeValue(o, p, "")
+		}
 		r.invalid()
 		return false
 	}
@@ -272,6 +275,10 @@ func geminiUnion() map[string]partHandler {
 func (r *redaction) geminiPart(o *jsonObject, path string) bool {
 	for _, key := range o.keys {
 		if _, ok := geminiMembers[key]; !ok {
+			if r.restore != nil {
+				// Known alternatives retain their declared opaque positions.
+				return r.object(geminiMembers, o, path)
+			}
 			r.invalid()
 			return false
 		}
@@ -602,6 +609,9 @@ func stringOf(key string) partHandler {
 // credentials (providerCredentials) unread: they reach the provider as is.
 func exceptCredentials(h partHandler) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
+		if r.restore != nil {
+			return h(r, m, path)
+		}
 		saved := r.skip
 		for key := range m {
 			for _, n := range credentialNodes(r.format, providerCredentials[r.format], key, m[key]) {
@@ -1059,6 +1069,9 @@ func (r *redaction) responsesItem(o *jsonObject, path string) bool {
 	value := o.field("type")
 	if _, null := value.(jsonNull); value != nil && !null {
 		if _, ok := value.(*jsonString); !ok {
+			if r.restore != nil {
+				return r.readWholeValue(o, path, "")
+			}
 			r.invalid()
 			return false
 		}
@@ -1069,6 +1082,9 @@ func (r *redaction) responsesItem(o *jsonObject, path string) bool {
 		s, ok = hostedCall, true
 	}
 	if !ok {
+		if r.restore != nil {
+			return r.readWholeValue(o, path, "")
+		}
 		r.invalid()
 		return false
 	}
@@ -1077,6 +1093,9 @@ func (r *redaction) responsesItem(o *jsonObject, path string) bool {
 func (r *redaction) chatToolCall(o *jsonObject, path string) bool {
 	s, ok := chatToolCalls[str(o.field("type"))]
 	if !ok {
+		if r.restore != nil {
+			return r.readWholeValue(o, path, "")
+		}
 		r.invalid()
 		return false
 	}
