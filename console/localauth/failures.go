@@ -16,7 +16,7 @@ type window struct {
 	logged bool
 }
 
-// Failures bounds failed authentication attempts by the peer IP, never by
+// Failures bounds failed authentication attempts by the peer IPv4 address or IPv6 /64, never by
 // forwarded headers. Its zero value is ready to use; do not copy after use.
 type Failures struct {
 	mu         sync.Mutex
@@ -38,7 +38,12 @@ func peerIP(r *http.Request) netip.Addr {
 		host = r.RemoteAddr
 	}
 	ip, _ := netip.ParseAddr(host)
-	return ip.Unmap()
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().Addr()
+	}
+	// Invalid peers share the zero Addr, an explicit unknown-peer bucket.
+	return ip
 }
 
 // Blocked reports the remaining fixed one-minute window after ten failures.

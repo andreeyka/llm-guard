@@ -204,3 +204,34 @@ func TestAuthSessionsConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAuthIPv6SubnetSharesFailureBudget(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	for i := 0; i < 200; i++ {
+		w := loginRequest(a, fmt.Sprintf("[2001:db8::%x]:1234", i), "wrong")
+		want := 401
+		if i >= 10 {
+			want = 429
+		}
+		if w.Code != want {
+			t.Fatalf("address %d: got %d want %d", i, w.Code, want)
+		}
+	}
+	if w := loginRequest(a, "[2001:db8:0:1::1]:1234", "secret"); w.Code != 204 {
+		t.Fatal("different /64 blocked", w.Code)
+	}
+}
+func TestAuthPeerZonesAndUnknownShareFailureBudget(t *testing.T) {
+	for _, peers := range [][]string{
+		{"[fe80::1%eth0]:1", "[fe80::2%eth1]:2"},
+		{"unix-client-one", "another-invalid-peer"},
+	} {
+		a := New(testKey("secret"), nil)
+		for i := 0; i < 10; i++ {
+			loginRequest(a, peers[0], "wrong")
+		}
+		if w := loginRequest(a, peers[1], "secret"); w.Code != 429 {
+			t.Fatalf("%v: %d", peers, w.Code)
+		}
+	}
+}
