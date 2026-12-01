@@ -158,3 +158,26 @@ func TestReviewRuleVersionExamplesOracle(t *testing.T) {
 	}
 
 }
+
+func TestReviewRevisionReplayOracle(t *testing.T) {
+	f := newServiceFixture(t)
+	if err := f.manager.AddException(rules.Exception{Value: "secret-token-42"}, rulesmgr.Audit{}); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := f.svc.Catalog(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guess := range []string{"other-token-99", "secret-token-42"} {
+		local, err := rulesmgr.New(t.TempDir(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = local.AddException(rules.Exception{Value: guess}, rulesmgr.Audit{}); err != nil {
+			t.Fatal(err)
+		}
+		if local.Snapshot().Revision == catalog.Revision {
+			t.Errorf("ORACLE: recovered %q", guess)
+		}
+	}
+}
