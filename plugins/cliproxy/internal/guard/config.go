@@ -319,13 +319,19 @@ func (c Config) validate() error {
 	if c.History.Store == historyMemory && c.History.MaxBytes <= 0 {
 		errs = append(errs, errors.New("config: history.max_bytes must be positive for memory storage"))
 	}
-	if c.History.TTL < 0 || c.Journal.Queue < 0 {
-		errs = append(errs, errors.New("config: history.ttl and journal.queue must be positive"))
+	if c.History.TTL < 0 || c.Journal.TTL < 0 || c.Journal.Queue < 0 {
+		errs = append(errs, errors.New("config: history.ttl, journal.ttl and journal.queue must be positive"))
+	}
+	if h := c.History; h.Readers < 0 || h.MaxPairs < 0 || h.MaxSnapshotBytes < 0 || h.MaxEntriesPerChain < 0 || h.MaxEntriesPerScope < 0 {
+		errs = append(errs, errors.New("config: history store limits must be non-negative"))
 	}
 	if cc := c.Cache; (cc.MaxBytes != 0 || cc.MaxEntries != 0 || cc.TTL != 0) && (cc.MaxBytes == 0 || cc.MaxEntries == 0 || cc.TTL <= 0) {
 		errs = append(errs, errors.New("config: cache requires positive max_bytes, max_entries and ttl"))
 	}
 	for i, l := range c.Rules.Layers {
+		if l.Path != "" && (!filepath.IsLocal(l.Path) || filepath.Clean(l.Path) == ".") {
+			errs = append(errs, fmt.Errorf("config: rules.layers[%d].path must be relative to data_dir", i))
+		}
 		if (l.Path == "") == (l.YAML == "") {
 			errs = append(errs, fmt.Errorf("config: rules.layers[%d] needs exactly one of path or yaml", i))
 		}
@@ -354,6 +360,12 @@ func (c Config) FallbackEnabled() bool {
 
 // loadLayers resolves rule layers into engine layers.
 func (c Config) loadLayers() ([]engine.Layer, error) {
+	var root *os.Root
+	defer func() {
+		if root != nil {
+			_ = root.Close()
+		}
+	}()
 	out := make([]engine.Layer, 0, len(c.Rules.Layers))
 	for i, l := range c.Rules.Layers {
 		name := l.Name
@@ -364,13 +376,16 @@ func (c Config) loadLayers() ([]engine.Layer, error) {
 			out = append(out, engine.Layer{Name: name, YAML: []byte(l.YAML)})
 			continue
 		}
-		path, err := c.resolve(l.Path)
-		if err != nil {
-			return nil, fmt.Errorf("rules.layers[%d]: %w", i, err)
+		if root == nil {
+			var err error
+			root, err = os.OpenRoot(c.DataDir)
+			if err != nil {
+				return nil, fmt.Errorf("rules.layers: %w", err)
+			}
 		}
-		body, err := os.ReadFile(path)
+		body, err := root.ReadFile(filepath.Clean(l.Path))
 		if err != nil {
-			return nil, fmt.Errorf("rules.layers[%d]: read %s: %w", i, path, err)
+			return nil, fmt.Errorf("rules.layers[%d]: read %s: %w", i, l.Path, err)
 		}
 		out = append(out, engine.Layer{Name: name, YAML: body})
 	}

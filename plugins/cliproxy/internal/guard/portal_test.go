@@ -41,7 +41,7 @@ func TestPortalRegistrationAndLifecycle(t *testing.T) {
 	h := newHarness(t, cfg)
 	m := h.p.currentPortal()
 	if m == nil {
-		t.Fatal("portal not started", h.p.Status(), h.p.configurePortal(context.Background(), h.p.runtime().cfg))
+		t.Fatal("portal not started", h.p.Status())
 	}
 	acceptPortalRegistration(h.p, m)
 	originalAddr := m.listener.Addr().String()
@@ -345,9 +345,13 @@ func TestPortalReplacementAfterDrainTimeout(t *testing.T) {
 	defer old.leave()
 	cfg := h.p.runtime().cfg
 	cfg.Portal.KeyEnv = "S13_KEY_B"
+	plan, err := planPortal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := h.p.configurePortal(ctx, cfg); err != nil {
+	if err := h.p.configurePortal(ctx, cfg, plan); err != nil {
 		t.Fatal(err)
 	}
 	next := h.p.currentPortal()
