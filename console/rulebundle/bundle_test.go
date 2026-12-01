@@ -12,12 +12,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console/egress"
+	"gopkg.in/yaml.v3"
 )
 
 func TestFetchDefaultClientRefusesLoopback(t *testing.T) {
@@ -252,4 +254,79 @@ func TestGeneratedKeySignsExactBytes(t *testing.T) {
 	if _, err := Sign(private, []byte("not a bundle")); err == nil {
 		t.Fatal("signed a malformed document")
 	}
+}
+
+func TestEnvironmentProxyOptIn(t *testing.T) {
+	// ProxyFromEnvironment caches process environment, so isolate this test.
+	if os.Getenv("CO6_PROXY_TEST") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestEnvironmentProxyOptIn$", "-test.v")
+		cmd.Env = append(os.Environ(), "CO6_PROXY_TEST=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	requests := make(chan string, 4)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.Host
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("https_proxy", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	proxyURL, _ := url.Parse(proxy.URL)
+	for _, enabled := range []bool{false, true} {
+		var src Source
+		if err := yaml.Unmarshal([]byte(fmt.Sprintf("environment_proxy: %t", enabled)), &src); err != nil {
+			t.Fatal(err)
+		}
+		var dialed string
+		client := newClient(src, func(_, address string, _ syscall.RawConn) error {
+			dialed = address
+			if address == proxyURL.Host {
+				return nil
+			}
+			return egress.ErrDestination
+		})
+		_, err := client.Get("https://192.0.2.1/bundle")
+		client.CloseIdleConnections()
+		if enabled {
+			if dialed != proxyURL.Host {
+				t.Fatalf("proxy opt-in dialed %q instead of %q: %v", dialed, proxyURL.Host, err)
+			}
+			select {
+			case got := <-requests:
+				if got != "CONNECT 192.0.2.1:443" {
+					t.Fatal(got)
+				}
+			default:
+				t.Fatal("proxy did not receive CONNECT")
+			}
+		} else if !errors.Is(err, egress.ErrDestination) || dialed != "192.0.2.1:443" {
+			t.Fatalf("default dial=%q error=%v", dialed, err)
+		}
+	}
+	// Proxy opt-in does not bypass the policy on the proxy socket itself.
+	for _, private := range []bool{false, true} {
+		client := newClient(Source{EnvironmentProxy: true, PrivateNetwork: private}, egress.Control(nil))
+		_, err := client.Get("https://192.0.2.1/bundle")
+		client.CloseIdleConnections()
+		if !private {
+			if !errors.Is(err, egress.ErrDestination) {
+				t.Fatalf("private proxy accepted: %v", err)
+			}
+		} else {
+			select {
+			case got := <-requests:
+				if got != "CONNECT 192.0.2.1:443" {
+					t.Fatal(got)
+				}
+			default:
+				t.Fatalf("private proxy not reached: %v", err)
+			}
+		}
+	}
+
 }

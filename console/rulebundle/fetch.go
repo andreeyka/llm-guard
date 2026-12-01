@@ -22,6 +22,7 @@ type Source struct {
 	PublicKey        string `yaml:"public_key,omitempty"`
 	InsecureUnsigned bool   `yaml:"insecure_unsigned,omitempty"`
 	PrivateNetwork   bool   `yaml:"private_network,omitempty"`
+	EnvironmentProxy bool   `yaml:"environment_proxy,omitempty"`
 }
 
 func (s Source) location() (*url.URL, error) {
@@ -172,8 +173,9 @@ func download(ctx context.Context, c *http.Client, u *url.URL, etag string, limi
 	return data, res.Header.Get("ETag"), false, err
 }
 
-// newClient uses direct connections so an environment proxy cannot bypass
-// destination checks by resolving and dialing the origin on our behalf.
+// newClient connects directly unless the source explicitly trusts an environment
+// proxy to enforce destination policy. Control checks the peer socket (the proxy
+// when used), not the origin behind a CONNECT tunnel.
 func newClient(src Source, control func(string, string, syscall.RawConn) error) *http.Client {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	if !src.PrivateNetwork {
@@ -183,6 +185,9 @@ func newClient(src Source, control func(string, string, syscall.RawConn) error) 
 		DialContext: dialer.DialContext, ForceAttemptHTTP2: true,
 		TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
 		MaxIdleConns: 100, ExpectContinueTimeout: time.Second,
+	}
+	if src.EnvironmentProxy {
+		transport.Proxy = http.ProxyFromEnvironment
 	}
 	return &http.Client{Transport: transport, CheckRedirect: checkRedirect}
 }
