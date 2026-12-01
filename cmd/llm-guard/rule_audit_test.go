@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,7 +17,11 @@ import (
 )
 
 func TestConsoleAuditHistory(t *testing.T) {
-	store, err := rulehistory.Open(filepath.Join(t.TempDir(), "history.db"))
+	historyDir := t.TempDir()
+	if err := os.Chmod(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := rulehistory.Open(filepath.Join(historyDir, "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

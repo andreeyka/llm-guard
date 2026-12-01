@@ -400,7 +400,7 @@ func BenchmarkSnapshot(b *testing.B) {
 			for i := range p.Pairs {
 				p.Pairs[i] = engine.ReplacementPair{Marker: fmt.Sprint("marker-", i), Original: "synthetic-secret-for-benchmark"}
 			}
-			s, err := Open(Options{Path: filepath.Join(b.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000, MaxEntriesPerChain: 1000000})
+			s, err := Open(Options{Path: filepath.Join(privateTempDir(b), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000, MaxEntriesPerChain: 1000000})
 			if err != nil {
 				b.Fatal(err)
 			}

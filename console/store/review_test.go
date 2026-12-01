@@ -330,7 +330,7 @@ func TestExpiryBoundaryCannotSkipAuthentication(t *testing.T) {
 }
 
 func BenchmarkLoadWithWriter(b *testing.B) {
-	s, err := Open(Options{Path: filepath.Join(b.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000})
+	s, err := Open(Options{Path: filepath.Join(privateTempDir(b), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 1000000})
 	if err != nil {
 		b.Fatal(err)
 	}

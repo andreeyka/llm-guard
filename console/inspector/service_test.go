@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -561,7 +562,11 @@ func TestPathAdaptersAndStrictBodies(t *testing.T) {
 // historyFixture records catalog changes the way the proxy does.
 func historyFixture(t *testing.T, f *serviceFixture) *rulehistory.Store {
 	t.Helper()
-	h, err := rulehistory.Open(filepath.Join(t.TempDir(), "rules-history.db"))
+	historyDir := t.TempDir()
+	if err := os.Chmod(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, err := rulehistory.Open(filepath.Join(historyDir, "rules-history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
