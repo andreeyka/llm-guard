@@ -381,11 +381,16 @@ type Draft struct {
 }
 
 // Draft compiles source as a replacement for the rule replaces, or as a new
-// rule when replaces is empty. Nothing is written.
+// rule when replaces is empty. Nothing is written. On error the partial draft
+// still carries Current, so editor diagnostics use the same snapshot.
 func (m *Manager) Draft(source []byte, replaces rules.RuleID) (*Draft, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.draft(source, replaces, "")
+	snap := m.Snapshot()
+	d, err := m.draftFrom(snap, source, replaces, "")
+	if err != nil {
+		// Preserve the request's snapshot even when the draft is invalid.
+		return &Draft{Current: snap}, err
+	}
+	return d, nil
 }
 
 // SaveRule applies a draft and keeps it in the console rules file.
@@ -416,11 +421,24 @@ func (m *Manager) SaveRuleAtVersion(source []byte, replaces rules.RuleID, versio
 // console returns to that definition, a rule created in the console leaves
 // the catalog.
 func (m *Manager) DeleteRule(id rules.RuleID, audit ...Audit) error {
+	var detail Audit
+	if len(audit) > 0 {
+		detail = audit[0]
+	}
+	return m.DeleteRuleAtVersion(id, "", detail)
+}
+
+// DeleteRuleAtVersion checks the expected version and deletes under one lock.
+// An empty version preserves the unversioned DeleteRule API.
+func (m *Manager) DeleteRuleAtVersion(id rules.RuleID, version string, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
 	if _, ok := snap.Sources[id]; !ok && !slices.Contains(snap.Orphans, id) {
 		return ErrUnknownRule
+	}
+	if version != "" && version != snap.Versions[id] {
+		return ErrRuleChanged
 	}
 	doc, err := m.consoleOf(snap)
 	if err != nil {
@@ -433,15 +451,18 @@ func (m *Manager) DeleteRule(id rules.RuleID, audit ...Audit) error {
 	if err != nil {
 		return err
 	}
-	return m.commit(snap, next, audit...)
+	return m.commit(snap, next, audit)
 }
 
 func (m *Manager) draft(source []byte, replaces rules.RuleID, version string) (*Draft, error) {
+	return m.draftFrom(m.Snapshot(), source, replaces, version)
+}
+
+func (m *Manager) draftFrom(snap *Snapshot, source []byte, replaces rules.RuleID, version string) (*Draft, error) {
 	rule, err := rules.DecodeRule(source)
 	if err != nil {
 		return nil, err
 	}
-	snap := m.Snapshot()
 	previous, exists := snap.Rule(rule.ID)
 	if version != "" && version != snap.Versions[replaces] {
 		return nil, ErrRuleChanged

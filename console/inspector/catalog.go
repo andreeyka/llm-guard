@@ -101,6 +101,9 @@ func describe(r *journal.Rule, source string) {
 }
 
 func (c *activeCatalog) RuleVersion(ctx context.Context, id, version string) (string, error) {
+	if !journal.Disclosed(ctx) {
+		return "", journal.ErrRevealRequired
+	}
 	curr := c.rules.Snapshot()
 	if curr.Revision == version {
 		if yaml, ok := curr.RuleYAML[rules.RuleID(id)]; ok {

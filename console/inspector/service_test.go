@@ -304,7 +304,7 @@ func TestServicesEvaluateOnEngine(t *testing.T) {
 			t.Fatalf("endpoint %s: %+v %v", endpoint, d.Candidate, err)
 		}
 	}
-	ex, err := f.svc.Examples(edit, console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
+	ex, err := f.svc.Examples(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
 		Examples: []console.Example{{Text: "INV-12345", Expected: true}, {Text: "INV-12", Expected: false}, {Text: "nothing", Expected: true}}})
 	if err != nil || len(ex.Results) != 3 || !ex.Results[0].Passed || !ex.Results[1].Passed || ex.Results[2].Passed {
 		t.Fatalf("examples %+v %v", ex, err)
@@ -442,6 +442,9 @@ func TestContractTransport(t *testing.T) {
 	}
 	do := func(method, target, body string, bearer bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		if method != http.MethodGet {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		if bearer {
 			r.Header.Set("Authorization", "Bearer "+consoleKey)
 		}

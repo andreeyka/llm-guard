@@ -148,8 +148,22 @@ Scope `read` даёт метаданные и маскированные пре�
 (включая `sent_request`; без reveal они не расшифровываются), примеры в
 исходниках и истории правил, `journal.rule_version`, значения и шаблоны
 исключений, примеры аналитики. Изменения исключений и promote preview требуют
-reveal: в них значения. Сохранение поверх правила с примерами без reveal —
-`forbidden`.
+reveal: в них значения. Примеры правил относятся к данным reveal и при записи:
+`Validate`, `Draft`, создание и перезапись (`Save`) источника с `examples`
+без reveal возвращают `forbidden` с полем `examples`. Перезапись и удаление
+существующего правила с примерами тоже требуют reveal. Операция
+`rules.examples` целиком требует read+edit+reveal.
+
+Без reveal оценка черновика выполняется с `PolicySpec.IgnoreExceptions`:
+исключения всех слоёв, включая паки, не действуют во всех трёх политиках
+Current, Candidate и Alone. При reveal исключения действуют как обычно.
+Ответ `Exceptions` без reveal не содержит `Version` исключения (пустая строка).
+Один запрос проверки/черновика использует один снимок каталога, включая
+диагностику редактора и указанную в ответе ревизию.
+
+Изменение исключения проверяет размер до разбора YAML и отвергает неизвестные
+поля и дополнительные документы. HTTP-операции с телом требуют
+`Content-Type: application/json` (параметры вроде `charset=utf-8` допустимы).
 
 Capture по умолчанию — оригиналы и тела, 128 KiB на тело, до 512 подробных
 находок. `Capture.kind` — `original_request`, `sent_request`,
@@ -212,7 +226,7 @@ path-параметры перенесены в query; query перечисля�
 | `DELETE /api/v1/session` | `session.logout` / `Sessions.Logout` | `DELETE session` | — | read |
 | новый | `capabilities.get` / `Capabilities.Capabilities` | `GET capabilities` | — | read |
 | новый | `rules.validate` / `RulesService.Validate` | `POST rule-validate` | — | read,edit |
-| новый | `rules.examples` / `RulesService.Examples` | `POST rule-examples` | — | read,edit |
+| новый | `rules.examples` / `RulesService.Examples` | `POST rule-examples` | — | read,edit,reveal |
 | новый | `rules.audit` / `RulesService.Audit` | `GET audit` | — | read |
 | новый | `ticket.issue` / `TicketBroker.Issue` | `POST ticket` | — | см. протокол входа |
 | новый | `ticket.exchange` / `TicketBroker.Exchange` | `POST ticket/exchange` | — | см. протокол входа |
