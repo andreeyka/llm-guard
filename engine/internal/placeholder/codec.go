@@ -36,6 +36,7 @@ type ownFormat struct {
 	prefix string
 	width  int
 	fill   string
+	suffix string
 }
 
 var envelope, ownFormats = compileEnvelope()
@@ -49,8 +50,19 @@ var anchoredEnvelope = regexp.MustCompile(`\A(?:` + envelope.String() + `)`)
 // skip ahead on its own and would run its slowest engine over every byte.
 const envelopeStarts = "<["
 
-// Delimiters bounds the readable, legacy Go and foreign marker envelopes.
-const Delimiters = "<>[]"
+// Delimiters contains the opening and closing bytes of the supported formats.
+// Foreign envelopes share the angle delimiters of the legacy Go formats.
+var Delimiters = func() string {
+	var delimiters string
+	for _, format := range ownFormats {
+		for _, delimiter := range format.prefix[:1] + format.suffix {
+			if !strings.ContainsRune(delimiters, delimiter) {
+				delimiters += string(delimiter)
+			}
+		}
+	}
+	return delimiters
+}()
 
 func wireLabel(entity domain.EntityType) string {
 	return strings.ToUpper(string(entity))
@@ -63,7 +75,7 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 	for _, category := range mintCategories {
 		label := string(category)
 		legacyLabels = append(legacyLabels, label)
-		formats = append(formats, ownFormat{ownEnvelopeStart + label + "_", legacyIDWidth, "0"})
+		formats = append(formats, ownFormat{ownEnvelopeStart + label + "_", legacyIDWidth, "0", ">"})
 	}
 	typedLabels := make([]string, 0, len(entities))
 	readableLabels := make([]string, 0, len(entities))
@@ -73,7 +85,7 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 			panic("missing or oversized placeholder type name")
 		}
 		readableLabels = append(readableLabels, regexp.QuoteMeta(readable))
-		formats = append(formats, ownFormat{readableStart + readable + ":", readableIDWidth, "A"})
+		formats = append(formats, ownFormat{readableStart + readable + ":", readableIDWidth, "A", "]"})
 
 		label := wireLabel(entity)
 		if len(label) > maxTypeLabel {
@@ -81,7 +93,7 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 		}
 		typedLabels = append(typedLabels, regexp.QuoteMeta(label))
 		prefix := ownEnvelopeStart + label + "_"
-		formats = append(formats, ownFormat{prefix, compactIDWidth, "A"}, ownFormat{prefix, wideIDWidth, "A"})
+		formats = append(formats, ownFormat{prefix, compactIDWidth, "A", ">"}, ownFormat{prefix, wideIDWidth, "A", ">"})
 	}
 	compactIDPattern := `[A-Za-z0-9_-]{` + strconv.Itoa(compactIDWidth) + `}`
 	expression := ownEnvelopeStart + "(?:(" + strings.Join(legacyLabels, "|") + ")_(" + legacyIDPattern +
@@ -249,16 +261,12 @@ func IncompleteOwnSuffix(text string) domain.ByteOffset {
 	}
 	start := window + last
 	suffix := text[start:]
-	closing := ">"
-	if suffix[0] == '[' {
-		closing = "]"
-	}
 	for _, format := range ownFormats {
 		if strings.HasPrefix(format.prefix, suffix) {
 			return domain.ByteOffset(start)
 		}
 		if id, ok := strings.CutPrefix(suffix, format.prefix); ok && len(id) <= format.width {
-			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + closing
+			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + format.suffix
 			if _, ok := Parse(completed); ok {
 				return domain.ByteOffset(start)
 			}

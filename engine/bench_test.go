@@ -255,3 +255,39 @@ func BenchmarkMaskingAliases(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkMaskingManyAliases stresses collision checks with distinct aliases,
+// rather than repeated occurrences of the same few values in the log corpus.
+func BenchmarkMaskingManyAliases(b *testing.B) {
+	ctx := context.Background()
+	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, emails := range []int{3000, 6000} {
+		var text strings.Builder
+		for i := range emails {
+			fmt.Fprintf(&text, "owner=user%dqx@host%dzz.example.org\n", i, i)
+		}
+		padding := emails*307 - text.Len()
+		text.WriteString(strings.Repeat("ordinary text padding\n", padding/22+1)[:padding])
+		body := []byte(fmt.Sprintf(`{"model":"claude-test","max_tokens":1024,"messages":[{"role":"user","content":%q}]}`, text.String()))
+		b.Run(fmt.Sprintf("%dAliases", emails*2), func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			measureCPU(b, func() {
+				for b.Loop() {
+					budget, _ := domain.NewWorkBudget(p.work.Limits(len(body)))
+					turn := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision), Style: maskcore.Style{Aliases: true}}
+					_, err := turn.Mask(ctx, p.set.Engine, domain.Mask, domain.WireFormatClaude, body)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if got := len(turn.AliasForms()); got != emails*2 {
+						b.Fatalf("got %d alias forms, want %d", got, emails*2)
+					}
+				}
+			})
+		})
+	}
+}

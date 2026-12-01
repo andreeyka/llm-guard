@@ -318,7 +318,7 @@ func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityTyp
 
 // literalIndex holds the text of every field of the request, so an alias is
 // never a word the request already contains. It reads the request on first
-// use; repeated lookups are indexed only when the index stays small.
+// use; repeated lookups are indexed after a bounded amount of linear scanning.
 type literalIndex struct {
 	fill     func(*literalIndex) error
 	text     []byte
@@ -348,10 +348,6 @@ func (r *literalIndex) add(text string) {
 // linearScanFactor bounds the work before repeated lookups justify an index.
 const linearScanFactor = 8
 
-// maxSuffixTextBytes caps the suffix array at roughly 1 MiB. Larger bodies
-// stay linear, avoiding memory amplification and long uncancellable builds.
-const maxSuffixTextBytes = 256 << 10
-
 func (r *literalIndex) contains(ctx context.Context, forms map[string]string) (bool, error) {
 	if r == nil {
 		return false, nil
@@ -367,7 +363,7 @@ func (r *literalIndex) contains(ctx context.Context, forms map[string]string) (b
 			return false, err
 		}
 		word := []byte(strings.ToLower(form))
-		if r.suffixes == nil && len(r.text) > 2048 && len(r.text) <= maxSuffixTextBytes && r.scanned >= linearScanFactor*len(r.text) {
+		if r.suffixes == nil && len(r.text) > 2048 && r.scanned >= linearScanFactor*len(r.text) {
 			r.suffixes = suffixarray.New(r.text)
 		}
 		if r.suffixes != nil {
@@ -376,7 +372,7 @@ func (r *literalIndex) contains(ctx context.Context, forms map[string]string) (b
 			}
 			continue
 		}
-		// Saturate once the threshold is reached, including for linear-only bodies.
+		// Saturate the counter for short bodies, which never need an index.
 		r.scanned = min(r.scanned+len(r.text), linearScanFactor*len(r.text))
 		if bytes.Contains(r.text, word) {
 			return true, nil

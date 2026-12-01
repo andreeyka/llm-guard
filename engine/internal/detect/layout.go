@@ -159,7 +159,7 @@ func (l compiledLayout) compileOpaquePattern(id domain.RuleID, source string) (*
 		separated = false
 	}
 	if !addOpaqueAlternatives(expr, targets, envelope, reserved) {
-		return nil, layoutError(id, "layout.opaque_tokens", fmt.Sprintf("hidden captures must be nonempty and exclude delimiters %q", string(reserved)))
+		return nil, layoutError(id, "layout.opaque_tokens", fmt.Sprintf("hidden captures must be nonempty and exclude delimiters and literal separators %q", string(reserved)))
 	}
 	matcher, err := regexp.Compile(expr.String())
 	if err != nil {
