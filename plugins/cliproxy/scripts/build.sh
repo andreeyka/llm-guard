@@ -5,7 +5,7 @@
 # the output byte-identical for the same commit and toolchain wherever the
 # tree is checked out (the build ID would hash the checkout path).
 #
-#   scripts/build.sh [OUTPUT]      default: ./llm-guard.so
+#   scripts/build.sh [OUTPUT]      default: <plugin dir>/llm-guard.so
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 if [ $# -ge 1 ]; then
@@ -22,6 +22,13 @@ cd "$HERE"
 # a temporary directory outside the checkout, whose path may contain commas.
 LINKDIR=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/llmguard-build.XXXXXX")
 trap 'rm -rf "$LINKDIR"' EXIT
+# Go splits linker flags on whitespace and quotes; -Wl splits on commas.
+case "$LINKDIR" in
+	*[[:space:],\'\"\\]*)
+		echo 'build.sh: unsafe temporary path; set GOTMPDIR or TMPDIR to an absolute path without whitespace, commas, quotes or backslashes' >&2
+		exit 1
+		;;
+esac
 cp exports.map "$LINKDIR/exports.map"
 go build -buildmode=c-shared -trimpath \
 	-ldflags "-buildid= -extldflags=-Wl,--version-script=$LINKDIR/exports.map" \
