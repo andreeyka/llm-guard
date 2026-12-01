@@ -387,11 +387,19 @@ func (r *realEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, e
 		return nil, false, nil
 	}
 	tx := r.rules.BeginReload(rulesmgr.TriggerSignal)
+	transferred := false
+	defer func() {
+		// Preparation owns the lock until the caller receives its handle,
+		// including when compilation panics and the plugin recovers it.
+		if !transferred {
+			tx.Close()
+		}
+	}()
 	policy, err := compilePolicy(ctx, cfg, tx.Snapshot())
 	if err != nil {
-		tx.Close()
 		return nil, true, err
 	}
+	transferred = true
 	return &reconfiguration{r: r, tx: tx, ctx: ctx, cfg: cfg, policy: policy}, true, nil
 }
 

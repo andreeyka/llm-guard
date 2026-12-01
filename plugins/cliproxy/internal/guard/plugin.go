@@ -238,26 +238,28 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 			accepted = !prev.ready()
 		}
 	}
-	p.gate.Lock()
-	if accepted && next.ready() {
-		if err := cand.commit(p); err != nil {
-			cand.fail(err)
-			next = cand.rt
-			accepted = !prev.ready()
+	func() {
+		p.gate.Lock()
+		defer p.gate.Unlock()
+		if accepted && next.ready() {
+			if err := cand.commit(p); err != nil {
+				cand.fail(err)
+				next = cand.rt
+				accepted = !prev.ready()
+			}
 		}
-	}
-	if accepted {
-		p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
-		p.rt.Store(next)
-		if prev != next {
-			p.retired[prev] = struct{}{}
+		if accepted {
+			p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
+			p.rt.Store(next)
+			if prev != next {
+				p.retired[prev] = struct{}{}
+			}
+		} else {
+			p.counters.inc("reconfigure_rejected:" + next.fault)
+			next = prev
 		}
-	} else {
-		p.counters.inc("reconfigure_rejected:" + next.fault)
-		next = prev
-	}
-	p.draining = false
-	p.gate.Unlock()
+		p.draining = false
+	}()
 	cand.close(p) // Release the rules lock before the portal drains its requests.
 	// Settings with process-wide effect follow the accepted runtime only
 	// (review: a rejected candidate must not switch audit or the journal).
@@ -370,7 +372,12 @@ func (c *candidate) stage(ctx context.Context) error {
 	}
 	return nil
 }
-func (c *candidate) commit(p *Plugin) error {
+func (c *candidate) commit(p *Plugin) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = &engine.Fault{Code: "engine_panic"}
+		}
+	}()
 	if c.prep != nil {
 		if err := c.prep.Commit(); err != nil {
 			return err

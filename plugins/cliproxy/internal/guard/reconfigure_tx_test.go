@@ -415,3 +415,86 @@ func ruleFiles(t *testing.T, dir string) map[string]string {
 	}
 	return out
 }
+
+type compilePanicContext struct{ context.Context }
+
+func (compilePanicContext) Err() error { panic("compile failed") }
+
+type panicReconfigureEngine struct {
+	*realEngine
+	commit bool
+}
+
+func (e *panicReconfigureEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, error) {
+	if !e.commit {
+		return e.realEngine.Prepare(compilePanicContext{ctx}, cfg)
+	}
+	p, reused, err := e.realEngine.Prepare(ctx, cfg)
+	if err != nil || !reused {
+		return p, reused, err
+	}
+	return panicCommit{p}, true, nil
+}
+
+type panicCommit struct{ Prepared }
+
+func (panicCommit) Commit() error { panic("commit failed") }
+
+// Bound cleanup too: a leaked lock must fail the test instead of hanging it.
+func panicHarness(t *testing.T) *harness {
+	t.Helper()
+	h := &harness{t: t, p: New(Options{}), host: newFakeHost()}
+	h.p.SetHost(h.host)
+	h.register("")
+	t.Cleanup(func() {
+		done := make(chan struct{})
+		spawn(nil, "test_shutdown", func() { h.p.Shutdown(); close(done) })
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("Shutdown blocked after reconfigure panic")
+		}
+	})
+	return h
+}
+
+func TestReconfigurePanicReleasesLocks(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(map[bool]string{false: "prepare", true: "commit"}[commit], func(t *testing.T) {
+			h := panicHarness(t)
+			prev := h.p.runtime()
+			r := prev.eng.(*realEngine)
+			prev.eng = &panicReconfigureEngine{realEngine: r, commit: commit}
+			h.register("mode: redact\n")
+			if h.p.runtime() != prev || h.p.counters.get("reconfigure_rejected:engine_panic") != 1 {
+				t.Error("panic did not reject the candidate cleanly")
+			}
+			admitted := make(chan struct{})
+			spawn(nil, "test_admit", func() {
+				rt, code := h.p.admit()
+				if code == "" {
+					rt.release()
+				}
+				close(admitted)
+			})
+			select {
+			case <-admitted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("admit blocked after panic")
+			}
+			// Restore the wrapper before the next call, after the observer exits.
+			prev.eng = r
+			done := make(chan struct{})
+			spawn(nil, "test_reconfigure", func() { h.register("mode: redact\n"); close(done) })
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("next reconfigure blocked after panic")
+			}
+			if h.p.runtime().cfg.Mode != engine.RedactMode {
+				t.Fatal("next reconfigure was not applied")
+			}
+		})
+	}
+}
+
