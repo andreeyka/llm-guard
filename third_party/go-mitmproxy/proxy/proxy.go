@@ -34,7 +34,7 @@ type Options struct {
 	DialControl func(network, address string, c syscall.RawConn) error
 	// ReadHeaderTimeout bounds entry TLS and headers on entry/intercepted HTTP connections.
 	ReadHeaderTimeout time.Duration
-	// IdleTimeout bounds idle keep-alive time, never an active response.
+	// IdleTimeout bounds idle keep-alive and individual request-body reads, never response duration.
 	IdleTimeout time.Duration
 	// HandshakeTimeout bounds CONNECT protocol detection and TLS handshakes.
 	HandshakeTimeout time.Duration

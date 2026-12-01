@@ -637,10 +637,17 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		}
 	}
 
+	// Bound each body read, not the total upload or response duration.
+	var body io.Reader = req.Body
+	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
+		idle := &idleBodyReader{src: req.Body, controller: http.NewResponseController(res), timeout: proxy.Opts.IdleTimeout, remaining: req.ContentLength}
+		defer idle.release()
+		body = idle
+	}
 	// Read request body
-	var reqBody io.Reader = req.Body
+	var reqBody io.Reader = body
 	if !f.Stream {
-		reqBuf, r, err := helper.ReaderToBuffer(req.Body, proxy.Opts.StreamLargeBodies)
+		reqBuf, r, err := helper.ReaderToBuffer(body, proxy.Opts.StreamLargeBodies)
 		reqBody = r
 		if err != nil {
 			for _, addon := range proxy.Addons {
@@ -886,4 +893,50 @@ func (a *attacker) shutdownH2(ctx context.Context) error {
 		a.closeH2()
 		return ctx.Err()
 	}
+}
+
+// idleBodyReader keeps deadlines local to body reads. ResponseController applies
+// them to one HTTP/2 stream, rather than to the shared connection.
+// The mutex also prevents a transport's late body read from using a response
+// writer after the handler has returned.
+type idleBodyReader struct {
+	src              io.Reader
+	controller       *http.ResponseController
+	timeout          time.Duration
+	remaining        int64
+	mu               sync.Mutex
+	finished, failed bool
+}
+
+func (r *idleBodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	if r.controller != nil && !r.finished && !r.failed {
+		r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	}
+	r.mu.Unlock()
+	n, err := r.src.Read(p)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.remaining >= 0 {
+		r.remaining -= int64(n)
+	}
+	r.finished = r.finished || err == io.EOF || r.remaining == 0
+	r.failed = r.failed || (err != nil && err != io.EOF)
+	if r.controller != nil && !r.failed {
+		// Time spent processing buffered bytes or delivering a response is not
+		// time spent waiting for the client's next body bytes.
+		r.controller.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
+func (r *idleBodyReader) release() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.finished && !r.failed {
+		// net/http may drain an unread tail after an early upstream response.
+		// Bound that cleanup too; preserve an already expired deadline on failure.
+		r.controller.SetReadDeadline(time.Now().Add(r.timeout))
+	}
+	r.controller = nil
 }

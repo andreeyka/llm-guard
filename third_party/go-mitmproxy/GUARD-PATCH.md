@@ -336,3 +336,20 @@ control downstream closure.
 Normalize nonpositive ReadHeaderTimeout, IdleTimeout and HandshakeTimeout to
 public defaults in NewProxy. Negative durations no longer immediately expire
 CONNECT handshakes. TestNegativeTimeoutDefaults covers the three options.
+
+## PX-5 review: request body idle reads and HTTP/2 regressions
+
+Bound each request-body read with IdleTimeout through ResponseController, for
+buffered and streaming forwarding alike. Clear the deadline after successful
+reads so processing and response delivery are not timed as body inactivity;
+retain expired deadlines on errors and bound net/http's unread-tail cleanup.
+The wrapper is local to proxy reads, leaving net/http's original Body intact.
+Serialize deadline calls with handler teardown so a late transport read cannot
+access a recycled response writer. HTTP/2 deadlines apply to one stream.
+
+TestRequestBodyIdleTimeout covers absent/partial bodies and progressing uploads
+past the timeout, with buffered and streamed forwarding and a slow response.
+TestHTTP2RequestBodyIdleTimeout verifies stream isolation. TestHTTP2IdleTimeout
+covers connections before and after a request, allowing the GOAWAY grace period;
+TestHTTP2ReplyAbortsOnlyStream checks INTERNAL_ERROR/RST_STREAM, incomplete
+FlowFinished, and a successful connection Ping afterward.

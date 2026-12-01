@@ -388,9 +388,171 @@ func TestUpstreamTLSHandshakeClientCancellation(t *testing.T) {
 	}
 }
 
+func TestRequestBodyIdleTimeout(t *testing.T) {
+	for _, kind := range []string{"stalled", "partial", "live"} {
+		live := kind == "live"
+		for _, limit := range []int64{2, 1024} {
+			t.Run(fmt.Sprintf("%s/limit=%d", kind, limit), func(t *testing.T) {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					b, err := io.ReadAll(r.Body)
+					if err != nil {
+						return
+					}
+					if string(b) != "0123456789" {
+						t.Errorf("body=%q", b)
+					}
+					time.Sleep(350 * time.Millisecond)
+					io.WriteString(w, "ok")
+				}))
+				defer s.Close()
+				opts := timeoutOptions()
+				opts.IdleTimeout = 250 * time.Millisecond
+				opts.StreamLargeBodies = limit
+				_, addr := px4Proxy(t, opts)
+				c, br := px5Connect(t, addr, s.Listener.Addr().String())
+				defer c.Close()
+				fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: %s\r\nContent-Length: 10\r\n\r\n", s.Listener.Addr())
+				if kind == "partial" {
+					io.WriteString(c, "01")
+				}
+				if live {
+					for _, b := range []byte("0123456789") {
+						if _, err := c.Write([]byte{b}); err != nil {
+							t.Fatal(err)
+						}
+						time.Sleep(60 * time.Millisecond)
+					}
+				}
+				c.SetReadDeadline(time.Now().Add(2 * time.Second))
+				r, err := http.ReadResponse(br, nil)
+				if live {
+					if err != nil {
+						t.Fatal(err)
+					}
+					b, e := io.ReadAll(r.Body)
+					r.Body.Close()
+					if r.StatusCode != 200 || string(b) != "ok" || e != nil {
+						t.Fatalf("status=%d body=%q err=%v", r.StatusCode, b, e)
+					}
+				} else {
+					if err == nil {
+						io.Copy(io.Discard, r.Body)
+						r.Body.Close()
+						expectClosed(t, c, br)
+					} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+						t.Fatal("stalled body kept connection open")
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestNegativeTimeoutDefaults(t *testing.T) {
 	p, _ := px4Proxy(t, &Options{ReadHeaderTimeout: -1, IdleTimeout: -1, HandshakeTimeout: -1})
 	if p.Opts.ReadHeaderTimeout != 30*time.Second || p.Opts.IdleTimeout != 2*time.Minute || p.Opts.HandshakeTimeout != 30*time.Second {
 		t.Fatalf("defaults: %+v", p.Opts)
+	}
+}
+
+func px5H2Client(t *testing.T, opts *Options, addons ...Addon) (*http2.ClientConn, string) {
+	t.Helper()
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	_, addr := px4Proxy(t, opts, addons...)
+	c, _ := px5Connect(t, addr, s.Listener.Addr().String())
+	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+	if err := tc.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	tr := &http2.Transport{}
+	cc, err := tr.NewClientConn(tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cc.Close() })
+	return cc, s.URL
+}
+
+func TestHTTP2IdleTimeout(t *testing.T) {
+	for _, request := range []bool{false, true} {
+		t.Run(fmt.Sprint(request), func(t *testing.T) {
+			cc, target := px5H2Client(t, timeoutOptions())
+			if request {
+				req, _ := http.NewRequestWithContext(t.Context(), "GET", target, nil)
+				res, err := cc.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = io.ReadAll(res.Body)
+				res.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			// HTTP/2 sends GOAWAY at IdleTimeout and allows a one-second grace period.
+			deadline := time.NewTimer(3 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for !cc.State().Closed {
+				select {
+				case <-deadline.C:
+					t.Fatal("idle H2 connection remained open")
+				case <-tick.C:
+				}
+			}
+		})
+	}
+}
+
+func TestHTTP2ReplyAbortsOnlyStream(t *testing.T) {
+	a := &brokenReply{reader: true, finished: make(chan bool, 1)}
+	cc, target := px5H2Client(t, &Options{SslInsecure: true}, a)
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", target, nil)
+	res, err := cc.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	var streamErr http2.StreamError
+	if string(b) != "first" || !errors.As(err, &streamErr) || streamErr.Code != http2.ErrCodeInternal {
+		t.Fatalf("body=%q error=%v", b, err)
+	}
+	if <-a.finished {
+		t.Fatal("aborted stream marked complete")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("RST_STREAM closed connection: %v", err)
+	}
+}
+
+func TestHTTP2RequestBodyIdleTimeout(t *testing.T) {
+	cc, target := px5H2Client(t, timeoutOptions())
+	rd, wr := io.Pipe()
+	defer rd.Close()
+	defer wr.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "POST", target, rd)
+	req.ContentLength = 10
+	res, err := cc.RoundTrip(req)
+	if err == nil {
+		_, err = io.ReadAll(res.Body)
+		res.Body.Close()
+		if err == nil && res.StatusCode != 502 {
+			t.Fatal("stalled request succeeded")
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("body was not interrupted before client timeout")
+	}
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("body timeout closed unrelated streams: %v", err)
 	}
 }
