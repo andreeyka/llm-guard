@@ -2,7 +2,6 @@ package localauth
 
 import (
 	"crypto/sha256"
-	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +15,7 @@ func (k testKey) Match(s string) bool    { return string(k) == s }
 func (k testKey) Derive(s string) []byte { h := sha256.Sum256([]byte(string(k) + s)); return h[:] }
 func TestCookieRestoreExpiryAndCSRF(t *testing.T) {
 	now := time.Now()
-	a := New(testKey("secret"), func() time.Time { return now }, console.SessionPolicy{})
+	a := New(testKey("secret"), func() time.Time { return now })
 	r := httptest.NewRequest("POST", "https://local.test/api/session", strings.NewReader(`{"key":"secret"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -25,7 +24,7 @@ func TestCookieRestoreExpiryAndCSRF(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	c := w.Result().Cookies()[0]
-	if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 30*24*60*60 {
+	if !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 7*24*60*60 {
 		t.Fatal(c)
 	}
 	r = httptest.NewRequest("GET", "https://local.test/api/session", nil)
@@ -55,7 +54,7 @@ func TestCookieRestoreExpiryAndCSRF(t *testing.T) {
 		t.Fatal("cross-origin restore", w.Code)
 	}
 	r.Header.Del("Origin")
-	now = now.Add(30*24*time.Hour + time.Second)
+	now = now.Add(7*24*time.Hour + time.Second)
 	if a.Authorized(r) {
 		t.Fatal("expired cookie")
 	}

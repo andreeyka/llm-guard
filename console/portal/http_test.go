@@ -198,3 +198,80 @@ func TestScopedLogoutNotInterceptedByLocalCookie(t *testing.T) {
 		t.Fatal("S logout kept bearer", w.Code)
 	}
 }
+
+func TestPortalLocalLogoutRevokes(t *testing.T) {
+	p, _, _, _ := portalFixture(t)
+	cfg := p.cfg
+	cfg.Transport.Model = console.ModelL
+	cfg.Broker = nil
+	cfg.MCOrigins = nil
+	var err error
+	p, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(p, "POST", "/api/session", "", "", map[string]string{"key": "local"})
+	c := w.Result().Cookies()[0]
+	r := httptest.NewRequest("DELETE", "https://listener.test/api/session", nil)
+	r.AddCookie(c)
+	r.Header.Set("X-CSRF-Token", w.Header().Get("X-CSRF-Token"))
+	w = httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	if w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+	r = httptest.NewRequest("GET", "https://listener.test/api/session", nil)
+	r.AddCookie(c)
+	w = httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatal("cookie survived logout", w.Code)
+	}
+}
+func TestPortalAuthRateLimit(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		p, _, q, _ := portalFixture(t)
+		if !local {
+			p.sessions = nil
+			p.cfg.Local = console.LocalIdentity{}
+		}
+		for i := 0; i < 11; i++ {
+			w := request(p, "GET", "/api/status?schema=1&instance_id=one", "wrong", "", nil)
+			want := 401
+			if i == 10 {
+				want = 429
+			}
+			if w.Code != want {
+				t.Fatalf("local %v attempt %d: %d", local, i, w.Code)
+			}
+			if want == 429 && w.Header().Get("Retry-After") == "" {
+				t.Fatal("missing retry")
+			}
+		}
+		p, _, q, _ = portalFixture(t)
+		if !local {
+			p.sessions = nil
+			p.cfg.Local = console.LocalIdentity{}
+		}
+		for i := 0; i < 11; i++ {
+			w := request(p, "POST", "/api/ticket/exchange", "", q.Binding.Origin, console.TicketExchangeWire{Meta: q.Meta, Ticket: "wrong", Binding: q.Binding})
+			want := 401
+			if i == 10 {
+				want = 429
+			}
+			if w.Code != want {
+				t.Fatalf("exchange local %v attempt %d: %d", local, i, w.Code)
+			}
+		}
+	}
+}
+func TestManagementOriginRejectsUnsafe(t *testing.T) {
+	p, _, _, _ := portalFixture(t)
+	for _, origin := range []string{"https://a.com;x", "https://a.com,evil", "http://10.0.0.1", "http://localhost", "https://a.com?", "https://a.com#"} {
+		cfg := p.cfg
+		cfg.ManagementOrigin = origin
+		if _, err := New(cfg); err == nil {
+			t.Errorf("accepted %q", origin)
+		}
+	}
+}

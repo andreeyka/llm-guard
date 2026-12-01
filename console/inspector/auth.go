@@ -19,17 +19,26 @@ const KeySubject = "console-key"
 // The viewer's assets stay public so the browser can draw the sign-in screen;
 // they hold no journal data. Everything else needs a session cookie from
 // POST {base}session or an Authorization: Bearer header. Loopback clients get
-// no exemption. A session lasts policy.LocalTTL, by default 30 days.
-func RequireKey(h *Handler, key Key, now func() time.Time, policy console.SessionPolicy) http.Handler {
-	a := localauth.New(key, now, policy)
+// no exemption. Cookies expire after seven days and are revoked on logout.
+func RequireKey(h *Handler, key Key, now func() time.Time) http.Handler {
+	a := localauth.New(key, now)
 	session := h.Transport().BasePath + "session"
 	// The console key is one shared administrator credential: it vouches for
 	// "the holder of the console key", with every scope of the L console.
 	principal := console.Principal{Subject: KeySubject, Model: console.ModelL, InstanceID: cmp.Or(h.Transport().InstanceID, "local"),
 		Scopes: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit, console.ScopePromote}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path != session && r.Header.Get("Authorization") != "" {
+			if retry, blocked := a.Blocked(r); blocked {
+				w.Header().Set("Retry-After", localauth.RetryAfter(retry))
+				http.Error(w, "authentication rate limited", http.StatusTooManyRequests)
+				return
+			}
+		}
 		switch {
 		case r.URL.Path == session:
 			a.ServeHTTP(w, r)

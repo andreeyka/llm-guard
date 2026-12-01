@@ -10,6 +10,7 @@ import (
 // map them to Problem codes with ProblemFor and never expose the wrapped text
 // of unexpected internal errors.
 var (
+	ErrRateLimited       = errors.New("authentication rate limited")
 	ErrUnauthenticated   = errors.New("unauthenticated")
 	ErrForbidden         = errors.New("forbidden")
 	ErrInvalid           = errors.New("invalid request")
@@ -19,6 +20,8 @@ var (
 	ErrBudget            = errors.New("budget exceeded")
 	ErrUnsupportedSchema = errors.New("unsupported schema")
 )
+
+const CodeRateLimited = "rate_limited"
 
 // ServiceError carries a safe, user-facing message and locators for a sentinel.
 type ServiceError struct {
@@ -49,6 +52,7 @@ func ProblemFor(err error) (Problem, int) {
 		{ErrNotImplemented, CodeNotImplemented, http.StatusNotImplemented},
 		{ErrUnsupportedSchema, CodeUnsupportedSchema, http.StatusBadRequest},
 		{ErrInvalid, CodeInvalid, http.StatusBadRequest},
+		{ErrRateLimited, CodeRateLimited, http.StatusTooManyRequests},
 		{ErrUnauthenticated, CodeUnauthenticated, http.StatusUnauthorized},
 		{ErrForbidden, CodeForbidden, http.StatusForbidden},
 		{ErrNotFound, CodeNotFound, http.StatusNotFound},
@@ -72,7 +76,7 @@ func ProblemFor(err error) (Problem, int) {
 	if errors.As(err, &se) {
 		p.Message, p.Field, p.Rule, p.File, p.Detail = se.Message, se.Field, se.Rule, se.File, se.Detail
 	}
-	p.Retryable = p.Code == CodeUnavailable
+	p.Retryable = p.Code == CodeUnavailable || p.Code == CodeRateLimited
 	return p, status
 }
 

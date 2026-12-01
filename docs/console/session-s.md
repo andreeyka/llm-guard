@@ -164,3 +164,14 @@ query. Cookies не дают доступ к S. UI проверяет source, or
 binding и nonce postMessage; билет и bearer остаются в памяти, не попадают в URL,
 Web Storage и сообщения статуса. mc_origins задаёт allowlist postMessage и CSP
 frame-ancestors. Конфликт маршрутов CPA закрывает M/S; L остаётся независимым.
+
+
+### Проверка origin и защита входа
+
+Origin брокера и MC проверяются общим `console.ValidBrowserOrigin`: HTTPS,
+без пути, query, fragment, userinfo и разделителей CSP. HTTP management origin
+допускается только для литерального loopback-IP, не `localhost`.
+Собственный TLS listener добавляет HSTS; встраиваемый портал CPA не добавляет
+этот заголовок. Неудачные Bearer и обмены билетов используют общий с входом L
+лимит: 10 неудач за минуту на IP соединения, затем 429 с Retry-After до конца
+окна. Успешные проверки лимит не расходуют; forwarded-заголовки игнорируются.

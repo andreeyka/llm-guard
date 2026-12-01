@@ -237,9 +237,24 @@ UI строит URL из bootstrap `base_path` и относительного �
 
 Listener задаёт `no-store`, `no-referrer`, CSP `script-src 'self'`,
 `frame-ancestors` (allowlist MC для S, иначе none), `nosniff`; входы, reveal и
-изменения правил ограничены по частоте и размеру тела. Generic JSON никогда не
+изменения правил проверяют размер тела. Неудачные входы L (POST session и
+Bearer) и обмены билетов S ограничены десятью проверками за фиксированную минуту
+на IP из RemoteAddr. После десяти неудач новые попытки, включая верный ключ,
+получают 429 с Retry-After до конца окна; успешные проверки лимит не расходуют.
+Карта содержит не больше 1024 IP и очищается при заполнении. Первая неудача
+пишется в лог сразу, последующие объединяются не чаще раза в 10 секунд с
+счётчиком suppressed; повторные заблокированные запросы не пишут отдельные
+строки. X-Forwarded-For не учитывается: за reverse proxy клиенты делят IP
+прокси, поддержка такого развёртывания не предусмотрена. Generic JSON никогда не
 сериализует Credential/Bearer/Ticket.Token (`json:"-"`); их содержат только
 отдельные wire-типы защищённых auth-маршрутов.
+
+HSTS выставляют только собственный TLS listener портала и `RequireKey` для
+запросов с TLS. Встраиваемый `Portal` не задаёт HSTS на маршрутах CPA.
+Общий `console.ValidBrowserOrigin` допускает HTTPS origin без пути, query,
+fragment и userinfo, в каноническом URL-представлении; разделители CSP запрещены.
+Для management origin разрешён HTTP только с литеральным loopback-IP;
+`localhost` не разрешён. Origin MC и брокера требуют HTTPS.
 
 **ABI CPA.** Для M и для выпуска/отзыва билетов S обязательна negotiated plugin
 ABI schema ≥ 6: старый хост HTML-экранирует строки JSON и перекодирует числа.
@@ -260,13 +275,15 @@ Scopes: `read`; `reveal`, `edit` — дополнения к read; `promote` —
 - Браузер по **HTTP на loopback**: ключ только в памяти вкладки, bearer, без
   cookie; после перезагрузки страницы вход заново. HTTP вне loopback запрещён.
 - Браузер по **HTTPS**: `POST session` выдаёт cookie `__Host-llmguard` (Secure,
-  HttpOnly, SameSite=Strict, Path=/) на `SessionPolicy.LocalTTL` (по умолчанию
-  30 дней) и `X-CSRF-Token`; `GET session` восстанавливает вход после
-  перезагрузки. Мутации по cookie требуют `X-CSRF-Token` (HMAC к cookie) и
+  HttpOnly, SameSite=Strict, Path=/) на 7 дней и `X-CSRF-Token`; `GET session`
+  восстанавливает вход после перезагрузки. Мутации по cookie требуют `X-CSRF-Token` (HMAC к cookie) и
   same-origin; запросы с собственным bearer cookie/CSRF не используют.
-- Cookie подписана производным ключом консоли: смена ключа отзывает все cookie,
-  перезапуск с тем же ключом их сохраняет. `DELETE session` удаляет cookie
-  **только из браузера** — см. «Ограничения».
+- Cookie подписана производным ключом консоли и случайным поколением менеджера
+  сессий процесса. Аутентифицированный `DELETE session` (cookie с CSRF либо
+  верный Bearer) меняет поколение и отзывает **все cookie-сессии** этого
+  менеджера, включая скопированные cookie. Неаутентифицированный выход только
+  удаляет cookie браузера; cookie без CSRF получает 403 и не отзывает сессии.
+  После перезапуска, пересоздания портала или смены ключа требуется новый вход.
 - Ключ прокси хранится в `ca_dir/console.key` (0600) и печатается только при
   создании или смене ([configuration](../configuration.md#журнал-и-консоль)).
 
@@ -288,7 +305,7 @@ Origin привязан). Делегируемые scopes — `portal.scopes` (�
 
 | Модель | Хост | Сборка | Маршруты |
 |---|---|---|---|
-| L | прокси (`cmd/llm-guard/console.go`, `consolePortal`) | `inspector.NewHandler(reader, status, opts…)` → `inspector.RequireKey(…, console.SessionPolicy{})`; `status` даёт `PolicyRevision` | `admin.listen` (по умолчанию `127.0.0.1:9081`): UI `/`, API `/api/v1/`, в публичном режиме `/ca.pem` |
+| L | прокси (`cmd/llm-guard/console.go`, `consolePortal`) | `inspector.NewHandler(reader, status, opts…)` → `inspector.RequireKey(handler, key, now)`; `status` даёт `PolicyRevision` | `admin.listen` (по умолчанию `127.0.0.1:9081`): UI `/`, API `/api/v1/`, в публичном режиме `/ca.pem` |
 | L | плагин CPA (`plugins/cliproxy/internal/guard/portal.go`) | `portal.New(portal.Config{Local: console.LocalIdentity{…}, Model: L})` → `portal.NewListener` | `portal.listen`: UI `/console/`, API `/api/v1/`; ключ из `portal.key_env` (≥ 32 байт) |
 | M | плагин CPA | `portal.New(Model: M)` → `Portal.CPA(abiSchema)`; хост регистрирует `CPA.ManagementRoutes()` и `CPA.ResourceRoutes()` | `/v0/management/llm-guard/…`, ассеты `/v0/resource/plugins/llm-guard/console/…` |
 | S | плагин CPA + патч MC | `portal.NewBroker` + `portal.New(Model: S, Broker)` на listener; issuer — на management | listener HTTPS `portal.listener_url`; MC — меню «LLM Guard · Scoped» |
@@ -302,10 +319,6 @@ reader, status, opts…)`; плагин может заменить их `guard.
 
 ## Ограничения
 
-- **Выход L не отзывает cookie на сервере.** Копия подписанной cookie действует
-  до истечения TTL (30 дней) или смены ключа консоли; серверного реестра отзыва
-  в v0 нет. Приемлемо для локального single-owner режима; для удалённого
-  многопользовательского нужен реестр отзыва.
 - **Bearer S** — секрет до отзыва или истечения (15 мин), в том числе для
   HTTP-клиента без Origin; Origin binding ограничивает только браузер.
 - **M** — полномочия общего ключа CPA: аудит удостоверяет ключ, а не человека.

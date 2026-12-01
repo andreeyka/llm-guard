@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/inspector"
@@ -107,7 +106,7 @@ func consolePortal(cfg config.Config, pub *public, key access.Key, c consolePart
 		opts = append(opts, inspector.WithRuleControl(c.rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
 	}
 	portal := inspector.NewHandler(reader, status, opts...)
-	handler := inspector.RequireKey(portal, key, time.Now, console.SessionPolicy{})
+	handler := inspector.RequireKey(portal, key, time.Now)
 	if pub == nil {
 		return handler
 	}

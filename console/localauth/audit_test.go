@@ -1,0 +1,203 @@
+package localauth
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func loginRequest(a *Sessions, ip, key string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "https://local.test/session", strings.NewReader(`{"key":"`+key+`"}`))
+	r.RemoteAddr = ip
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Forwarded-For", "203.0.113.1")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	return w
+}
+
+func TestFailedLoginsFromOneIPGet429(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	a := New(testKey("secret"), func() time.Time { return now })
+	for i := 0; i < 11; i++ {
+		w := loginRequest(a, "192.0.2.1:1", "wrong")
+		want := 401
+		if i == 10 {
+			want = 429
+		}
+		if w.Code != want {
+			t.Fatalf("attempt %d: got %d want %d", i+1, w.Code, want)
+		}
+		if want == 429 && w.Header().Get("Retry-After") != "60" {
+			t.Fatal(w.Header())
+		}
+	}
+	if w := loginRequest(a, "192.0.2.1:2", "secret"); w.Code != 429 {
+		t.Fatal("blocked IP accepted valid key", w.Code)
+	}
+	if w := loginRequest(a, "192.0.2.2:1", "secret"); w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+	now = now.Add(61 * time.Second)
+	if w := loginRequest(a, "192.0.2.1:1", "secret"); w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestValidBearerNeverLimited(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	r := httptest.NewRequest("GET", "https://local.test/", nil)
+	r.Header.Set("Authorization", "Bearer secret")
+	for i := 0; i < 1000; i++ {
+		if !a.Authorized(r) {
+			t.Fatal(i)
+		}
+	}
+}
+
+func TestAuthFailureLogCoalesced(t *testing.T) {
+	var out bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+	defer slog.SetDefault(old)
+	now := time.Unix(1800000000, 0)
+	a := New(testKey("secret"), func() time.Time { return now })
+	for i := 0; i < 500; i++ {
+		r := httptest.NewRequest("GET", "https://local.test/", nil)
+		r.RemoteAddr = fmt.Sprintf("192.0.%d.%d:1", i/256, i%256)
+		r.Header.Set("Authorization", "Bearer wrong")
+		if i == 499 {
+			now = now.Add(10 * time.Second)
+		}
+		if a.Authorized(r) {
+			t.Fatal("accepted")
+		}
+	}
+	if n := strings.Count(out.String(), "\n"); n != 2 {
+		t.Fatalf("log records: %d", n)
+	}
+	if !strings.Contains(out.String(), `"suppressed":498`) {
+		t.Fatal(out.String())
+	}
+}
+
+func TestLogoutRevokesCopiedCookie(t *testing.T) {
+	for _, bearer := range []bool{false, true} {
+		t.Run(fmt.Sprint(bearer), func(t *testing.T) {
+			a := New(testKey("secret"), nil)
+			login := loginRequest(a, "192.0.2.1:1", "secret")
+			c := login.Result().Cookies()[0]
+			r := httptest.NewRequest("DELETE", "https://local.test/session", nil)
+			if bearer {
+				r.Header.Set("Authorization", "Bearer secret")
+			} else {
+				r.AddCookie(c)
+				r.Header.Set("X-CSRF-Token", login.Header().Get("X-CSRF-Token"))
+			}
+			w := httptest.NewRecorder()
+			a.ServeHTTP(w, r)
+			if w.Code != 204 {
+				t.Fatal(w.Code)
+			}
+			r = httptest.NewRequest("GET", "https://local.test/session", nil)
+			r.AddCookie(c)
+			w = httptest.NewRecorder()
+			a.ServeHTTP(w, r)
+			if w.Code != 401 {
+				t.Fatal("copied cookie survived logout", w.Code)
+			}
+		})
+	}
+}
+
+func TestUnauthenticatedDeleteDoesNotRevoke(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	c := loginRequest(a, "192.0.2.1:1", "secret").Result().Cookies()[0]
+	for _, cookie := range []*http.Cookie{nil, c} {
+		r := httptest.NewRequest("DELETE", "https://local.test/session", nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		r = httptest.NewRequest("GET", "https://local.test/", nil)
+		r.AddCookie(c)
+		if !a.Authorized(r) {
+			t.Fatal("unauthenticated logout revoked cookie")
+		}
+	}
+}
+
+func TestNewSessionsRejectsPreviousProcessCookie(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	c := loginRequest(a, "192.0.2.1:1", "secret").Result().Cookies()[0]
+	b := New(testKey("secret"), nil)
+	r := httptest.NewRequest("GET", "https://local.test/", nil)
+	r.AddCookie(c)
+	if b.Authorized(r) {
+		t.Fatal("cookie survived new process")
+	}
+}
+
+func TestFailureMapBounded(t *testing.T) {
+	f := Failures{}
+	for i := 0; i < 5000; i++ {
+		r := httptest.NewRequest("GET", "https://local.test/", nil)
+		r.RemoteAddr = fmt.Sprintf("198.51.%d.%d:1", i/256, i%256)
+		f.Fail(r, "test authentication failed")
+		if len(f.byIP) > 1024 {
+			t.Fatalf("failure map size: %d", len(f.byIP))
+		}
+	}
+}
+
+func TestAuthFailureIPNormalization(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	f := Failures{now: func() time.Time { return now }}
+	r := httptest.NewRequest("GET", "https://local.test/", nil)
+	r.RemoteAddr = "[::ffff:192.0.2.1]:1"
+	for i := 0; i < 10; i++ {
+		f.Fail(r, "test failure")
+	}
+	r.RemoteAddr = "192.0.2.1:99"
+	r.Header.Set("X-Forwarded-For", "203.0.113.1")
+	if d, blocked := f.Blocked(r); !blocked || d != time.Minute {
+		t.Fatal(d, blocked)
+	}
+	now = now.Add(time.Minute - time.Millisecond)
+	if d, blocked := f.Blocked(r); !blocked || RetryAfter(d) != "1" {
+		t.Fatal(d, blocked)
+	}
+	now = now.Add(time.Millisecond)
+	if _, blocked := f.Blocked(r); blocked {
+		t.Fatal("window did not expire")
+	}
+}
+
+func TestAuthSessionsConcurrent(t *testing.T) {
+	a := New(testKey("secret"), nil)
+	c := loginRequest(a, "192.0.2.1:1", "secret").Result().Cookies()[0]
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				r := httptest.NewRequest("GET", "https://local.test/session", nil)
+				r.AddCookie(c)
+				a.Authorized(r)
+				loginRequest(a, "192.0.2.1:1", "secret")
+				r = httptest.NewRequest("DELETE", "https://local.test/session", nil)
+				r.Header.Set("Authorization", "Bearer secret")
+				a.ServeHTTP(httptest.NewRecorder(), r)
+			}
+		}()
+	}
+	wg.Wait()
+}

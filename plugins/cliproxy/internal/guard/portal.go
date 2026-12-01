@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -420,13 +419,8 @@ func (m *portalMount) registration() (routes []pluginapi.ManagementRoute, resour
 
 // Literal loopback only: a DNS name can resolve elsewhere after validation.
 func safeProbeOrigin(origin string) error {
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid management_origin")
-	}
-	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && (u.Scheme != "http" || ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("management_origin requires HTTPS or a literal loopback address")
+	if !console.ValidBrowserOrigin(origin, true) {
+		return fmt.Errorf("management_origin requires HTTPS or a literal loopback origin")
 	}
 	return nil
 }
