@@ -498,6 +498,81 @@ func TestReconfigurePanicReleasesLocks(t *testing.T) {
 	}
 }
 
+// stagePanicEngine stages the reused candidate on disk and then panics.
+type stagePanicEngine struct{ *realEngine }
+
+func (e *stagePanicEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, error) {
+	p, reused, err := e.realEngine.Prepare(ctx, cfg)
+	if err != nil || !reused {
+		return p, reused, err
+	}
+	return stagePanic{p}, true, nil
+}
+
+type stagePanic struct{ Prepared }
+
+func (s stagePanic) Stage(ctx context.Context) error {
+	_ = s.Prepared.Stage(ctx)
+	panic("stage failed")
+}
+
+func finishesWithin(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	spawn(nil, "test_"+strings.ReplaceAll(what, " ", "_"), func() { f(); close(done) })
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s blocked after stage panic", what)
+	}
+}
+
+func TestReconfigureStagePanicKeepsPluginUsable(t *testing.T) {
+	h := newRealHarness(t, "")
+	prev := h.p.runtime()
+	r := prev.eng.(*realEngine)
+	dir := filepath.Join(h.dataDir, "rules")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expired := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
+	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), expired, 0600); err != nil {
+		t.Fatal(err)
+	}
+	snap := r.rules.Snapshot()
+	prev.eng = &stagePanicEngine{r}
+	h.register("mode: redact\n")
+	prev.eng = r
+	if h.p.runtime() != prev || r.rules.Snapshot() != snap || h.p.counters.get("reconfigure_rejected:engine_panic") != 1 {
+		t.Fatal("stage panic did not reject the candidate cleanly")
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, rulesmgr.RulesFile)); string(got) != string(expired) {
+		t.Fatal("stage panic left the staged console write on disk")
+	}
+	finishesWithin(t, "rules reload", func() {
+		if err := r.rules.Reload(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, ok := r.rules.Snapshot().Expires["email"]; ok {
+		t.Error("expired switch survived the reload")
+	}
+	finishesWithin(t, "portal edit", func() {
+		if err := r.rules.SetAction("github_token", rules.Disabled); err != nil {
+			t.Error(err)
+		}
+	})
+	finishesWithin(t, "next reconfigure", func() { h.register("mode: redact\n") })
+	if h.p.runtime().cfg.Mode != engine.RedactMode {
+		t.Fatal("next reconfigure was not applied")
+	}
+	finishesWithin(t, "quiesce", func() {
+		if _, err := h.p.quiesce(context.Background(), struct{}{}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestReconfigureStageFailureKeepsConfigAvailable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires unprivileged filesystem permissions")
