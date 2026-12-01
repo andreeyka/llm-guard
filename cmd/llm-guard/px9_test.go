@@ -126,9 +126,16 @@ func TestConsoleKeyErrorReleasesListener(t *testing.T) {
 	if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LLM_GUARD_ADMIN_KEY", "invalid")
-	if err := run(file); err == nil {
-		t.Fatal("accepted invalid console key")
+	t.Setenv("LLM_GUARD_ADMIN_KEY", "")
+	t.Setenv("LLM_GUARD_PROJECT_KEY", "")
+	if err := os.MkdirAll(filepath.Join(dir, "ca", "console.key"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "ca"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(file); err == nil || !strings.Contains(err.Error(), "console.key") {
+		t.Fatalf("expected console key file error, got %v", err)
 	}
 	ln, err = net.Listen("tcp", addr)
 	if err != nil {

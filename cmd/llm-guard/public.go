@@ -23,17 +23,16 @@ type public struct {
 	certs    certificates
 	acme     *acmeip.Manager // set with tls.acme_ip; renews in the background
 	proxyKey access.Key
-	adminKey access.Key
 	allow    []netip.Prefix
 }
 
 // loadPublic loads certificates for public mode after the process registry
 // has validated the keys. It returns nil in local mode.
-func loadPublic(cfg config.Config, proxyKey, adminKey access.Key) (*public, error) {
+func loadPublic(cfg config.Config, proxyKey access.Key) (*public, error) {
 	if !cfg.Public() {
 		return nil, nil
 	}
-	p := &public{proxyKey: proxyKey, adminKey: adminKey}
+	p := &public{proxyKey: proxyKey}
 	var err error
 	for _, cidr := range cfg.Egress.AllowCIDRs {
 		p.allow = append(p.allow, netip.MustParsePrefix(cidr))

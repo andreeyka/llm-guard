@@ -48,13 +48,6 @@ type processSecrets struct {
 	history *historyKeys
 }
 
-func (s processSecrets) adminKey() access.Key {
-	if s.admin != nil {
-		return *s.admin
-	}
-	return access.Key{}
-}
-
 func loadProcessSecrets(cfg config.Config, project []byte, getenv func(string) string) (processSecrets, error) {
 	var out processSecrets
 	var all []secret
@@ -94,7 +87,19 @@ func loadProcessSecrets(cfg config.Config, project []byte, getenv func(string) s
 	return out, distinctSecrets(all)
 }
 
-func run(file string) (result error) {
+func run(file string) error {
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	// Restore the default signal action as soon as shutdown is requested, so
+	// a second interrupt can abort a long drain.
+	restore := context.AfterFunc(signals, stopSignals)
+	defer restore()
+	return runContext(signals, file, net.Listen)
+}
+
+// runContext accepts cancellation and a listener factory so embedders and tests
+// can own the lifecycle without process-wide signals or choosing unused ports.
+func runContext(signals context.Context, file string, listen func(string, string) (net.Listener, error)) (result error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -112,7 +117,7 @@ func run(file string) (result error) {
 	if err != nil {
 		return err
 	}
-	pub, err := loadPublic(cfg, secrets.proxy, secrets.adminKey())
+	pub, err := loadPublic(cfg, secrets.proxy)
 	if err != nil {
 		return err
 	}
@@ -195,7 +200,7 @@ func run(file string) (result error) {
 		if err != nil {
 			return err
 		}
-		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
+		if listener, err = listen("tcp", cfg.Admin.Listen); err != nil {
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
 		defer listener.Close()
@@ -207,8 +212,11 @@ func run(file string) (result error) {
 		defer viewer.Close()
 	}
 
-	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
+	proxyListener, err := listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen for proxy: %w", err)
+	}
+	defer proxyListener.Close()
 	ctx, stop := context.WithCancel(context.Background())
 	var bg sync.WaitGroup
 	spawn := func(f func()) { bg.Add(1); go func() { defer bg.Done(); f() }() }
@@ -250,7 +258,7 @@ func run(file string) (result error) {
 	} else if viewer != nil {
 		go func() { serveErrors <- viewer.Serve(listener) }()
 	}
-	go func() { serveErrors <- p.Start() }()
+	go func() { serveErrors <- p.Serve(proxyListener) }()
 	servers := 1
 	if viewer != nil {
 		servers++
@@ -278,19 +286,20 @@ func shutdownServers(viewer *http.Server, p *proxy.Proxy) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
-	drain := func(shutdown func(context.Context) error, close func() error) {
+	drain := func(server string, shutdown func(context.Context) error, close func() error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if shutdown(ctx) != nil {
+			if err := shutdown(ctx); err != nil {
+				slog.Warn("graceful shutdown failed, closing connections", "server", server, "error", err)
 				_ = close()
 			}
 		}()
 	}
 	if viewer != nil {
-		drain(viewer.Shutdown, viewer.Close)
+		drain("console", viewer.Shutdown, viewer.Close)
 	}
-	drain(p.Shutdown, p.Close)
+	drain("proxy", p.Shutdown, p.Close)
 	wg.Wait()
 }
 
