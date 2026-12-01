@@ -21,18 +21,12 @@ typedef struct { uint32_t abi_version; cliproxy_plugin_call_fn call; cliproxy_pl
 typedef int (*cliproxy_host_call_fn)(void*, char*, uint8_t*, size_t, cliproxy_buffer*);
 typedef void (*cliproxy_host_free_fn)(void*, size_t);
 
-static cliproxy_host_api g_host;
-static int g_host_set;
-
-static void llmguard_set_host(cliproxy_host_api* h) {
-	if (h) { g_host = *h; g_host_set = 1; }
+static int llmguard_host_call(cliproxy_host_api h, char* m, uint8_t* d, size_t n, cliproxy_buffer* out) {
+	if (!h.call) return -1;
+	return ((cliproxy_host_call_fn)h.call)(h.host_ctx, m, d, n, out);
 }
-static int llmguard_host_call(char* m, uint8_t* d, size_t n, cliproxy_buffer* out) {
-	if (!g_host_set || !g_host.call) return -1;
-	return ((cliproxy_host_call_fn)g_host.call)(g_host.host_ctx, m, d, n, out);
-}
-static void llmguard_host_free(void* p, size_t n) {
-	if (g_host_set && g_host.free_buffer && p) ((cliproxy_host_free_fn)g_host.free_buffer)(p, n);
+static void llmguard_host_free(cliproxy_host_api h, void* p, size_t n) {
+	if (h.free_buffer && p) ((cliproxy_host_free_fn)h.free_buffer)(p, n);
 }
 
 extern int cliproxyPluginCall(char*, uint8_t*, size_t, cliproxy_buffer*);
@@ -43,7 +37,6 @@ import "C"
 
 import (
 	"errors"
-	"math"
 	"unsafe"
 
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/guard"
@@ -72,11 +65,10 @@ func cliproxy_plugin_init(host *C.cliproxy_host_api, api *C.cliproxy_plugin_api)
 			rc = 1
 		}
 	}()
-	if api == nil {
+	if api == nil || host == nil || !validHost(uint32(host.abi_version), host.call, host.free_buffer) {
 		return 1
 	}
-	C.llmguard_set_host(host)
-	plugin.SetHost(cTransport{})
+	plugin.SetHost(cTransport{host: *host})
 	api.abi_version = C.uint32_t(pluginabi.ABIVersion)
 	api.call = C.cliproxy_plugin_call_fn(C.cliproxyPluginCall)
 	api.free_buffer = C.cliproxy_plugin_free_fn(C.cliproxyPluginFree)
@@ -95,7 +87,7 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		return 1
 	}
 	response.ptr, response.len = nil, 0
-	name := C.GoString(method)
+	var name string
 	defer func() {
 		if recover() != nil {
 			response.ptr, response.len = nil, 0
@@ -103,20 +95,19 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 			rc = 0
 		}
 	}()
+	name = C.GoString(method)
+	copyLen, ok := requestShape(request == nil, uint64(requestLen))
+	if !ok {
+		write(response, plugin.LastResort(name))
+		return 0
+	}
 	var req []byte
-	if request != nil && requestLen > 0 {
-		if uint64(requestLen) > maxABIBytes {
-			write(response, plugin.LastResort(name))
-			return 0
-		}
-		req = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+	if copyLen > 0 {
+		req = C.GoBytes(unsafe.Pointer(request), C.int(copyLen))
 	}
 	write(response, plugin.Call(name, req))
 	return 0
 }
-
-// maxABIBytes bounds buffers copied across the C ABI: C.GoBytes takes a C int.
-const maxABIBytes = math.MaxInt32
 
 func write(response *C.cliproxy_buffer, raw []byte) {
 	if len(raw) == 0 {
@@ -140,11 +131,11 @@ func cliproxyPluginShutdown() {
 }
 
 // cTransport calls host_api.call through the C trampoline.
-type cTransport struct{}
+type cTransport struct{ host C.cliproxy_host_api } // Immutable copy taken at init.
 
 var errHostCall = errors.New("host call failed")
 
-func (cTransport) Call(method string, request []byte) ([]byte, error) {
+func (t cTransport) Call(method string, request []byte) ([]byte, error) {
 	if uint64(len(request)) > maxABIBytes {
 		return nil, errHostCall
 	}
@@ -156,10 +147,10 @@ func (cTransport) Call(method string, request []byte) ([]byte, error) {
 		defer C.free(cd)
 	}
 	var buf C.cliproxy_buffer
-	rc := C.llmguard_host_call(cm, (*C.uint8_t)(cd), C.size_t(len(request)), &buf)
+	rc := C.llmguard_host_call(t.host, cm, (*C.uint8_t)(cd), C.size_t(len(request)), &buf)
 	if buf.ptr != nil {
 		// Free the host buffer even if copying it fails.
-		defer C.llmguard_host_free(buf.ptr, buf.len)
+		defer C.llmguard_host_free(t.host, buf.ptr, buf.len)
 	}
 	var out []byte
 	if buf.ptr != nil && buf.len > 0 {

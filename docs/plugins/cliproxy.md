@@ -480,6 +480,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ### Аудит v0.1.0
 
+- `plugins/cliproxy/scripts/build.sh ./out.so` теперь записывает результат относительно текущего каталога вызывающего, а не каталога `plugins/cliproxy`. Для прежнего расположения передайте `./plugins/cliproxy/out.so` из корня репозитория. Сборка поддерживает пути checkout с пробелами и запятыми.
 - Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
 - Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации. Для `rules.layers[].path` перенесите файлы под `data_dir` и используйте относительный путь: абсолютные пути и выход через симлинки больше не допускаются.
 - Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.
