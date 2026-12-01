@@ -24,8 +24,8 @@ func (a *Addon) Responseheaders(f *proxy.Flow) {
 	}
 	fl.streamType = ct
 	f.Stream = true
-	// The library's built-in SSE recorder retains every event. Stream directly
-	// to the engine, then restore the header before the response is sent.
+	// Stream directly to the engine; the header is restored before the
+	// response is sent.
 	f.Response.Header.Del("Content-Type")
 }
 
@@ -42,7 +42,7 @@ func (r *prefixReader) Read(b []byte) (int, error) {
 	return n, e
 }
 
-// streamResponse hands an event stream to the engine. A content coding is
+// streamResponse hands an event stream to the engine. Content codings are
 // removed first, so the client receives exactly the engine output and the
 // written byte count confirms restorations.
 func (a *Addon) streamResponse(f *proxy.Flow, fl *flow, r io.Reader) io.Reader {
@@ -52,30 +52,52 @@ func (a *Addon) streamResponse(f *proxy.Flow, fl *flow, r io.Reader) io.Reader {
 		return nil
 	}
 	var closeFn func()
-	enc := h.Get("Content-Encoding")
-	if enc != "" && enc != "identity" {
+	cs, err := codings(h)
+	if err != nil {
+		fl.degrade("unsupported_stream_encoding")
+		return r
+	}
+	if len(cs) > 0 {
 		var initial bytes.Buffer
 		src := &prefixReader{r, &initial}
-		decoded, err := decoder(enc, src)
+		var decoded io.Reader = src
+		var opened []io.ReadCloser
+		closeFn = sync.OnceFunc(func() {
+			for i := len(opened) - 1; i >= 0; i-- {
+				opened[i].Close()
+			}
+		})
+		for i := len(cs) - 1; i >= 0; i-- {
+			var d io.ReadCloser
+			d, err = decoder(cs[i], decoded)
+			if err != nil {
+				break
+			}
+			opened = append(opened, d)
+			decoded = d
+		}
 		src.prefix = nil
 		if err != nil {
+			closeFn()
 			fl.degrade("unsupported_stream_encoding")
 			return io.MultiReader(&initial, r)
 		}
-		h.Del("Content-Encoding")
 		r = decoded
-		closeFn = sync.OnceFunc(func() { decoded.Close() })
 		if done := f.Done(); done != nil {
 			go func() { <-done; closeFn() }()
 		}
 	}
+	setCodings(h, nil)
 	h.Del("Content-Length")
 	ctx := withFlow(fl.ctx, fl)
 	start := fl.exchange.StartStream(ctx, engine.ResponseInfo{Format: fl.format, StatusCode: f.Response.StatusCode, Framing: engine.RawSSE, MediaType: fl.streamType})
 	if start.Fault != nil {
 		// Nothing of a stream the engine refuses reaches the client.
-		fl.reason = start.Fault.Code
-		return &engineStream{err: errStreamAborted, close: closeFn}
+		if closeFn != nil {
+			closeFn()
+		}
+		a.abort(f, fl, start.Fault.Code)
+		return nil
 	}
 	fl.identity = true
 	return &engineStream{src: r, stream: start.Stream, fl: fl, close: closeFn, buf: make([]byte, 32<<10)}

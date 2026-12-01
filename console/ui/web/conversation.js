@@ -62,6 +62,7 @@ export function Conversation({ flow }) {
     ${!s || (s.loading && !s.messages) ? html`<${Loading}/>` : s.error ? html`<${Notice} tone="danger">${s.error}<//>` : html`
       ${!s.parsed && html`<${Notice}>Формат тела не распознан как диалог. Откройте вкладку «Запрос».<//>`}
       ${s.truncated && html`<${Notice} tone="warn" role="note">Тело усечено при записи в журнал: показаны сообщения до места обрезки.<//>`}
+      ${s.parsed && !s.complete && !s.truncated && html`<${Notice} tone="warn" role="note">Показана часть диалога: превышен лимит отображения или тело не разобрано полностью.<//>`}
       ${s.start > 0 && html`<div class="more top"><button type="button" class="btn" disabled=${s.loading} onClick=${() => load(s.start)}>
         ${s.loading ? 'Загрузка…' : `Показать ещё ${Math.min(batch, s.start)} ранних`}</button><span class="muted">Ещё скрыто: ${formatCount(s.start)}</span></div>`}
       ${s.messages?.map(m => html`<${MessageView} key=${m.index} m=${m} hits=${hits}/>`)}

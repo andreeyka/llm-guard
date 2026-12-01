@@ -28,7 +28,6 @@ import (
 	"log"
 	"math/big"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"llm-guard/internal/config"
+	"llm-guard/internal/securefs"
 )
 
 // recheck caps a single sleep so suspend or clock steps are noticed.
@@ -81,23 +81,16 @@ type Manager struct {
 
 // New prepares the cache directory and loads a cached certificate, if any.
 func New(cfg config.ACMEIPConfig) (*Manager, error) {
-	u, err := url.Parse(cfg.Directory)
+	host, err := config.ACMEDirectoryHost(cfg.Directory)
 	if err != nil {
 		return nil, err
 	}
 	// Certificates and the account key are per CA, so staging and
 	// production never shadow each other.
-	dir := filepath.Join(cfg.CacheDir, u.Host)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
+	dir := filepath.Join(cfg.CacheDir, host)
 	for _, d := range []string{cfg.CacheDir, dir} {
-		info, err := os.Stat(d)
-		if err != nil {
+		if err := securefs.OwnerDir(d); err != nil {
 			return nil, err
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("%s requires owner-only permissions", d)
 		}
 	}
 	m := &Manager{cfg: cfg, dir: dir, now: time.Now, logf: log.Printf,
@@ -305,18 +298,10 @@ func (m *Manager) store(c *tls.Certificate) error {
 	}
 	// The key goes first: a crash between the renames leaves a new key with
 	// an old certificate, which load rejects as a mismatched pair.
-	if err := writeFile(filepath.Join(m.dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err != nil {
+	if err := securefs.WriteFile(filepath.Join(m.dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})); err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(m.dir, "cert.pem"), chain)
-}
-
-func writeFile(name string, data []byte) error {
-	tmp := name + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, name)
+	return securefs.WriteFile(filepath.Join(m.dir, "cert.pem"), chain)
 }
 
 func loadOrCreateKey(name string) (crypto.Signer, error) {
@@ -345,5 +330,5 @@ func loadOrCreateKey(name string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return k, writeFile(name, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	return k, securefs.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }

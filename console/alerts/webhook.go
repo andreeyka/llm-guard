@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 )
@@ -27,6 +28,9 @@ func (d *Detector) sendLoop(ctx context.Context) {
 			if err != "" {
 				d.webhook.Failures++
 				d.webhook.LastError = err
+				d.webhook.LastErrorAt = d.now()
+			} else {
+				d.webhook.LastSuccessAt = d.now()
 			}
 			d.mu.Unlock()
 			if dropped > 0 {
@@ -60,6 +64,7 @@ func (d *Detector) post(ctx context.Context, client *http.Client, a Alert) strin
 		return "Ошибка соединения с вебхуком"
 	}
 	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return fmt.Sprintf("Вебхук вернул HTTP %d", res.StatusCode)
 	}

@@ -52,6 +52,26 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 		run  func(*testing.T, engine.StateStore, *time.Time)
 	}{
+		{"continuation_branching", func(t *testing.T, s engine.StateStore, now *time.Time) {
+			must(t, s.Publish(t.Context(), scope, "root", sample()))
+			late := load(t, s, "root")
+			late.Pairs = append(late.Pairs, engine.ReplacementPair{Marker: "late", Original: "late-secret"})
+			must(t, s.Publish(t.Context(), scope, "late", late))
+			branch := load(t, s, "root")
+			branch.Pairs = append(branch.Pairs, engine.ReplacementPair{Marker: "branch", Original: "branch-secret"})
+			must(t, s.Publish(t.Context(), scope, "branch", branch))
+			for _, id := range []string{"branch", "late"} {
+				got := load(t, s, id)
+				if len(got.Pairs) != 3 {
+					t.Fatal("branch inherited later pairs")
+				}
+				for _, p := range got.Pairs {
+					if (id == "branch" && p.Marker == "late") || (id == "late" && p.Marker == "branch") {
+						t.Fatal("branch contamination")
+					}
+				}
+			}
+		}},
 		{"alias_provenance", func(t *testing.T, s engine.StateStore, now *time.Time) {
 			source := engine.PairSource{RuleID: "city", EntityType: "city", Origin: engine.Origin{ExchangeID: "ex", OccurrenceID: "occ", RuleVersion: "v1"}}
 			p := engine.StateSnapshot{Pairs: []engine.ReplacementPair{{Marker: "alias-a", Original: "city-a", AliasType: "city", Group: "alias-a", Source: source}, {Marker: "alias-b", Original: "city-b", AliasType: "city", Group: "alias-a", Source: source}}}

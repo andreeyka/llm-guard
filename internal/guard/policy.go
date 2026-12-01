@@ -42,19 +42,22 @@ func (a *Addon) compile(snap *rulesmgr.Snapshot) (*generation, error) {
 
 // reload follows control: every published snapshot becomes the policy of
 // exchanges begun from now on; exchanges already begun keep theirs.
-func (a *Addon) reload(c rulesmgr.Change) error {
+func (a *Addon) reload(c rulesmgr.Change) (func() error, error) {
 	gen, err := a.compile(c.Next)
-	if err == nil {
-		a.mu.Lock()
-		if err = a.engine.Reload(context.Background(), gen.policy); err == nil {
-			a.gen = gen
-		}
-		a.mu.Unlock()
-	}
 	if err != nil {
 		slog.Error("rules not applied to the proxy; it keeps the previous policy", "revision", c.Next.Revision, "error", err)
+		return nil, err
 	}
-	return err
+	return func() error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if err := a.engine.Reload(context.Background(), gen.policy); err != nil {
+			slog.Error("rules not applied to the proxy; it keeps the previous policy", "revision", c.Next.Revision, "error", err)
+			return err
+		}
+		a.gen = gen
+		return nil
+	}, nil
 }
 
 func (a *Addon) current() *generation {

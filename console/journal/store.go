@@ -14,19 +14,23 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 )
 
 type Store struct {
-	db   *sql.DB
-	path string
-	ttl  time.Duration
-	now  func() time.Time
+	db     *sql.DB
+	readDB *sql.DB
+	path   string
+	ttl    time.Duration
+	now    func() time.Time
 	// salt keys the value fingerprints. It survives journal resets so a
 	// value keeps its fingerprint, and verdicts keep their meaning.
 	salt             []byte
 	keys             KeyProvider
 	rewrapMu         sync.Mutex
 	rewrapAfter      [2]int64
+	rewrapPassFailed bool
 	healthMu         sync.RWMutex
 	maintenanceError string
 }
@@ -34,7 +38,7 @@ type Store struct {
 // schemaVersion identifies the table layout. Opening a journal written with
 // another layout fails instead of discarding its history: an older layout needs
 // an explicit migration, a newer one a newer build.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // The encrypted cell format has not changed: existing schema-3 ciphertext
 // remains readable without decrypting during the layout upgrade.
@@ -58,32 +62,12 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if dir == "" || ttl <= 0 || now == nil {
 		return nil, errors.New("invalid journal directory, clock or retention")
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(dir)
+	path, err := sqlitefile.Prepare(filepath.Join(dir, "journal.db"), true)
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("journal directory requires owner-only permissions")
-	}
-	path, err := filepath.Abs(filepath.Join(dir, "journal.db"))
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = file.Close(); err != nil {
-		return nil, err
-	}
-	if err = os.Chmod(path, 0600); err != nil {
-		return nil, err
-	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=2500&_secure_delete=on&_synchronous=FULL"}
-	db, err := sql.Open(journalDriver, uri.String())
+	q := url.Values{"_journal_mode": {"WAL"}, "_foreign_keys": {"on"}, "_busy_timeout": {"5000"}, "_txlock": {"immediate"}}
+	db, err := sql.Open(journalDriver, sqlitefile.URI(path, q))
 	if err != nil {
 		return nil, err
 	}
@@ -122,11 +106,23 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	}
 	err = s.migrate()
 	if err == nil {
+		var version int
+		err = s.db.QueryRow("PRAGMA user_version").Scan(&version)
+		if err == nil && version == 4 {
+			// Validate existing encryption keys before publishing the fingerprint key
+			// or changing schema 4. A mistyped key directory must remain untouched.
+			err = s.checkMigrationEncryptionKey(context.Background())
+			if err == nil {
+				err = s.migrateFingerprintKey()
+			}
+		}
+	}
+	if err == nil {
 		err = s.initRotation(context.Background())
 	}
 	if err == nil {
 		if k, ok := s.keys.(FileKeys); ok {
-			active, e := s.ActiveEpoch(context.Background())
+			active, e := s.activeEpoch(context.Background(), s.db)
 			if e != nil {
 				db.Close()
 				return nil, e
@@ -150,28 +146,129 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		}
 	}
 	if err == nil {
-		var k Key
-		active, e := s.ActiveEpoch(context.Background())
-		if e != nil {
-			db.Close()
-			return nil, e
-		}
-		k, err = s.keys.Lookup(context.Background(), active)
-		if err == nil {
-			_, err = aead(k)
-		}
+		err = s.checkEncryptionKey(context.Background())
 	}
 	if err == nil {
-		err = s.analysisTables()
+		err = s.initFingerprintKey(context.Background())
 	}
 	if err == nil {
-		err = s.Prune(context.Background())
+		err = s.finishFingerprintCheckpoint()
 	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
+	q = url.Values{"mode": {"ro"}, "_query_only": {"on"}, "_foreign_keys": {"on"}, "_txlock": {"deferred"}, "_busy_timeout": {"5000"}}
+	s.readDB, err = sql.Open(journalDriver, sqlitefile.URI(path, q))
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.readDB.SetMaxOpenConns(4)
+	s.readDB.SetMaxIdleConns(4)
+	if err = s.readDB.Ping(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	return s, nil
+}
+
+// checkMigrationEncryptionKey validates an existing journal epoch, not the
+// configured next epoch that Open may still need to provision. Check the small
+// lifetime ledger first so normal migrations do not scan retained ciphertext.
+func (s *Store) checkMigrationEncryptionKey(ctx context.Context) error {
+	var hasCiphertext bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM secrets) OR EXISTS(SELECT 1 FROM versions)").Scan(&hasCiphertext); err != nil {
+		return err
+	}
+	found := false
+	for _, query := range []string{
+		"SELECT epoch FROM epoch_usage",
+		"SELECT DISTINCT epoch FROM secrets",
+		"SELECT DISTINCT epoch FROM versions",
+	} {
+		rows, err := s.db.QueryContext(ctx, query)
+		if err != nil {
+			return err
+		}
+		var epochs []string
+		for rows.Next() {
+			var epoch string
+			if err = rows.Scan(&epoch); err != nil {
+				rows.Close()
+				return err
+			}
+			epochs = append(epochs, epoch)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		// Release the sole SQL connection before reading a sample for each key.
+		for _, epoch := range epochs {
+			found = true
+			key, lookupErr := s.keys.Lookup(ctx, epoch)
+			if lookupErr != nil || key.ID != epoch {
+				continue
+			}
+			if _, err = aead(key); err != nil {
+				continue
+			}
+			if !hasCiphertext {
+				return nil
+			}
+			matched, err := s.authenticateMigrationKey(ctx, key)
+			if err != nil {
+				return err
+			}
+			if matched {
+				return nil
+			}
+		}
+	}
+	if !found {
+		if err := s.checkEncryptionKey(ctx); err != nil {
+			return fmt.Errorf("journal schema 4 has no recorded encryption epochs; supply an existing configured encryption key before migration: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: no recorded journal encryption key can authenticate the journal for migration; check key_dir", ErrKeyUnavailable)
+}
+
+// authenticateMigrationKey checks one retained cell with its original AAD.
+// Epochs without retained cells cannot prove ownership of a nonempty journal.
+func (s *Store) authenticateMigrationKey(ctx context.Context, key Key) (bool, error) {
+	var id, kind string
+	var data []byte
+	err := s.db.QueryRowContext(ctx, "SELECT owner,kind,data FROM secrets WHERE epoch=? LIMIT 1", key.ID).Scan(&id, &kind, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		var rule, revision string
+		err = s.db.QueryRowContext(ctx, "SELECT rule_id,revision,yaml FROM versions WHERE epoch=? LIMIT 1", key.ID).Scan(&rule, &revision, &data)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		id, kind = versionID(rule, revision), "rule_yaml"
+	}
+	if err != nil {
+		return false, err
+	}
+	plaintext, err := unseal(key, id, kind, data)
+	clear(plaintext)
+	return err == nil, nil
+}
+
+func (s *Store) checkEncryptionKey(ctx context.Context) error {
+	active, err := s.activeEpoch(ctx, s.db)
+	if err != nil {
+		return err
+	}
+	k, err := s.keys.Lookup(ctx, active)
+	if err != nil {
+		return err
+	}
+	_, err = aead(k)
+	return err
 }
 
 func (s *Store) migrate() error {
@@ -199,7 +296,13 @@ func (s *Store) migrate() error {
 		if _, err = tx.Exec("PRAGMA user_version = 4"); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		version = 4
+	}
+	if version == 4 {
+		return nil
 	}
 	var tables int
 	if err := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table'").Scan(&tables); err != nil {
@@ -222,7 +325,7 @@ func (s *Store) migrate() error {
 	return tx.Commit()
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.readDB.Close(), s.db.Close()) }
 
 // SetDurable explicitly confirms synchronous=FULL. All journal connections
 // already enforce FULL, including nonce-budget reservations; audit hosts may
@@ -341,11 +444,12 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	var r Record
 	var summary, bodies []byte
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return r, err
 	}
 	defer tx.Rollback()
+	cache := aeadCache{keys: s.keys}
 	err = tx.QueryRowContext(ctx, "SELECT summary,bodies FROM flows WHERE id=? AND finished>?", id, s.cutoff()).Scan(&summary, &bodies)
 	if err != nil {
 		return r, err
@@ -360,11 +464,11 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	if err = json.Unmarshal(bodies, &b); err != nil {
 		return r, err
 	}
-	if r.Path, err = s.secret(ctx, tx, id, "path"); err != nil {
+	if r.Path, err = s.secret(ctx, tx, &cache, id, "path"); err != nil {
 		return Record{}, err
 	}
 	for i, kind := range []string{"original_request", "sent_request", "received_response", "client_response"} {
-		if b[i].Text, err = s.secret(ctx, tx, id, kind); err != nil {
+		if b[i].Text, err = s.secret(ctx, tx, &cache, id, kind); err != nil {
 			return Record{}, err
 		}
 	}
@@ -378,7 +482,7 @@ func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 		return Record{}, err
 	}
 	for i := range r.Hits {
-		if err = s.revealHit(ctx, tx, &r.Hits[i]); err != nil {
+		if err = s.revealHit(ctx, tx, &cache, &r.Hits[i]); err != nil {
 			return Record{}, err
 		}
 	}
@@ -475,7 +579,7 @@ func (s *Store) Flows(ctx context.Context, q FlowQuery) (FlowPage, error) {
 		where = append(where, "findings>0")
 	}
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT summary FROM flows WHERE "+strings.Join(where, " AND ")+" ORDER BY finished DESC, id DESC LIMIT ?", args...)
+	rows, err := s.readDB.QueryContext(ctx, "SELECT summary FROM flows WHERE "+strings.Join(where, " AND ")+" ORDER BY finished DESC, id DESC LIMIT ?", args...)
 	if err != nil {
 		return FlowPage{}, err
 	}
@@ -500,11 +604,17 @@ type Facets struct {
 // Facets returns the distinct filter values present in the retained journal.
 func (s *Store) Facets(ctx context.Context) (Facets, error) {
 	f := Facets{Endpoints: []string{}, Statuses: []string{}}
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return f, err
+	}
+	defer tx.Rollback()
+	cut := s.cutoff()
 	for _, c := range []struct {
 		column string
 		out    *[]string
 	}{{"endpoint", &f.Endpoints}, {"status", &f.Statuses}} {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT "+c.column+" FROM flows WHERE finished>? AND "+c.column+"<>'' ORDER BY 1", s.cutoff())
+		rows, err := tx.QueryContext(ctx, "SELECT DISTINCT "+c.column+" FROM flows WHERE finished>? AND "+c.column+"<>'' ORDER BY 1", cut)
 		if err != nil {
 			return f, err
 		}
@@ -526,7 +636,7 @@ func (s *Store) Facets(ctx context.Context) (Facets, error) {
 
 func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) {
 	var stats RequestSizeStats
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
+	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
 		COUNT(processing_ns), COALESCE(SUM(processing_ns), 0), MAX(processing_ns),
 		COUNT(findings), COALESCE(SUM(findings), 0)
 		FROM flows WHERE finished>?`, s.cutoff()).
@@ -542,11 +652,12 @@ type HitPage struct {
 
 // Hits lists one rule's occurrences, newest exchange first.
 func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string) (HitPage, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return HitPage{}, err
 	}
 	defer tx.Rollback()
+	cache := aeadCache{keys: s.keys}
 
 	limit = pageSize(limit)
 	where := "h.rule_id=? AND f.finished>?"
@@ -603,7 +714,7 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 		return HitPage{}, err
 	}
 	for i := range page.Items {
-		if err = s.revealHit(ctx, tx, &page.Items[i]); err != nil {
+		if err = s.revealHit(ctx, tx, &cache, &page.Items[i]); err != nil {
 			return HitPage{}, err
 		}
 	}
@@ -616,7 +727,7 @@ func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error)
 	}
 	var data []byte
 	var epoch string
-	err := s.db.QueryRowContext(ctx, `SELECT yaml,epoch FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&data, &epoch)
+	err := s.readDB.QueryRowContext(ctx, `SELECT yaml,epoch FROM versions v WHERE rule_id=? AND revision=? AND (EXISTS(SELECT 1 FROM flows WHERE revision=v.revision AND finished>?) OR EXISTS(SELECT 1 FROM hits h JOIN flows f ON f.id=h.flow_id WHERE h.rule_id=v.rule_id AND h.revision=v.revision AND f.finished>?))`, id, rev, s.cutoff(), s.cutoff()).Scan(&data, &epoch)
 	if err != nil {
 		return "", err
 	}
@@ -629,7 +740,7 @@ func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error)
 }
 
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
-	rows, err := s.db.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
+	rows, err := s.readDB.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
  catalog AS (SELECT v.rule_id, v.revision,MAX(f.finished) AS t FROM versions v JOIN live f USING(revision) GROUP BY v.rule_id,v.revision),
  ids AS (SELECT rule_id FROM catalog UNION SELECT rule_id FROM hits JOIN live ON hits.flow_id=live.id),
  ranked AS (SELECT h.rule_id,h.revision,h.flow_id,h.id,f.finished,COUNT(*) OVER (PARTITION BY h.rule_id) n,ROW_NUMBER() OVER(PARTITION BY h.rule_id ORDER BY f.finished DESC,f.id DESC,h.seq DESC) pos FROM hits h JOIN live f ON f.id=h.flow_id)

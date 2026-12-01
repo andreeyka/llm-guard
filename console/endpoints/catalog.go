@@ -31,6 +31,8 @@ type Entry struct {
 	ID     string        `yaml:"id"`
 	URL    string        `yaml:"url"`
 	Format engine.Format `yaml:"format,omitempty"`
+	// Stream marks operations whose responses stream even without a body flag.
+	Stream bool `yaml:"stream,omitempty"`
 	// Operation is what the request asks of the provider (engine.Operation):
 	// generate (default) is masked and its response restored; count_tokens,
 	// complete, embed and store are masked and their responses delivered as
@@ -55,6 +57,7 @@ type Compatible struct {
 	Format    engine.Format    `yaml:"format"`
 	Operation engine.Operation `yaml:"operation,omitempty"`
 	WebSocket string           `yaml:"websocket,omitempty"`
+	Stream    bool             `yaml:"stream,omitempty"`
 }
 
 // Uninspected is an operation on a provider host that carries no user data,
@@ -159,8 +162,11 @@ func (w WebSocket) Forwardable(typ string, data []byte) bool {
 			return false
 		}
 	}
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
+		return false
+	}
 	_, err := d.Token()
-	return err == nil && !d.More()
+	return err == io.EOF
 }
 
 // memberOfKind reports whether a scalar JSON token is of a member kind; an
@@ -303,7 +309,7 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				if !p.Operation.Valid() {
 					return nil, fmt.Errorf("%s: unknown operation %q", p.ID, p.Operation)
 				}
-				r, err := compile(Entry{ID: p.ID, URL: "http://compatible.invalid" + p.Path, Format: p.Format, Operation: p.Operation, Support: SupportSupported, WebSocket: p.WebSocket})
+				r, err := compile(Entry{ID: p.ID, URL: "http://compatible.invalid" + p.Path, Format: p.Format, Operation: p.Operation, Support: SupportSupported, WebSocket: p.WebSocket, Stream: p.Stream})
 				if err != nil {
 					return nil, fmt.Errorf("%s: %w", p.ID, err)
 				}

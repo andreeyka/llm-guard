@@ -38,7 +38,7 @@ func TestDocumentRoundTrip(t *testing.T) {
 		{domain.WireFormatGemini, `{"contents":[{"parts":[{"text":"TEXT"}]}]}`, `{"candidates":[{"content":{"parts":[{"text":"TEXT"}]}}]}`},
 	} {
 		var turn Turn
-		raw := []byte(`x\/y \u0026 ada@lab.test [~gZ12345678~]`)
+		raw := []byte(`x\/y \u0026 ada@lab.test [dlp:user:12345678]`)
 		before := bytes.ReplaceAll([]byte(tc.req), []byte("TEXT"), raw)
 		masked, e := turn.Mask(t.Context(), eng, domain.Mask, tc.format, before)
 		if e != nil {
@@ -61,8 +61,8 @@ func TestDocumentRoundTrip(t *testing.T) {
 
 // A restored snapshot can contain older tokens alongside newly minted ones.
 func TestMixedMarkerHistory(t *testing.T) {
-	const legacy = "~gDabc12345~"
-	const unknown = "~gDabc98765~"
+	const legacy = "<GODLP_DOMAIN_NAME_abc12345>"
+	const unknown = "<GODLP_DOMAIN_NAME_abc98765>"
 	var tr Turn
 	oldDomain, _ := domain.NewSecretText("old.test")
 	if err := tr.Snapshot.Pairs.Remember(legacy, oldDomain); err != nil {
@@ -83,7 +83,7 @@ func TestMixedMarkerHistory(t *testing.T) {
 	}
 
 	delta := func(s string) string { return wireDelta(domain.WireFormatOpenAIChat, 0, s) }
-	const first = "~gD"
+	const first = "<GODLP_DOMAIN_"
 	events := delta(first) + delta(strings.TrimPrefix(legacy, first)+" "+string(current)+" "+unknown)
 	got, err = io.ReadAll(protocol.NewWireStream(t.Context(), strings.NewReader(events), domain.WireFormatOpenAIChat, &tr, 2048))
 	if err != nil || string(got) != delta("old.test")+delta(" new.test "+unknown) {
@@ -126,12 +126,12 @@ func TestNestedArgumentsAndSignedParts(t *testing.T) {
 		f    domain.WireFormat
 		body string
 	}{
-		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"type":"function","function":{"name":"ada@lab.test","arguments":"{\"who\":\"ada@lab.test\",\"syntax\":\"x\\/y\"}"}}]}]}`},
-		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","name":"ada@lab.test","input":{"who":"ada@lab.test"}}]}]}`},
-		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionCall":{"name":"ada@lab.test","args":{"who":"ada@lab.test"}}}]}]}`},
+		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"type":"function","function":{"name":"synthetic","arguments":"{\"who\":\"ada@lab.test\",\"syntax\":\"x\\/y\"}"}}]}]}`},
+		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","name":"synthetic","input":{"who":"ada@lab.test"}}]}]}`},
+		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionCall":{"name":"synthetic","args":{"who":"ada@lab.test"}}}]}]}`},
 	} {
 		masked, e := tr.Mask(t.Context(), eng, domain.Mask, tc.f, []byte(tc.body))
-		if e != nil || bytes.Count(masked, []byte("ada@lab.test")) != 1 || !bytes.Contains(masked, []byte("[dlp:login:")) {
+		if e != nil || bytes.Contains(masked, []byte("ada@lab.test")) || !bytes.Contains(masked, []byte("[dlp:login:")) {
 			t.Fatal(tc.f, string(masked), e)
 		}
 	}
@@ -155,7 +155,7 @@ func TestToolFieldsBothDirectionsInput(t *testing.T) {
 		{domain.WireFormatGemini, `{"contents":[{"parts":[{"functionResponse":{"name":"synthetic","response":{"logs":[["ada@lab.test"],["leo@other.test"]]}}}]}]}`, "/contents/0/parts/0/functionResponse/response/logs/1/0"},
 		{domain.WireFormatOpenAIResponses, `{"tools":[{"type":"function","name":"synthetic","description":"ada@lab.test"}],"input":[{"type":"function_call","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}]}`, "/input/0/arguments/data/1"},
 		{domain.WireFormatClaude, `{"messages":[{"content":[{"type":"tool_use","input":{"subject":"ada@lab.test"}},{"type":"tool_result","content":[{"type":"text","text":"leo@other.test"}]}]}]}`, "/messages/0/content/1/content/0/text"},
-		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"id":"link","function":{"name":"synthetic","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}}]}]}`, "/messages/0/tool_calls/0/function/arguments/data/1"},
+		{domain.WireFormatOpenAIChat, `{"messages":[{"tool_calls":[{"id":"link","type":"function","function":{"name":"synthetic","arguments":"{\"data\":[\"ada@lab.test\",\"leo@other.test\"]}"}}]}]}`, "/messages/0/tool_calls/0/function/arguments/data/1"},
 	} {
 		tr := Turn{Key: domain.NewSessionKey(key)}
 		got, err := tr.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(tc.body))

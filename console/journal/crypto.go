@@ -25,6 +25,9 @@ type Key struct {
 // KeyProvider must be concurrency-safe. An epoch ID permanently identifies the
 // same key material; never replace a key while keeping its ID.
 type KeyProvider interface {
+	// FingerprintKey returns the stable 32-byte HMAC key for value fingerprints.
+	// It is independent of encryption epochs and never stored in journal.db.
+	FingerprintKey(context.Context) ([]byte, error)
 	Current(context.Context) (Key, error)
 	Lookup(context.Context, string) (Key, error)
 }
@@ -74,10 +77,47 @@ func unseal(k Key, id, kind string, b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return unsealWith(a, id, kind, k.ID, b)
+}
+
+// aeadCache belongs to one read or maintenance call, never to the Store.
+type aeadCache struct {
+	keys KeyProvider
+	m    map[string]cipher.AEAD
+	errs map[string]error
+}
+
+func (c *aeadCache) get(ctx context.Context, epoch string) (cipher.AEAD, error) {
+	if a, ok := c.m[epoch]; ok {
+		return a, nil
+	}
+	if err, ok := c.errs[epoch]; ok {
+		return nil, err
+	}
+	k, err := c.keys.Lookup(ctx, epoch)
+	var a cipher.AEAD
+	if err != nil || k.ID != epoch {
+		err = fmt.Errorf("%w: epoch %s", ErrKeyUnavailable, epoch)
+	} else {
+		a, err = aead(k)
+	}
+	if c.m == nil {
+		c.m = make(map[string]cipher.AEAD)
+		c.errs = make(map[string]error)
+	}
+	if err != nil {
+		c.errs[epoch] = err
+		return nil, err
+	}
+	c.m[epoch] = a
+	return a, nil
+}
+
+func unsealWith(a cipher.AEAD, id, kind, epoch string, b []byte) ([]byte, error) {
 	if len(b) < a.NonceSize()+a.Overhead() {
 		return nil, ErrCorrupt
 	}
-	p, err := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], associated(id, kind, k.ID))
+	p, err := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], associated(id, kind, epoch))
 	if err != nil {
 		return nil, ErrCorrupt
 	}
@@ -94,9 +134,11 @@ func (s *Store) putSecret(ctx context.Context, tx *sql.Tx, k Key, id, kind, valu
 
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	PrepareContext(context.Context, string) (*sql.Stmt, error)
 }
 
-func (s *Store) secret(ctx context.Context, q queryer, id, kind string) (string, error) {
+func (s *Store) secret(ctx context.Context, q queryer, cache *aeadCache, id, kind string) (string, error) {
 	if !disclose(ctx) {
 		return "", nil
 	}
@@ -108,11 +150,12 @@ func (s *Store) secret(ctx context.Context, q queryer, id, kind string) (string,
 		}
 		return "", err
 	}
-	k, err := s.keys.Lookup(ctx, epoch)
-	if err != nil || k.ID != epoch {
-		return "", fmt.Errorf("%w: epoch %s", ErrKeyUnavailable, epoch)
+	a, err := cache.get(ctx, epoch)
+	if err != nil {
+		return "", err
 	}
-	p, err := unseal(k, id, kind, b)
+	p, err := unsealWith(a, id, kind, epoch, b)
+	defer clear(p)
 	return string(p), err
 }
 func hitKind(id, field string) string {
@@ -123,7 +166,7 @@ func hitKind(id, field string) string {
 // EpochReferences counts retained encrypted cells. Retire an epoch only after
 // every writer has switched and this count is zero; expiry alone is insufficient.
 func (s *Store) EpochReferences(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT epoch,count(*) FROM (SELECT epoch FROM secrets UNION ALL SELECT epoch FROM versions) GROUP BY epoch")
+	rows, err := s.readDB.QueryContext(ctx, "SELECT epoch,count(*) FROM (SELECT epoch FROM secrets UNION ALL SELECT epoch FROM versions) GROUP BY epoch")
 	if err != nil {
 		return nil, err
 	}
@@ -140,41 +183,57 @@ func (s *Store) EpochReferences(ctx context.Context) (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-// Rewrap rotates one bounded batch atomically; callers repeat until references
-// to older epochs disappear. Failed authentication never overwrites a cell.
+var testHookBeforeRewrapSnapshot func()
+
+// Rewrap rotates one bounded batch. Candidates are authenticated in a snapshot;
+// conditional updates never overwrite cells replaced or pruned by another writer.
 func (s *Store) Rewrap(ctx context.Context) (err error) {
 	s.rewrapMu.Lock()
 	defer s.rewrapMu.Unlock()
+	if s.rewrapAfter == [2]int64{} {
+		s.rewrapPassFailed = false
+	}
 	defer func() {
 		if err != nil {
+			s.rewrapPassFailed = true
 			s.reportMaintenance(err)
-		} else if s.rewrapAfter == [2]int64{} {
+		} else if s.rewrapAfter == [2]int64{} && !s.rewrapPassFailed {
 			s.clearMaintenance()
 		}
 	}()
-	active, e := s.ActiveEpoch(ctx)
-	if e != nil {
-		return e
+	if testHookBeforeRewrapSnapshot != nil {
+		testHookBeforeRewrapSnapshot()
+	}
+	read, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer read.Rollback()
+	active, err := s.activeEpoch(ctx, read)
+	if err != nil {
+		return err
 	}
 	var needed bool
-	e = s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT seals FROM epoch_usage WHERE epoch=?),0)>? OR EXISTS(SELECT 1 FROM secrets WHERE epoch<>?) OR EXISTS(SELECT 1 FROM versions WHERE epoch<>?)`, active, SealBudget-256, active, active).Scan(&needed)
-	if e != nil {
-		return e
+	if err = read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM secrets WHERE epoch<>?) OR EXISTS(SELECT 1 FROM versions WHERE epoch<>?)`, active, active).Scan(&needed); err != nil {
+		return err
 	}
 	if !needed {
 		s.rewrapAfter = [2]int64{}
 		return nil
 	}
-	// Reserve the maximum batch before any seal, even if only part is used.
-	k, err := s.reserveKey(ctx, 256)
-	if err != nil {
-		return err
+	type cell struct {
+		table           int
+		row             int64
+		id, kind, epoch string
+		data, plaintext []byte
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	var ready []cell
+	defer func() {
+		for i := range ready {
+			clear(ready[i].plaintext)
+		}
+	}()
+	cache := aeadCache{keys: s.keys}
 	var failures error
 	cursors := s.rewrapAfter
 	for table := 0; table < 2; table++ {
@@ -182,21 +241,19 @@ func (s *Store) Rewrap(ctx context.Context) (err error) {
 		if table == 1 {
 			query = "SELECT rowid,rule_id,revision,epoch,yaml FROM versions WHERE rowid>? AND epoch<>? ORDER BY rowid LIMIT 128"
 		}
-		rows, e := tx.QueryContext(ctx, query, cursors[table], k.ID)
+		rows, e := read.QueryContext(ctx, query, cursors[table], active)
 		if e != nil {
 			return e
 		}
-		type cell struct {
-			row             int64
-			id, kind, epoch string
-			b               []byte
-		}
 		var cells []cell
 		for rows.Next() {
-			var c cell
-			if e = rows.Scan(&c.row, &c.id, &c.kind, &c.epoch, &c.b); e != nil {
+			c := cell{table: table}
+			if e = rows.Scan(&c.row, &c.id, &c.kind, &c.epoch, &c.data); e != nil {
 				rows.Close()
 				return e
+			}
+			if table == 1 {
+				c.id, c.kind = versionID(c.id, c.kind), "rule_yaml"
 			}
 			cells = append(cells, c)
 		}
@@ -210,47 +267,69 @@ func (s *Store) Rewrap(ctx context.Context) (err error) {
 		}
 		for _, c := range cells {
 			cursors[table] = c.row
-			old, e := s.keys.Lookup(ctx, c.epoch)
-			if e != nil || old.ID != c.epoch {
-				failures = errors.Join(failures, ErrKeyUnavailable)
-				continue
+			a, e := cache.get(ctx, c.epoch)
+			if e == nil {
+				c.plaintext, e = unsealWith(a, c.id, c.kind, c.epoch, c.data)
 			}
-			id, kind := c.id, c.kind
-			if table == 1 {
-				id, kind = versionID(c.id, c.kind), "rule_yaml"
-			}
-			p, e := unseal(old, id, kind, c.b)
 			if e != nil {
 				failures = errors.Join(failures, e)
+				s.rewrapPassFailed = true
 				continue
 			}
-			if table == 0 {
-				e = s.putSecret(ctx, tx, k, c.id, c.kind, string(p))
-			} else {
-				var b []byte
-				b, e = seal(k, id, kind, p)
-				if e == nil {
-					_, e = tx.ExecContext(ctx, "UPDATE versions SET epoch=?,yaml=? WHERE rule_id=? AND revision=?", k.ID, b, c.id, c.kind)
-				}
-			}
-			if e != nil {
-				return e
-			}
+			ready = append(ready, c)
+		}
+	}
+	// Release the snapshot before reserving a durable budget or waiting for a writer.
+	if err = read.Rollback(); err != nil {
+		return err
+	}
+	if len(ready) == 0 {
+		s.rewrapAfter = cursors
+		return failures
+	}
+	k, err := s.reserveKey(ctx, int64(len(ready)))
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	defer tx.Rollback()
+	for i := range ready {
+		c := &ready[i]
+		// The head may change after the snapshot. A committed reservation is
+		// never refunded, but a cell already in that epoch needs no new seal.
+		if c.epoch == k.ID {
+			clear(c.plaintext)
+			continue
+		}
+		data, e := seal(k, c.id, c.kind, c.plaintext)
+		clear(c.plaintext)
+		if e != nil {
+			return errors.Join(failures, e)
+		}
+		query := "UPDATE secrets SET epoch=?,data=? WHERE rowid=? AND epoch=? AND data=?"
+		if c.table == 1 {
+			query = "UPDATE versions SET epoch=?,yaml=? WHERE rowid=? AND epoch=? AND yaml=?"
+		}
+		if _, e = tx.ExecContext(ctx, query, k.ID, data, c.row, c.epoch, c.data); e != nil {
+			return errors.Join(failures, e)
 		}
 	}
 	if err = tx.Commit(); err != nil {
-		return err
+		return errors.Join(failures, err)
 	}
 	s.rewrapAfter = cursors
 	return failures
 }
 
-func (s *Store) revealHit(ctx context.Context, q queryer, h *Hit) error {
+func (s *Store) revealHit(ctx context.Context, q queryer, cache *aeadCache, h *Hit) error {
 	var err error
-	if h.Original, err = s.secret(ctx, q, h.FlowID, hitKind(h.ID, "original")); err != nil {
+	if h.Original, err = s.secret(ctx, q, cache, h.FlowID, hitKind(h.ID, "original")); err != nil {
 		return err
 	}
-	h.Path, err = s.secret(ctx, q, h.FlowID, hitKind(h.ID, "path"))
+	h.Path, err = s.secret(ctx, q, cache, h.FlowID, hitKind(h.ID, "path"))
 	return err
 }
 

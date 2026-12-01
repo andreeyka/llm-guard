@@ -60,7 +60,7 @@ func TestFragmentReplayParity(t *testing.T) {
 		raw    string
 	}{
 		{domain.WireFormatOpenAIResponses, later},
-		{domain.WireFormatOpenAIResponses, `{"input":[{"description":"ada@lab.test","content":"leo@other.test"}],"tools":{"description":"ada@lab.test","content":"leo@other.test"}}`},
+		{domain.WireFormatOpenAIResponses, `{"input":[{"description":"ada@lab.test","content":"leo@other.test"}],"tools":[{"description":"ada@lab.test","content":"leo@other.test"}]}`},
 		{domain.WireFormatClaude, `{"system":[{"type":"text","text":"ada@lab.test"}],"tools":` + schemaValue + `,"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"a/b~c":["ada@lab.test"]}}]}]}`},
 	} {
 		for i := 0; i < 2; i++ {
@@ -279,4 +279,61 @@ func TestFragmentErrorPrecedence(t *testing.T) {
 		}
 	}
 
+}
+
+func TestFragmentCacheItemsKeyNoCollision(t *testing.T) {
+	eng := testEngine(t)
+	c := cacheForFragments(t)
+
+	for _, tc := range []struct {
+		format domain.WireFormat
+		prime  string
+		bad    []string
+	}{
+		{
+			format: domain.WireFormatClaude,
+			prime:  `{"messages":[{"role":"user","content":"ok"}]}`,
+			bad: []string{
+				`{"messages":["messages"]}`,
+				`{"messages":[{"role":"user","content":"ok"},"messages"]}`,
+			},
+		},
+		{
+			format: domain.WireFormatOpenAIResponses,
+			prime:  `{"input":[{"role":"user","content":"ok"}]}`,
+			bad: []string{
+				`{"input":["input"]}`,
+				`{"input":[{"role":"user","content":"ok"},"input"]}`,
+			},
+		},
+	} {
+		// Cold cache: staged itemsKey must not collide with an array item holding the same JSON bytes.
+		for _, raw := range tc.bad {
+			var stock Turn
+			_, wantErr := stock.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(raw))
+			if wantErr == nil {
+				t.Fatalf("stock accepted invalid %s body: %s", tc.format, raw)
+			}
+			warm := Turn{Cache: c, Revision: "rev"}
+			if _, err := warm.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(raw)); err == nil {
+				t.Fatalf("cold cached turn accepted invalid %s body: %s", tc.format, raw)
+			}
+			warm.DiscardCache()
+		}
+
+		// Warm cache: publish a valid request so itemsKey is cached, then test the colliding payloads.
+		prime := Turn{Cache: c, Revision: "rev"}
+		if _, err := prime.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(tc.prime)); err != nil {
+			t.Fatalf("prime %s failed: %v", tc.format, err)
+		}
+		prime.PublishCache()
+
+		for _, raw := range tc.bad {
+			warm := Turn{Cache: c, Revision: "rev"}
+			if _, err := warm.Mask(t.Context(), eng, domain.Mask, tc.format, []byte(raw)); err == nil {
+				t.Fatalf("warm cached turn accepted invalid %s body: %s", tc.format, raw)
+			}
+			warm.DiscardCache()
+		}
+	}
 }

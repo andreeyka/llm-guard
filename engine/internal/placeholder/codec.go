@@ -15,7 +15,7 @@ import (
 const (
 	ownIDBytes      = 6
 	readableIDWidth = ownIDBytes * 4 / 3
-	compactIDWidth  = 8 // Old typed and tilde envelopes.
+	compactIDWidth  = 8 // Old typed envelopes.
 	readableStart   = "[dlp:"
 	legacyIDWidth   = 32
 	wideIDWidth     = 22
@@ -36,6 +36,7 @@ type ownFormat struct {
 	prefix string
 	width  int
 	fill   string
+	suffix string
 }
 
 var envelope, ownFormats = compileEnvelope()
@@ -47,7 +48,21 @@ var anchoredEnvelope = regexp.MustCompile(`\A(?:` + envelope.String() + `)`)
 // envelopeStarts are the bytes every envelope begins with. The grammar is an
 // alternation without a common literal prefix, so the regexp package cannot
 // skip ahead on its own and would run its slowest engine over every byte.
-const envelopeStarts = "<~["
+const envelopeStarts = "<["
+
+// Delimiters contains the opening and closing bytes of the supported formats.
+// Foreign envelopes share the angle delimiters of the legacy Go formats.
+var Delimiters = func() string {
+	var delimiters string
+	for _, format := range ownFormats {
+		for _, delimiter := range format.prefix[:1] + format.suffix {
+			if !strings.ContainsRune(delimiters, delimiter) {
+				delimiters += string(delimiter)
+			}
+		}
+	}
+	return delimiters
+}()
 
 func wireLabel(entity domain.EntityType) string {
 	return strings.ToUpper(string(entity))
@@ -60,7 +75,7 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 	for _, category := range mintCategories {
 		label := string(category)
 		legacyLabels = append(legacyLabels, label)
-		formats = append(formats, ownFormat{ownEnvelopeStart + label + "_", legacyIDWidth, "0"})
+		formats = append(formats, ownFormat{ownEnvelopeStart + label + "_", legacyIDWidth, "0", ">"})
 	}
 	typedLabels := make([]string, 0, len(entities))
 	readableLabels := make([]string, 0, len(entities))
@@ -70,7 +85,7 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 			panic("missing or oversized placeholder type name")
 		}
 		readableLabels = append(readableLabels, regexp.QuoteMeta(readable))
-		formats = append(formats, ownFormat{readableStart + readable + ":", readableIDWidth, "A"})
+		formats = append(formats, ownFormat{readableStart + readable + ":", readableIDWidth, "A", "]"})
 
 		label := wireLabel(entity)
 		if len(label) > maxTypeLabel {
@@ -78,13 +93,12 @@ func compileEnvelope() (*regexp.Regexp, []ownFormat) {
 		}
 		typedLabels = append(typedLabels, regexp.QuoteMeta(label))
 		prefix := ownEnvelopeStart + label + "_"
-		formats = append(formats, ownFormat{prefix, compactIDWidth, "A"}, ownFormat{prefix, wideIDWidth, "A"})
+		formats = append(formats, ownFormat{prefix, compactIDWidth, "A", ">"}, ownFormat{prefix, wideIDWidth, "A", ">"})
 	}
 	compactIDPattern := `[A-Za-z0-9_-]{` + strconv.Itoa(compactIDWidth) + `}`
 	expression := ownEnvelopeStart + "(?:(" + strings.Join(legacyLabels, "|") + ")_(" + legacyIDPattern +
 		")|(" + strings.Join(typedLabels, "|") + ")_(" + compactIDPattern + "|" + wideIDPattern +
 		"))>|<GDLP_(PII|SECRETS|PROMPT_INJECTION|OUTPUT_POLICY)_([0-9A-F]{12}(?:_[1-9][0-9]{0,18})?)>"
-	expression += `|~g([A-Za-z])(` + compactIDPattern + `)~`
 	expression += "|" + regexp.QuoteMeta(readableStart) + "(" + strings.Join(readableLabels, "|") + "):([A-Za-z0-9_-]{" + strconv.Itoa(readableIDWidth) + `})\]`
 	return regexp.MustCompile(expression), formats
 }
@@ -241,40 +255,18 @@ func findEnvelopes(text string, limit int, spend func(int) bool) [][]int {
 // is a continuation of the codec grammar, not another token scanner.
 func IncompleteOwnSuffix(text string) domain.ByteOffset {
 	window := max(0, len(text)-(MaxOwnTokenBytes-1))
-	last := strings.LastIndexAny(text[window:], "<~[")
+	last := strings.LastIndexAny(text[window:], envelopeStarts)
 	if last < 0 {
 		return domain.ByteOffset(len(text))
 	}
 	start := window + last
 	suffix := text[start:]
-	if suffix[0] == '~' {
-		// A closing delimiter belongs to the completed token, even at a chunk edge.
-		if start >= 11 {
-			if _, ok := Parse(text[start-11 : start+1]); ok {
-				return domain.ByteOffset(len(text))
-			}
-		}
-		if suffix == "~" || suffix == "~g" {
-			return domain.ByteOffset(start)
-		}
-		if strings.HasPrefix(suffix, "~g") && len(suffix) <= 11 {
-			completed := suffix + strings.Repeat("A", 11-len(suffix)) + "~"
-			if _, ok := Parse(completed); ok {
-				return domain.ByteOffset(start)
-			}
-		}
-		return domain.ByteOffset(len(text))
-	}
-	closing := ">"
-	if suffix[0] == '[' {
-		closing = "]"
-	}
 	for _, format := range ownFormats {
 		if strings.HasPrefix(format.prefix, suffix) {
 			return domain.ByteOffset(start)
 		}
 		if id, ok := strings.CutPrefix(suffix, format.prefix); ok && len(id) <= format.width {
-			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + closing
+			completed := suffix + strings.Repeat(format.fill, format.width-len(id)) + format.suffix
 			if _, ok := Parse(completed); ok {
 				return domain.ByteOffset(start)
 			}
@@ -291,8 +283,6 @@ func tokenAt(text string, match []int) Token {
 		typedID
 		foreignCategory
 		foreignID
-		tildeCode
-		tildeID
 		readableLabel
 		readableID
 	)
@@ -306,10 +296,6 @@ func tokenAt(text string, match []int) Token {
 		token.Type = labelTypes[group(readableLabel)]
 		token.Category = token.Type.Category()
 		token.ID = group(readableID)
-	case match[2*tildeCode] >= 0:
-		token.Type = codeTypes[group(tildeCode)]
-		token.Category = token.Type.Category()
-		token.ID = group(tildeID)
 	case match[2*legacyCategory] >= 0:
 		token.Category = domain.Category(group(legacyCategory))
 		token.ID = group(legacyID)

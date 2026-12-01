@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -304,7 +305,7 @@ func TestServicesEvaluateOnEngine(t *testing.T) {
 			t.Fatalf("endpoint %s: %+v %v", endpoint, d.Candidate, err)
 		}
 	}
-	ex, err := f.svc.Examples(edit, console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
+	ex, err := f.svc.Examples(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
 		Examples: []console.Example{{Text: "INV-12345", Expected: true}, {Text: "INV-12", Expected: false}, {Text: "nothing", Expected: true}}})
 	if err != nil || len(ex.Results) != 3 || !ex.Results[0].Passed || !ex.Results[1].Passed || ex.Results[2].Passed {
 		t.Fatalf("examples %+v %v", ex, err)
@@ -442,6 +443,9 @@ func TestContractTransport(t *testing.T) {
 	}
 	do := func(method, target, body string, bearer bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		if method != http.MethodGet {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		if bearer {
 			r.Header.Set("Authorization", "Bearer "+consoleKey)
 		}
@@ -561,7 +565,11 @@ func TestPathAdaptersAndStrictBodies(t *testing.T) {
 // historyFixture records catalog changes the way the proxy does.
 func historyFixture(t *testing.T, f *serviceFixture) *rulehistory.Store {
 	t.Helper()
-	h, err := rulehistory.Open(filepath.Join(t.TempDir(), "rules-history.db"))
+	historyDir := t.TempDir()
+	if err := os.Chmod(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, err := rulehistory.Open(filepath.Join(historyDir, "rules-history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +599,7 @@ func TestServicesAuditIdentity(t *testing.T) {
 	historyFixture(t, f)
 	// A legacy client sends a forged actor header through the L console.
 	legacy := legacyHandler(WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
-	h := RequireKey(legacy, hexKey(consoleKey), time.Now, console.SessionPolicy{})
+	h := RequireKey(legacy, hexKey(consoleKey), time.Now)
 	r := httptest.NewRequest("PUT", "/api/v1/rules/email/action", strings.NewReader(`{"action":"observe","reason":"legacy"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer "+consoleKey)

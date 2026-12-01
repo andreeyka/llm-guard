@@ -59,63 +59,114 @@ const (
 	defaultJournalTT = 30 * 24 * time.Hour // same retention as the proxy journal
 )
 
-// openJournal opens the configured journal once per plugin instance. The
-// journal outlives reconfiguration; changing journal.store or journal.dir
-// takes effect after a restart (counted as journal_reconfigure_ignored).
-// A journal that cannot be opened leaves traffic running unless audit is
-// required: events are observability, the protection does not depend on them.
-func (p *Plugin) openJournal(ctx context.Context, cfg Config) (engine.Fingerprinter, bool) {
+// journalCandidate owns a fresh journal until the runtime accepts it.
+type journalCandidate struct {
+	j                  Journal
+	key, fault         string
+	ignored, committed bool
+	once               sync.Once
+}
+
+func (p *Plugin) prepareJournal(ctx context.Context, cfg Config) (*journalCandidate, engine.Fingerprinter, error) {
 	p.journalMu.Lock()
 	defer p.journalMu.Unlock()
-	want := cfg.Journal.Store + "\x00" + cfg.DataDir + "\x00" + cfg.Journal.Dir
+	c := &journalCandidate{key: cfg.Journal.Store + "\x00" + cfg.DataDir + "\x00" + cfg.Journal.Dir}
 	if cfg.Journal.Store == journalOff {
-		return nil, true
+		return c, nil, nil
 	}
 	if p.journal != nil {
-		if p.journalKey != want {
-			p.counters.inc("journal_reconfigure_ignored")
-		}
-		return p.journal.Fingerprinter(), true
+		c.ignored = p.journalKey != c.key
+		return c, p.journal.Fingerprinter(), nil
 	}
 	journalsMu.RLock()
 	f, ok := journals[cfg.Journal.Store]
 	journalsMu.RUnlock()
 	if !ok {
-		p.journalFault = "journal_unknown_store"
-		return nil, !cfg.Failure.AuditRequired
+		c.fault = "journal_unknown_store"
+	} else {
+		var err error
+		c.j, err = f(ctx, JournalSpec{DataDir: cfg.DataDir, Config: cfg.Journal})
+		if err != nil || c.j == nil {
+			c.fault = "journal_unavailable"
+			p.counters.inc("journal_unavailable")
+		}
 	}
-	j, err := f(ctx, JournalSpec{DataDir: cfg.DataDir, Config: cfg.Journal})
-	if err != nil || j == nil {
-		p.journalFault = "journal_unavailable"
-		p.counters.inc("journal_unavailable")
-		return nil, !cfg.Failure.AuditRequired
+	if c.fault != "" {
+		c.discard()
+		c.j = nil
+		if cfg.Failure.AuditRequired {
+			return c, nil, &engine.Fault{Code: "journal_unavailable"}
+		}
+		return c, nil, nil
 	}
-	p.journal, p.journalKey, p.journalFault = j, want, ""
-	p.events.add(journalSinkName, j, cfg.Journal.Queue)
-	return j.Fingerprinter(), true
+	return c, c.j.Fingerprinter(), nil
 }
 
-// applyJournal follows the accepted configuration: the audit mode of the
-// event fan-out, and closing (with drain) a journal the configuration
-// turned off. It runs only after a reconfiguration was accepted.
-func (p *Plugin) applyJournal(cfg Config) {
+// commitJournal runs under p.gate and attaches only an accepted candidate.
+func (p *Plugin) commitJournal(c *journalCandidate, cfg Config) {
+	if c == nil {
+		return
+	}
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+	p.journalFault = c.fault
+	if c.j != nil {
+		p.journal, p.journalKey = c.j, c.key
+		p.events.add(journalSinkName, c.j, cfg.Journal.Queue)
+	}
+	c.committed = true
+}
+
+func (c *journalCandidate) discard() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		if c.j != nil && !c.committed {
+			guarded(func() { _ = c.j.Close() })
+		}
+	})
+}
+
+// hasJournal reports whether a journal handle is currently open.
+func (p *Plugin) hasJournal() bool {
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+	return p.journal != nil
+}
+
+// applyAudit updates the event fan-out's synchronous audit settings for an
+// accepted configuration without closing the journal.
+func (p *Plugin) applyAudit(cfg Config) {
 	p.events.setAudit(cfg.Failure.AuditRequired, cfg.Journal.AuditTimeout, cfg.Journal.AuditConcurrency)
-	if cfg.Journal.Store == journalOff {
-		p.closeJournal()
+}
+
+// detachJournal detaches the journal from the plugin and event fan-out, lets
+// its async queue drain, and returns the detached handle so the caller can
+// close it once any draining portal readers have finished.
+func (p *Plugin) detachJournal() Journal {
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+	j := p.journal
+	if j == nil {
+		return nil
+	}
+	p.events.remove(journalSinkName)
+	p.journal = nil
+	p.journalKey = ""
+	return j
+}
+
+func closeJournalHandle(j Journal) {
+	if j != nil {
+		guarded(func() { _ = j.Close() })
 	}
 }
 
 // closeJournal detaches the journal from the fan-out, lets its queue drain
 // and closes it.
 func (p *Plugin) closeJournal() {
-	p.journalMu.Lock()
-	defer p.journalMu.Unlock()
-	if p.journal == nil {
-		return
-	}
-	p.events.remove(journalSinkName)
-	guarded(func() { _ = p.journal.Close() })
-	p.journal = nil
+	closeJournalHandle(p.detachJournal())
 }
 
 // JournalStatus is the secret-free journal summary of the status page.

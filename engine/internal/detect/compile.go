@@ -12,6 +12,7 @@ import (
 
 type compiledRule struct {
 	scope                    *compiledScope
+	immutable                bool
 	field                    *fieldSelector
 	anchorPlan, opaqueAnchor *anchorPlan
 	rule                     catalog.Rule
@@ -90,6 +91,10 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		return compiledRule{}, e
 	}
 	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, order: order}
+	c.immutable = rule.Category == domain.CategorySecrets
+	if rule.Scope.Immutable != nil {
+		c.immutable = *rule.Scope.Immutable
+	}
 	c.scope, err = compileScope(rule)
 	if err != nil {
 		return compiledRule{}, err

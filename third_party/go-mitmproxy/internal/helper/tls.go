@@ -19,7 +19,7 @@ func GetTlsKeyLogWriter() io.Writer {
 			return
 		}
 
-		writer, err := os.OpenFile(logfile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+		writer, err := os.OpenFile(logfile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
 			log.Debugf("getTlsKeyLogWriter OpenFile error: %v", err)
 			return

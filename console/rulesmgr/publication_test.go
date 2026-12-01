@@ -17,11 +17,11 @@ func TestPublicationFailureRollsBackConsole(t *testing.T) {
 	rejected := errors.New("engine reload failed")
 	var observed Change
 	m.OnChange(func(c Change) { observed = c })
-	m.SetPublisher(func(c Change) error {
+	m.SetPublisher(func(c Change) (func() error, error) {
 		if m.Snapshot() != before {
 			t.Fatal("published before engine accepted")
 		}
-		return rejected
+		return nil, rejected
 	})
 	_, err = m.SaveRule([]byte(inventory), "")
 	if !errors.Is(err, rejected) || m.Snapshot() != before || observed.Failure != rejected {
@@ -31,7 +31,7 @@ func TestPublicationFailureRollsBackConsole(t *testing.T) {
 	if err != nil || disk.Snapshot().Revision != before.Revision {
 		t.Fatal("failed edit persisted", err)
 	}
-	m.SetPublisher(func(Change) error { return nil })
+	m.SetPublisher(func(Change) (func() error, error) { return nil, nil })
 	if _, err = m.SaveRule([]byte(inventory), ""); err != nil {
 		t.Fatal(err)
 	}
@@ -52,12 +52,12 @@ func TestRejectedExpiryCanRetry(t *testing.T) {
 	}
 	before := m.Snapshot()
 	rejected := errors.New("reload failed")
-	m.SetPublisher(func(Change) error { return rejected })
+	m.SetPublisher(func(Change) (func() error, error) { return nil, rejected })
 	now = now.Add(2 * time.Hour)
 	if err = m.expire(); !errors.Is(err, rejected) || m.Snapshot() != before {
 		t.Fatal(err)
 	}
-	m.SetPublisher(func(Change) error { return nil })
+	m.SetPublisher(func(Change) (func() error, error) { return nil, nil })
 	if err = m.expire(); err != nil || len(m.Snapshot().Expires) != 0 {
 		t.Fatal("expiry retry failed", err)
 	}

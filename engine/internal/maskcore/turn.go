@@ -82,7 +82,7 @@ func (t *Turn) mint(ctx context.Context, v domain.Value, before string) (domain.
 		return "", err
 	}
 	if v.Structure != "" || t.Style.Aliases {
-		token, ok, err := t.alias(v, before)
+		token, ok, err := t.alias(ctx, v, before)
 		if ok || err != nil {
 			return token, err
 		}
@@ -99,7 +99,7 @@ func (t *Turn) mint(ctx context.Context, v domain.Value, before string) (domain.
 
 // alias issues the first generated alias that is neither the value itself,
 // nor a word of the request, nor a form another value already owns.
-func (t *Turn) alias(v domain.Value, before string) (domain.Placeholder, bool, error) {
+func (t *Turn) alias(ctx context.Context, v domain.Value, before string) (domain.Placeholder, bool, error) {
 	for n := range alias.Attempts {
 		c, ok := alias.Generate(t.Key, v, before, t.Style.AliasDomain, n)
 		if !ok {
@@ -110,7 +110,7 @@ func (t *Turn) alias(v domain.Value, before string) (domain.Placeholder, bool, e
 		}
 		token := domain.Placeholder(c.Display)
 		if _, issued := t.Snapshot.Pairs.Lookup(token); !issued {
-			taken, err := t.literals.contains(c.Forms)
+			taken, err := t.literals.contains(ctx, c.Forms)
 			if err != nil {
 				return "", false, err
 			}
@@ -318,10 +318,11 @@ func (t *Turn) PairOrigin(k domain.Placeholder) (domain.RuleID, domain.EntityTyp
 
 // literalIndex holds the text of every field of the request, so an alias is
 // never a word the request already contains. It reads the request on first
-// use; large input is indexed once, short input is cheaper to scan directly.
+// use; repeated lookups are indexed after a bounded amount of linear scanning.
 type literalIndex struct {
 	fill     func(*literalIndex) error
 	text     []byte
+	scanned  int
 	suffixes *suffixarray.Index
 }
 
@@ -344,7 +345,10 @@ func (r *literalIndex) add(text string) {
 	r.text = append(r.text, strings.ToLower(text)...)
 }
 
-func (r *literalIndex) contains(forms map[string]string) (bool, error) {
+// linearScanFactor bounds the work before repeated lookups justify an index.
+const linearScanFactor = 8
+
+func (r *literalIndex) contains(ctx context.Context, forms map[string]string) (bool, error) {
 	if r == nil {
 		return false, nil
 	}
@@ -354,12 +358,23 @@ func (r *literalIndex) contains(forms map[string]string) (bool, error) {
 			return false, err
 		}
 	}
-	if len(r.text) > 2048 && r.suffixes == nil {
-		r.suffixes = suffixarray.New(r.text)
-	}
 	for form := range forms {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		word := []byte(strings.ToLower(form))
-		if r.suffixes != nil && len(r.suffixes.Lookup(word, 1)) > 0 || r.suffixes == nil && bytes.Contains(r.text, word) {
+		if r.suffixes == nil && len(r.text) > 2048 && r.scanned >= linearScanFactor*len(r.text) {
+			r.suffixes = suffixarray.New(r.text)
+		}
+		if r.suffixes != nil {
+			if len(r.suffixes.Lookup(word, 1)) > 0 {
+				return true, nil
+			}
+			continue
+		}
+		// Saturate the counter for short bodies, which never need an index.
+		r.scanned = min(r.scanned+len(r.text), linearScanFactor*len(r.text))
+		if bytes.Contains(r.text, word) {
 			return true, nil
 		}
 	}

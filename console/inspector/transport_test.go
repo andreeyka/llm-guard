@@ -54,7 +54,7 @@ func TestTransportMountsUnderConfiguredPaths(t *testing.T) {
 	}
 	// The key protects the API at the moved session path too.
 	key := hexKey(consoleKey)
-	auth := RequireKey(h, key, time.Now, console.SessionPolicy{LocalTTL: time.Hour})
+	auth := RequireKey(h, key, time.Now)
 	w := httptest.NewRecorder()
 	auth.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/guard/api/status", nil))
 	if w.Code != 401 {
@@ -64,7 +64,7 @@ func TestTransportMountsUnderConfiguredPaths(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	auth.ServeHTTP(w, r)
-	if c := w.Result().Cookies(); w.Code != 204 || len(c) != 1 || c[0].MaxAge != 3600 {
+	if c := w.Result().Cookies(); w.Code != 204 || len(c) != 1 || c[0].MaxAge != 7*24*3600 {
 		t.Fatalf("session: %d %+v", w.Code, c)
 	}
 }

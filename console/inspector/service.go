@@ -28,6 +28,7 @@ type Services struct {
 	instance string
 	host     string
 	scopes   map[console.Operation][]console.Scope
+	ops      map[console.Operation]operation
 }
 
 var (
@@ -55,6 +56,7 @@ func NewServices(instance, host string, reader Reader, status func() Status, opt
 	for _, r := range console.Routes {
 		s.scopes[r.Operation] = r.RequiredScopes
 	}
+	s.ops = s.operations()
 	return s
 }
 

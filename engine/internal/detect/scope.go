@@ -13,6 +13,7 @@ import (
 // ones shown in the journal; Key and Structure select field rules.
 type FieldContext struct {
 	Endpoint, Path string
+	Immutable      bool
 	// Key is the JSON member that holds the value; empty for protocol text.
 	Key string
 	// Structure is set for a value assembled from JSON numbers.
@@ -45,6 +46,9 @@ func compileFieldSelector(f *catalog.FieldSelector) *fieldSelector {
 // text; a field rule reads only the values its selector names. A structure is
 // not text: only the field rules for that structure read it.
 func (r *compiledRule) reads(field *FieldContext, key string) bool {
+	if field != nil && field.Immutable && !r.immutable {
+		return false
+	}
 	switch {
 	case r.field == nil:
 		return field == nil || field.Structure == ""
@@ -84,7 +88,7 @@ func pathPattern(pattern string) string {
 }
 
 func compileScope(rule catalog.Rule) (*compiledScope, error) {
-	if rule.Scope.IsZero() {
+	if len(rule.Scope.Endpoints) == 0 && len(rule.Scope.Paths) == 0 && len(rule.Scope.ExcludePaths) == 0 {
 		return nil, nil
 	}
 	var s compiledScope

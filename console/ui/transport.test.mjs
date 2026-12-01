@@ -68,3 +68,30 @@ test('existing rule source retains the editor identity', () => {
  assert.equal(info.id, 'email')
  assert.equal(info.builtin, true)
 })
+
+test('L logout sends the CSRF proof from login and cookie restore', async () => {
+  const previousDocument = globalThis.document
+  try {
+    for (const restore of [false, true]) {
+      const proof = restore ? 'restored-proof' : 'login-proof', calls = []
+      globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'L', base_path: '/api/' }) }) }
+      globalThis.fetch = async (url, init = {}) => {
+        calls.push({ url: String(url), init })
+        const isSession = String(url).endsWith('/session')
+        return { ok: !isSession || init.method === 'POST' || init.method === 'DELETE' || restore,
+          status: 204, headers: new Headers({ 'X-CSRF-Token': proof }),
+          json: async () => ({ scopes: ['read'], operations: [] }) }
+      }
+      const local = await import('./web/transport.js?logout=' + restore)
+      await new Promise(resolve => setImmediate(resolve))
+      if (!restore) await local.login('local-key')
+      assert(local.isAuthenticated())
+      await local.logout()
+      const call = calls.at(-1)
+      assert.equal(call.init.method, 'DELETE')
+      assert.equal(call.init.credentials, 'same-origin')
+      assert.equal(call.init.headers?.['X-CSRF-Token'], proof)
+      assert.equal(local.isAuthenticated(), false)
+    }
+  } finally { globalThis.document = previousDocument }
+})

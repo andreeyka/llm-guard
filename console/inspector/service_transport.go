@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -66,7 +67,7 @@ func (s *Services) operations() map[console.Operation]operation {
 // into the operation's typed request; the response is its typed DTO. Service
 // errors become a Problem; the error result is for a broken envelope only.
 func (s *Services) Call(ctx context.Context, req console.OperationRequest) (console.OperationResponse, error) {
-	op, ok := s.operations()[req.Operation]
+	op, ok := s.ops[req.Operation]
 	if !ok {
 		p, _ := console.ProblemFor(console.Fail(console.ErrNotFound, "unknown operation"))
 		return console.OperationResponse{Meta: s.meta(), Problem: &p}, nil
@@ -268,7 +269,7 @@ func (s *Services) ContractHandler(base string, authenticate Authenticator) (htt
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	for _, op := range s.operations() {
+	for _, op := range s.ops {
 		if op.route.Authentication != console.AuthSession || !hasSurface(op.route, console.SurfaceListener) || !s.installed(op.route.Operation) {
 			continue
 		}
@@ -303,9 +304,14 @@ func (s *Services) serveOperation(op operation, authenticate Authenticator) http
 		}
 		ctx = console.WithRemoteAddress(ctx, r.RemoteAddr)
 		var body []byte
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if !sameOrigin(r) {
 				fail(console.Fail(console.ErrForbidden, "cross-site request"))
+				return
+			}
+			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || media != "application/json" {
+				fail(&console.ServiceError{Kind: console.ErrInvalid, Field: "content_type", Message: "application/json is required"})
 				return
 			}
 			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxContractBody))

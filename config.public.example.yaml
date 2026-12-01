@@ -13,6 +13,7 @@ listen: 0.0.0.0:8080
 admin: {listen: '0.0.0.0:443'}
 tls:
   acme_ip:
+    # Replace with the server's public IP; documentation-range addresses are rejected.
     ip: 203.0.113.10            # public IP for the certificate (the NAT address, not the local one)
     # directory: https://acme-staging-v02.api.letsencrypt.org/directory   # trials without rate limits
     # profile: shortlived       # Let's Encrypt issues IP certificates only under this ~160h profile
@@ -25,6 +26,7 @@ tls:
 mode: mask
 mask_style: classic  # classic | enhanced
 on_unsupported: block  # default; pass forwards unmasked requests (unsafe)
+provider_credentials: block  # reject provider/MCP credentials in request bodies
 ca_dir: .llm-guard-ca
 # One owner per proxy with a stable name, as in config.production.example.yaml:
 # continuations (previous_response_id, also inside a WebSocket session) need

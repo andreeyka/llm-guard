@@ -20,7 +20,11 @@ import (
 // GODEBUG setting is read once, at init.
 func TestExtendedConnectRefused(t *testing.T) {
 	enabled := strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1")
-	srv := httptest.NewUnstartedServer(&attacker{})
+	p, err := NewProxy(&Options{CaRootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(p.attacker)
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	defer srv.Close()

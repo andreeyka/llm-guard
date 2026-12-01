@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -386,7 +387,7 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 		if f.Structure != "" {
 			fe.Field.SourceParts = spans(f.PartSpans())
 		}
-		ctx := detect.FieldContext{Endpoint: in.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure}
+		ctx := detect.FieldContext{Endpoint: in.endpoint, Path: f.Path, Key: f.Key, Structure: f.Structure, Immutable: f.Immutable}
 		var applied []domain.Finding
 		for i, engine := range engines {
 			res, err := engine.DetectField(ev.ctx, f.Text, budgets[i], ctx)
@@ -517,6 +518,9 @@ func (ev evaluation) examples(r ExamplesRequest) ([]ExampleResult, *HitExampleRe
 	}
 	out := make([]ExampleResult, 0, len(r.Cases))
 	for _, c := range r.Cases {
+		if err := ev.ctx.Err(); err != nil {
+			return nil, nil, contextFault(StageEvaluate, err)
+		}
 		in, f := ev.caseInput(c.Document, c.EndpointID, c.Sample)
 		if f != nil {
 			return nil, nil, f
@@ -528,7 +532,7 @@ func (ev evaluation) examples(r ExamplesRequest) ([]ExampleResult, *HitExampleRe
 		res := ExampleResult{Name: c.Name}
 		for _, fe := range fields {
 			if !fe.Coverage.Complete {
-				return nil, nil, &Fault{Code: CodeWorkBudget, Stage: StageEvaluate, Reason: fe.Coverage.Reason}
+				return nil, nil, &Fault{Code: cmp.Or(fe.Coverage.Reason, CodeWorkBudget), Stage: StageEvaluate, Reason: fe.Coverage.Reason}
 			}
 			for _, finding := range fe.Findings {
 				if r.RuleID == "" || finding.RuleID == r.RuleID {
@@ -549,6 +553,9 @@ func (ev evaluation) draft(r DraftRequest) ([]BacktestResult, *Fault) {
 	}
 	out := make([]BacktestResult, 0, len(r.Cases))
 	for _, c := range r.Cases {
+		if err := ev.ctx.Err(); err != nil {
+			return nil, contextFault(StageEvaluate, err)
+		}
 		in, f := ev.caseInput(c.Document, c.EndpointID, c.Sample)
 		if f != nil {
 			return nil, f
@@ -576,7 +583,7 @@ func (ev evaluation) privateCopy(r PrivateCopyRequest) (*PrivateCopyResult, *Fau
 	}
 	turn := maskcore.Turn{Endpoint: in.endpoint, Snapshot: snap}
 	body := r.Document.Body
-	found, err := maskcore.Reveals(ev.ctx, ev.primary.set.Engine, body, &turn, len(body)+1)
+	found, err := maskcore.Reveals(ev.ctx, ev.primary.set.Engine, body, &turn, len(body)+1, ev.primary.work.Limits(len(body)))
 	if err != nil {
 		if ev.ctx.Err() != nil {
 			return nil, contextFault(StageEvaluate, ev.ctx.Err())
@@ -630,7 +637,7 @@ func (ev evaluation) hitExample(r HitExampleRequest) (*HitExampleResult, *Fault)
 		return nil, invalid("hit span")
 	}
 	budget, _ := domain.NewWorkBudget(ev.primary.work.Limits(len(text)))
-	found, err := ev.primary.set.Engine.DetectField(ev.ctx, text, budget, detect.FieldContext{Endpoint: in.endpoint, Path: field.Path, Key: field.Key})
+	found, err := ev.primary.set.Engine.DetectField(ev.ctx, text, budget, detect.FieldContext{Endpoint: in.endpoint, Path: field.Path, Key: field.Key, Immutable: field.Immutable})
 	if err != nil {
 		return nil, coreFault(StageEvaluate, err)
 	}
@@ -662,6 +669,9 @@ func boundary(s string, i int) bool { return i == len(s) || utf8.RuneStart(s[i])
 // hitRule is the rule that produced the hit: an isolated historical YAML
 // rule, or the compiled rule of the primary policy.
 func (ev evaluation) hitRule(r HitExampleRequest) (catalog.Rule, *Fault) {
+	if uint64(len(r.RuleYAML)) > ev.primary.budget.MaxBodyBytes {
+		return catalog.Rule{}, invalid("rule yaml exceeds the body limit")
+	}
 	if len(r.RuleYAML) > 0 {
 		rule, err := catalog.DecodeRule(r.RuleYAML)
 		if err != nil {
@@ -698,8 +708,31 @@ func compoundSnippet(ctx context.Context, text string, start, end int, others []
 	if err != nil {
 		return "", 0, false
 	}
-	for _, span := range re.FindAllStringIndex(text, -1) {
-		ms, me := span[0], span[1]
+	// A match containing the hit and fitting limit lies entirely in this
+	// window. Do not collect unrelated matches across the whole field.
+	winStart, winEnd := max(0, end-limit), min(len(text), start+limit)
+	for winStart > 0 && !utf8.RuneStart(text[winStart]) {
+		winStart--
+	}
+	for winEnd < len(text) && !utf8.RuneStart(text[winEnd]) {
+		winEnd++
+	}
+	// Keep one surrounding rune so anchors and word boundaries inside the
+	// eligible window see the original field context. A match covering the hit
+	// and reaching an artificial edge exceeds limit and is rejected below.
+	if winStart > 0 {
+		_, size := utf8.DecodeLastRuneInString(text[:winStart])
+		winStart -= size
+	}
+	if winEnd < len(text) {
+		_, size := utf8.DecodeRuneInString(text[winEnd:])
+		winEnd += size
+	}
+	if ctx.Err() != nil {
+		return "", 0, false
+	}
+	for _, span := range re.FindAllStringIndex(text[winStart:winEnd], -1) {
+		ms, me := winStart+span[0], winStart+span[1]
 		if ms > start || end > me || me-ms > limit {
 			continue
 		}
@@ -781,6 +814,9 @@ func wordSnippet(text string, start, end int, others []domain.Finding, rule doma
 }
 
 func (ev evaluation) editor(r EditorRequest) (*EditorResult, *Fault) {
+	if uint64(len(r.RuleYAML)) > ev.primary.budget.MaxBodyBytes {
+		return nil, invalid("rule yaml exceeds the body limit")
+	}
 	out := &EditorResult{}
 	if r.IncludeRegistries {
 		registries(out)

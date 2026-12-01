@@ -268,11 +268,12 @@ func (s *Services) status() Status {
 }
 
 func (s *Services) Status(ctx context.Context, req console.Request) (console.HealthStatus, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpHealthStatus); err != nil {
+	p, err := s.authorize(ctx, req.Meta, console.OpHealthStatus)
+	if err != nil {
 		return console.HealthStatus{}, err
 	}
 	st := s.status()
-	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), PolicyRevision: st.PolicyRevision, Healthy: true,
+	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), PolicyRevision: visiblePolicyRevision(st.PolicyRevision, has(p, console.ScopeReveal)), Healthy: true,
 		Capture: console.CapturePolicy{StoreOriginals: st.StoreOriginals, StoreBodies: st.StoreBodies, BodyLimitBytes: int64(st.BodyLimitBytes),
 			HitLimit: journal.HitLimit, HitDetailLimitBytes: journal.BodyLimit, RetentionSeconds: st.RetentionSeconds},
 		Dropped: st.Dropped, DiskBytes: st.DiskBytes, Problems: []console.Problem{}}
@@ -387,7 +388,7 @@ func (s *Services) Alerts(ctx context.Context, req console.Request) (console.Ale
 	}
 	st := s.h.alerts()
 	out := console.AlertsStatus{Meta: s.meta(), Active: st.Active, Alerts: []console.Alert{},
-		Webhook: console.WebhookStatus{Configured: st.Webhook.Configured, Failures: st.Webhook.Failures, LastError: st.Webhook.LastError}}
+		Webhook: console.WebhookStatus{Configured: st.Webhook.Configured, Failures: st.Webhook.Failures, LastError: st.Webhook.LastError, LastErrorAt: st.Webhook.LastErrorAt.UTC(), LastSuccessAt: st.Webhook.LastSuccessAt.UTC()}}
 	for _, a := range st.Alerts {
 		out.Alerts = append(out.Alerts, console.Alert{Kind: a.Kind, Rule: a.Rule, Severity: a.Severity, Message: a.Message, At: a.At.UTC(), Resolved: a.Resolved})
 	}

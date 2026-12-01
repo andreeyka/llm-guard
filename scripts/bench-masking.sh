@@ -35,6 +35,8 @@ fail() {
 	exit 2
 }
 
+[[ $base != -* ]] || fail "invalid base revision: $base"
+
 [[ $rounds =~ ^[1-9][0-9]*$ ]] || fail "rounds must be a positive integer, got '$rounds'"
 [[ $max_slowdown =~ ^-?[0-9]+$ ]] || fail "MAX_SLOWDOWN must be an integer, got '$max_slowdown'"
 compare() {
@@ -75,6 +77,7 @@ fi
 [[ $(uname -s) == Linux ]] || fail "thread CPU time (cpu-ns/op) needs Linux; this is $(uname -s)"
 
 root=$(git rev-parse --show-toplevel)
+base=$(git -C "$root" rev-parse --verify --end-of-options "$base^{commit}") || fail "unknown base revision"
 work=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/bench-masking.XXXXXX")
 cleanup() {
 	git -C "$root" worktree remove --force "$work/base" >/dev/null 2>&1 || true

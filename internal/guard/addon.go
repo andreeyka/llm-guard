@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -157,6 +156,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		endpoint, known = path, true
 	} else if known && endpoint.Format == "auto" && compatible {
 		endpoint.Format = path.Format
+		endpoint.Stream = endpoint.Stream || path.Stream
 	}
 	// On a provider host, an operation the registry does not list is
 	// refused when it carries a body or opens a WebSocket session, unless
@@ -201,7 +201,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	if unregistered || endpoint.Support == endpoints.SupportFiles {
-		a.finish(f, engine.Delivery{Outcome: engine.DeliveryRejected})
+		a.finish(f, upgradeDelivery(f))
 		return
 	}
 	// A WebSocket session to an operation whose registry entry names a
@@ -213,7 +213,15 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	a.unsupported(f, "websocket_unsupported")
-	a.finish(f, engine.Delivery{Outcome: engine.DeliveryRejected})
+	a.finish(f, upgradeDelivery(f))
+}
+
+// upgradeDelivery reports whether admission refused an unrelayed upgrade.
+func upgradeDelivery(f *proxy.Flow) engine.Delivery {
+	if f.Response != nil {
+		return engine.Delivery{Outcome: engine.DeliveryRejected, StatusCode: f.Response.StatusCode}
+	}
+	return engine.Delivery{Outcome: engine.DeliverySucceeded}
 }
 
 // endpointID is the engine endpoint: the catalog ID, or the compatible
@@ -238,7 +246,7 @@ func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 	}
 	// A body forwarded unread is measured for the journal only as it
 	// streams by, and only without a content coding.
-	if enc := f.Request.Header.Get("Content-Encoding"); enc == "" || enc == "identity" {
+	if cs, err := codings(f.Request.Header); err == nil && len(cs) == 0 {
 		fl.requestSize = &requestSizeReader{src: r}
 		return fl.requestSize
 	}
@@ -263,15 +271,18 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "unsupported_operation")
 		return
 	}
-	enc := req.Header.Get("Content-Encoding")
-	if enc == "" || enc == "identity" {
+	cs, e := codings(req.Header)
+	if e == nil && len(cs) == 0 {
 		fl.requestBytes = new(uint64(len(req.Body)))
 	}
 	if !jsonMedia(req.Header) {
 		a.unsupported(f, "unsupported_media_type")
 		return
 	}
-	body, e := decode(req.Body, enc, a.cfg.MaxBodyBytes)
+	var body []byte
+	if e == nil {
+		body, e = decode(req.Body, cs, a.cfg.MaxBodyBytes)
+	}
 	if e != nil {
 		reason := "invalid_encoding"
 		switch {
@@ -298,7 +309,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 		return
 	}
 	fl.format = format
-	streaming := meta.Stream || strings.HasSuffix(req.URL.Path, ":streamGenerateContent")
+	streaming := meta.Stream || fl.endpoint.Stream
 	if fault := a.begin(f, fl, streaming); fault != nil {
 		a.unsupported(f, fault.Code)
 		return
@@ -315,12 +326,13 @@ func (a *Addon) Request(f *proxy.Flow) {
 			a.unsupported(f, "signed_body")
 			return
 		}
-		wire, e := encode(res.Body, enc)
+		wire, e := encode(res.Body, cs)
 		if e != nil {
 			a.unsupported(f, "encoding_failed")
 			return
 		}
 		req.Body = wire
+		setCodings(req.Header, cs)
 		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
 	fl.forwarded = true
@@ -398,8 +410,11 @@ func (a *Addon) Response(f *proxy.Flow) {
 		return
 	}
 	res := f.Response
-	enc := res.Header.Get("Content-Encoding")
-	body, e := decode(res.Body, enc, a.cfg.MaxBodyBytes)
+	cs, e := codings(res.Header)
+	var body []byte
+	if e == nil {
+		body, e = decode(res.Body, cs, a.cfg.MaxBodyBytes)
+	}
 	if e != nil {
 		fl.degrade("uninspected_response")
 		return
@@ -408,21 +423,22 @@ func (a *Addon) Response(f *proxy.Flow) {
 	r := fl.exchange.Restore(withFlow(fl.ctx, fl), info, body)
 	switch {
 	case r.Action == engine.Deliver && r.Fault == nil:
-		fl.identity = enc == "" || enc == "identity"
+		fl.identity = len(cs) == 0
 		if !r.Changed {
 			return
 		}
-		wire, e := encode(r.Body, enc)
+		wire, e := encode(r.Body, cs)
 		if e != nil {
 			a.abort(f, fl, "encoding_failed")
 			return
 		}
 		res.Body = wire
+		setCodings(res.Header, cs)
 		res.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	case r.Action == engine.PassUpstream && r.Partial && bytes.Equal(r.Body, body):
 		// The upstream wire bytes stay as they are: they decode to exactly
 		// the body the engine passes back.
-		fl.identity = enc == "" || enc == "identity"
+		fl.identity = len(cs) == 0
 		if r.Fault != nil {
 			fl.reason = cmp.Or(fl.reason, r.Fault.Code)
 		}

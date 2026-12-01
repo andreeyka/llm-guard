@@ -3,6 +3,7 @@ package alerts
 import (
 	"errors"
 	"math"
+	"net/netip"
 	"net/url"
 	"time"
 )
@@ -48,8 +49,14 @@ func (c Config) Validate() error {
 	}
 	if c.Webhook.URL != "" {
 		u, err := url.Parse(c.Webhook.URL)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return errors.New("alerts.webhook.url requires an absolute HTTP(S) URL")
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return errors.New("alerts.webhook.url requires an absolute HTTPS URL (HTTP is allowed only for a literal loopback IP), without credentials or fragment")
+		}
+		if u.Scheme == "http" {
+			ip, err := netip.ParseAddr(u.Hostname())
+			if err != nil || ip.Zone() != "" || !ip.IsLoopback() {
+				return errors.New("alerts.webhook.url allows HTTP only for a literal loopback IP")
+			}
 		}
 	}
 	return nil

@@ -148,12 +148,12 @@ func TestScopeLayers(t *testing.T) {
 		err := c.Apply(layer("local.yaml", "  - {id: email, override: true, scope: "+scope+"}"))
 		return c, err
 	}
-	scoped, err := apply("{endpoints: [team], paths: ['/input/**'], exclude_paths: ['/input/*/output']}")
+	scoped, err := apply("{immutable: false, endpoints: [team], paths: ['/input/**'], exclude_paths: ['/input/*/output']}")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, s := rule(t, base, "email"), rule(t, scoped, "email")
-	if s.Scope.Endpoints[0] != "team" || s.Scope.Paths[0] != "/input/**" || s.Scope.ExcludePaths[0] != "/input/*/output" {
+	if s.Scope.Immutable == nil || *s.Scope.Immutable || s.Scope.Endpoints[0] != "team" || s.Scope.Paths[0] != "/input/**" || s.Scope.ExcludePaths[0] != "/input/*/output" {
 		t.Fatalf("scope = %+v", s.Scope)
 	}
 	for _, pair := range [][2]Rule{{b, s}, {s, b}} {
@@ -181,6 +181,7 @@ func TestScopeLayers(t *testing.T) {
 		"scope.exclude_paths[0]": "{exclude_paths: ['']}",
 		"scope.endpoints[0]":     "{endpoints: ['']}",
 		"scope.paths[0]":         "{paths: [42]}",
+		"scope.immutable":        "{immutable: nope}",
 		"scope.typo":             "{typo: []}",
 	} {
 		_, err := apply(scope)

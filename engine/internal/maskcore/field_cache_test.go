@@ -145,11 +145,29 @@ func TestCacheAccountsForRuleIdentifiers(t *testing.T) {
 			t.Fatal(err, len(tr.Occurrences))
 		}
 		tr.PublishCache()
-		count := c.count
-		c.Close()
-		if count != 0 {
-			t.Fatalf("record with an 8 KiB rule id stored in a 4 KiB Cache: %d", count)
+
+		// Clean syntax fields may be retained; no record containing the large
+		// rule identifier may fit into this cache.
+		c.mu.Lock()
+		for _, entry := range c.entries {
+			switch record := entry.value.(type) {
+			case *fieldRecord:
+				if len(record.result.Findings) != 0 {
+					t.Error("oversized rule finding cached")
+				}
+			case *fragmentRecord:
+				if len(record.hits) != 0 {
+					t.Error("oversized rule fragment cached")
+				}
+			default:
+				t.Errorf("unexpected cache record %T", record)
+			}
 		}
+		if c.bytes > c.limits.MaxBytes {
+			t.Error("cache exceeds its byte limit")
+		}
+		c.mu.Unlock()
+		c.Close()
 	}
 }
 
@@ -200,8 +218,8 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}`))
 				if err != nil || len(tr.Occurrences) != 2 || len(tr.Shadowed) != 1 || tr.Shadowed[0] != (domain.Shadowed{Rule: "other", By: "inventory", Count: 2}) {
 					t.Fatalf("run %d: %v, %v", run, tr.Shadowed, err)
 				}
-				if calls, _ := engine.Costs(); calls != before+1 {
-					t.Fatal("repeated text was rescanned")
+				if calls, _ := engine.Costs(); calls != before+3 {
+					t.Fatalf("repeated text or syntax was rescanned: %d scans", calls-before)
 				}
 				tr.PublishCache()
 			}
@@ -248,7 +266,7 @@ func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
 		}
 		tr.PublishCache()
 	}
-	if after, _ := engine.Costs(); after != before+1 {
+	if after, _ := engine.Costs(); after != before+2 {
 		t.Fatal("the detector rescanned the same field")
 	}
 }
@@ -290,10 +308,10 @@ func TestObserveRulesUsesFieldCache(t *testing.T) {
 			t.Fatalf("run %d: observed %q", run, domains)
 		}
 	}
-	if calls, _ := engine.Costs(); calls != enforced+1 {
+	if calls, _ := engine.Costs(); calls != enforced+2 {
 		t.Fatalf("enforced rules scanned the field %d times", calls-enforced)
 	}
-	if calls, _ := observer.Costs(); calls != observed+1 {
+	if calls, _ := observer.Costs(); calls != observed+2 {
 		t.Fatalf("observed rules scanned the field %d times", calls-observed)
 	}
 }
@@ -334,13 +352,13 @@ func TestObserveCacheKeys(t *testing.T) {
 		scans    int64
 		observed int
 	}{
-		{"first pass", "r1", 1, "claude", 0, 1, 1},
+		{"first pass", "r1", 1, "claude", 0, 2, 1},
 		{"repeat", "r1", 1, "claude", 0, 0, 1},
-		{"new revision", "r2", 1, "claude", 0, 1, 1},
-		{"other project", "r1", 2, "claude", 0, 1, 1},
-		{"outside the scope", "r1", 1, "compatible", 0, 1, 0},
+		{"new revision", "r2", 1, "claude", 0, 2, 1},
+		{"other project", "r1", 2, "claude", 0, 2, 1},
+		{"outside the scope", "r1", 1, "compatible", 0, 2, 0},
 		{"outside the scope, repeat", "r1", 1, "compatible", 0, 0, 0},
-		{"after expiry", "r1", 1, "claude", 2 * time.Minute, 1, 1},
+		{"after expiry", "r1", 1, "claude", 2 * time.Minute, 2, 1},
 	} {
 		now = now.Add(step.advance)
 		scans, observed := observe(step.revision, step.project, step.endpoint)

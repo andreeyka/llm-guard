@@ -16,7 +16,7 @@ func TestFragmentSelection(t *testing.T) {
 		selected = append(selected, f.Path()+"="+string(raw[f.Start:f.End]))
 		return nil
 	})
-	want := []string{`/tools=[{}]`, `/instructions="read ["`, `/input/0={"content":"a]"}`, `/input/1={"content":"b"}`}
+	want := []string{`/model="x"`, `/store=false`, `/stream=true`, `/tools=[{}]`, `/instructions="read ["`, `/input="input"`, `/input/0={"content":"a]"}`, `/input/1={"content":"b"}`}
 	if !handled || err != nil || !reflect.DeepEqual(selected, want) {
 		t.Fatal(handled, err, selected)
 	}
@@ -45,7 +45,13 @@ func TestFragmentUsesEnclosingJSONDepth(t *testing.T) {
 		}
 		for _, extra := range []int{0, 1} {
 			levels := maxJSONDepth - depth - 1 + extra
+			if unit.Field == "tools" {
+				levels-- // The declaration is nested inside the tools array.
+			}
 			raw := []byte(`{"unused":` + strings.Repeat("[", levels) + "null" + strings.Repeat("]", levels) + "}")
+			if unit.Field == "tools" {
+				raw = append(append([]byte{'['}, raw...), ']')
+			}
 			_, err := unit.RedactFields(domain.WireFormatOpenAIResponses, raw, nil)
 			if (err != nil) != (extra != 0) {
 				t.Fatalf("field %s, extra %d, err %v", unit.Field, extra, err)

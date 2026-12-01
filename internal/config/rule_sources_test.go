@@ -28,3 +28,19 @@ func TestBundleSourceConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestBundleEnvironmentProxyConfig(t *testing.T) {
+	c, err := Read(strings.NewReader(`rules:
+  packs: [{source: a.yaml, insecure_unsigned: true, environment_proxy: true}]
+  remote: {source: b.yaml, insecure_unsigned: true, environment_proxy: true, private_network: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Rules.Packs[0].Location.EnvironmentProxy || c.Rules.Packs[0].Location.PrivateNetwork || !c.Rules.Remote.Location.EnvironmentProxy || !c.Rules.Remote.Location.PrivateNetwork {
+		t.Fatal(c.Rules)
+	}
+	if _, err := Read(strings.NewReader("rules: {remote: {source: a.yaml, insecure_unsigned: true, environment_proxies: true}}")); err == nil {
+		t.Fatal("accepted misspelled proxy field")
+	}
+}

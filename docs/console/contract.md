@@ -61,6 +61,7 @@
   `not_implemented` 501, `unavailable` 503, дедлайн 504. Внутренние ошибки,
   пути с секретами, ключи и stack trace клиенту не выдаются.
   `ErrNotImplemented` — всегда 501, никогда пустой 200.
+- В диалоге `Part.Text` для структурированных значений содержит компактный JSON без отступов; исходные строки сохраняются.
 - Общий предел входного JSON — 2 MiB.
 
 ## Сервисы
@@ -147,8 +148,22 @@ Scope `read` даёт метаданные и маскированные пре�
 (включая `sent_request`; без reveal они не расшифровываются), примеры в
 исходниках и истории правил, `journal.rule_version`, значения и шаблоны
 исключений, примеры аналитики. Изменения исключений и promote preview требуют
-reveal: в них значения. Сохранение поверх правила с примерами без reveal —
-`forbidden`.
+reveal: в них значения. Примеры правил относятся к данным reveal и при записи:
+`Validate`, `Draft`, создание и перезапись (`Save`) источника с `examples`
+без reveal возвращают `forbidden` с полем `examples`. Перезапись и удаление
+существующего правила с примерами тоже требуют reveal. Операция
+`rules.examples` целиком требует read+edit+reveal.
+
+Без reveal оценка черновика выполняется с `PolicySpec.IgnoreExceptions`:
+исключения всех слоёв, включая паки, не действуют во всех трёх политиках
+Current, Candidate и Alone. При reveal исключения действуют как обычно.
+Ответ `Exceptions` без reveal не содержит `Version` исключения (пустая строка).
+Один запрос проверки/черновика использует один снимок каталога, включая
+диагностику редактора и указанную в ответе ревизию.
+
+Изменение исключения проверяет размер до разбора YAML и отвергает неизвестные
+поля и дополнительные документы. HTTP-операции с телом требуют
+`Content-Type: application/json` (параметры вроде `charset=utf-8` допустимы).
 
 Capture по умолчанию — оригиналы и тела, 128 KiB на тело, до 512 подробных
 находок. `Capture.kind` — `original_request`, `sent_request`,
@@ -211,7 +226,7 @@ path-параметры перенесены в query; query перечисля�
 | `DELETE /api/v1/session` | `session.logout` / `Sessions.Logout` | `DELETE session` | — | read |
 | новый | `capabilities.get` / `Capabilities.Capabilities` | `GET capabilities` | — | read |
 | новый | `rules.validate` / `RulesService.Validate` | `POST rule-validate` | — | read,edit |
-| новый | `rules.examples` / `RulesService.Examples` | `POST rule-examples` | — | read,edit |
+| новый | `rules.examples` / `RulesService.Examples` | `POST rule-examples` | — | read,edit,reveal |
 | новый | `rules.audit` / `RulesService.Audit` | `GET audit` | — | read |
 | новый | `ticket.issue` / `TicketBroker.Issue` | `POST ticket` | — | см. протокол входа |
 | новый | `ticket.exchange` / `TicketBroker.Exchange` | `POST ticket/exchange` | — | см. протокол входа |
@@ -236,9 +251,29 @@ UI строит URL из bootstrap `base_path` и относительного �
 
 Listener задаёт `no-store`, `no-referrer`, CSP `script-src 'self'`,
 `frame-ancestors` (allowlist MC для S, иначе none), `nosniff`; входы, reveal и
-изменения правил ограничены по частоте и размеру тела. Generic JSON никогда не
+изменения правил проверяют размер тела. Неудачные входы L (POST session и
+Bearer) и обмены билетов S ограничены десятью проверками за фиксированную минуту
+на IPv4-адрес или IPv6-префикс /64 из RemoteAddr (без зоны). После десяти неудач новые попытки, включая верный ключ,
+получают 429 с Retry-After до конца окна; успешные проверки лимит не расходуют.
+Карта содержит не больше 1024 ключей. При заполнении сначала удаляются истёкшие
+окна, затем незаблокированные; действующие блокировки сохраняются. Если все
+ключи заблокированы, новые ключи получают 429 через общее окно переполнения.
+Неразбираемый RemoteAddr использует общий ключ unknown. Первая неудача
+пишется в лог сразу, последующие объединяются не чаще раза в 10 секунд с
+счётчиком suppressed; повторные заблокированные запросы не пишут отдельные
+строки. X-Forwarded-For не учитывается: за reverse proxy клиенты делят IP
+прокси, поддержка такого развёртывания не предусмотрена. Generic JSON никогда не
 сериализует Credential/Bearer/Ticket.Token (`json:"-"`); их содержат только
 отдельные wire-типы защищённых auth-маршрутов.
+
+HSTS выставляют только собственный TLS listener портала и `RequireKey` для
+запросов с TLS. Встраиваемый `Portal` не задаёт HSTS на маршрутах CPA.
+Общий `console.ValidBrowserOrigin` допускает HTTPS origin без пути, query,
+fragment и userinfo, в каноническом URL-представлении; разделители CSP запрещены.
+Хост — IP-литерал (IPv6 в скобках, без зоны) либо имя из букв ASCII, цифр,
+дефисов и точек без пустых меток. Порт — непустой десятичный; wildcard запрещён.
+Для management origin разрешён HTTP только с литеральным loopback-IP;
+`localhost` не разрешён. Origin MC и брокера требуют HTTPS.
 
 **ABI CPA.** Для M и для выпуска/отзыва билетов S обязательна negotiated plugin
 ABI schema ≥ 6: старый хост HTML-экранирует строки JSON и перекодирует числа.
@@ -259,13 +294,15 @@ Scopes: `read`; `reveal`, `edit` — дополнения к read; `promote` —
 - Браузер по **HTTP на loopback**: ключ только в памяти вкладки, bearer, без
   cookie; после перезагрузки страницы вход заново. HTTP вне loopback запрещён.
 - Браузер по **HTTPS**: `POST session` выдаёт cookie `__Host-llmguard` (Secure,
-  HttpOnly, SameSite=Strict, Path=/) на `SessionPolicy.LocalTTL` (по умолчанию
-  30 дней) и `X-CSRF-Token`; `GET session` восстанавливает вход после
-  перезагрузки. Мутации по cookie требуют `X-CSRF-Token` (HMAC к cookie) и
+  HttpOnly, SameSite=Strict, Path=/) на 7 дней и `X-CSRF-Token`; `GET session`
+  восстанавливает вход после перезагрузки. Мутации по cookie требуют `X-CSRF-Token` (HMAC к cookie) и
   same-origin; запросы с собственным bearer cookie/CSRF не используют.
-- Cookie подписана производным ключом консоли: смена ключа отзывает все cookie,
-  перезапуск с тем же ключом их сохраняет. `DELETE session` удаляет cookie
-  **только из браузера** — см. «Ограничения».
+- Cookie подписана производным ключом консоли и случайным поколением менеджера
+  сессий процесса. Аутентифицированный `DELETE session` (cookie с CSRF либо
+  верный Bearer) меняет поколение и отзывает **все cookie-сессии** этого
+  менеджера, включая скопированные cookie. Неаутентифицированный выход только
+  удаляет cookie браузера; cookie без CSRF получает 403 и не отзывает сессии.
+  После перезапуска, пересоздания портала или смены ключа требуется новый вход.
 - Ключ прокси хранится в `ca_dir/console.key` (0600) и печатается только при
   создании или смене ([configuration](../configuration.md#журнал-и-консоль)).
 
@@ -287,7 +324,7 @@ Origin привязан). Делегируемые scopes — `portal.scopes` (�
 
 | Модель | Хост | Сборка | Маршруты |
 |---|---|---|---|
-| L | прокси (`cmd/llm-guard/console.go`, `consolePortal`) | `inspector.NewHandler(reader, status, opts…)` → `inspector.RequireKey(…, console.SessionPolicy{})`; `status` даёт `PolicyRevision` | `admin.listen` (по умолчанию `127.0.0.1:9081`): UI `/`, API `/api/v1/`, в публичном режиме `/ca.pem` |
+| L | прокси (`cmd/llm-guard/console.go`, `consolePortal`) | `inspector.NewHandler(reader, status, opts…)` → `inspector.RequireKey(handler, key, now)`; `status` даёт `PolicyRevision` | `admin.listen` (по умолчанию `127.0.0.1:9081`): UI `/`, API `/api/v1/`, в публичном режиме `/ca.pem` |
 | L | плагин CPA (`plugins/cliproxy/internal/guard/portal.go`) | `portal.New(portal.Config{Local: console.LocalIdentity{…}, Model: L})` → `portal.NewListener` | `portal.listen`: UI `/console/`, API `/api/v1/`; ключ из `portal.key_env` (≥ 32 байт) |
 | M | плагин CPA | `portal.New(Model: M)` → `Portal.CPA(abiSchema)`; хост регистрирует `CPA.ManagementRoutes()` и `CPA.ResourceRoutes()` | `/v0/management/llm-guard/…`, ассеты `/v0/resource/plugins/llm-guard/console/…` |
 | S | плагин CPA + патч MC | `portal.NewBroker` + `portal.New(Model: S, Broker)` на listener; issuer — на management | listener HTTPS `portal.listener_url`; MC — меню «LLM Guard · Scoped» |
@@ -301,10 +338,6 @@ reader, status, opts…)`; плагин может заменить их `guard.
 
 ## Ограничения
 
-- **Выход L не отзывает cookie на сервере.** Копия подписанной cookie действует
-  до истечения TTL (30 дней) или смены ключа консоли; серверного реестра отзыва
-  в v0 нет. Приемлемо для локального single-owner режима; для удалённого
-  многопользовательского нужен реестр отзыва.
 - **Bearer S** — секрет до отзыва или истечения (15 мин), в том числе для
   HTTP-клиента без Origin; Origin binding ограничивает только браузер.
 - **M** — полномочия общего ключа CPA: аудит удостоверяет ключ, а не человека.
@@ -333,3 +366,36 @@ reader, status, opts…)`; плагин может заменить их `guard.
 только после проверки reveal. Replay журнала в PackPreview также требует reveal;
 с одним read доступен diff каталога. Ошибка обслуживания журнала отражается в
 HealthStatus: healthy=false и problems[].code=journal_maintenance_error.
+
+### Версии скрытых источников
+
+Без reveal поля `Version` в Catalog и Source пусты для правил с примерами;
+в History скрыты `before_version` и `after_version` соответствующей стороны
+изменения с примерами, а для исключений — обе версии. Для исторического
+источника, недоступного для проверки, версия также скрыта. Версии открытых
+правил и версии с reveal сохраняют прежний формат и проверки Save/Delete.
+
+`Revision` исходников привязана к экземпляру: Manager включает в Bound 32
+случайных байта из `ruleDir/.revision-salt`. Файл создаётся без перезаписи,
+атомарно публикуется после записи и sync, имеет права 0600; при чтении
+проверяются тип файла, права и длина, симлинки запрещены. Соль не отправляется
+клиенту; Snapshot.Spec передаёт её копию в PolicySpec.RevisionSalt только для
+хеширования ревизии политики движка. Поэтому пересборка известного
+каталога с угаданным исключением в другом экземпляре не воспроизводит Revision.
+Файл нужно сохранять вместе с каталогом правил для стабильных CAS-ревизий.
+
+Если каталога нет или запись недоступна, используется случайная соль процесса;
+один раз выводится предупреждение, что ревизии изменятся после перезапуска.
+Проверка Check без записи читает существующую соль, а при её отсутствии использует
+соль процесса, не создавая файлов. Существующий небезопасный или повреждённый
+файл соли вызывает ошибку запуска. Удаление либо замена соли меняет ревизии,
+но не версии правил; старые записи журнала и истории сохраняют свои ревизии.
+
+Ревизии status.policy_revision и новых записей/находок журнала происходят от
+политики с той же солью экземпляра. Это касается standalone-хоста и плагина.
+Солёные ревизии политики имеют префикс s1-. Старые сохранённые записи не
+переписываются: без ScopeReveal их несолёные revision и source_revision скрыты
+в деталях, списках обменов/находок и каталоге удалённых правил. То же правило
+действует для status.policy_revision. С reveal старые ревизии доступны; солёная
+история доступна без reveal и после изменения правил. Ограничение для старых
+записей исчезает по мере их удаления по TTL.

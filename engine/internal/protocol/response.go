@@ -7,6 +7,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/payload"
 
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 )
@@ -74,163 +75,102 @@ type responseRestorer struct {
 	resolver   payload.Resolver
 	aliases    *payload.AliasMatcher
 	jsonOutput bool
+	partial    bool // added items may have an empty, unfinished encoded field
 
 	edits []domain.BodyEdit
 	hits  []domain.Occurrence
+	// Nodes assigned to stream lanes must not also be restored as whole fields.
+	skip []*jsonString
+}
+
+// Response envelopes select conversation payloads; provider metadata is not
+// model text, even when a provider adds new envelope members.
+func (r *responseRestorer) walk(format domain.WireFormat, s shape, root *jsonObject) error {
+	w := redaction{format: format, restore: r}
+	path := ""
+	if len(root.names) > 0 {
+		path = root.names[0].location.pointer()
+	}
+	for _, key := range root.keys {
+		if h := s[key]; h != nil {
+			h(&w, root.fields, path)
+		}
+	}
+	return w.err
 }
 
 func (r *responseRestorer) chat(root *jsonObject) error {
-	choices, _ := jsonArrayItems(root.field("choices"))
-	for _, item := range choices {
-		choice, _ := item.(*jsonObject)
-		// A legacy completion or FIM answer carries its text in the choice.
-		if err := r.text(choice.field("text")); err != nil {
-			return err
-		}
-		message, _ := choice.field("message").(*jsonObject)
-		content := message.field("content")
-		if err := r.text(content); err != nil {
-			return err
-		}
-		parts, _ := jsonArrayItems(content)
-		for _, item := range parts {
-			part, _ := item.(*jsonObject)
-			if typ, _ := stringValue(part.field("type")); typ == "text" {
-				if err := r.text(part.field("text")); err != nil {
-					return err
-				}
+	return r.walk(domain.WireFormatOpenAIChat, shape{"choices": listHandler("choices", func(w *redaction, choice *jsonObject, path string) bool {
+		w.stringField(choice.fields, "text", joinPath(path, "text"))
+		if message := object(choice.field("message")); message != nil {
+			messageShape := chatMessageShape
+			if message.field("audio") != nil {
+				messageShape = extended(messageShape, shape{"audio": objectOf("audio", chatResponseAudioShape)})
 			}
+			return w.object(messageShape, message, joinPath(path, "message"))
 		}
-		calls, _ := jsonArrayItems(message.field("tool_calls"))
-		for _, item := range calls {
-			call, _ := item.(*jsonObject)
-			typ, _ := stringValue(call.field("type"))
-			if typ == "custom" {
-				if err := r.text(object(call.field("custom")).field("input")); err != nil {
-					return err
-				}
-				continue
-			}
-			if typ != "function" {
-				continue
-			}
-			function, _ := call.field("function").(*jsonObject)
-			if err := r.jsonObjectText(function.field("arguments")); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		return false
+	})}, root)
+}
+
+// Response audio adds a model-generated transcript to the request's audio ID.
+var chatResponseAudioShape = shape{
+	"id": identifierOf("id"), "data": opaque("data"),
+	"expires_at": scalar("expires_at"), "transcript": stringOf("transcript"),
 }
 
 func (r *responseRestorer) responses(root *jsonObject) error {
 	r.jsonOutput = r.jsonOutput || responsesJSONOutput(root)
-	output, _ := jsonArrayItems(root.field("output"))
-	for _, item := range output {
-		item, _ := item.(*jsonObject)
-		typ, _ := stringValue(item.field("type"))
-		switch itemKind(typ, item.field("action")) {
-		case responsesMessageItem:
-			content, _ := jsonArrayItems(item.field("content"))
-			for _, item := range content {
-				part, _ := item.(*jsonObject)
-				if typ, _ := stringValue(part.field("type")); typ == "output_text" {
-					if err := r.outputText(part.field("text")); err != nil {
-						return err
-					}
-				}
+	return r.walk(domain.WireFormatOpenAIResponses, shape{"output": listHandler("output", (*redaction).responsesItem)}, root)
+}
+
+// Structured output is a response concern; request parts keep their shared shape.
+func (r *responseRestorer) partShape(format domain.WireFormat, typ string, base shape) shape {
+	if r.jsonOutput && format == domain.WireFormatOpenAIResponses && typ == "output_text" {
+		return extended(base, shape{"text": func(w *redaction, m map[string]any, _ string) bool {
+			if w.err == nil {
+				w.err = r.outputText(m["text"])
 			}
-		case responsesActionItem:
-			if err := visitToolAction(item.field("action"), func(n *jsonString) error { return r.text(n) }); err != nil {
-				return err
-			}
-		case responsesFunctionItem:
-			if err := r.jsonObjectText(item.field("arguments")); err != nil {
-				return err
-			}
-		case responsesCustomItem:
-			if err := r.text(item.field("input")); err != nil {
-				return err
-			}
-		case responsesReasoningItem:
-			if err := restoreResponsesReasoning(r, item); err != nil {
-				return err
-			}
-		}
+			return false
+		}})
 	}
-	return nil
+	return base
 }
 
 func (r *responseRestorer) outputText(value any) error {
-	if r.jsonOutput && str(value) != "" {
+	switch value.(type) {
+	case nil, jsonNull:
+		return nil // absent optional text, as in the shared text handler
+	}
+	if text, ok := stringValue(value); ok && text == "" {
+		return nil
+	}
+	if r.jsonOutput {
 		return r.jsonObjectText(value)
 	}
 	return r.text(value)
 }
 
-func restoreResponsesReasoning(r *responseRestorer, item *jsonObject) error {
-	summary, _ := jsonArrayItems(item.field("summary"))
-	if err := restoreResponsesParts(r, summary, responsesSummaryText); err != nil {
-		return err
-	}
-	content, _ := jsonArrayItems(item.field("content"))
-	return restoreResponsesParts(r, content, responsesReasoningText)
-}
-
 func (r *responseRestorer) claude(root *jsonObject) error {
-	content, _ := jsonArrayItems(root.field("content"))
-	for _, item := range content {
-		part, _ := item.(*jsonObject)
-		switch typ, _ := stringValue(part.field("type")); typ {
-		case "text":
-			if err := r.text(part.field("text")); err != nil {
-				return err
-			}
-		case "tool_use":
-			input, ok := part.field("input").(*jsonObject)
-			if !ok {
-				return &domain.Error{Code: domain.ErrorCodeInvalidInput}
-			}
-			if err := r.argumentValues(input); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return r.walk(domain.WireFormatClaude, shape{"content": contentOf("content")}, root)
 }
 
 func (r *responseRestorer) gemini(root *jsonObject) error {
-	candidates, _ := jsonArrayItems(root.field("candidates"))
-	for _, item := range candidates {
-		candidate, _ := item.(*jsonObject)
-		content, _ := candidate.field("content").(*jsonObject)
-		parts, _ := jsonArrayItems(content.field("parts"))
-		for _, item := range parts {
-			part, _ := item.(*jsonObject)
-			if err := r.geminiPart(part); err != nil {
-				return err
-			}
+	return r.walk(domain.WireFormatGemini, shape{"candidates": listHandler("candidates", func(w *redaction, candidate *jsonObject, path string) bool {
+		if content := object(candidate.field("content")); content != nil {
+			return w.object(geminiContent, content, joinPath(path, "content"))
 		}
-	}
-	return nil
+		return false
+	})}, root)
 }
 
-func (r *responseRestorer) geminiPart(part *jsonObject) error {
-	if part == nil || part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true {
+func (r *responseRestorer) part(format domain.WireFormat, part *jsonObject, path string) error {
+	if part == nil {
 		return nil
 	}
-	if err := r.text(part.field("text")); err != nil {
-		return err
-	}
-	for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
-		call := object(part.field(key))
-		for _, field := range []string{"args", "response"} {
-			if err := r.argumentValues(call.field(field)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	w := redaction{format: format, restore: r}
+	w.part(part, path)
+	return w.err
 }
 
 type pairSource interface {
@@ -268,6 +208,13 @@ func (r *responseRestorer) text(value any) error {
 	if !ok {
 		return nil
 	}
+	return r.textAt(node, node.location.pointer())
+}
+
+func (r *responseRestorer) textAt(node *jsonString, path string) error {
+	if slices.Contains(r.skip, node) {
+		return nil
+	}
 	edits, err := payload.RestoreEditsWithAliases(r.ctx, r.resolver, node.value, "", r.aliases)
 	if err != nil {
 		return err
@@ -277,7 +224,6 @@ func (r *responseRestorer) text(value any) error {
 		return err
 	}
 	if len(edits) > 0 {
-		path := node.location.pointer()
 		for i, e := range edits {
 			h := restoration(r.resolver, node.value, path, e)
 			h.Source = span(local[i].Start, local[i].End)
@@ -327,13 +273,15 @@ func parseJSONObjectText(text string) (*jsonObject, error) {
 	return object, nil
 }
 
-// Recursion is confined to a selected tool's argument object. Keys are never
-// values, and JSON-looking string leaves are restored as text, not reparsed.
+// Argument objects share the request readWhole walk, including mutable keys.
+// JSON-looking string leaves remain text, not nested JSON.
 func (r *responseRestorer) argumentValues(value any) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	return fieldWalker{text: func(node *jsonString, _ Field) error { return r.text(node) }, structure: r.structure}.walk(value, "", "")
+	w := redaction{restore: r}
+	w.readWholeValue(value, "", "")
+	return w.err
 }
 
 // structure restores a structure that was replaced whole. Its canonical
@@ -382,33 +330,4 @@ func ResponseFailure(err error) error {
 		return errors.Join(safe, context.DeadlineExceeded)
 	}
 	return safe
-}
-
-func responsesPartText(value any, expected responsesTextKind) (*jsonString, error) {
-	part, ok := value.(*jsonObject)
-	if !ok {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
-	}
-	kind, _ := stringValue(part.field("type"))
-	if responsesTextKind(kind) != expected {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
-	}
-	node, ok := part.field("text").(*jsonString)
-	if !ok {
-		return nil, &domain.Error{Code: domain.ErrorCodeInvalidInput}
-	}
-	return node, nil
-}
-
-func restoreResponsesParts(r *responseRestorer, parts []any, kind responsesTextKind) error {
-	for _, value := range parts {
-		node, err := responsesPartText(value, kind)
-		if err != nil {
-			return err
-		}
-		if err := r.text(node); err != nil {
-			return err
-		}
-	}
-	return nil
 }

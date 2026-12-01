@@ -92,9 +92,6 @@ func (s *socket) Client(kind int, data []byte, send proxy.WebSocketSend) error {
 			reason = "websocket_unknown_message"
 		}
 	}
-	if s.a.capture.Mode == engine.CaptureOriginals {
-		fl.original = data
-	}
 	return s.refused(fl, kind, data, reason, send)
 }
 
@@ -122,6 +119,9 @@ const websocketMethod = "WEBSOCKET"
 // is and journals it as passed, a whole turn included; block closes the
 // session with the reason before any of it is sent.
 func (s *socket) refused(fl *flow, kind int, data []byte, reason string, send proxy.WebSocketSend) error {
+	if fl.exchange == nil && s.a.capture.Mode == engine.CaptureOriginals {
+		fl.original = data
+	}
 	if !s.a.refuse(fl, reason) {
 		s.a.complete(fl, engine.Delivery{Outcome: engine.DeliveryRejected})
 		return &proxy.WebSocketClose{Code: websocket.ClosePolicyViolation, Reason: reason}

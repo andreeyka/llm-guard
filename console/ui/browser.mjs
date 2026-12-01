@@ -19,6 +19,31 @@ await page.waitForURL(/saved=email/);
 await page.goto(urls.l + "#/rule-editor/email");
 await page.waitForFunction(() => document.querySelector('input[placeholder="Ключ API ACME"]')?.value === "Portal browser edit");
 console.log("L existing rule save and reload PASS");
+// Keep pagination deterministic without generating dozens of catalog edits.
+const historyRequests=[];
+await page.route('**/rule-history?*', async route => {
+  const u=new URL(route.request().url());historyRequests.push(u.search);
+  const before=Number(u.searchParams.get('cursor')||0), rule=u.searchParams.get('rule')||'email';
+  const seq=before ? before-1 : 150;
+  await route.fulfill({json:{items:[{sequence:seq,rule,change:'changed',trigger:'console',audit:{at:'2026-01-01T00:00:00Z'},before:'old',after:'new'}],next:before===100?50:before===50?0:100}});
+});
+await page.goto(urls.l+'#/rule-history');
+await page.waitForFunction(()=>document.querySelectorAll('.history-item').length===1);
+await page.locator('.history-row').first().click();
+for(const count of [2,3]){
+  await page.getByRole('button',{name:'Показать ещё',exact:true}).click();
+  await page.waitForFunction(n=>document.querySelectorAll('.history-item').length===n,count);
+}
+assert.equal(await page.locator('.history-body').count(),1);
+assert.equal(await page.getByRole('button',{name:'Показать ещё',exact:true}).count(),0);
+await page.getByRole('searchbox',{name:'ID правила',exact:true}).fill('phone_international');
+await page.getByRole('button',{name:'Показать',exact:true}).click();
+await page.waitForFunction(()=>document.querySelectorAll('.history-item').length===1 && document.querySelector('.history-item .rule-id')?.textContent==='phone_international');
+assert.equal(await page.locator('.history-body').count(),0);
+assert(historyRequests.filter(q=>q.includes('rule=phone_international')).every(q=>!q.includes('cursor=')));
+await page.screenshot({path:process.env.PORTAL_BROWSER_DIR + '/history.png',fullPage:true});
+await page.unroute('**/rule-history?*');
+console.log('L history pagination and filter reset PASS');
 await page.screenshot({path:process.env.PORTAL_BROWSER_DIR + '/deep.png',fullPage:true});
 await page.goto(urls.m);await page.locator('#console-key').fill('fixture-management-key');await page.getByRole('button',{name:'Войти',exact:true}).click({noWaitAfter:true});await page.waitForSelector('.brand');assert(!(await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}))).includes('fixture-management-key'));await page.reload();await page.waitForSelector('#console-key');console.log('M reload and storage PASS');
 await page.goto(urls.mc);await page.waitForFunction(()=>document.querySelector('#status').textContent==='ready');let frame=page.frames().find(f=>f.url().startsWith(urls.s));assert(frame);await frame.waitForSelector('.brand');

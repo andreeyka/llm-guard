@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -9,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 )
 
 // 尝试将 Reader 读取至 buffer 中
@@ -62,38 +60,10 @@ func CanonicalAddr(url *url.URL) string {
 	return net.JoinHostPort(url.Hostname(), port)
 }
 
-// https://github.com/mitmproxy/mitmproxy/blob/main/mitmproxy/net/tls.py is_tls_record_magic
+// IsTls recognizes TLS record framing and SSLv2-compatible ClientHello framing.
+// Unsupported versions must reach the TLS parser, never a raw tunnel.
 func IsTls(buf []byte) bool {
-	if buf[0] == 0x16 && buf[1] == 0x03 && buf[2] <= 0x03 {
-		return true
-	} else {
-		return false
-	}
-}
-
-type TunnelType int
-
-const (
-	TunnelTypeOther TunnelType = iota
-	TunnelTypeHttp
-	TunnelTypeWebSocket
-)
-
-func GetTunnelType(buf []byte) TunnelType {
-	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(buf)))
-	if err != nil {
-		return TunnelTypeOther
-	}
-
-	upgrade := req.Header.Get("Upgrade")
-	connection := req.Header.Get("Connection")
-
-	if strings.ToLower(upgrade) == "websocket" &&
-		strings.Contains(strings.ToLower(connection), "upgrade") {
-		return TunnelTypeWebSocket
-	}
-
-	return TunnelTypeHttp
+	return len(buf) >= 3 && (buf[0] == 0x16 && buf[1] == 0x03 || buf[0]&0x80 != 0 && buf[2] == 0x01)
 }
 
 type ResponseCheck struct {

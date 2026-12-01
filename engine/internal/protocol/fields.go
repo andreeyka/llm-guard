@@ -7,7 +7,11 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
-func (r *redaction) invalid() { r.err = &domain.Error{Code: domain.ErrorCodeInvalidInput} }
+func (r *redaction) invalid() {
+	if r.restore == nil {
+		r.err = &domain.Error{Code: domain.ErrorCodeInvalidInput}
+	}
+}
 
 // fieldWalker enumerates the fields of a JSON value: each string with the
 // member that holds it, and each structure. Other numbers carry no text.
@@ -145,26 +149,112 @@ func VisitJSON(raw []byte, visit func(Field) error) error {
 	return w.walk(root, "", "")
 }
 
-// Tool declarations and schemas can nest. Description text belongs to the
-// model context, while function names, schema keys and enum values are syntax.
-func (r *redaction) descriptions(v any, path string) {
-	switch value := v.(type) {
+// schemaKeywords separates syntax and subschemas from model-readable data.
+// Unknown keywords are read whole; property names remain immutable syntax.
+type schemaKind uint8
+
+const (
+	schemaSyntax schemaKind = iota + 1
+	schemaChild
+	schemaMap
+	schemaScalar
+	schemaToken
+	schemaMediaType
+	schemaDependencies
+)
+
+var schemaKeywords = func() map[string]schemaKind {
+	m := map[string]schemaKind{}
+	for _, k := range []string{"$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "id", "$anchor", "$dynamicAnchor", "$recursiveAnchor", "$vocabulary", "pattern", "required", "dependentRequired", "propertyOrdering", "property_ordering"} {
+		m[k] = schemaSyntax
+	}
+	for _, k := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains", "minProperties", "maxProperties", "readOnly", "writeOnly", "deprecated", "nullable"} {
+		m[k] = schemaScalar
+	}
+	for _, k := range []string{"type", "format", "contentEncoding"} {
+		m[k] = schemaToken
+	}
+	m["contentMediaType"] = schemaMediaType
+	for _, k := range []string{"items", "prefixItems", "additionalItems", "contains", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema"} {
+		m[k] = schemaChild
+	}
+	for _, k := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} {
+		m[k] = schemaMap
+	}
+	m["dependencies"] = schemaDependencies
+	return m
+}()
+
+func schemaOf(key string) partHandler {
+	return func(r *redaction, m map[string]any, path string) bool {
+		before := len(r.edits)
+		r.schema(m[key], joinPath(path, key))
+		return len(r.edits) > before
+	}
+}
+
+func (r *redaction) schema(v any, path string) {
+	if r.err != nil {
+		return
+	}
+	switch v := v.(type) {
 	case *jsonObject:
-		for _, key := range value.keys {
-			p := joinPath(path, key)
-			if key == "description" {
-				if node, ok := value.field(key).(*jsonString); ok {
-					r.text(node, p)
-					continue
+		for _, key := range v.keys {
+			p, child := joinPath(path, key), v.fields[key]
+			r.immutableText(key, memberPath(p))
+			switch schemaKeywords[key] {
+			case schemaSyntax:
+				r.immutableValue(child, p)
+			case schemaScalar:
+				scalar(key)(r, v.fields, path)
+			case schemaToken:
+				token(key)(r, v.fields, path)
+			case schemaMediaType:
+				mediaType(key)(r, v.fields, path)
+			case schemaChild:
+				r.schema(child, p)
+			case schemaMap, schemaDependencies:
+				if entries, ok := child.(*jsonObject); ok {
+					for _, name := range entries.keys {
+						at := joinPath(p, name)
+						r.immutableText(name, memberPath(at))
+						if schemaKeywords[key] == schemaDependencies {
+							r.schemaDependency(entries.fields[name], at)
+						} else {
+							r.schema(entries.fields[name], at)
+						}
+					}
+				} else {
+					r.schema(child, p)
 				}
+			default:
+				r.readWholeValue(child, p, key)
 			}
-			r.descriptions(value.field(key), p)
 		}
 	case *jsonArray:
-		for i, child := range value.items {
-			r.descriptions(child, indexPath(path, i))
+		for i, child := range v.items {
+			r.schema(child, indexPath(path, i))
 		}
+	case nil, jsonNull, bool:
+		// Null stands for an absent optional schema; booleans are schemas.
+	default:
+		r.invalid()
 	}
+}
+
+// Legacy dependencies allows arrays of arbitrary property names, not schemas.
+func (r *redaction) schemaDependency(v any, path string) {
+	if names, ok := v.(*jsonArray); ok {
+		for i, name := range names.items {
+			if n, ok := name.(*jsonString); ok {
+				r.immutableText(n.value, indexPath(path, i))
+			} else {
+				r.invalid()
+			}
+		}
+		return
+	}
+	r.schema(v, path)
 }
 
 // Hosted tool calls can be replayed as input. Their action contains payload

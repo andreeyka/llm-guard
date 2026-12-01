@@ -37,17 +37,24 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 	}
 	host := p.transport()
 	f := &forwarder{p: p, e: e, host: host, outID: r.StreamID}
+	handed := false
+	defer func() {
+		if !handed {
+			if f.closeNested != nil {
+				f.closeNested()
+			}
+			if f.cancel != nil {
+				f.cancel(nil)
+			}
+			p.table.release(e)
+		}
+	}()
 	f.ctx, f.cancel = context.WithCancelCause(e.ctx(context.Background()))
 	e.setCancel(f.cancel)
-	fail := func(perr *pluginabi.Error) (executorStreamHeaders, *pluginabi.Error) {
-		f.cancel(nil)
-		p.table.release(e)
-		return executorStreamHeaders{}, perr
-	}
 
 	up, herr := abi.HostCall[hostStream](host, pluginabi.MethodHostModelExecuteStream, nestedRequest(r, body, true))
 	if herr != nil {
-		return fail(herr)
+		return executorStreamHeaders{}, herr
 	}
 	f.upID = up.StreamID
 	f.closeNested = sync.OnceFunc(func() {
@@ -56,13 +63,11 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		})
 	})
 	if f.ctx.Err() != nil {
-		f.closeNested()
-		return fail(p.execRefusal(499, codeStreamAborted, errClientCanceledOpen.Error()))
+		return executorStreamHeaders{}, p.execRefusal(499, codeStreamAborted, errClientCanceledOpen.Error())
 	}
 	if up.Credential != nil && !p.serveCredential(e, up.Credential) {
-		f.closeNested()
 		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
-		return fail(p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential"))
+		return executorStreamHeaders{}, p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")
 	}
 	info := engine.ResponseInfo{Format: e.format.Engine, StatusCode: up.StatusCode, Framing: e.format.Framing, MediaType: mediaType(up.Headers)}
 	type started struct {
@@ -74,16 +79,17 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		return started{s, fault}
 	})
 	if outcome != boundedDone || st.f != nil || st.s == nil {
-		f.closeNested()
 		code := codeStreamAborted
 		if outcome == boundedDone {
 			code = engineCode(st.f, codeStreamAborted)
 		}
-		return fail(p.execRefusal(http.StatusBadGateway, code, "the response stream could not be started"))
+		return executorStreamHeaders{}, p.execRefusal(http.StatusBadGateway, code, "the response stream could not be started")
 	}
 	f.s = st.s
-	go f.run()
-	return executorStreamHeaders{Headers: contentType(up.Headers, "text/event-stream")}, nil
+	hdrs := contentType(up.Headers, "text/event-stream")
+	handed = true
+	spawn(p.counters.inc, "stream", f.run)
+	return executorStreamHeaders{Headers: hdrs}, nil
 }
 
 // forwarder pumps one nested model stream into the client stream:

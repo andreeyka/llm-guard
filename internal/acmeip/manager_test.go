@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,29 @@ import (
 )
 
 const testIP = "203.0.113.7"
+
+func TestNewRejectsDirectoryHost(t *testing.T) {
+	for _, directory := range []string{"https://../d", "https://./d", "https://..:443/d", "https://u@acme.test/d", "https://:443/d", "http://acme.test/d", `https://acme.test\evil/d`} {
+		t.Run(directory, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.Directory = directory
+			if err := os.Mkdir(cfg.CacheDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := New(cfg); err == nil {
+				t.Fatal("accepted unsafe directory")
+			}
+			if entries, err := os.ReadDir(cfg.CacheDir); err != nil || len(entries) != 0 {
+				t.Fatalf("invalid URL touched cache: %v, %v", entries, err)
+			}
+		})
+	}
+	cfg := testConfig(t)
+	cfg.Directory = "https://127.0.0.1:14000/dir"
+	if _, err := New(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func selfSigned(t *testing.T, ip string, notBefore, notAfter time.Time) *tls.Certificate {
 	t.Helper()

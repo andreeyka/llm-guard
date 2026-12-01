@@ -33,25 +33,14 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			}
 			k += "/"
 			delta := object(c.field("delta"))
-			if e = s.add(k+"text", f, delta.field("content"), false); e != nil {
-				return e
+			for _, lane := range chatDeltaLanes {
+				if e = s.chatDelta(f, delta, k, lane.path, lane.json); e != nil {
+					return e
+				}
 			}
-			// A legacy completion or FIM chunk carries its text in the choice.
+			// A legacy completion or FIM chunk carries text in the choice.
 			if e = s.add(k+"completion", f, c.field("text"), false); e != nil {
 				return e
-			}
-			for _, v := range items(delta.field("tool_calls")) {
-				call := object(v)
-				n, e := idx(call, "index")
-				if e != nil {
-					return e
-				}
-				if e = s.add(k+"custom/"+n, f, object(call.field("custom")).field("input"), false); e != nil {
-					return e
-				}
-				if e = s.add(k+"tool/"+n, f, object(call.field("function")).field("arguments"), true); e != nil {
-					return e
-				}
 			}
 			if str(c.field("finish_reason")) != "" {
 				s.closeLanes(k)
@@ -69,10 +58,10 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			}
 			for pos, v := range items(object(c.field("content")).field("parts")) {
 				part := object(v)
-				if part == nil || part.field("thoughtSignature") != nil || part.field("thought_signature") != nil || part.field("thought") == true {
+				if part == nil || signedPart(s.format, part) {
 					continue
 				}
-				if e := s.add(k+"/text", f, part.field("text"), false); e != nil {
+				if e := r.lane(s, k+"/text", f, part.field("text"), false); e != nil {
 					return e
 				}
 				for _, key := range []string{"functionCall", "function_call", "functionResponse", "function_response"} {
@@ -80,15 +69,15 @@ func (s *WireStream) inspect(f *heldFrame) error {
 					if call == nil {
 						continue
 					}
-					for _, field := range []string{"args", "response"} {
-						if e := r.argumentValues(call.field(field)); e != nil {
-							return e
-						}
-					}
-					if e := s.geminiFragments(f, k, pos, call); e != nil {
+
+					if e := s.geminiFragments(&r, f, k, pos, call); e != nil {
 						return e
 					}
 				}
+				if e := r.part(domain.WireFormatGemini, part, "/candidates/"+strconv.Itoa(i)+"/content/parts/"+strconv.Itoa(pos)); e != nil {
+					return e
+				}
+
 			}
 			if str(c.field("finishReason")) != "" || str(c.field("finish_reason")) != "" {
 				s.terminal = true
@@ -124,19 +113,22 @@ func (s *WireStream) inspect(f *heldFrame) error {
 				s.closeLanes(k)
 			case "content_block_start":
 				b := object(o.field("content_block"))
-				switch str(b.field("type")) {
-				case "text":
-					err = s.add(k+"text", f, b.field("text"), false)
-				case "tool_use":
-					err = r.argumentValues(b.field("input"))
+				if str(b.field("type")) == "text" {
+					if err = r.lane(s, k+"text", f, b.field("text"), false); err != nil {
+						return err
+					}
 				}
+				err = r.part(domain.WireFormatClaude, b, "/content_block")
 			case "content_block_delta":
 				b := object(o.field("delta"))
-				switch str(b.field("type")) {
-				case "text_delta":
-					err = s.add(k+"text", f, b.field("text"), false)
-				case "input_json_delta":
-					err = s.add(k+"tool", f, b.field("partial_json"), true)
+				if lane, ok := claudeDeltaLanes[str(b.field("type"))]; ok {
+					if lane.value != nil {
+						w := redaction{format: s.format, restore: &r}
+						lane.value(&w, b.fields, "/delta")
+						err = w.err
+					} else {
+						err = s.add(k+lane.name, f, b.field(lane.member), lane.json)
+					}
 				}
 			}
 		}
@@ -157,28 +149,29 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			err = r.responses(resp)
 		case "response.output_item.added", "response.output_item.done":
 			item := object(o.field("item"))
-			if ev.kind == "response.output_item.added" && str(item.field("type")) == "function_call" && str(item.field("arguments")) == "" {
-				return nil
-			}
 			if item != nil {
-				err = r.responses(&jsonObject{fields: map[string]any{"output": &jsonArray{items: []any{item}}}})
+				r.partial = ev.kind == "response.output_item.added"
+				w := redaction{format: s.format, restore: &r}
+				w.responsesItem(item, "/item")
+				err = w.err
 			}
 		case "response.content_part.added", "response.content_part.done", "response.reasoning_summary_part.done":
 			b := object(o.field("part"))
-			switch responsesTextKind(str(b.field("type"))) {
-			case responsesOutputText:
-				err = r.outputText(b.field("text"))
-			case responsesReasoningText, responsesSummaryText:
-				err = r.text(b.field("text"))
-			}
+			r.partial = ev.kind == "response.content_part.added"
+			err = r.part(domain.WireFormatOpenAIResponses, b, "/part")
 		default:
+			if h := responsesValueEvents[ev.kind]; h != nil {
+				w := redaction{format: s.format, restore: &r}
+				h(&w, o.fields, "")
+				err = w.err
+				break
+			}
 			family, op, _ := strings.Cut(strings.TrimPrefix(ev.kind, "response."), ".")
-			tool := family == "function_call_arguments"
-			custom := family == "custom_tool_call_input"
-			outputText := family == "output_text"
-			if !tool && !custom && !outputText && family != "reasoning_text" && family != "reasoning_summary_text" {
+			lane, known := responsesDeltaFamilies[family]
+			if !known {
 				return nil
 			}
+			jsonLane := lane.json || family == "output_text" && s.jsonOutput
 			item := str(o.field("item_id"))
 			if item == "" {
 				item, err = idx(o, "output_index")
@@ -198,19 +191,20 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			k := family + "/" + item + "/" + part
 			switch op {
 			case "delta":
-				err = s.add(k, f, o.field("delta"), tool || outputText && s.jsonOutput)
+				// Empty output has no JSON object or marker to hold in a lane.
+				if text, ok := stringValue(o.field("delta")); family != "output_text" || !ok || text != "" {
+					err = s.add(k, f, o.field("delta"), jsonLane)
+				}
 			case "done":
 				if l := s.lanes[k]; l != nil {
 					l.closed = true
 				}
-				if tool {
-					err = r.jsonObjectText(o.field("arguments"))
-				} else if custom {
-					err = r.text(o.field("input"))
-				} else if outputText {
-					err = r.outputText(o.field("text"))
+				if family == "output_text" {
+					err = r.outputText(o.field(lane.done))
+				} else if jsonLane {
+					err = r.jsonObjectText(o.field(lane.done))
 				} else {
-					err = r.text(o.field("text"))
+					err = r.text(o.field(lane.done))
 				}
 			}
 		}
@@ -224,7 +218,7 @@ func (s *WireStream) inspect(f *heldFrame) error {
 // Vertex GenerateContent identifies each partial string by its JSONPath.
 // A call id, when supplied, is stable across frames. Without one the part
 // position separates the calls of a candidate.
-func (s *WireStream) geminiFragments(f *heldFrame, candidate string, pos int, call *jsonObject) error {
+func (s *WireStream) geminiFragments(r *responseRestorer, f *heldFrame, candidate string, pos int, call *jsonObject) error {
 	id := str(call.field("id"))
 	key := candidate + "/part/" + strconv.Itoa(pos)
 	if id != "" {
@@ -242,7 +236,7 @@ func (s *WireStream) geminiFragments(f *heldFrame, candidate string, pos int, ca
 			}
 			channel := key + joinPath("", path)
 			for _, vkey := range []string{"stringValue", "string_value"} {
-				if e := s.add(channel, f, partial.field(vkey), false); e != nil {
+				if e := r.lane(s, channel, f, partial.field(vkey), false); e != nil {
 					return e
 				}
 			}
@@ -254,4 +248,81 @@ func (s *WireStream) geminiFragments(f *heldFrame, candidate string, pos int, ca
 		}
 	}
 	return nil
+}
+
+// Delta protocols describe fragments, not whole conversation objects.
+var responsesDeltaFamilies = map[string]struct {
+	json bool
+	done string
+}{
+	"output_text":                {false, "text"},
+	"refusal":                    {false, "refusal"},
+	"reasoning_text":             {false, "text"},
+	"reasoning_summary_text":     {false, "text"},
+	"function_call_arguments":    {true, "arguments"},
+	"mcp_call_arguments":         {true, "arguments"},
+	"custom_tool_call_input":     {false, "input"},
+	"code_interpreter_call_code": {false, "code"},
+}
+
+var chatDeltaLanes = []struct {
+	path []string
+	json bool
+}{
+	{[]string{"content"}, false},
+	{[]string{"refusal"}, false},
+	{[]string{"audio", "transcript"}, false},
+	{[]string{"function_call", "arguments"}, true},
+	{[]string{"tool_calls", "*", "function", "arguments"}, true},
+	{[]string{"tool_calls", "*", "custom", "input"}, false},
+}
+
+var claudeDeltaLanes = map[string]struct {
+	name, member string
+	json         bool
+	value        partHandler // complete values use shared shapes, not fragment lanes
+}{
+	"text_delta":       {name: "text", member: "text"},
+	"input_json_delta": {name: "tool", member: "partial_json", json: true},
+	"citations_delta":  {value: objectOf("citation", citationShape)},
+}
+
+// Annotations arrive complete and retain the output_text shape's readWhole
+// semantics, including keys and URLs, rather than citationShape's URL syntax.
+var responsesValueEvents = map[string]partHandler{
+	"response.output_text.annotation.added": readWhole("annotation"),
+}
+
+func (s *WireStream) chatDelta(f *heldFrame, value any, key string, path []string, json bool) error {
+	if value == nil {
+		return nil
+	}
+	if len(path) == 0 {
+		return s.add(key, f, value, json)
+	}
+	if path[0] == "*" {
+		for _, v := range items(value) {
+			index, err := idx(object(v), "index")
+			if err != nil {
+				return err
+			}
+			if err := s.chatDelta(f, v, key+index+"/", path[1:], json); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	child := object(value).field(path[0])
+	if child == nil {
+		return nil
+	}
+	return s.chatDelta(f, child, key+path[0]+"/", path[1:], json)
+}
+
+// Lane nodes are restored after fragments join; the remaining part uses shapes.
+func (r *responseRestorer) lane(s *WireStream, key string, f *heldFrame, value any, json bool) error {
+	if node, ok := value.(*jsonString); ok {
+		r.skip = append(r.skip, node)
+	}
+	return s.add(key, f, value, json)
 }

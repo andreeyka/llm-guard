@@ -44,6 +44,7 @@ type ServerConn struct {
 	Address string
 	Conn    net.Conn
 
+	scheme   string
 	client   *http.Client
 	tlsConn  *tls.Conn
 	tlsState *tls.ConnectionState
@@ -85,9 +86,8 @@ type ConnContext struct {
 	// every request inside it is delivered there, whatever its Host says.
 	Authority string `json:"authority"`
 
-	proxy              *Proxy
-	closeAfterResponse bool                        // after http response, http server will close the connection
-	dialFn             func(context.Context) error // when begin request, if there no ServerConn, use this func to dial
+	proxy  *Proxy
+	dialFn func(context.Context) error // when begin request, if there no ServerConn, use this func to dial
 }
 
 func newConnContext(c net.Conn, proxy *Proxy) *ConnContext {

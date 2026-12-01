@@ -64,10 +64,12 @@ type RuleControl interface {
 	ReloadAudited(rulesmgr.Audit) error
 	Guard(expected string, f func(revision string) error) error
 	Source(rules.RuleID) (rulesmgr.RuleSource, error)
+	// Draft returns the captured Current snapshot even when source is invalid.
 	Draft(source []byte, replaces rules.RuleID) (*rulesmgr.Draft, error)
 	SaveRule(source []byte, replaces rules.RuleID, audit ...rulesmgr.Audit) (rules.RuleID, error)
 	SaveRuleAtVersion(source []byte, replaces rules.RuleID, version string, audit rulesmgr.Audit) (rules.RuleID, error)
 	DeleteRule(rules.RuleID, ...rulesmgr.Audit) error
+	DeleteRuleAtVersion(rules.RuleID, string, rulesmgr.Audit) error
 	Exceptions() []rulesmgr.ExceptionEntry
 	AddException(rules.Exception, rulesmgr.Audit) error
 	RemoveException(rules.Exception, rulesmgr.Audit) error

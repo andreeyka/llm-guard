@@ -166,20 +166,37 @@ func (m *Manager) acceptSource(s *managedSource, a *rulebundle.Artifact) error {
 }
 
 func (m *Manager) commitInstallation(s *managedSource, next installation, a *rulebundle.Artifact, candidate *Snapshot, audit Audit) error {
-	if err := m.saveManifest(s, next); err != nil {
-		return err
+	if candidate == nil {
+		if err := m.saveManifest(s, next); err != nil {
+			return err
+		}
+		s.installation = next
+		return nil
 	}
 	before := s.Current
 	previousInstallation, previousActive := s.installation, s.active
-	s.installation = next
-	if candidate != nil {
-		s.active = a
-		if err := m.publish(Change{Previous: m.Snapshot(), Next: candidate, Trigger: s.trigger(), Audit: audit, BundleBefore: before.label(a.Bundle.Name), BundleAfter: next.Current.label(a.Bundle.Name)}); err != nil {
+	saved := false
+	effects := diskEffects{
+		stage: func() error {
+			if err := m.saveManifest(s, next); err != nil {
+				return err
+			}
+			saved = true
+			s.installation, s.active = next, a
+			return nil
+		},
+		rollback: func() error {
+			if !saved {
+				return nil
+			}
 			s.installation, s.active = previousInstallation, previousActive
-			return errors.Join(err, m.saveManifest(s, previousInstallation))
-		}
-		slog.Info("rule bundle applied", "trigger", s.trigger(), "name", a.Bundle.Name, "version", a.Bundle.Version, "actor", audit.Actor)
+			return m.saveManifest(s, previousInstallation)
+		},
 	}
+	if err := m.apply(Change{Previous: m.Snapshot(), Next: candidate, Trigger: s.trigger(), Audit: audit, BundleBefore: before.label(a.Bundle.Name), BundleAfter: next.Current.label(a.Bundle.Name)}, effects); err != nil {
+		return err
+	}
+	slog.Info("rule bundle applied", "trigger", s.trigger(), "name", a.Bundle.Name, "version", a.Bundle.Version, "actor", audit.Actor)
 	return nil
 }
 
@@ -267,6 +284,11 @@ func (m *Manager) RunSources(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range m.sources {
 		wg.Go(func() {
+			defer func() {
+				if recover() != nil {
+					slog.Error("rule source refresh panicked", "trigger", s.trigger(), "source", s.display)
+				}
+			}()
 			every := time.Duration(s.config.Interval)
 			timer := time.NewTimer(every)
 			defer timer.Stop()
@@ -276,10 +298,19 @@ func (m *Manager) RunSources(ctx context.Context) {
 					return
 				case <-timer.C:
 				}
-				m.refreshSource(ctx, s)
+				m.refreshSourceSafe(ctx, s)
 				timer.Reset(every)
 			}
 		})
 	}
 	wg.Wait()
+}
+
+func (m *Manager) refreshSourceSafe(ctx context.Context, s *managedSource) {
+	defer func() {
+		if recover() != nil {
+			slog.Error("rule source refresh panicked", "trigger", s.trigger(), "source", s.display)
+		}
+	}()
+	m.refreshSource(ctx, s)
 }

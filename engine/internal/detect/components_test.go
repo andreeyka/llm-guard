@@ -51,7 +51,7 @@ rules:
 `)
 	checkParts(t, g, "ada@lab.test leo@lab.test", "email_local_part=ada", "domain_name=lab.test", "email_local_part=leo", "domain_name=lab.test")
 	checkParts(t, g, "XX:ada@lab.test/ZZ", "secret=XX:", "email_local_part=ada", "domain_name=lab.test", "secret=/ZZ")
-	checkParts(t, g, "~gL7P-l_po_~@lab.test", "domain_name=lab.test")
+	checkParts(t, g, "[dlp:login:7P-l_po_]@lab.test", "domain_name=lab.test")
 	checkParts(t, g, "~gZ12345678~")
 }
 func TestKeepCapture(t *testing.T) {

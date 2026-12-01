@@ -99,7 +99,7 @@ func TestProxyEndToEnd(t *testing.T) {
 	addr := serveTestProxy(t, p)
 	u, _ := url.Parse("http://" + addr)
 	dialer := &net.Dialer{}
-	tr := &http.Transport{Proxy: http.ProxyURL(u), DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}, DisableKeepAlives: true}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}
 	t.Cleanup(tr.CloseIdleConnections)
 	client := testClient(t, tr)
 	post := func(server, path, body string) (*http.Response, error) {
@@ -244,7 +244,7 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 			defer tr.CloseIdleConnections()
 			client := testClient(t, tr)
 			large := []byte(`{"input":"` + strings.Repeat("a", 270) + `"}`)
-			zipped, err := encode(large, "gzip")
+			zipped, err := encode(large, []string{"gzip"})
 			if err != nil {
 				t.Fatal(err)
 			}

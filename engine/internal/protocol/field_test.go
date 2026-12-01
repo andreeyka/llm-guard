@@ -20,6 +20,11 @@ func describe(t *testing.T, args string) []string {
 	var got []string
 	_, err = doc.RedactFields(domain.WireFormatClaude, func(f Field) ([]domain.BodyEdit, error) {
 		const prefix = "/messages/0/content/0/input"
+		// This table describes argument values and coordinate structures. Keys
+		// and envelope syntax have separate path and protection regressions.
+		if !strings.HasPrefix(f.Path, prefix) || strings.HasSuffix(f.Path, "/~key") {
+			return nil, nil
+		}
 		path := strings.TrimPrefix(f.Path, prefix)
 		switch {
 		case f.Structure != "":

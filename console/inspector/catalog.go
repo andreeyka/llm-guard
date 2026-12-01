@@ -59,6 +59,11 @@ func (c *activeCatalog) Rules(ctx context.Context) ([]journal.Rule, error) {
 			rows = append(rows, r)
 		}
 	}
+	// Use the same snapshot as fill: a concurrent edit must not classify a
+	// version using a different rule's examples. Historical sources stay private.
+	for i := range rows {
+		rows[i].Version = visibleSourceVersion(rows[i].Version, current.RuleYAML[rules.RuleID(rows[i].ID)], journal.Disclosed(ctx))
+	}
 	slices.SortFunc(rows, func(a, b journal.Rule) int { return strings.Compare(a.ID, b.ID) })
 	return rows, nil
 }
@@ -101,6 +106,9 @@ func describe(r *journal.Rule, source string) {
 }
 
 func (c *activeCatalog) RuleVersion(ctx context.Context, id, version string) (string, error) {
+	if !journal.Disclosed(ctx) {
+		return "", journal.ErrRevealRequired
+	}
 	curr := c.rules.Snapshot()
 	if curr.Revision == version {
 		if yaml, ok := curr.RuleYAML[rules.RuleID(id)]; ok {

@@ -7,24 +7,24 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 	"github.com/andreeyka/llm-guard/engine"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 var (
-	ErrInvalid        = errors.New("state store: invalid input")
-	ErrConflict       = errors.New("state store: conflicting snapshot")
-	ErrCorrupt        = errors.New("state store: corrupt or unauthenticated snapshot")
-	ErrVersion        = errors.New("state store: unsupported schema version")
-	ErrKeyUnavailable = errors.New("state store: encryption key unavailable")
-	ErrLimit          = errors.New("state store: size limit exceeded")
-	ErrStorage        = errors.New("state store: database operation failed")
+	ErrRotationRequired = errors.New("state store: encryption epoch exhausted; history key rotation required")
+	ErrInvalid          = errors.New("state store: invalid input")
+	ErrConflict         = errors.New("state store: conflicting snapshot")
+	ErrCorrupt          = errors.New("state store: corrupt or unauthenticated snapshot")
+	ErrVersion          = errors.New("state store: unsupported schema version")
+	ErrKeyUnavailable   = errors.New("state store: encryption key unavailable")
+	ErrLimit            = errors.New("state store: size limit exceeded")
+	ErrStorage          = errors.New("state store: database operation failed")
 )
 
 // IndexKeyProvider supplies a stable random 32-byte master key, distinct from
@@ -33,11 +33,19 @@ type IndexKeyProvider interface {
 	IndexKey(context.Context) ([]byte, error)
 }
 type Options struct {
-	Path               string
-	TTL                time.Duration
-	Keys               StorageKeyProvider
-	IndexKeys          IndexKeyProvider
-	Clock              func() time.Time
+	Path      string
+	TTL       time.Duration
+	Keys      StorageKeyProvider
+	IndexKeys IndexKeyProvider
+	Clock     func() time.Time
+	// MaxDeltaDepth bounds delta ancestry; zero selects min(32, MaxEntriesPerChain).
+	// It must be positive after defaulting and cannot exceed MaxEntriesPerChain
+	// or 65536. A publication beyond this depth becomes a full checkpoint.
+	// With m new pairs per turn and k turns, retained pairs grow approximately
+	// as m*(k + k*k/(2*(MaxDeltaDepth+1))). At depth 32, representative five-pair
+	// turns use about 8.6 MB at 1000 turns and 0.8-0.9 GB at 10000 turns.
+	// For long sessions, increase depth (costlier reads) or lower MaxEntriesPerChain.
+	MaxDeltaDepth      int
 	MaxPairs           int
 	MaxSnapshotBytes   int
 	MaxEntriesPerChain int
@@ -50,6 +58,7 @@ type Options struct {
 }
 type Store struct {
 	db, readDB            *sql.DB
+	readNodes, writeNodes *sql.Stmt
 	opts                  Options
 	indexKey, metadataKey []byte
 	closeOnce             sync.Once
@@ -78,6 +87,12 @@ func Open(opts Options) (*Store, error) {
 	if opts.MaxEntriesPerScope == 0 {
 		opts.MaxEntriesPerScope = 100000
 	}
+	if opts.MaxDeltaDepth == 0 {
+		opts.MaxDeltaDepth = min(32, opts.MaxEntriesPerChain)
+	}
+	if opts.MaxDeltaDepth < 1 || opts.MaxDeltaDepth > min(maxNodeDepth, opts.MaxEntriesPerChain) {
+		return nil, ErrInvalid
+	}
 	if opts.Readers == 0 {
 		opts.Readers = 4
 	}
@@ -92,32 +107,17 @@ func Open(opts Options) (*Store, error) {
 		return nil, ErrKeyUnavailable
 	}
 	s := &Store{opts: opts, indexKey: derive(root, "index-v2"), metadataKey: derive(root, "scope-envelope-v2"), done: make(chan struct{})}
-	path, err := filepath.Abs(opts.Path)
+	path, err := sqlitefile.Prepare(opts.Path, false)
 	if err != nil {
-		return nil, ErrStorage
+		return nil, fmt.Errorf("%w: %v", ErrStorage, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if err == nil {
-		err = f.Close()
-	} else if errors.Is(err, os.ErrExist) {
-		var info os.FileInfo
-		info, err = os.Lstat(path)
-		if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0) {
-			return nil, ErrInvalid
-		}
-	}
-	if err != nil {
-		return nil, ErrStorage
-	}
-	u := url.URL{Scheme: "file", Path: path}
-	q := u.Query()
+	q := url.Values{}
 	q.Set("_journal_mode", "WAL")
 	q.Set("_synchronous", "FULL")
 	q.Set("_foreign_keys", "on")
 	q.Set("_busy_timeout", "5000")
 	q.Set("_txlock", "immediate")
-	u.RawQuery = q.Encode()
-	s.db, err = sql.Open("sqlite3", u.String())
+	s.db, err = sql.Open(sqlitefile.Driver, sqlitefile.URI(path, q))
 	if err != nil {
 		return nil, ErrStorage
 	}
@@ -130,8 +130,7 @@ func Open(opts Options) (*Store, error) {
 	q.Set("_query_only", "on")
 	q.Set("_txlock", "deferred")
 	q.Del("_journal_mode")
-	u.RawQuery = q.Encode()
-	s.readDB, err = sql.Open("sqlite3", u.String())
+	s.readDB, err = sql.Open(sqlitefile.Driver, sqlitefile.URI(path, q))
 	if err != nil {
 		s.db.Close()
 		return nil, ErrStorage
@@ -142,12 +141,22 @@ func Open(opts Options) (*Store, error) {
 		s.Close()
 		return nil, ErrStorage
 	}
+	// Cache only query plans, never plaintext or materialized snapshots. Each
+	// pool owns its statement; Tx.StmtContext keeps reads in the caller transaction.
+	s.writeNodes, err = s.db.Prepare(materializeSQL)
+	if err == nil {
+		s.readNodes, err = s.readDB.Prepare(materializeSQL)
+	}
+	if err != nil {
+		s.Close()
+		return nil, ErrStorage
+	}
 	return s, nil
 }
 func (s *Store) initialize() error {
-	// Existing databases need only reads. Re-running CREATE IF NOT EXISTS under
+	// Databases already at the current schema need only reads. Re-running CREATE IF NOT EXISTS under
 	// an immediate transaction would starve new readers behind an active writer.
-	if exists, err := s.verifySchema(s.db); exists || err != nil {
+	if ready, err := s.verifySchema(s.db); ready || err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()
@@ -155,15 +164,44 @@ func (s *Store) initialize() error {
 		return ErrStorage
 	}
 	defer tx.Rollback()
-	// A competing initializer may have created the schema before our lock.
-	if exists, err := s.verifySchema(tx); exists || err != nil {
+	// A competing opener may have created or migrated the schema before our lock.
+	if ready, err := s.verifySchema(tx); ready || err != nil {
 		return err
+	}
+	var oldVersion int
+	var exists bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='state_meta')").Scan(&exists); err != nil {
+		return ErrStorage
+	}
+	if exists {
+		if err = tx.QueryRow("SELECT version FROM state_meta WHERE singleton=1").Scan(&oldVersion); err != nil {
+			return ErrCorrupt
+		}
 	}
 	if _, err = tx.Exec(ddl); err != nil {
 		return ErrStorage
 	}
 	check := derive(s.indexKey, "database-index-check-v2")
 	if _, err = tx.Exec("INSERT OR IGNORE INTO state_meta(singleton,version,index_check) VALUES(1,?,?)", schemaVersion, check); err != nil {
+		return ErrStorage
+	}
+	// V2 did not count encryptions. Unlike the journal, migration assumes the
+	// operational scale of snapshot turnover under retention and quotas is
+	// well below the budget; quotas alone do not bound lifetime encryptions.
+	// Start accounting at zero rather than forcing immediate rotation; this
+	// does not reconstruct historical usage, so operators must rotate old keys.
+	if oldVersion == 2 {
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO state_epoch_usage SELECT epoch,0 FROM state_epochs`); err != nil {
+			return ErrStorage
+		}
+	}
+	if oldVersion == 2 || oldVersion == 3 {
+		if _, err = tx.Exec(`ALTER TABLE state_snapshots ADD COLUMN base TEXT;
+ALTER TABLE state_snapshots ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return ErrStorage
+		}
+	}
+	if _, err = tx.Exec(`UPDATE state_meta SET version=4 WHERE singleton=1; PRAGMA user_version=4;`); err != nil {
 		return ErrStorage
 	}
 	return databaseError(context.Background(), tx.Commit())
@@ -183,7 +221,7 @@ func (s *Store) verifySchema(q schemaReader) (bool, error) {
 	if err := q.QueryRow("SELECT version FROM state_meta WHERE singleton=1").Scan(&version); err != nil {
 		return true, ErrCorrupt
 	}
-	if version != schemaVersion {
+	if version != schemaVersion && version != 2 && version != 3 {
 		return true, ErrVersion
 	}
 	var stored []byte
@@ -193,7 +231,7 @@ func (s *Store) verifySchema(q schemaReader) (bool, error) {
 	if !hmac.Equal(stored, derive(s.indexKey, "database-index-check-v2")) {
 		return true, ErrKeyUnavailable
 	}
-	return true, nil
+	return version == schemaVersion, nil
 }
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
@@ -240,29 +278,10 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	return databaseError(ctx, tx.Commit())
 }
 func (s *Store) load(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, now time.Time) (engine.StateSnapshot, bool, error) {
-	var chain, epoch string
-	var version int
-	var body []byte
-	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN length(chain)=64 THEN chain ELSE NULL END,version,CASE WHEN length(CAST(epoch AS BLOB))<=1024 THEN epoch ELSE NULL END,CASE WHEN typeof(body)='blob' AND length(body)<=? THEN body ELSE NULL END FROM state_snapshots WHERE scope=? AND response=?`, s.opts.MaxSnapshotBytes+28, s.scopeKey(scope), id).Scan(&chain, &version, &epoch, &body)
-	if errors.Is(err, sql.ErrNoRows) {
-		return engine.StateSnapshot{}, false, nil
-	}
-	if err != nil {
-		return engine.StateSnapshot{}, false, databaseError(ctx, err)
-	}
-	expires, found, err := s.checkChain(ctx, tx, scope, chain, now)
-	if err != nil {
-		return engine.StateSnapshot{}, false, err
-	}
-	if !found {
-		return engine.StateSnapshot{}, false, ErrCorrupt
-	}
-	if now.UnixNano() >= expires {
-		return engine.StateSnapshot{}, false, nil
-	}
-	p, err := s.unseal(ctx, scope, id, chain, epoch, version, body)
-	return p, err == nil, err
+	_, p, ok, err := s.materialize(ctx, tx, scope, id, now, s.writeNodes)
+	return p, ok, err
 }
+
 func (s *Store) Load(ctx context.Context, scope engine.Scope, id string) (engine.StateSnapshot, bool, error) {
 	if err := valid(scope, id); err != nil {
 		return engine.StateSnapshot{}, false, err
@@ -272,12 +291,15 @@ func (s *Store) Load(ctx context.Context, scope engine.Scope, id string) (engine
 		return engine.StateSnapshot{}, false, databaseError(ctx, err)
 	}
 	defer tx.Rollback()
-	p, ok, err := s.load(ctx, tx, scope, s.responseKey(scope, id), s.opts.Clock())
+	_, p, ok, err := s.materialize(ctx, tx, scope, s.responseKey(scope, id), s.opts.Clock(), s.readNodes)
 	if err != nil {
 		return engine.StateSnapshot{}, false, err
 	}
 	if err = tx.Commit(); err != nil {
 		return engine.StateSnapshot{}, false, databaseError(ctx, err)
+	}
+	if ok {
+		p = p.WithBase(scope, id)
 	}
 	return p, ok, nil
 }
@@ -318,13 +340,23 @@ func (s *Store) extend(ctx context.Context, tx *sql.Tx, scope engine.Scope, chai
 	return databaseError(ctx, err)
 }
 func (s *Store) insert(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, p engine.StateSnapshot) error {
-	epoch, body, err := s.seal(ctx, scope, id, p)
+	base, depth, pairs, err := s.delta(ctx, tx, scope, p, s.opts.Clock())
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body) VALUES(?,?,?,?,?,?)`, s.scopeKey(scope), id, s.chainKey(scope, p.ChainID), schemaVersion, epoch, body)
+	p.Pairs = pairs
+	epoch, body, err := s.seal(ctx, tx, scope, id, p, base, depth)
+	if err != nil {
+		return err
+	}
+	var link any
+	if base != "" {
+		link = base
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body,base,depth) VALUES(?,?,?,?,?,?,?,?)`, s.scopeKey(scope), id, s.chainKey(scope, p.ChainID), snapshotVersion, epoch, body, link, depth)
 	return databaseError(ctx, err)
 }
+
 func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) error {
 	if err := valid(scope, id); err != nil {
 		return err
