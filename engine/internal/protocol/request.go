@@ -37,7 +37,7 @@ func PrepareRequestDocument(body []byte) (RequestDocument, error) {
 // visit, in wire order, and collects the edits it returns.
 func (d RequestDocument) RedactFields(format domain.WireFormat, visit FieldVisitor) (RedactResult, error) {
 	r := &redaction{visit: visit, format: format}
-	r.payload(d.object.fields, "")
+	r.payload(d.object, "")
 	if r.err != nil {
 		return RedactResult{}, r.err
 	}
@@ -90,43 +90,38 @@ func stringValue(v any) (string, bool) {
 	return s.value, true
 }
 
-func (r *redaction) payload(m map[string]any, path string) bool {
+func (r *redaction) payload(o *jsonObject, path string) bool {
+	m := o.fields
 	if r.format == domain.WireFormatJSON {
 		return r.document(m)
 	}
-	changed := r.members(m, path)
+	changed := r.members(o, path)
 	return r.modelPayload(m, path) || changed
 }
 
-// modelPayload walks the members the model reads.
+// conversationOrder preserves fragment-cache evaluation order. Selection and
+// validation live solely in requestMembers, shared with the full walker.
+var conversationOrder = map[domain.WireFormat][]string{
+	domain.WireFormatOpenAIChat:      {"tools", "messages"},
+	domain.WireFormatOpenAIResponses: {"tools", "text", "instructions", "items", "input"},
+	domain.WireFormatClaude:          {"tools", "system", "messages"},
+	domain.WireFormatGemini:          {"tools", "contents"},
+}
+
 func (r *redaction) modelPayload(m map[string]any, path string) bool {
-	r.descriptions(m["tools"], joinPath(path, "tools"))
-	switch r.format {
-	case domain.WireFormatOpenAIChat:
-		return r.itemsField(m, "messages", path)
-	case domain.WireFormatOpenAIResponses:
-		format := object(m["text"]).field("format")
-		if str(object(format).field("type")) == "json_schema" {
-			r.descriptions(format, joinPath(joinPath(path, "text"), "format"))
-		}
-		a := r.contentField(m, "instructions", path)
-		b := r.itemsField(m, "items", path)
-		return r.itemsField(m, "input", path) || a || b
-	case domain.WireFormatClaude:
-		a := r.contentField(m, "system", path)
-		return r.itemsField(m, "messages", path) || a
-	case domain.WireFormatGemini:
-		changed := r.itemsField(m, "contents", path)
-		for _, key := range []string{"systemInstruction", "system_instruction"} {
-			if o, ok := m[key].(*jsonObject); ok {
-				changed = r.item(o.fields, joinPath(path, key)) || changed
-			}
-		}
-		return changed
-	default:
+	order, ok := conversationOrder[r.format]
+	if !ok {
 		r.err = &domain.Error{Code: domain.ErrorCodeInvalidWireFormat}
 		return false
 	}
+	changed := false
+	for _, key := range order {
+		if m[key] != nil {
+			r.immutableText(key, memberPath(joinPath(path, key)))
+			changed = requestMembers[r.format][key](r, m, path) || changed
+		}
+	}
+	return changed
 }
 
 func (r *redaction) itemsField(m map[string]any, key, path string) bool {
@@ -142,14 +137,14 @@ func (r *redaction) itemsField(m map[string]any, key, path string) bool {
 		changed := false
 		for i, item := range v.items {
 			if itemObject, ok := item.(*jsonObject); ok {
-				changed = r.item(itemObject.fields, indexPath(path, i)) || changed
+				changed = r.item(itemObject, indexPath(path, i)) || changed
 			} else {
 				r.invalid()
 			}
 		}
 		return changed
 	}
-	if m[key] != nil {
+	if _, null := m[key].(jsonNull); m[key] != nil && !null {
 		r.invalid()
 	}
 	return false
@@ -158,29 +153,27 @@ func (r *redaction) itemsField(m map[string]any, key, path string) bool {
 // item walks one conversation entry through its format's registry: an
 // OpenAI Chat or Claude message, an OpenAI Responses input item, or a Gemini
 // content or system instruction.
-func (r *redaction) item(m map[string]any, path string) bool {
-	if r.format == domain.WireFormatOpenAIResponses {
-		return r.responsesItem(m, path)
-	}
-	changed := r.contentField(m, "content", path)
+func (r *redaction) item(o *jsonObject, path string) bool {
 	switch r.format {
+	case domain.WireFormatOpenAIResponses:
+		return r.responsesItem(o, path)
 	case domain.WireFormatOpenAIChat:
-		changed = r.chatMessage(m, path) || changed
+		return r.object(chatMessageShape, o, path)
+	case domain.WireFormatClaude:
+		return r.object(claudeMessageShape, o, path)
 	case domain.WireFormatGemini:
-		if parts, ok := jsonArrayItems(m["parts"]); ok {
-			changed = r.parts(parts, joinPath(path, "parts")) || changed
-		} else if _, null := m["parts"].(jsonNull); m["parts"] != nil && !null {
-			r.invalid()
-		}
+		return r.object(geminiContent, o, path)
+	default:
+		r.invalid()
+		return false
 	}
-	return changed
 }
 
 func (r *redaction) parts(parts []any, path string) bool {
 	changed := false
 	for i, part := range parts {
 		if partObject, ok := part.(*jsonObject); ok {
-			changed = r.part(partObject.fields, indexPath(path, i)) || changed
+			changed = r.part(partObject, indexPath(path, i)) || changed
 		} else {
 			r.invalid()
 		}
@@ -190,16 +183,17 @@ func (r *redaction) parts(parts []any, path string) bool {
 
 // part walks one content part through the registry of its format. A signed
 // or provider-opaque part may be read, never rewritten.
-func (r *redaction) part(m map[string]any, path string) bool {
+func (r *redaction) part(o *jsonObject, path string) bool {
+	m := o.fields
 	before := len(r.edits)
-	signed := m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true || m["signature"] != nil
+	signed := r.format == domain.WireFormatGemini && (m["thoughtSignature"] != nil || m["thought_signature"] != nil || m["thought"] == true) || r.format == domain.WireFormatClaude && str(m["type"]) == "thinking" && m["signature"] != nil
 	defer func() {
 		if signed && len(r.edits) > before {
 			r.err = &domain.Error{Code: domain.ErrorCodeInvalidOpaqueComponent}
 		}
 	}()
 	if r.format == domain.WireFormatGemini {
-		return r.geminiPart(m, path)
+		return r.geminiPart(o, path)
 	}
 	typ, _ := stringValue(m["type"])
 	handler, ok := partRegistry[r.format][typ]
@@ -207,7 +201,7 @@ func (r *redaction) part(m map[string]any, path string) bool {
 		r.invalid()
 		return false
 	}
-	return handler(r, m, path)
+	return r.object(handler, o, path)
 }
 
 // contentField redacts a value that is either plain text or a list of parts.
@@ -231,7 +225,7 @@ func (r *redaction) content(value any, path string) bool {
 func (r *redaction) stringField(m map[string]any, key, path string) bool {
 	text, ok := m[key].(*jsonString)
 	if !ok {
-		if m[key] != nil {
+		if _, null := m[key].(jsonNull); m[key] != nil && !null {
 			r.invalid()
 		}
 		return false
@@ -251,6 +245,12 @@ func (r *redaction) text(node *jsonString, path string) bool {
 
 // field redacts a string field.
 func (r *redaction) field(node *jsonString, f Field) error {
+	if r.err != nil {
+		return r.err
+	}
+	if r.visit == nil {
+		return nil
+	}
 	edits, err := r.visit(f)
 	if err != nil {
 		return err
@@ -261,6 +261,12 @@ func (r *redaction) field(node *jsonString, f Field) error {
 
 // structure redacts a structure, which is replaced whole or not at all.
 func (r *redaction) structure(f Field) error {
+	if r.err != nil {
+		return r.err
+	}
+	if r.visit == nil {
+		return nil
+	}
 	edits, err := r.visit(f)
 	if err != nil || len(edits) == 0 {
 		return err
@@ -295,14 +301,7 @@ func joinPath(path, key string) string {
 }
 func indexPath(path string, index int) string { return path + "/" + strconv.Itoa(index) }
 
-func (r *redaction) argumentValues(v any, path string) bool {
-	if r.err != nil {
-		return false
-	}
-	before := len(r.edits)
-	r.err = fieldWalker{text: r.field, structure: r.structure}.walk(v, path, "")
-	return len(r.edits) > before
-}
+func (r *redaction) argumentValues(v any, path string) bool { return r.readWholeValue(v, path, "") }
 
 // document reads a JSON object without a model protocol: every string value
 // is user data, read in key order. Keys are names, not data.
@@ -318,3 +317,7 @@ func (r *redaction) document(m map[string]any) bool {
 	}
 	return changed
 }
+
+// memberPath distinguishes a key literal from the value it names. The reserved
+// ~key segment cannot collide with a JSON pointer, where literal ~ is ~0.
+func memberPath(path string) string { return path + "/~key" }

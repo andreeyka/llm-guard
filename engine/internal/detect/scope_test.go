@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
@@ -53,5 +54,40 @@ scope:
 	e, err = New(catalog.Catalog{Rules: []catalog.Rule{r}})
 	if err != nil || e.HasScope() {
 		t.Fatal("empty scope should use the unscoped path", err)
+	}
+}
+
+func TestImmutableScope(t *testing.T) {
+	for _, category := range []string{"PII", "SECRETS"} {
+		for _, override := range []string{"", "true", "false"} {
+			for _, action := range []string{"enforce", "observe"} {
+				yaml := "id: inventory\ncategory: " + category + "\naction: enforce\npattern: INV-[0-9]+\nlayout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
+				if override != "" {
+					yaml += "scope: {immutable: " + override + "}\n"
+				}
+				yaml = strings.ReplaceAll(yaml, "action: enforce", "action: "+action)
+				if category == "SECRETS" {
+					yaml = strings.ReplaceAll(yaml, "asset_id", "secret")
+				}
+				r, err := catalog.DecodeRule([]byte(yaml))
+				if err != nil {
+					t.Fatal(err)
+				}
+				e, err := New(catalog.Catalog{Rules: []catalog.Rule{r}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if action == "observe" {
+					e = e.Observer()
+				}
+				for _, immutable := range []bool{false, true} {
+					result, err := e.DetectField(t.Context(), "INV-42", &domain.WorkBudget{}, FieldContext{Immutable: immutable})
+					want := !immutable || override == "true" || (override == "" && category == "SECRETS")
+					if err != nil || (len(result.Findings) > 0) != want {
+						t.Errorf("%s override=%q immutable=%v: %+v %v", category, override, immutable, result, err)
+					}
+				}
+			}
+		}
 	}
 }

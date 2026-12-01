@@ -13,6 +13,8 @@ import (
 // structure the protocol assembles from JSON numbers.
 type Field struct {
 	Path string
+	// Immutable selects rules applicable to values that cannot be rewritten.
+	Immutable bool
 	// Key is the JSON member that holds a tool argument value. A value inside
 	// an array belongs to the member that holds the array.
 	Key string

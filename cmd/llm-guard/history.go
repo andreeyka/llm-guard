@@ -119,5 +119,5 @@ func openSQLiteHistory(c config.StateConfig, keys *historyKeys) (*history, error
 	if err != nil {
 		return nil, fmt.Errorf("open history: %w", err)
 	}
-	return &history{store: s, run: func(ctx context.Context) { _ = s.Run(ctx) }, close: s.Close}, nil
+	return &history{store: withHistoryRotationReport(s, keys.current.ID), run: func(ctx context.Context) { _ = s.Run(ctx) }, close: s.Close}, nil
 }

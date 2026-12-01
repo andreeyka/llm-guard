@@ -136,8 +136,12 @@ func TestProductionProfileRequiresKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close()
-	if _, ok := h.store.(*store.Store); !ok {
+	reporting, ok := h.store.(*historyRotationStore)
+	if !ok {
 		t.Fatalf("history store %T", h.store)
+	}
+	if _, ok := reporting.StateStore.(*store.Store); !ok {
+		t.Fatalf("underlying history store %T", reporting.StateStore)
 	}
 	info, err := os.Stat(cfg.State.Path)
 	if err != nil || info.Mode().Perm() != 0o600 {

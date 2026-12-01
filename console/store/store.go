@@ -18,13 +18,14 @@ import (
 )
 
 var (
-	ErrInvalid        = errors.New("state store: invalid input")
-	ErrConflict       = errors.New("state store: conflicting snapshot")
-	ErrCorrupt        = errors.New("state store: corrupt or unauthenticated snapshot")
-	ErrVersion        = errors.New("state store: unsupported schema version")
-	ErrKeyUnavailable = errors.New("state store: encryption key unavailable")
-	ErrLimit          = errors.New("state store: size limit exceeded")
-	ErrStorage        = errors.New("state store: database operation failed")
+	ErrRotationRequired = errors.New("state store: encryption epoch exhausted; history key rotation required")
+	ErrInvalid          = errors.New("state store: invalid input")
+	ErrConflict         = errors.New("state store: conflicting snapshot")
+	ErrCorrupt          = errors.New("state store: corrupt or unauthenticated snapshot")
+	ErrVersion          = errors.New("state store: unsupported schema version")
+	ErrKeyUnavailable   = errors.New("state store: encryption key unavailable")
+	ErrLimit            = errors.New("state store: size limit exceeded")
+	ErrStorage          = errors.New("state store: database operation failed")
 )
 
 // IndexKeyProvider supplies a stable random 32-byte master key, distinct from
@@ -145,9 +146,9 @@ func Open(opts Options) (*Store, error) {
 	return s, nil
 }
 func (s *Store) initialize() error {
-	// Existing databases need only reads. Re-running CREATE IF NOT EXISTS under
+	// Databases already at the current schema need only reads. Re-running CREATE IF NOT EXISTS under
 	// an immediate transaction would starve new readers behind an active writer.
-	if exists, err := s.verifySchema(s.db); exists || err != nil {
+	if ready, err := s.verifySchema(s.db); ready || err != nil {
 		return err
 	}
 	tx, err := s.db.Begin()
@@ -155,8 +156,8 @@ func (s *Store) initialize() error {
 		return ErrStorage
 	}
 	defer tx.Rollback()
-	// A competing initializer may have created the schema before our lock.
-	if exists, err := s.verifySchema(tx); exists || err != nil {
+	// A competing opener may have created or migrated the schema before our lock.
+	if ready, err := s.verifySchema(tx); ready || err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ddl); err != nil {
@@ -164,6 +165,16 @@ func (s *Store) initialize() error {
 	}
 	check := derive(s.indexKey, "database-index-check-v2")
 	if _, err = tx.Exec("INSERT OR IGNORE INTO state_meta(singleton,version,index_check) VALUES(1,?,?)", schemaVersion, check); err != nil {
+		return ErrStorage
+	}
+	// V2 did not count encryptions. Unlike the journal, migration assumes the
+	// operational scale of snapshot turnover under retention and quotas is
+	// well below the budget; quotas alone do not bound lifetime encryptions.
+	// Start accounting at zero rather than forcing immediate rotation; this
+	// does not reconstruct historical usage, so operators must rotate old keys.
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO state_epoch_usage SELECT epoch,0 FROM state_epochs;
+UPDATE state_meta SET version=3 WHERE singleton=1;
+PRAGMA user_version=3;`); err != nil {
 		return ErrStorage
 	}
 	return databaseError(context.Background(), tx.Commit())
@@ -183,7 +194,7 @@ func (s *Store) verifySchema(q schemaReader) (bool, error) {
 	if err := q.QueryRow("SELECT version FROM state_meta WHERE singleton=1").Scan(&version); err != nil {
 		return true, ErrCorrupt
 	}
-	if version != schemaVersion {
+	if version != schemaVersion && version != 2 {
 		return true, ErrVersion
 	}
 	var stored []byte
@@ -193,7 +204,7 @@ func (s *Store) verifySchema(q schemaReader) (bool, error) {
 	if !hmac.Equal(stored, derive(s.indexKey, "database-index-check-v2")) {
 		return true, ErrKeyUnavailable
 	}
-	return true, nil
+	return version == schemaVersion, nil
 }
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
@@ -318,11 +329,11 @@ func (s *Store) extend(ctx context.Context, tx *sql.Tx, scope engine.Scope, chai
 	return databaseError(ctx, err)
 }
 func (s *Store) insert(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, p engine.StateSnapshot) error {
-	epoch, body, err := s.seal(ctx, scope, id, p)
+	epoch, body, err := s.seal(ctx, tx, scope, id, p)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body) VALUES(?,?,?,?,?,?)`, s.scopeKey(scope), id, s.chainKey(scope, p.ChainID), schemaVersion, epoch, body)
+	_, err = tx.ExecContext(ctx, `INSERT INTO state_snapshots(scope,response,chain,version,epoch,body) VALUES(?,?,?,?,?,?)`, s.scopeKey(scope), id, s.chainKey(scope, p.ChainID), snapshotVersion, epoch, body)
 	return databaseError(ctx, err)
 }
 func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) error {

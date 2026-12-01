@@ -28,6 +28,8 @@ func TestExceptionLayerErrors(t *testing.T) {
 	for _, tc := range []struct{ entries, field string }{
 		{"{}", "exceptions"},
 		{"[null]", "exceptions[0]"},
+		{"[{tk-secret}]", "exceptions[0]"},
+		{"[{tk-secret: note}]", "exceptions[0]"},
 		{"[{}]", "exceptions[0]"},
 		{"[{value: fixture, pattern: p}]", "exceptions[0]"},
 		{"[{value: '', pattern: p}]", "exceptions[0]"},
@@ -38,7 +40,7 @@ func TestExceptionLayerErrors(t *testing.T) {
 		{"[{value: 123}]", "exceptions[0].value"},
 		{"[{value: fixture, types: [PRIVATE]}]", "exceptions[0].types[0]"},
 		{"[{value: fixture, rules: [' ']}]", "exceptions[0].rules[0]"},
-		{"[{value: fixture, typo: PRIVATE}]", "exceptions[0].typo"},
+		{"[{value: fixture, typo: PRIVATE}]", "exceptions[0]"},
 		{"[{value: fixture, value: PRIVATE}]", "exceptions[0].value"},
 		{"[{value: fixture, note: 123}]", "exceptions[0].note"},
 	} {

@@ -4,6 +4,7 @@
 package ruleset
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,10 @@ import (
 
 // Input is everything a rule set is compiled from.
 type Input struct {
+	// IgnoreExceptions removes all catalog exceptions before examples and detection.
+	IgnoreExceptions bool
+	// Context cancels example validation; nil uses context.Background().
+	Context context.Context
 	// Builtins holds the built-in catalog the layers apply to.
 	Builtins fs.FS
 	// Layers apply over the built-ins in order: rule bundles, then the
@@ -61,6 +66,13 @@ type Set struct {
 // Compile builds a rule set: the built-ins, the layers, then the console
 // layer. Every rule that declares examples must pass them.
 func Compile(in Input) (*Set, error) {
+	ctx := in.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	below, err := catalog.LoadLayerFiles(in.Builtins, in.Layers)
 	if err != nil {
 		return nil, err
@@ -78,7 +90,10 @@ func Compile(in Input) (*Set, error) {
 			}
 		}
 	}
-	if err = checkExamples(full); err != nil {
+	if in.IgnoreExceptions {
+		full.Exceptions = nil
+	}
+	if err = checkExamples(ctx, full); err != nil {
 		return nil, err
 	}
 	engine, err := detect.New(full)

@@ -3,6 +3,7 @@ package journal
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"os"
@@ -241,6 +242,15 @@ func TestLegacySchema3ForcesFreshEpoch(t *testing.T) {
 	must(t, e)
 	defer s.Close()
 	must(t, s.Rewrap(ctx))
+	// Rewrap without old cells is a no-op, even for an exhausted epoch.
+	// The first new write must rotate before using the unknown lifetime key.
+	must(t, s.Put(ctx, Record{ID: "new"}))
+	var cells, oldEpochCells int
+	must(t, s.db.QueryRow("SELECT count(*),COALESCE(SUM(epoch='1'),0) FROM secrets WHERE owner='new'").Scan(&cells, &oldEpochCells))
+	if cells != 5 || oldEpochCells != 0 {
+		t.Fatalf("new record has %d cells, %d encrypted with the exhausted epoch", cells, oldEpochCells)
+	}
+	must(t, s.Rewrap(ctx))
 	var layout int
 	must(t, s.db.QueryRow("PRAGMA user_version").Scan(&layout))
 	if layout != schemaVersion {
@@ -280,12 +290,20 @@ func TestMaintenanceErrorLoggedImmediately(t *testing.T) {
 
 func TestTemporaryStorageOnReplacementConnections(t *testing.T) {
 	s, _, _ := encryptedFixture(t)
-	s.db.SetMaxIdleConns(0)
-	for i := 0; i < 3; i++ {
-		var mode int
-		must(t, s.db.QueryRow("PRAGMA temp_store").Scan(&mode))
-		if mode != 2 {
-			t.Fatal("temporary storage can spill outside journal", mode)
+	for _, db := range []*sql.DB{s.db, s.readDB} {
+		db.SetMaxIdleConns(0)
+		for i := 0; i < 3; i++ {
+			var mode int
+			must(t, db.QueryRow("PRAGMA temp_store").Scan(&mode))
+			if mode != 2 {
+				t.Fatal("temporary storage can spill outside journal", mode)
+			}
+			if db == s.readDB {
+				must(t, db.QueryRow("PRAGMA query_only").Scan(&mode))
+				if mode != 1 {
+					t.Fatal("reader permits writes")
+				}
+			}
 		}
 	}
 }

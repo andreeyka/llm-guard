@@ -261,3 +261,52 @@ configuration provenance. TestTargetAuthorityCatalogAgreement exercises both
 modules with one table through absolute-form and CONNECT entry paths,
 verifies the canonical target and registry match, and requires zero upstream
 requests and dial attempts for refused forms. The fork remains independent.
+
+## PX-4: Intercepted TLS and proxy keep-alive
+
+SEC-PROXY-06: attack selects the shared controlled transport when the request
+address differs from the connection's pinned upstream. It keeps the first
+upstream alive for subsequent requests to that address. The plain pinned
+transport also refuses DialContext calls for another address.
+
+SEC-PROXY-08: connectTLSName now returns an error for mismatched SNI and uses
+the CONNECT hostname for both certificate issuance and upstream verification.
+Case and a final dot are insignificant; absent SNI still supports IP literals.
+This supersedes the earlier SNI preference described above: SNI must now match
+CONNECT, including when CONNECT names an IP. Both eager and lazy interception
+reject mismatches before an upstream TLS handshake. Both downstream configs
+require TLS 1.2. Upstream ignores versions below TLS 1.2 and GREASE, defaults
+to TLS 1.2 or newer when no usable versions remain, and uses Go's cipher suites
+instead of copying ClientHello cipher suites.
+
+wrapServerConn.Close no longer closes or half-closes the client connection:
+the transport can close upstream before the handler delivers its buffered
+response. HTTP response framing and the HTTP server own downstream closure;
+raw transfer paths retain their explicit connection cleanup. This also avoids
+premature full socket closure on a TLS entry with Connection: close.
+
+When an idle pinned upstream closes, attack reads its closed flag under
+closeMu and selects the shared transport for the next request. That transport
+retains DialControl/egress checks. requestTarget still canonicalizes the target
+and enforces the tunnel authority before dispatch, so a replacement TLS
+connection uses the same CONNECT hostname for SNI and certificate verification.
+TestProxyKeepAliveAfterPinnedUpstreamCloses covers plain and intercepted TLS,
+successful and denied redials, mismatched authority refusal, and unchanged SNI.
+
+Regression coverage: TestPlainProxyKeepAliveDeliversToEachHost (A/B/A on one
+socket), TestPlainProxyPinnedDialRejectsDifferentAddress, TestConnectTLSName,
+TestTunnelSNIMustMatchAuthority (both certificate modes, no upstream
+ClientHello), TestUpstreamTLSAtLeast12, TestUpstreamTLSUsesIndependentCipherSuites,
+TestTLSEntryConnectionCloseDeliversFullResponse. The console separately rejects non-ASCII registry
+hosts with a punycode hint, without adding a dependency to the fork.
+
+PX-4 review follow-up: normalizedAuthority rejects non-ASCII bytes before
+normalization, returning 400 invalid_authority from requestTarget. Requests
+and registry entries must use ASCII/punycode names. TestRequestTargetAuthorities
+covers both authority fields, and TestTargetAuthorityCatalogAgreement checks
+punycode acceptance and Unicode refusal by the HTTP parser and registry.
+
+The obsolete closeAfterResponse field and its HTTP/WebSocket assignments were
+removed after review: wrapServerConn.Close no longer reads it. This supersedes
+the PX-3 flag workaround; HTTP response framing and WebSocket ownership still
+control downstream closure.

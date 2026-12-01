@@ -97,6 +97,7 @@ func TestRequestTargetAuthorities(t *testing.T) {
 		valid     bool
 	}{
 		{"API.example.com.:443", true}, {"api.example.com", true},
+		{"пример.рф", false}, {"xn--e1afmkfd.xn--p1ai", true},
 		{"[::1]:443", true}, {"[::1]", true}, {"[2001:db8::1]:65535", true},
 		{"h:1", true}, {"h:0443", false}, {"h:080", false}, {"h:0", false},
 		{"h:65536", false}, {"h:", false}, {"h:abc", false}, {"h:+443", false},

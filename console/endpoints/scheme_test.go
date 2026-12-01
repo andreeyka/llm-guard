@@ -3,6 +3,7 @@ package endpoints
 import (
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -65,6 +66,15 @@ func TestCatalogRejectsNumericHostAliases(t *testing.T) {
 		_, err := Load(nil, fstest.MapFS{"invalid.yaml": {Data: []byte("endpoints:\n  - {id: ip, url: 'https://" + host + "/custom', format: openai-responses}\n")}})
 		if err == nil {
 			t.Errorf("accepted numeric alias: %s", host)
+		}
+	}
+}
+
+func TestCatalogRejectsUnicodeHost(t *testing.T) {
+	for _, host := range []string{"пример.рф", "*.пример.рф"} {
+		_, err := Load(nil, fstest.MapFS{"invalid.yaml": {Data: []byte("endpoints:\n  - {id: unicode, url: 'https://" + host + "/custom', format: openai-responses}\n")}})
+		if err == nil || !strings.Contains(err.Error(), "punycode") {
+			t.Errorf("Unicode host %s: expected punycode guidance, got %v", host, err)
 		}
 	}
 }

@@ -11,8 +11,11 @@ import (
 )
 
 // checkExamples runs each rule that declares examples on its own.
-func checkExamples(c catalog.Catalog) error {
+func checkExamples(ctx context.Context, c catalog.Catalog) error {
 	for _, r := range c.Rules {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if r.Examples == nil {
 			continue
 		}
@@ -20,7 +23,7 @@ func checkExamples(c catalog.Catalog) error {
 		if file == "" {
 			file = c.Sources[r.ID].Set + ".yaml"
 		}
-		if err := RunExamples(r, c.Exceptions...); err != nil {
+		if err := RunExamplesWithin(ctx, r, domain.DefaultWorkLimits(), c.Exceptions...); err != nil {
 			return &catalog.LayerError{File: file, Err: err}
 		}
 	}
@@ -36,6 +39,9 @@ func RunExamples(r catalog.Rule, exceptions ...catalog.Exception) error {
 // RunExamplesWithin checks the examples of one rule, each example spending
 // its own budget of the given limits.
 func RunExamplesWithin(ctx context.Context, r catalog.Rule, limits domain.WorkLimits, exceptions ...catalog.Exception) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.Examples == nil {
 		return nil
 	}
@@ -48,6 +54,9 @@ func RunExamplesWithin(ctx context.Context, r catalog.Rule, limits domain.WorkLi
 	}
 	run := func(list string, texts []string, want bool) error {
 		for i, text := range texts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			budget, err := domain.NewWorkBudget(limits)
 			if err != nil {
 				return err

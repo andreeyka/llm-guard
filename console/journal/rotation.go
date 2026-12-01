@@ -70,12 +70,16 @@ func (s *Store) baseEpoch(ctx context.Context) (string, error) {
 
 // ActiveEpoch reports the automatic successor of the operator's configured key.
 func (s *Store) ActiveEpoch(ctx context.Context) (string, error) {
+	return s.activeEpoch(ctx, s.readDB)
+}
+
+func (s *Store) activeEpoch(ctx context.Context, q queryer) (string, error) {
 	base, err := s.baseEpoch(ctx)
 	if err != nil {
 		return "", err
 	}
 	var active string
-	err = s.db.QueryRowContext(ctx, "SELECT active FROM epoch_heads WHERE base=?", base).Scan(&active)
+	err = q.QueryRowContext(ctx, "SELECT active FROM epoch_heads WHERE base=?", base).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return base, nil
 	}
@@ -94,7 +98,7 @@ func (s *Store) reserveKey(ctx context.Context, n int64) (Key, error) {
 		return Key{}, err
 	}
 	defer tx.Rollback()
-	// The no-op insert acquires SQLite's writer lock before reading the head,
+	// BEGIN IMMEDIATE acquires the writer lock before reading the head,
 	// serializing independent processes as well as goroutines.
 	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO epoch_heads VALUES(?,?)", base, base); err != nil {
 		return Key{}, err
