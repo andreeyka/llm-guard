@@ -2,7 +2,7 @@
 
 > **Ревизия аудита:** `55c3157` (`v0.1.0`)  
 > **Интеграционная ветка:** `andreeyka/app-audit`  
-> **`HEAD` на момент сводки:** `84e0cf4` (Merge PL-6). Все 37 потоков влиты. Дерево ветки `andreeyka/audit-status` отпочковано на `ceb4cbc`; код PL-6 сверен по `git show 84e0cf4`  
+> **`HEAD` на момент сводки:** `84e0cf4` (Merge PL-6). Все 37 потоков влиты. Затем влит поток FIN (`e6051bb`): он закрывает хвосты сверки и финальной проверки (§3 Н12–Н15, §7, §8). Дерево ветки `andreeyka/audit-status` отпочковано на `ceb4cbc`; код PL-6 сверен по `git show 84e0cf4`  
 > **Дата:** 2026-12-01
 
 Документ сводит результаты по всем 66 ID аудита ([README.md](README.md)), планам
@@ -85,6 +85,7 @@
 | PL-4 | SEC-PLG-05 (ключи) | `b207c15` |
 | PL-5 | LOW-PLG-07/08 | `ceb4cbc` |
 | PL-6 | новая находка: неатомарный reconfigure плагина | `84e0cf4` (тест координатора `f772e60`) |
+| FIN | хвосты сверки и финальной проверки: Н12–Н15; `run-public.sh selftest` в `go test` (`SEC-SCRIPT-11`, `LOW-SCRIPT-23`); метаданные в регрессии `BUG-ENG-01` (nit 2 ревью EN-1) | `e6051bb` |
 
 Слияния планов: `798762e`, `1f4fe06` (01), `81f147c` (02), `584178e` (03), `585d1f4`
 (04, fast-forward), `941c544` (05), `2994996` (06).
@@ -130,7 +131,7 @@
 
 | ID | Крит. | План | Итог | Поток | Слияние | Суть исправления | Ключевые тесты | Остаток / примечание |
 |---|---|---|---|---|---|---|---|---|
-| `BUG-ENG-01` | High | CONFIRMED | Исправлено | EN-1 | `f5d58c1` | Правки JSON-дорожки `WireStream.restore` сортируются по `Start` (`engine/internal/protocol/wire_stream.go:414`) | `TestStreamedArgumentsRestoreOutOfOrderEdits` (`engine/internal/protocol/wire_stream_test.go`) | Тест проверяет только число `Restored()`; метаданные находок проверяются тестами EN-4 (`response_shapes_test.go`) |
+| `BUG-ENG-01` | High | CONFIRMED | Исправлено | EN-1, FIN | `f5d58c1`, `e6051bb` | Правки и находки JSON-дорожки в `WireStream.restore` сортируются совместно (`sort.SliceStable(order)`, `engine/internal/protocol/wire_stream.go:554`, коммит `eb04ed2`) | `TestStreamedArgumentsRestoreOutOfOrderEdits` (`engine/internal/protocol/wire_stream_test.go`): красный на базе (`reviews/EN-1.md:43`); после FIN проверяет `Path`, `Original`, `SourceParts` и `Result` для Chat и Claude `input_json_delta` | Без `sort.SliceStable(order)` тест красный (мутация FIN). Сортировка `sort.Slice(f.edits)` в `flush` (строка 414) была и до аудита |
 | `BUG-ENG-02` | High | CONFIRMED | Исправлено | EN-1 | `f5d58c1` | `close()` при `UpstreamFailure` сохраняет точные удержанные байты, включая CR-кадр | `TestCRFrameSurvivesUpstreamFailure` (`engine/internal/protocol/wire_stream_test.go`) | — |
 | `SEC-ENG-03` | High | PARTIAL | Исправлено | EN-5 | `66dbeda` | `body_limit` до захвата тела; при `format_mismatch` учётные данные редактируются по реестрам всех форматов | `TestFormatMismatchCaptureRedactsCredential`, `TestBodyLimitIsCheckedBeforeCapture` (`engine/lifecycle_test.go`) | «Дедупликация/детерминизм» — не дефект (план §3) |
 | `SEC-ENG-04` | High | CONFIRMED | Исправлено, остаток описан | EN-2, EN-3 | `db7423b`, `1f1ea69` | Закрытые формы на всех уровнях: необъявленные члены читаются целиком; типизированные опции с отказом; вложенные Gemini-запросы под `ProviderCredentials`; инструменты и JSON Schema читаются рекурсивно; неизменяемые значения проверяются правилами по `scope.immutable` | 4.1 `TestShapesReadStructures`; 4.3, 4.7 `TestShapesReadUnlistedMembers`; 4.4 `TestShapesNestedCredentials`; 4.5 `TestShapesSystemInstruction`; 4.6 `TestShapesTypedOptions` (все — `engine/internal/protocol/shapes_test.go`); 4.4 `TestShapesNestedProviderCredentialsBlock` (`engine/request_shapes_test.go`); 4.2 `TestResponsesToolsAreRead`, `TestSchemaTextIsRead`, `TestUnknownToolTypeIsReadWhole` (`engine/internal/protocol/tools_shapes_test.go`) | ПДн в неизменяемых строках остаются остаточным риском: `speaker`/`voiceName` Gemini TTS, email в query URL (`docs/engine/contract.md`) |
@@ -204,8 +205,11 @@
 | Н9 | Паника в `annotate` внутри `entryOp` теряла ссылку и слот допуска; в `finalize` пропускался `Exchange.Finish`. Источник: ревью PL-2 (minor, предсуществующее) | Low | Да | PL-2 | `34d4cc4` | `TestEntryOpAnnotatePanicReleasesAdmission`, `TestFinalizeRecoversAnnotatePanic` (`plugins/cliproxy/internal/guard/table_lifecycle_test.go`) |
 | Н10 | `journal.Open` делал `Chmod` по симлинку (та же ошибка, что в SEC-CON-09). Источник: план 03 | Low | Да | CO-7 | `cdccf70` | `TestJournalOpenDoesNotChmodSymlinkTarget` (`console/journal/sqlitefile_test.go`) |
 | Н11 | Гонка харнесса e2e: `writer.Close` до `FlowFinished` давал флапающий `TestProviderCredentialsReachProviderNotJournal`. Источник: PX-4, координатор | Тестовый дефект | Да | PX-9 | `44ec50c` | `TestRecordingProviderRejectsForeignTraffic` (`cmd/llm-guard/public_test.go`), `startGuardProxyShutdown` в `internal/guard/testproxy_test.go` |
-| Н12 | **Найдено этой сверкой.** Пользовательская документация о сессиях консоли не обновлена после CO-5: `README.md:106`, `docs/configuration.md:385-392`, `MIGRATION.md:300` (§3.1) и строка таблицы `MIGRATION.md:590` (§6) говорят о cookie на 30 дней без серверного отзыва. Код (`console/localauth/session.go:20`) и `docs/console/contract.md:297-302` — 7 дней, выход отзывает все сессии процесса | Low: документация вводит в заблуждение относительно безопасности | Нет (несогласованность внесена CO-5) | — (не исправлено) | — | — |
-| Н13 | **Найдено этой сверкой.** `scripts/run-public.sh` `valid_ip` принимает IPv4 с ведущими нулями (`001.002.003.004` есть среди допустимых значений `selftest`), а `config.Read` (`netip.ParseAddr`) их отвергает: сгенерированный конфиг не загрузится. Fail-closed, безопасность не затронута | Low: удобство | Нет (валидатор добавлен PX-11) | — (не исправлено) | — | — |
+| Н12 | **Найдено этой сверкой.** Пользовательская документация о сессиях консоли не обновлена после CO-5: `README.md:106`, `docs/configuration.md:385-392`, `MIGRATION.md:300` (§3.1) и строка таблицы `MIGRATION.md:590` (§6) говорят о cookie на 30 дней без серверного отзыва. Код (`console/localauth/session.go:20`) и `docs/console/contract.md:297-302` — 7 дней, выход отзывает все сессии процесса | Low: документация вводит в заблуждение относительно безопасности | Нет (несогласованность внесена CO-5) | FIN: **исправлено** (`README.md`, `docs/configuration.md`, пометки в `MIGRATION.md` §3.1 и §6, пометка в историческом дизайне `docs/superpowers/specs/2026-11-22-…`) | `e6051bb` | — (документация; сверено ревью FIN с `console/localauth`) |
+| Н13 | **Найдено этой сверкой.** `scripts/run-public.sh` `valid_ip` принимает IPv4 с ведущими нулями (`001.002.003.004` есть среди допустимых значений `selftest`), а `config.Read` (`netip.ParseAddr`) их отвергает: сгенерированный конфиг не загрузится. Fail-closed, безопасность не затронута | Low: удобство | Нет (валидатор добавлен PX-11) | FIN: **исправлено**, `valid_ipv4` принимает только канонический dotted-quad (совпадает с `netip.ParseAddr`) | `e6051bb` | `TestRunPublicSelftest` (`internal/guard/run_public_selftest_test.go`) запускает `scripts/run-public.sh selftest` |
+| Н14 | **Найдено финальной проверкой.** Стенд CPA `plugins/cliproxy/scripts/e2e.sh` создавал `data_dir` плагина через `mkdir -p` с umask вызывающего (`0775` при umask 002). После CO-7 родительский каталог `rules-history.db` не может быть доступен на запись группе (`console/internal/sqlitefile`), и плагин отказывал (fail-closed): все запросы стенда — 503 `engine_unavailable`, утечек нет. С umask 077 стенд зелёный (17 сценариев). Пользовательское требование описано в `MIGRATION.md` CO-7 | Low: тестовая инфраструктура | Нет (внесено CO-7) | FIN: **исправлено**, каталоги данных стенда создаются и сужаются до `0700` | `e6051bb` | `e2e.sh selftest` (umask 002 и существующий каталог `0775`); полный стенд CPA (§8) |
+| Н15 | **Найдено финальной проверкой.** Причина отказа сборки движка плагина нигде не видна: в статусе только код `engine_unavailable`, в лог хоста не пишется ничего, хотя сама ошибка понятна (`database directory … has permissions 0775 …; run chmod 700 …`). Проверки CO-7 и PL-4 делают такой отказ после обновления вероятнее | Low: эксплуатация | Да | FIN: **исправлено**, одна строка `slog.Error("engine unavailable")` с кодом и безопасной причиной: ошибки путей и открытия истории правил целиком, для ошибок правил — только код и путь файла слоя (`rules.LayerError.File`), без текста диагностики | `e6051bb` | `TestEngineFailureLogsReason`, `TestEngineFailureLogOmitsRuleValues`, `TestEngineFailureLogNamesBrokenLayer` (`plugins/cliproxy/internal/guard/engine_failure_log_test.go`) |
+| Н16 | **Найдено финальной проверкой.** Корневой `go.mod` требует `engine v0.0.0`, а `console/go.mod` — `engine v0.1.0`, поэтому сборка без `go.work` (`GOWORK=off go build ./...`) требует `go mod tidy`. С `go.work` (по умолчанию) всё собирается | Low: упаковка | Да | — (шаг выпуска: подъём версий модулей до v0.1.1, §9) | — | — |
 
 Проверено и признано не дефектом: «BOM-разрыв в `sse.go`» из ревью EN-5 оказался ошибкой
 пробы ревьюера (`for range` по строке пропускал байты BOM); закрыт байтовым тестом
@@ -370,7 +374,8 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
 | Геометрические контрольные точки для линейного хранения истории вместо фиксированного `D=32` (квадратичный остаток k²/(2·33) на очень длинных цепочках) | `coordinator.md` (CO-10), `reports/CO-10.md`, `reviews/CO-10.md` | Средний для сессий > 1000 ходов |
 | `go mod tidy` в `third_party/go-mitmproxy` при выпуске (нужна сеть: `x/net v0.61.0` нет в кэше); убрать неиспользуемые `brotli`, `klauspost/compress`, `samber/lo`, `tidwall/match` | `coordinator.md` (PX-6), `reviews/PX-6.md` nit 3 | Низкий, шаг выпуска |
 | nits PX-9: нет постоянного теста на второй SIGINT; порядок «фоновые задачи после дренажа» не покрыт мутационным тестом; первый сигнал во время долгого запуска не прерывает загрузку | `reviews/PX-9.md` (повторное ревью) | Низкий |
-| Полный интеграционный прогон после `ce6ea6a` не выполнялся (см. §8) | `coordinator.md` | Средний, до выпуска |
+| Полный прогон после `ce6ea6a` — **выполнен**: финальная проверка на `84e0cf4` и перепроверка после FIN (§8) | `coordinator.md` | Закрыто |
+| `go mod tidy` корневого модуля при подъёме версий до v0.1.1 (Н16) | финальная проверка | Низкий, шаг выпуска |
 
 ### Остатки из отчётов (задокументированы)
 
@@ -392,8 +397,7 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
 
 | Пункт | Источник | Оценка |
 |---|---|---|
-| Пользовательская документация о cookie на 30 дней (Н12) | эта сверка | Средний: вводит в заблуждение о безопасности |
-| `run-public.sh`: `valid_run_dir` пропускает `%` (systemd раскроет `%h`) (сверено); `valid_ip` пропускает ведущие нули (Н13) | `reviews/PX-8-11.md` nit 3; эта сверка | Низкий |
+| `run-public.sh`: `valid_run_dir` пропускает `%` (systemd раскроет `%h`) (сверено) | `reviews/PX-8-11.md` nit 3 | Низкий |
 | `self_sign_ca_test.go` использует `syscall.Umask` без build tag — не соберётся на Windows (сверено) | `reviews/PX-8-11.md` nit 6 | Косм. (CI под Windows нет) |
 | `securefs.OwnerDir` проверяет через `os.Stat`, то есть следует симлинку каталога (сверено) | `reviews/PX-10.md` nit 2 | Низкий |
 | `ValidBrowserOrigin` принимает хост в верхнем регистре (сверено); `Blocked` при полной карте | `reviews/CO-5.md` (повторное ревью) | Косм. |
@@ -405,7 +409,6 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
 | PX-1: `canonicalHost` в `console/endpoints/match.go`; `numericHost` продублирован в форке и консоли (согласие держит только корневой тест) | `reviews/PX-1.md` (повторное ревью) | Низкий |
 | PX-3: штатный close внутри фрагментированного сообщения логируется как ошибка | `reviews/PX-3.md` | Косм. |
 | PX-7: `upgradeDelivery`; повтор raw deflate в `decoder` | `reviews/PX-7.md` nits 2, 3 | Косм. |
-| EN-1: `TestStreamedArgumentsRestoreOutOfOrderEdits` проверяет только число находок | `reviews/EN-1.md` nit 2 (сверено) | Низкий |
 | EN-3: ключ неизвестного ключевого слова схемы неизменяем; URL hosted-инструментов маскируемы (кроме исправленного `externalApi.endpoint`) | `reviews/EN-3.md` nits 3, 4 | Низкий |
 | EN-4: паритетный тест не обходит члены Chat и `chatToolCalls`; спец-случай JSON в `redaction.part`; дубль проверки подписей Gemini | `reviews/EN-4.md` nits 3–5 | Косм. |
 | EN-5: BOM вырезается из прогресса только в Auto+restore; расхождение восстановителей на теле из пробелов | `reviews/EN-5.md` nits 2, 3 | Косм. |
@@ -431,6 +434,11 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
    `LOW-PLG-08` (`plugins/cliproxy/scripts/build.sh`, `e2e.sh`) не покрыт ничем, кроме
    ручного прогона ревьюера PL-5. Правки в скриптах сверены. Где смотрел: `git diff
    1177c91^1 1177c91`, `git diff ceb4cbc^1 ceb4cbc` — новых `_test.go` для скриптов нет.
+   **После FIN:** `TestRunPublicSelftest` (`internal/guard/run_public_selftest_test.go`)
+   запускает `scripts/run-public.sh selftest` в `go test ./...`, так что `SEC-SCRIPT-11` и
+   `LOW-SCRIPT-23` проверяются автоматически. `LOW-PLG-08` по-прежнему без Go-теста, но
+   `build.sh` и `e2e.sh` целиком отработали в финальной проверке (§8): сборка c-shared с
+   проверкой экспорта и полный стенд CPA.
 
 2. **Имена тестов в отчётах не совпадают с деревом:**
    - `reports/EN-2.md`: `TestShapesOpaqueTokensAtEveryDepth` — нет. После blocker ревью
@@ -452,9 +460,14 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
    `func Test…` дерева (`git grep '^func (Test|Fuzz)'`); префиксы из шаблонов `-run` отброшены.
 
 3. **Тесты, которые проходят и на старом коде** (правка на месте, но тест её не доказывает):
-   - `TestStreamedArgumentsRestoreOutOfOrderEdits` (BUG-ENG-01) проверяет только
-     `len(Restored())`, без `Path`/`Original`/`SourceParts` (`reviews/EN-1.md` nit 2).
-     Сам дефект закрыт сортировкой `wire_stream.go:414`; метаданные проверяют тесты EN-4.
+   - **Уточнение координатора:** `TestStreamedArgumentsRestoreOutOfOrderEdits` (BUG-ENG-01)
+     в этот список не входит. На базе он красный (`reviews/EN-1.md:43`). Слабость была
+     другой: проверялось только `len(Restored())`, без `Path`/`Original`/`SourceParts`
+     (`reviews/EN-1.md` nit 2). Исправление дефекта — совместная сортировка
+     `sort.SliceStable(order)` в `WireStream.restore` (`wire_stream.go:554`, `eb04ed2`);
+     сортировка в `flush` (строка 414) была и до аудита. Поток FIN усилил тест: для Chat
+     и Claude `input_json_delta` проверяются `Path`, `Original`, склейка `SourceParts` и
+     `Result`; без `sort.SliceStable(order)` тест красный (`fin-stream-mutation-red.log`).
    - `TestRewrapWaitsForConcurrentWriter` (PERF-CON-02) — охранный, согласован координатором.
    - Сценарий истории в `console/ui/browser.mjs` (LOW-CON-16 п.10) проходит и на старом коде
      (`reviews/CO-9.md`). Правка сверена: страницы — отдельный компонент `HistoryPage`
@@ -468,6 +481,7 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
    «Решения владельца») описывают cookie на 30 дней и отсутствие серверного отзыва.
    Код (`console/localauth/session.go:20`), `docs/console/contract.md:297-302` и раздел CO-5
    в `MIGRATION.md` — 7 дней и отзыв всех сессий при выходе. Поток CO-5 обновил только контракт.
+   **Исправлено потоком FIN** (Н12).
 
 5. **Шапка `docs/audit/README.md` расходится со спецификациями.** «1 Critical, 17 High,
    21 Medium, 27 Low/суб-дефектов, объединённых в 13 Low-спецификаций». По заголовкам
@@ -483,8 +497,8 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
 
 7. **Интеграционные прогоны в логах не покрывают семь последних слияний.** Последний
    полный прогон с логом — на `ce6ea6a`. После него влиты CO-6, PX-8+11, PX-6, EN-7+8, CO-10,
-   PL-5, PL-6; координатор гонял тесты затронутых пакетов. Финальная проверка на `84e0cf4`
-   запущена координатором (§8).
+   PL-5, PL-6; координатор гонял тесты затронутых пакетов. **Закрыто:** финальная проверка
+   на `84e0cf4` и перепроверка после FIN (§8).
 
 ---
 
@@ -495,7 +509,8 @@ PL-2 (раздела нет), EN-8 (описан в разделе EN-7).
 Скрипт `integration-test.sh <rev> <log>`: `go vet` и `go test -count=1 ./...` в модулях
 `engine`, `console`, `plugins/cliproxy` и корне, затем `node --test
 console/ui/transport.test.mjs`. Без `-race` по всему модулю (после OOM в 05:44 —
-только целевой `-race`).
+только целевой `-race`). Скрипт не запускал тесты форка (отдельный модуль) и тесты с
+тегом `acceptance`; финальная проверка их добавила.
 
 | Ревизия | Время | Что влито к этому моменту | Итог | Лог |
 |---|---|---|---|---|
@@ -508,11 +523,57 @@ console/ui/transport.test.mjs`. Без `-race` по всему модулю (п�
 дополнительно гонял полные тесты изменённых пакетов (правило с 06:18, после того как
 полный пакет форка поймал `TestExtendedConnectRefused` после PX-5 → `8ffe549`).
 Полного прогона после CO-6, PX-8+11, PX-6, EN-7+8, CO-10, PL-5 и PL-6 в логах нет; финальную
-проверку на `84e0cf4` координатор запустил в 08:50 (`final-verify.sh`), её итог — ниже.
+проверку на `84e0cf4` координатор запустил в 08:37 (`final-verify.sh`), её итог — ниже.
 
 ### Финальная проверка
 
-<!-- TODO final verification -->
+`final-verify.sh 84e0cf4` (журнал `final/logs/summary.tsv` в каталоге координатора). Шаги
+строго последовательно, `-p 1`, под общей блокировкой машины, на отдельном worktree.
+Отдельно прогнаны браузерные сценарии, форк через корневой модуль и повтор стенда CPA.
+
+| Проверка | Итог | Время |
+|---|---|---|
+| `gofmt -l` (`cmd`, `internal`, `test`, `engine`, `console`, `plugins`, `scripts`; форк) | чисто | — |
+| `go vet ./...` в `engine`, `console`, `plugins/cliproxy`, корне; `-tags 'acceptance loadtest'` | exit 0 | — |
+| `go test -p 1 -count=1 ./...`: `engine` / `console` / `plugins/cliproxy` / корень | PASS | 59 / 141 / 40 / 70 с |
+| Форк `go-mitmproxy` через корневой модуль: vet, test и `-race` (`cert`, `internal/helper`, `proxy`) | PASS | `proxy`: 18 с, под `-race` 28 с |
+| `-tags acceptance`; нагрузочные `TestMaskingLoadTLS` (10 MiB unique, 1 MiB dense) | PASS | 7 с; 4 и 3 с |
+| `node --test console/ui/transport.test.mjs` | PASS | 1 с |
+| Браузерные сценарии консоли (`console/ui/browser.mjs`: Playwright, Chromium, стенд `console/portal/testdata/browser.go`) | 7/7 PASS | 14 с |
+| `scripts/check-engine-module.sh` (`CGO_ENABLED=0`, запрещённые зависимости, внешний потребитель без `replace`) | PASS: 223 пакета; сторонние — только `x/net`, `x/text`, `yaml.v3` | 6 с |
+| `plugins/cliproxy/scripts/build.sh` (c-shared) | PASS: экспорт ровно `cliproxy_plugin_init`, `sqlite3_*` — 0 | 7 с |
+| `scripts/bench-masking.sh 55c3157 3` (v0.1.0 против `84e0cf4`, `MAX_SLOWDOWN=10`) | PASS: от −3,1 % до +2,5 % CPU | 51 с |
+| `go test -race -p 1 -count=1 ./...`: `engine` / `plugins/cliproxy` / `console` / корень / acceptance | PASS | 471 / 414 / 699 / 455 / 19 с |
+| Стенд CPA `e2e.sh` (stock `dbe641f` и patched `8db10f9`, `EXPECT=mask`) | umask 002: FAIL (Н14: все запросы — 503 `engine_unavailable`, утечек 0); umask 077: PASS, 17 сценариев | 43 с |
+| `GOWORK=off go build ./...` в корне | FAIL: `go.mod` корня требует tidy (Н16, было и в v0.1.0) | — |
+| `GOWORK=off` vet и test форка как отдельного модуля | не запускается офлайн: в кэше нет `x/net v0.61.0` (шаг выпуска) | — |
+
+Скорость маскирования (`BenchmarkMaskingCorpus/core`, минимум CPU-времени из трёх раундов):
+
+| Случай | v0.1.0, мс | `84e0cf4`, мс | Изменение |
+|---|---:|---:|---:|
+| `code/100KiB` | 16,7 | 16,5 | −1,4 % |
+| `code/1600KiB` | 245,2 | 251,1 | +2,4 % |
+| `logs/100KiB` | 44,2 | 42,9 | −3,1 % |
+| `logs/1600KiB` | 733,3 | 740,7 | +1,0 % |
+| `ru/100KiB` | 30,6 | 31,3 | +2,5 % |
+| `ru/1600KiB` | 491,1 | 497,1 | +1,2 % |
+
+### Перепроверка после FIN
+
+FIN (`e6051bb`) поменял только документацию, скрипты, тесты и логирование отказа сборки
+движка в `plugins/cliproxy/internal/guard`. Продуктовый код `engine` и горячий путь он не
+трогал, поэтому результаты таблицы выше остаются в силе. Затронутое перепроверено
+`postfin-verify.sh e6051bb` (журнал `final/logs-postfin/summary.tsv`), umask вызывающего — `0002`.
+
+| Проверка | Итог | Время |
+|---|---|---|
+| `gofmt -l`; `go vet` для `internal/guard` корня, `engine/internal/protocol`, `plugins/cliproxy/internal/guard` | чисто | — |
+| `go test -count=1`: `internal/guard` корня (включая `TestRunPublicSelftest`) / `engine/internal/protocol` / модуль `plugins/cliproxy` | PASS | 59 / 1 / 42 с |
+| `go test -race ./internal/guard` в `plugins/cliproxy` | PASS | 224 с |
+| `scripts/run-public.sh selftest`, `plugins/cliproxy/scripts/e2e.sh selftest` | PASS | — |
+| `scripts/check-engine-module.sh` | PASS | 6 с |
+| Стенд CPA `e2e.sh` с umask 002; сборка `.so`: экспорт ровно `cliproxy_plugin_init`, `sqlite3_*` — 0 | PASS, 17 сценариев (Н14 закрыта) | 84 с |
 
 ---
 
@@ -530,7 +591,9 @@ console/ui/transport.test.mjs`. Без `-race` по всему модулю (п�
 - `console/go.mod` требует `engine v0.1.0`, а `plugins/cliproxy/go.mod` — `console` и `engine v0.1.0`,
   без `replace`; консоль уже использует новые API движка. Поэтому сначала тег `engine`, затем
   подъём версии в `console` и её тег, затем плагин (`coordinator.md`, RELEASE NOTE).
-- Перед тегами: `go mod tidy` форка (нужна сеть) и финальная проверка (§8).
+- Перед тегами: `go mod tidy` форка (нужна сеть) и финальная проверка (§8). При подъёме
+  версий до v0.1.1 выполнить и `go mod tidy` корневого модуля: сейчас он требует
+  `engine v0.0.0`, и сборка без `go.work` падает (Н16, было и в v0.1.0).
 - Сейчас ничего не опубликовано: нет push, PR и тегов. Решение о push, PR и тегах — за
   владельцем.
 
@@ -545,6 +608,7 @@ console/ui/transport.test.mjs`. Без `-race` по всему модулю (п�
    Оба меняют то, что проходит мимо маскирования.
 3. **`MaxDeltaDepth` CO-10:** принять 32 (быстрый `Load`, квадратичный остаток на очень
    длинных цепочках) или вернуться к 1024 / геометрическим контрольным точкам.
-4. **Сессии консоли (Q2):** 7 дней и отзыв всех сессий при выходе. Если принимается —
-   обновить `README.md`, `docs/configuration.md` и `MIGRATION.md` §3.1, §6 (Н12).
+4. **Сессии консоли (Q2):** принять ли реализованное — cookie на 7 дней и отзыв всех сессий
+   при выходе. Документация уже приведена к коду (FIN, Н12); при другом ответе меняются код
+   и документы вместе.
 5. **PL-6 Q1:** отклонять ли весь кандидат при несовместимых дисковых правилах и cfg.
