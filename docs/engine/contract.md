@@ -276,8 +276,38 @@ Claude `citations[].cited_text`, Responses `results[].name` и Gemini
 Некорректная кодировка в opaque-позициях и небазовые data:-URL
 отклоняются с `unsupported_input` как нарушение формата;
 прочие URL также проверяются правилами для неизменяемых значений.
-Инструменты и JSON Schema пока читаются прежним обходчиком описаний;
-переход этих членов на формы выполняется отдельно.
+Инструменты всех четырёх форматов также используют закрытые формы: имена
+функций и дискриминаторы — неизменяемые токены, MCP server_url — неизменяемая
+URL-ссылка. Gemini retrieval.externalApi.endpoint (также external_api)
+проверяется как неизменяемая URL-ссылка; описания и необъявленные члены читаются
+как текст. Неизвестный
+тип инструмента и неизвестный член Gemini tools читаются целиком с исключением
+учётных данных из того же реестра providerCredentials; сами по себе они не
+вызывают отказ. Это исключение из отказа на неизвестный тип части сообщения.
+Исключение учётных данных действует только в объявленных реестром позициях
+запроса; разговорные additional_tools такого исключения не наследуют.
+
+Вид **schema** рекурсивно обходит JSON Schema. Все ключи, включая имена
+свойств и определений, и значения синтаксических ключевых слов (type, format,
+$ref, pattern, required и другие из schemaKeywords) неизменяемы и проверяются
+правилами с применимостью scope.immutable. Числовые и булевы ключевые слова
+проверяются как scalar, type/format/contentEncoding/contentMediaType — как token.
+Строка вместо схемы отклоняется; исключение — массив имён свойств внутри
+legacy dependencies. Вложенные схемы properties, $defs,
+items, anyOf/allOf/oneOf, if/then/else и другие используют тот же обход.
+Значения title, description, default, const, enum, examples, $comment и
+неизвестных ключевых слов читаются как текст, включая ключи и координатные
+структуры внутри этих значений. Находки маскируются даже в enum/const:
+провайдер получает схему с маркерами.
+
+Этот обход применяется к параметрам инструментов, Chat functions и
+response_format, Responses text.format и объявлениям mcp_list_tools /
+additional_tools, Claude output_format / output_config.format, Gemini
+generationConfig.responseSchema / responseJsonSchema и их snake_case-формам.
+Responses text читается целиком по форме и при format.type=text/json_object.
+Responses namespace рекурсивно использует те же формы для вложенных tools:
+синтаксис схем сохраняется, описания маскируются.
+Полный и фрагментный обход инструментов вызывают один обработчик toolsOf.
 
 Члены Gemini объявлены в camelCase и snake_case. Неверная форма члена или
 нетокенное значение опции — `unsupported_input`; `systemInstruction` принимает
