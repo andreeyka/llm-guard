@@ -271,6 +271,28 @@ func withoutEvaluationDeadline(f *serviceFixture) {
 	})
 }
 
+func TestBacktestUsesDraftSnapshotRevision(t *testing.T) {
+	f := newServiceFixture(t)
+	withoutEvaluationDeadline(f)
+	initial := f.manager.Snapshot().Revision
+	c := &countingDraftControl{RuleControl: f.manager}
+	c.after = func() {
+		if err := f.manager.SetActionsFor([]rules.RuleID{"email"}, rules.Disabled, 0, rulesmgr.Audit{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.svc.h.control = c
+	out, err := f.svc.Backtest(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.BacktestRequest{
+		DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.calls != 1 || f.manager.Snapshot().Revision == initial || out.Revision != initial {
+		t.Fatalf("backtest used inconsistent snapshots: calls=%d initial=%s current=%s response=%s", c.calls, initial, f.manager.Snapshot().Revision, out.Revision)
+	}
+}
+
 func TestContractHandlerRequiresJSON(t *testing.T) {
 	f := newServiceFixture(t)
 	id := console.LocalIdentity{Credential: hexKey(consoleKey), Subject: "admin", InstanceID: instance, Grants: []console.Scope{console.ScopeRead, console.ScopeEdit}}

@@ -544,7 +544,7 @@ func (s *Services) Backtest(ctx context.Context, req console.BacktestRequest) (c
 	examples := min(maxExamples, lim.maxResults)
 	id := string(d.Rule.ID)
 	before, after, observed := map[string]int64{}, map[string]int64{}, map[string]int64{}
-	out := console.BacktestResult{Meta: s.meta(), Revision: s.revision(), SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
+	out := console.BacktestResult{Meta: s.meta(), Revision: d.Current.Revision, SkipReasons: map[string]int{}, Deltas: []console.RuleDelta{}, Added: []console.Example{}, Gone: []console.Example{}}
 	counts, err := s.h.replay(journal.WithOriginals(ctx), limit, current, candidate, req.IncludeObserve || d.Rule.Action == rules.Observe,
 		func(flow, path, text string, old, now replayFindings) {
 			for _, f := range old.masked {
