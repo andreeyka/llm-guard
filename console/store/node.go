@@ -33,10 +33,12 @@ const materializeSQL = `WITH RECURSIVE a(n,id,link,remaining) AS (
  UNION ALL
  SELECT a.n+1,s.response,s.base,s.depth
  FROM a JOIN state_snapshots s ON s.scope=?1 AND s.response=a.link
- WHERE a.n<?4 AND s.depth=a.remaining-1)
- SELECT ` + nodeColumns + ` FROM state_snapshots WHERE scope=?1 AND response=?2 AND base IS NULL
+ WHERE a.n<?4 AND s.depth=a.remaining-1),
+ nodes(n,id,chain,version,epoch,body,base,depth) AS (
+ SELECT -1,` + nodeColumns + ` FROM state_snapshots WHERE scope=?1 AND response=?2 AND base IS NULL
  UNION ALL
- SELECT * FROM (SELECT ` + nodeColumns + ` FROM a CROSS JOIN state_snapshots s ON s.scope=?1 AND s.response=a.id ORDER BY a.n)`
+ SELECT a.n,` + nodeColumns + ` FROM a CROSS JOIN state_snapshots s ON s.scope=?1 AND s.response=a.id)
+ SELECT id,chain,version,epoch,body,base,depth FROM nodes ORDER BY n`
 
 func (s *Store) materialize(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, now time.Time, query *sql.Stmt) (head node, p engine.StateSnapshot, found bool, err error) {
 	// The common standalone case avoids preparing/executing the ancestry plan.

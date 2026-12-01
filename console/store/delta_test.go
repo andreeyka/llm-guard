@@ -407,6 +407,91 @@ func TestDeltaConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Physical row order and SQLite's unordered scan direction must not determine
+// the order in which authenticated ancestors are materialized.
+func TestDeltaReverseInsertion(t *testing.T) {
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
+	deltaTurns(t, s, 20)
+	tx, err := s.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		"CREATE TEMP TABLE reversed AS SELECT * FROM state_snapshots",
+		"DELETE FROM state_snapshots",
+		"INSERT INTO state_snapshots SELECT * FROM reversed ORDER BY depth DESC",
+		"DROP TABLE reversed",
+	} {
+		if _, err := tx.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var firstDepth int
+	if err := s.db.QueryRow("SELECT depth FROM state_snapshots ORDER BY rowid LIMIT 1").Scan(&firstDepth); err != nil {
+		t.Fatal(err)
+	}
+	if firstDepth != 19 {
+		t.Fatalf("first physical node depth = %d", firstDepth)
+	}
+	s.readDB.SetMaxOpenConns(1)
+	for _, direction := range []string{"ON", "OFF"} {
+		if _, err := s.readDB.Exec("PRAGMA reverse_unordered_selects=" + direction); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 20; i++ {
+			assertTurns(t, deltaLoad(t, s, fmt.Sprint(i)), i+1)
+		}
+	}
+}
+
+func TestDeltaConcurrentContinuations(t *testing.T) {
+	path := filepath.Join(privateTempDir(t), "state.db")
+	stores := []*Store{openTest(t, path, keys(), nil), openTest(t, path, keys(), nil)}
+	deltaTurns(t, stores[0], 1)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for writer, st := range stores {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			previous := "0"
+			for step := 0; step < 40; step++ {
+				p := turnPairs(deltaLoad(t, st, previous), 100+writer*40+step)
+				id := fmt.Sprintf("writer-%d-%d", writer, step)
+				if err := st.Publish(t.Context(), scope, id, p); err != nil {
+					t.Error(err)
+					return
+				}
+				// Read through the other connection pool while both branches advance.
+				assertPairs(t, deltaLoad(t, stores[1-writer], id), p)
+				previous = id
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	var chains, nodes int
+	if err := stores[0].db.QueryRow("SELECT count(DISTINCT chain), count(*) FROM state_snapshots").Scan(&chains, &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if chains != 1 || nodes != 81 {
+		t.Fatalf("chains=%d nodes=%d", chains, nodes)
+	}
+	for writer := range stores {
+		p := deltaLoad(t, stores[0], "0")
+		for step := 0; step < 40; step++ {
+			p = turnPairs(p, 100+writer*40+step)
+			assertPairs(t, deltaLoad(t, stores[1], fmt.Sprintf("writer-%d-%d", writer, step)), p)
+		}
+	}
+}
+
 func TestSchemaV3Migrates(t *testing.T) {
 	path := filepath.Join(privateTempDir(t), "state.db")
 	data, err := os.ReadFile("testdata/state-v3.db")
