@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/net/http2"
 )
 
@@ -628,5 +630,127 @@ func TestBodyDeadlineUpdatesAreCoalesced(t *testing.T) {
 	r.release()
 	if w.calls > 2 || !w.last.IsZero() {
 		t.Fatalf("100 immediate reads: deadline updates=%d last=%v", w.calls, w.last)
+	}
+}
+
+func TestHijackedConnectClearsBodyDeadline(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := upstream.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(c, buf); err == nil {
+			c.Write(buf)
+		}
+	}()
+	opts := timeoutOptions()
+	opts.CaRootPath = t.TempDir()
+	p, err := NewProxy(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SetShouldInterceptRule(func(*http.Request) bool { return false })
+	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- p.Serve(ln) }()
+	defer func() { p.Close(); <-served }()
+	c := px4Dial(t, ln.Addr().String())
+	defer func() { c.Close(); <-done }()
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 10\r\n\r\n", upstream.Addr(), upstream.Addr())
+	br := bufio.NewReader(c)
+	res, err := http.ReadResponse(br, nil)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", res, err)
+	}
+	time.Sleep(3 * opts.IdleTimeout)
+	if _, err := io.WriteString(c, "alive"); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(br, buf); err != nil || string(buf) != "alive" {
+		t.Fatalf("tunnel after IdleTimeout: %q %v", buf, err)
+	}
+}
+
+func TestHijackedWebSocketClearsBodyDeadline(t *testing.T) {
+	for _, tunnel := range []bool{false, true} {
+		t.Run(fmt.Sprint(tunnel), func(t *testing.T) {
+			s := wsEcho(t)
+			opts := timeoutOptions()
+			_, addr := px4Proxy(t, opts)
+			d := &websocket.Dialer{HandshakeTimeout: time.Second}
+			if tunnel {
+				c, _ := px5Connect(t, addr, s.Listener.Addr().String())
+				d.NetDialContext = func(context.Context, string, string) (net.Conn, error) { return c, nil }
+			} else {
+				u, _ := url.Parse("http://" + addr)
+				d.Proxy = http.ProxyURL(u)
+			}
+			ws, res, err := d.Dial("ws"+strings.TrimPrefix(s.URL, "http"), http.Header{"Content-Length": {"10"}})
+			if err != nil {
+				t.Fatalf("upgrade: %v %v", res, err)
+			}
+			defer ws.Close()
+			time.Sleep(3 * opts.IdleTimeout)
+			ws.SetReadDeadline(time.Now().Add(time.Second))
+			if err := ws.WriteMessage(websocket.TextMessage, []byte("alive")); err != nil {
+				t.Fatal(err)
+			}
+			_, b, err := ws.ReadMessage()
+			if err != nil || string(b) != "alive" {
+				t.Fatalf("WebSocket after IdleTimeout: %q %v", b, err)
+			}
+		})
+	}
+}
+
+type retainedDeadlineHijacker struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w *retainedDeadlineHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
+}
+
+// Hijacker's contract permits deadlines on the returned connection even though
+// the current net/http implementation clears them itself.
+func TestHijackedConnectClearsRetainedDeadline(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	server.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	result := make(chan error, 1)
+	go func() { _, err := http.ReadResponse(bufio.NewReader(client), nil); result <- err }()
+	e := &entry{proxy: &Proxy{}}
+	c, err := e.establishConnection(&retainedDeadlineHijacker{httptest.NewRecorder(), server}, &Flow{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	go func() { _, err := io.WriteString(client, "alive"); result <- err }()
+	b := make([]byte, 5)
+	if _, err := io.ReadFull(c, b); err != nil {
+		t.Fatalf("deadline survived Hijack: %v", err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
 	}
 }

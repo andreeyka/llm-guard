@@ -284,6 +284,8 @@ func (e *entry) establishConnection(res http.ResponseWriter, f *Flow) (net.Conn,
 		res.WriteHeader(502)
 		return nil, err
 	}
+	// Hijacker may return a connection with the request-body deadline still set.
+	cconn.SetReadDeadline(time.Time{})
 	_, err = io.WriteString(cconn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	if err != nil {
 		cconn.Close()

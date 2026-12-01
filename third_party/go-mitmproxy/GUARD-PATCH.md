@@ -380,3 +380,17 @@ need only arming and final clearing. TestRequestBodyIdleTimeout/near-limit
 covers progress within the batching window followed by a pause near the limit.
 BenchmarkProxyUpload streams a generated 256 MiB body through h1 and h2 for
 repeatable before/after transport measurements, without a 256 MiB allocation.
+
+## PX-5 third review: clear CONNECT body deadlines after Hijack
+
+Explicitly clear the read deadline immediately after a successful CONNECT
+Hijack, before writing the established response or handing off the tunnel.
+Early refusals retain their body deadline; intercepted CONNECT still installs
+its separate handshake deadline afterward. WebSocket Upgrade already clears
+all deadlines in gorilla/websocket, so that path needs no duplicate reset.
+
+TestHijackedConnectClearsBodyDeadline and TestHijackedWebSocketClearsBodyDeadline
+keep admitted sessions with Content-Length alive beyond IdleTimeout (WebSocket
+both at entry and inside CONNECT). TestHijackedConnectClearsRetainedDeadline
+uses a conforming Hijacker that retains its deadline: current Go net/http
+clears deadlines internally, but the Hijacker API does not guarantee that.
