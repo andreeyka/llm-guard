@@ -41,15 +41,11 @@ func TestReviewEN2Protection(t *testing.T) {
 		r := x.Mask(bg, doc(tc.format, body))
 
 		switch tc.name {
-		case "gemini-part-thoughtsig":
-			if r.Action == engine.Reject || !strings.Contains(string(r.Body), "ada@lab.test") {
-				t.Errorf("%s: explicit opaque signature changed: %+v", tc.name, r)
-			}
 		case "gemini-speaker", "claude-store-fast":
 			if r.Action == engine.Reject {
 				t.Errorf("%s: valid request rejected: %+v", tc.name, r.Fault)
 			}
-		case "audit-4.6-reasoning-extra", "tool_choice-name-key", "model-key-claude-fast", "chat-tool_call_id-key":
+		case "gemini-part-thoughtsig", "audit-4.6-reasoning-extra", "tool_choice-name-key", "model-key-claude-fast", "chat-tool_call_id-key":
 			if r.Action != engine.Reject || r.Body != nil {
 				t.Errorf("%s: secret in immutable value forwarded", tc.name)
 			}

@@ -47,7 +47,7 @@ var registryFixtures = map[domain.WireFormat]map[string]fixture{
 	domain.WireFormatClaude: {
 		"text":                   {body: claudePart(`{"type":"text","text":"@@"}`)},
 		"thinking":               {body: claudePart(`{"type":"thinking","thinking":"@@"}`)},
-		"redacted_thinking":      {body: claudePart(`{"type":"redacted_thinking","data":"x"}`), media: true},
+		"redacted_thinking":      {body: claudePart(`{"type":"redacted_thinking","data":"eA=="}`), media: true},
 		"image":                  {body: claudePart(`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}`), media: true},
 		"container_upload":       {body: claudePart(`{"type":"container_upload","file_id":"f1"}`), media: true},
 		"tool_use":               {body: claudePart(`{"type":"tool_use","id":"t","name":"f","input":{"a":"@@"}}`)},

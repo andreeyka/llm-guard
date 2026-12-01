@@ -67,7 +67,7 @@ func opaque(key string) partHandler {
 		case nil, jsonNull:
 		case *jsonString:
 			if !encodedPayload(v.value) {
-				r.immutableText(v.value, joinPath(path, key))
+				r.invalid()
 			}
 		default:
 			r.invalid()
@@ -112,7 +112,10 @@ func optionString(key string) partHandler {
 }
 func mediaURL(key string) partHandler {
 	return func(r *redaction, m map[string]any, path string) bool {
-		if v, ok := m[key].(*jsonString); ok && encodedDataURL(v.value) {
+		if v, ok := m[key].(*jsonString); ok && len(v.value) >= 5 && strings.EqualFold(v.value[:5], "data:") {
+			if !encodedDataURL(v.value) {
+				r.invalid()
+			}
 			return false
 		}
 		return optionString(key)(r, m, path)

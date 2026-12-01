@@ -19,7 +19,7 @@ func TestReview2ProbeEN2(t *testing.T) {
 		{"resp-conv", engine.OpenAIResponses, `{"model":"gpt-5","conversation":"conv_689667905b048191b4740501625afd940c7533ace33a2dab","input":"hi"}`},
 		{"resp-items-ids", engine.OpenAIResponses, `{"model":"gpt-5","include":["reasoning.encrypted_content"],"input":[{"type":"reasoning","id":"rs_68af4030592c81938ec0a5fbab4a3e9f05438e46b5f69a3b","summary":[],"encrypted_content":"gAAAAABoXyz"},{"type":"function_call","id":"fc_68af4031b2e88193a5c0e8a5e4d6b77e05438e46b5f69a3b","call_id":"call_DdmO9pD3xa9XTPNJ32zg2hcA","name":"get_weather","arguments":"{}"},{"type":"function_call_output","call_id":"call_DdmO9pD3xa9XTPNJ32zg2hcA","output":"ok"}]}`},
 		{"chat-tool-ids", engine.OpenAIChat, `{"model":"gpt-4o","messages":[{"role":"assistant","tool_calls":[{"id":"call_DdmO9pD3xa9XTPNJ32zg2hcA","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_DdmO9pD3xa9XTPNJ32zg2hcA","content":"ok"}]}`},
-		{"claude-tool-ids", engine.Claude, `{"model":"claude-sonnet-4-5","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"hmm","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds"},{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"get_weather","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A09q90qw90lq917835lq9","content":"ok"}]}]}`},
+		{"claude-tool-ids", engine.Claude, `{"model":"claude-sonnet-4-5","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"hmm","signature":"c2lnbmF0dXJl"},{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"get_weather","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01A09q90qw90lq917835lq9","content":"ok"}]}]}`},
 		{"chat-image-https", engine.OpenAIChat, `{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"text","text":"what"},{"type":"image_url","image_url":{"url":"https://upload.wikimedia.org/wikipedia/commons/a/a7/Camponotus_flavomarginatus_ant.jpg","detail":"high"}}]}]}`},
 		{"chat-image-x", engine.OpenAIChat, `{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/a.png"}}]}]}`},
 		{"resp-image-https", engine.OpenAIResponses, `{"model":"gpt-5","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/cat.png"}]}]}`},
@@ -51,7 +51,7 @@ func TestReview2ProbeEN2(t *testing.T) {
 			x := w.begin(tc.format, false)
 			r := x.Mask(bg, doc(tc.format, tc.body))
 
-			reject := tc.name == "resp-prev-id" || strings.Contains(tc.name, "plaintext") || tc.name == "option-array-key" || tc.name == "option-objkey" || tc.name == "nested-gemini-secret" || tc.name == "escaped-key-model" || strings.HasPrefix(tc.name, "dup-key")
+			reject := tc.name == "opaque-signature-text" || tc.name == "redacted-thinking-text" || tc.name == "resp-prev-id" || strings.Contains(tc.name, "plaintext") || tc.name == "option-array-key" || tc.name == "option-objkey" || tc.name == "nested-gemini-secret" || tc.name == "escaped-key-model" || strings.HasPrefix(tc.name, "dup-key")
 			if (r.Action == engine.Reject) != reject {
 				t.Errorf("%s cache=%v: action=%v fault=%v", tc.name, cache, r.Action, r.Fault)
 			}
