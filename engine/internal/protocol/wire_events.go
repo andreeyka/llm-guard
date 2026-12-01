@@ -122,7 +122,13 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			case "content_block_delta":
 				b := object(o.field("delta"))
 				if lane, ok := claudeDeltaLanes[str(b.field("type"))]; ok {
-					err = s.add(k+lane.name, f, b.field(lane.member), lane.json)
+					if lane.value != nil {
+						w := redaction{format: s.format, restore: &r}
+						lane.value(&w, b.fields, "/delta")
+						err = w.err
+					} else {
+						err = s.add(k+lane.name, f, b.field(lane.member), lane.json)
+					}
 				}
 			}
 		}
@@ -154,6 +160,12 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			r.partial = ev.kind == "response.content_part.added"
 			err = r.part(domain.WireFormatOpenAIResponses, b, "/part")
 		default:
+			if h := responsesValueEvents[ev.kind]; h != nil {
+				w := redaction{format: s.format, restore: &r}
+				h(&w, o.fields, "")
+				err = w.err
+				break
+			}
 			family, op, _ := strings.Cut(strings.TrimPrefix(ev.kind, "response."), ".")
 			lane, known := responsesDeltaFamilies[family]
 			if !known {
@@ -267,9 +279,17 @@ var chatDeltaLanes = []struct {
 var claudeDeltaLanes = map[string]struct {
 	name, member string
 	json         bool
+	value        partHandler // complete values use shared shapes, not fragment lanes
 }{
-	"text_delta":       {"text", "text", false},
-	"input_json_delta": {"tool", "partial_json", true},
+	"text_delta":       {name: "text", member: "text"},
+	"input_json_delta": {name: "tool", member: "partial_json", json: true},
+	"citations_delta":  {value: objectOf("citation", citationShape)},
+}
+
+// Annotations arrive complete and retain the output_text shape's readWhole
+// semantics, including keys and URLs, rather than citationShape's URL syntax.
+var responsesValueEvents = map[string]partHandler{
+	"response.output_text.annotation.added": readWhole("annotation"),
 }
 
 func (s *WireStream) chatDelta(f *heldFrame, value any, key string, path []string, json bool) error {

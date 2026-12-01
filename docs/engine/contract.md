@@ -395,7 +395,12 @@ Claude; Responses `output_text`, `refusal`, `reasoning_text`,
 `reasoning_summary_text`, `function_call_arguments`, `mcp_call_arguments`,
 `custom_tool_call_input`, `code_interpreter_call_code`. Фрагменты одного поля
 соединяются до восстановления; Gemini сохраняет текстовые каналы и
-`partialArgs`/`partial_args`. Готовые части используют общий обход форм без
+`partialArgs`/`partial_args`. Claude `citations_delta.citation` обходит общую
+форму цитаты: `cited_text` и заголовки восстанавливаются, URL и opaque-поля
+сохраняются. Responses `output_text.annotation.added.annotation` читается
+целиком, как `output_text.annotations` в буфере, включая URL, заголовки и ключи.
+Эти события содержат готовые значения, не фрагменты текста.
+Готовые части используют общий обход форм без
 повторного восстановления полей, уже назначенных потоковому каналу.
 Метаданные восстановлений содержат исходный `Path`, `Original` и все
 `SourceParts`, в том числе при разрезе маркера между кадрами.

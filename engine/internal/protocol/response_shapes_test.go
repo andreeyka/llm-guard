@@ -392,3 +392,57 @@ func TestResponseEmptyJSONOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestResponseStreamAnnotationsParity(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		format         domain.WireFormat
+		buffer, stream string
+		paths          []string
+	}{
+		{"claude citations", domain.WireFormatClaude,
+			`{"content":[{"type":"text","text":"","citations":[{"cited_text":"@@","document_title":"@@","url":"KEEP","encrypted_index":"KEEP","extension":"@@"}]}]}`,
+			"data: " + `{"type":"message_start","message":{"id":"m"}}` + "\n\n" +
+				"data: " + `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n" +
+				"data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"cited_text":"@@","document_title":"@@","url":"KEEP","encrypted_index":"KEEP","extension":"@@"}}}` + "\n\n" +
+				"data: " + `{"type":"content_block_stop","index":0}` + "\n\n" +
+				"data: " + `{"type":"message_stop"}` + "\n\n",
+			[]string{"/delta/citation/cited_text", "/delta/citation/document_title", "/delta/citation/extension"}},
+		{"responses annotations", domain.WireFormatOpenAIResponses,
+			`{"output":[{"type":"message","content":[{"type":"output_text","text":"","annotations":[{"type":"url_citation","url":"https://@@/","title":"@@","@@":"@@"}]}]}]}`,
+			"data: " + `{"type":"response.output_text.annotation.added","item_id":"i","output_index":0,"content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://@@/","title":"@@","@@":"@@"}}` + "\n\n" +
+				"data: " + `{"type":"response.completed","response":{"id":"r","output":[]}}` + "\n\n",
+			[]string{"/annotation/url", "/annotation/title", "/annotation/@@/~key", "/annotation/@@"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pair := range []struct {
+				form, original string
+				resolver       payload.Resolver
+			}{
+				{responseMarker, "lab.test", syntheticResolver{}},
+				{"lori.test", "source", testAliases{"lori.test": domain.EntityTypeDomainName}},
+			} {
+				input := strings.ReplaceAll(strings.ReplaceAll(tc.buffer, "@@", pair.form), "KEEP", pair.form)
+				want := strings.ReplaceAll(strings.ReplaceAll(tc.buffer, "@@", pair.original), "KEEP", pair.form)
+				got, hits, err := DemaskObserved(t.Context(), []byte(input), tc.format, pair.resolver)
+				if err != nil || string(got) != want || len(hits) != len(tc.paths) {
+					t.Fatalf("buffer: %s, hits %v, error %v", got, hits, err)
+				}
+				input = strings.ReplaceAll(strings.ReplaceAll(tc.stream, "@@", pair.form), "KEEP", pair.form)
+				want = strings.ReplaceAll(strings.ReplaceAll(tc.stream, "@@", pair.original), "KEEP", pair.form)
+				s := NewPushStream(t.Context(), tc.format, pair.resolver, StreamOptions{MaxPendingBytes: 65536, MaxPendingFrames: 100})
+				s.Feed(t.Context(), []byte(input))
+				s.End(t.Context(), io.EOF)
+				output := string(bytes.Join(s.Take(), nil))
+				if s.PassThrough() || output != want || len(s.Restored()) != len(tc.paths) {
+					t.Fatalf("stream: %s, hits %v, cause %v", output, s.Restored(), s.Cause())
+				}
+				for i, h := range s.Restored() {
+					if h.Path != strings.ReplaceAll(tc.paths[i], "@@", pair.form) || h.Original.Reveal() != pair.original || len(h.SourceParts) != 1 {
+						t.Errorf("metadata: %+v", h)
+					}
+				}
+			}
+		})
+	}
+}
