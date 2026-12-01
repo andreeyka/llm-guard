@@ -22,7 +22,7 @@ func BenchmarkStoreTurns(b *testing.B) {
 	for _, mode := range []string{"SequentialPublish", "LoadLatest", "LoadOld"} {
 		for _, count := range []int{100, 1000} {
 			b.Run(fmt.Sprintf("%s/%d", mode, count), func(b *testing.B) {
-				path := filepath.Join(b.TempDir(), "state.db")
+				path := filepath.Join(privateTempDir(b), "state.db")
 				k := keys()
 				s, err := Open(Options{Path: path, TTL: time.Hour, Keys: k, IndexKeys: k})
 				if err != nil {
