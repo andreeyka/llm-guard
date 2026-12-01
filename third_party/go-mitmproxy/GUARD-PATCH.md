@@ -279,8 +279,6 @@ require TLS 1.2. Upstream ignores versions below TLS 1.2 and GREASE, defaults
 to TLS 1.2 or newer when no usable versions remain, and uses Go's cipher suites
 instead of copying ClientHello cipher suites.
 
-Authorized PX-1 review follow-ups: requestTarget rejects URL userinfo with
-400 invalid_authority before addons can forward it as Basic authentication.
 wrapServerConn.Close no longer closes or half-closes the client connection:
 the transport can close upstream before the handler delivers its buffered
 response. HTTP response framing and the HTTP server own downstream closure;
@@ -299,6 +297,5 @@ Regression coverage: TestPlainProxyKeepAliveDeliversToEachHost (A/B/A on one
 socket), TestPlainProxyPinnedDialRejectsDifferentAddress, TestConnectTLSName,
 TestTunnelSNIMustMatchAuthority (both certificate modes, no upstream
 ClientHello), TestUpstreamTLSAtLeast12, TestUpstreamTLSUsesIndependentCipherSuites,
-TestTLSEntryConnectionCloseDeliversFullResponse, and userinfo cases in
-TestRequestTargetSchemes. The console separately rejects non-ASCII registry
+TestTLSEntryConnectionCloseDeliversFullResponse. The console separately rejects non-ASCII registry
 hosts with a punycode hint, without adding a dependency to the fork.

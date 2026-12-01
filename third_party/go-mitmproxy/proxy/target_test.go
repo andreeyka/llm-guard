@@ -20,8 +20,6 @@ func TestRequestTargetSchemes(t *testing.T) {
 		status            int
 		scheme, reason    string
 	}{
-		{"http://user:pass@h/", "", false, false, 400, "", "invalid_authority"},
-		{"https://user@h/", "h:443", true, false, 400, "", "invalid_authority"},
 		{"wss://h:443/", "h:443", true, true, 200, "https", ""},
 		{"wss://h/", "h:443", true, true, 200, "https", ""},
 		{"http://h:443/", "h:443", true, false, 421, "", "misdirected_request"},

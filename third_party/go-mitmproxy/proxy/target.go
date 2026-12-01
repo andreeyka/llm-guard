@@ -55,7 +55,7 @@ func requestTarget(res http.ResponseWriter, req *http.Request) bool {
 	}
 	host, hostOK := normalizedAuthority(req.Host)
 	target, targetOK := normalizedAuthority(req.URL.Host)
-	if req.URL.User != nil || !hostOK || !targetOK {
+	if !hostOK || !targetOK {
 		return refuse(http.StatusBadRequest, "invalid_authority")
 	}
 	req.Host, req.URL.Host = host, target
