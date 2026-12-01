@@ -146,6 +146,12 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 	return s, sync.OnceValue(func() error { close(stop); return nil }), nil
 }
 
+// ruleHistoryError marks infrastructure failures whose details contain no rule values.
+type ruleHistoryError struct{ err error }
+
+func (e *ruleHistoryError) Error() string { return "rule history: " + e.err.Error() }
+func (e *ruleHistoryError) Unwrap() error { return e.err }
+
 // NewEngine is the production Factory. It builds the process-local
 // resources of an engine — marker key, continuity store, cache and the
 // rules manager of data_dir/rules — and the first policy. Later
@@ -163,7 +169,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	r := &realEngine{key: resourceKey(cfg), cfg: cfg, report: report}
 	r.ruleHistory, err = rulehistory.Open(filepath.Join(cfg.DataDir, "rules-history.db"))
 	if err != nil {
-		return nil, fmt.Errorf("rule history: %w", err)
+		return nil, &ruleHistoryError{err: err}
 	}
 	complete := false
 	defer func() {

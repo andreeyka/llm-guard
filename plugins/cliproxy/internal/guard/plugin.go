@@ -14,14 +14,17 @@ package guard
 
 import (
 	"context"
-	"github.com/andreeyka/llm-guard/console"
+	"errors"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -368,7 +371,25 @@ func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime
 
 func (c *candidate) fail(err error) {
 	c.err = err
-	c.rt = newRuntime(c.rt.cfg, nil, faultCode(err))
+	code := faultCode(err)
+	c.rt = newRuntime(c.rt.cfg, nil, code)
+	// Rule loading and compilation may carry rule values in nested diagnostics.
+	// Only known filesystem errors and the rule-history open failure are logged
+	// verbatim; all other failures retain their safe fault code.
+	reason := code
+	var pathErr *os.PathError
+	var historyErr *ruleHistoryError
+	if errors.As(err, &historyErr) {
+		reason = historyErr.Error()
+	} else if errors.As(err, &pathErr) {
+		reason = pathErr.Error()
+	}
+	attrs := []any{"fault", code, "reason", reason}
+	var layerErr *rules.LayerError
+	if errors.As(err, &layerErr) {
+		attrs = append(attrs, "layer", layerErr.File)
+	}
+	slog.Error("engine unavailable", attrs...)
 }
 func (c *candidate) stage(ctx context.Context) (err error) {
 	defer func() {
