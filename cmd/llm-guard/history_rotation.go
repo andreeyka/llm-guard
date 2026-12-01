@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"github.com/andreeyka/llm-guard/console/store"
 	"github.com/andreeyka/llm-guard/engine"
@@ -17,6 +18,9 @@ func withHistoryRotationReport(s engine.StateStore, epoch string) engine.StateSt
 type historyRotationStore struct {
 	engine.StateStore
 	report func()
+	// The host keeps one history store and its epoch fixed until shutdown.
+	// Publish and Renew share this guard, including concurrent failures.
+	reportOnce sync.Once
 }
 
 func (s *historyRotationStore) Publish(ctx context.Context, scope engine.Scope, id string, snapshot engine.StateSnapshot) error {
@@ -29,7 +33,7 @@ func (s *historyRotationStore) Renew(ctx context.Context, scope engine.Scope, pa
 
 func (s *historyRotationStore) check(err error) error {
 	if errors.Is(err, store.ErrRotationRequired) {
-		s.report()
+		s.reportOnce.Do(s.report)
 	}
 	return err
 }
