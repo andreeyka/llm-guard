@@ -60,7 +60,7 @@ func TestFragmentReplayParity(t *testing.T) {
 		raw    string
 	}{
 		{domain.WireFormatOpenAIResponses, later},
-		{domain.WireFormatOpenAIResponses, `{"input":[{"description":"ada@lab.test","content":"leo@other.test"}],"tools":{"description":"ada@lab.test","content":"leo@other.test"}}`},
+		{domain.WireFormatOpenAIResponses, `{"input":[{"description":"ada@lab.test","content":"leo@other.test"}],"tools":[{"description":"ada@lab.test","content":"leo@other.test"}]}`},
 		{domain.WireFormatClaude, `{"system":[{"type":"text","text":"ada@lab.test"}],"tools":` + schemaValue + `,"messages":[{"role":"assistant","content":[{"type":"tool_use","input":{"a/b~c":["ada@lab.test"]}}]}]}`},
 	} {
 		for i := 0; i < 2; i++ {

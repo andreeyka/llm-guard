@@ -232,9 +232,6 @@ func (f RequestFragment) walk(raw []byte, r *redaction) error {
 			return &domain.Error{Code: domain.ErrorCodeInvalidInput}
 		}
 		r.item(item, "")
-	case f.Field == "tools":
-		r.immutableText(f.Field, memberPath(""))
-		r.descriptions(value, "")
 	case f.Field == "instructions", f.Field == "system":
 		r.immutableText(f.Field, memberPath(""))
 		r.content(value, "")

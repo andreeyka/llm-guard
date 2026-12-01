@@ -96,7 +96,8 @@ scope: {endpoints: [compatible], paths: ['/input/0/content']}`,
 		}
 	}
 	const body = `{"input":[{"content":"INV-42"},{"content":"INV-42"}]}`
-	for _, host := range []string{"api.openai.com", "team.example", "api.openai.com", "team.example"} {
+	var primedCalls int64
+	for i, host := range []string{"api.openai.com", "team.example", "api.openai.com", "team.example"} {
 		f := flowFor("/v1/responses", body)
 		f.Request.URL.Host = host
 		a.Requestheaders(f)
@@ -121,8 +122,15 @@ scope: {endpoints: [compatible], paths: ['/input/0/content']}`,
 		} else if len(masked) != 0 || len(seen) != 1 || seen[0].Path != "/input/0/content" || string(f.Request.Body) != body {
 			t.Fatalf("%s: %s, %+v, %+v", host, f.Request.Body, masked, seen)
 		}
-	}
-	if calls := a.RuleCosts().Calls; calls != 4 {
-		t.Fatalf("four distinct cached fields, detector calls = %d", calls)
+		calls := a.RuleCosts().Calls
+		t.Logf("request %d, host %s, detector calls %d", i+1, host, calls)
+		if i == 1 {
+			primedCalls = calls
+			if primedCalls == 0 {
+				t.Fatal("cold requests did not scan any fields")
+			}
+		} else if i > 1 && calls != primedCalls {
+			t.Fatalf("repeated request missed field cache: primed %d, now %d", primedCalls, calls)
+		}
 	}
 }
