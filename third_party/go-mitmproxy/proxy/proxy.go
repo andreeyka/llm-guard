@@ -18,16 +18,14 @@ import (
 
 type Options struct {
 	// DenyRawTunnel closes a tunnel carrying neither TLS nor HTTP instead of copying it raw.
-	DenyRawTunnel       bool
-	DisableSSERecording bool
-	Debug               int
-	Addr                string
-	StreamLargeBodies   int64 // 当请求或响应体大于此字节时，转为 stream 模式
-	SslInsecure         bool
-	CaRootPath          string
-	NewCaFunc           func() (cert.CA, error) //创建 Ca 的函数
-	Upstream            string
-	LogFilePath         string // Path to write logs to file
+	DenyRawTunnel     bool
+	Debug             int
+	Addr              string
+	StreamLargeBodies int64 // 当请求或响应体大于此字节时，转为 stream 模式
+	SslInsecure       bool
+	CaRootPath        string
+	NewCaFunc         func() (cert.CA, error) //创建 Ca 的函数
+	Upstream          string
 	// TLSConfig, when set, makes the entry listener accept TLS (an HTTPS proxy).
 	TLSConfig *tls.Config
 	// DialControl vets every upstream connection after name resolution.

@@ -155,7 +155,7 @@ func runContext(signals context.Context, file string, listen func(string, string
 	if err = securefs.OwnerDir(cfg.CADir); err != nil {
 		return err
 	}
-	opts := &proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir}
+	opts := &proxy.Options{Addr: cfg.Listen, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir}
 	if pub != nil {
 		opts.DenyRawTunnel = true
 		opts.TLSConfig = pub.certs.Config()

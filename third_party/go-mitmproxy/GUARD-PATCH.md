@@ -423,3 +423,24 @@ whose expiry already reaches the root's expiry is reused even within the
 24-hour renewal margin, since signing again cannot extend its lifetime.
 Compare at X.509's second precision; expired cached leaves are not reused.
 `TestGetCertCachesLeafUntilRootExpiry` covers these cache boundaries.
+
+## PX-6: remove unused traffic recorders and restrict TLS key logs
+
+For DOS-MITM-19 items 1–2, remove the SSE recorder, its Flow data and Addon
+hooks, and the unbounded body-decoding helpers. Event-stream responses still
+set Flow.Stream and pass through StreamResponseModifier without recording.
+The previously documented DisableSSERecording option is removed with the
+recorder. Remove InstanceLogger, InstanceLogAddon and Options.LogFilePath;
+llm-guard does not use their file logging (LOW-PROXY-21 item 3).
+
+Create new SSLKEYLOGFILE files with mode 0600; existing files keep their modes.
+TestKeyLogFileOwnerOnly uses a subprocess to isolate sync.Once and umask 022,
+and verifies the resulting file mode (0644 before this fix, 0600 afterward).
+Run all fork packages, internal/guard and cmd/llm-guard to check integration.
+The root and acceptance proxy constructors no longer set DisableSSERecording;
+console and plugins/cliproxy have no callers of the removed API.
+
+Offline go mod tidy cannot resolve the fork's golang.org/x/net v0.61.0 from
+the shared cache, so go.mod and go.sum are retained as permitted by the brief.
+The now-unused brotli and zstd dependencies can be pruned when that version is
+available. See the PX-6 section in the root MIGRATION.md for API migration.
