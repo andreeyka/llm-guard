@@ -229,11 +229,6 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	}
 	tx.Close()
 	r.rules.SetPublisher(r.onRules)
-	r.rules.OnChange(func(c rulesmgr.Change) {
-		if c.Failure == nil {
-			r.report("policy_published")
-		}
-	})
 	r.runRules()
 	complete = true
 	return r, nil
@@ -356,6 +351,8 @@ func (r *realEngine) onRules(c rulesmgr.Change) (func() error, error) {
 			r.problem = faultCode(err)
 			r.mu.Unlock()
 			r.report("policy_not_applied:" + faultCode(err))
+		} else {
+			r.report("policy_published")
 		}
 		return err
 	}, nil
@@ -430,9 +427,11 @@ func (c *reconfiguration) Close() {
 	}
 	c.closed = true
 	c.tx.Close()
-	if c.committed && c.tx.DiskErr() != nil {
+	if c.committed {
 		c.r.report("policy_published")
-		c.r.report("rules_reload_failed")
+		if c.tx.DiskErr() != nil {
+			c.r.report("rules_reload_failed")
+		}
 	}
 }
 

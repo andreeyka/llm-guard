@@ -536,3 +536,42 @@ func TestReconfigureStageFailureKeepsConfigAvailable(t *testing.T) {
 	}
 }
 
+func TestReconfigureExpiryCountsOnePublication(t *testing.T) {
+	h := newRealHarness(t, "")
+	dir := filepath.Join(h.dataDir, "rules")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
+	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := h.p.counters.get("policy_published")
+	h.register("mode: redact\n")
+	if got := h.p.counters.get("policy_published") - before; got != 1 {
+		t.Fatalf("one engine publication counted %d times", got)
+	}
+	// Ordinary rules publications use the two-phase publisher, not Prepared.
+	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before = h.p.counters.get("policy_published")
+	if err := h.p.Rules().Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.p.counters.get("policy_published") - before; got != 1 {
+		t.Fatalf("ordinary reload counted %d publications", got)
+	}
+}
+
+func TestReconfigureFailedFactoryPreservesSharedEngine(t *testing.T) {
+	h := newHarness(t, "")
+	prev := h.p.runtime()
+	h.p.factory = func(context.Context, Config, Resources) (Engine, error) {
+		return prev.eng, fmt.Errorf("shared factory failed")
+	}
+	h.register("mode: redact\n")
+	if h.p.runtime() != prev || h.eng.closed.Load() {
+		t.Fatal("factory failure closed the running engine")
+	}
+}

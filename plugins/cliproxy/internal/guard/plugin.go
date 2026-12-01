@@ -352,7 +352,11 @@ func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime
 			return fp, journalErr
 		}
 		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: lazy, Report: p.counters.inc})
-		c.built = eng
+		// A factory may return the shared engine with an error. It remains
+		// owned by the running generation and must not be closed on abort.
+		if eng != prev.eng {
+			c.built = eng
+		}
 		return err
 	}()
 	c.rt = newRuntime(cfg, eng, "")
