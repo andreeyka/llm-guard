@@ -61,6 +61,15 @@ func hasExamples(source string) bool {
 	return ok
 }
 
+// visibleSourceVersion withholds hashes of private or unavailable sources.
+// Exception lists are not rule mappings and therefore fail closed in hasExamples.
+func visibleSourceVersion(version, source string, revealed bool) string {
+	if !revealed && (source == "" || hasExamples(source)) {
+		return ""
+	}
+	return version
+}
+
 func modelJSON(source string) json.RawMessage {
 	m, err := ruleModel(source)
 	if err != nil {
@@ -215,6 +224,7 @@ func (s *Services) Source(ctx context.Context, req console.RuleRequest) (console
 		Patch: src.Patch, Editable: src.Editable && has(p, console.ScopeEdit), Console: src.Console, Pack: src.Pack, Set: src.Set, File: src.File, Source: "control"}
 	if !has(p, console.ScopeReveal) {
 		// A read view: examples are withheld, and saving it back is refused.
+		out.Version = visibleSourceVersion(src.Version, src.YAML, false)
 		out.YAML, out.BaseYAML, out.Patch, out.Editable = withoutExamples(src.YAML), withoutExamples(src.BaseYAML), "", false
 	}
 	out.Model = modelJSON(out.YAML)
@@ -954,6 +964,8 @@ func (s *Services) History(ctx context.Context, req console.HistoryRequest) (con
 		h := console.HistoryEntry{Sequence: e.Seq, Trigger: e.Trigger, Rule: e.Rule, Target: e.Target, Change: e.Change, Before: e.Before, After: e.After,
 			BeforeVersion: e.BeforeVersion, AfterVersion: e.AfterVersion, BeforeExpires: e.BeforeExpires, AfterExpires: e.AfterExpires, Audit: auditOf(e)}
 		if !revealed {
+			h.BeforeVersion = visibleSourceVersion(e.BeforeVersion, e.Before, false)
+			h.AfterVersion = visibleSourceVersion(e.AfterVersion, e.After, false)
 			h.Before, h.After = withoutExamples(e.Before), withoutExamples(e.After)
 		}
 		out.Items = append(out.Items, h)
