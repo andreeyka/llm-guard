@@ -134,7 +134,14 @@ export HTTPS_PROXY="https://guard:${LLM_GUARD_PROXY_KEY}@guard.example.com:8443"
 5. **Браузер.** Вход и выход проходят так:
    - Единая функция загрузки `getJSON` (`internal/inspector/web/lib.js:40`) сейчас на любой не-2xx показывает «Журнал недоступен.». На 401 она должна переключать приложение на экран входа: новый компонент `login.js` и стили в `style.css`.
    - На экране — `<form>` со скрытым `autocomplete="username"` и полем `type="password"`, `autocomplete="current-password"`, чтобы менеджер паролей запомнил ключ. Отправку перехватывает JS (`preventDefault`), поэтому `form-action 'none'` её не блокирует.
-   - Ключ уходит запросом `fetch('/api/v1/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key})})`. Сервер отвечает 204 и ставит cookie.
+   - Ключ уходит запросом `fetch('/api/v1/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key})})`. Сервер отвечает 204 и ставит cookie на 30 дней:
+
+     ```
+     __Host-llmguard=<exp>.<base64url(HMAC-SHA256(HMAC-SHA256(ключ консоли, "llm-guard/console-cookie/v1"), exp))>; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000
+     ```
+
+   - Хранилища сессий нет, cookie проверяется подписью. `fetch` к тому же источнику отправляет cookie сам, так что остальные компоненты менять не нужно.
+   - Кнопка «Выйти» в шапке (`Header` в `app.js`) вызывает `DELETE /api/v1/session` и стирает cookie на этом устройстве. Смена ключа консоли разлогинивает все устройства.
    - **Изменено аудитом v0.1.0 (CO-5):** cookie `__Host-llmguard` (Secure, HttpOnly, SameSite=Strict, Path=/) действует 7 дней и подписана с учётом случайного поколения менеджера сессий процесса. Аутентифицированный `DELETE /api/v1/session` (cookie с CSRF либо верный Bearer) меняет поколение и отзывает все cookie-сессии менеджера, включая копии; неаутентифицированный выход только удаляет cookie браузера.
    - После перезапуска хоста, пересоздания портала плагина или смены ключа нужен новый вход. Актуальный контракт — [сессии модели L](../../console/contract.md); см. также раздел «Аудит v0.1.0, CO-5» в [MIGRATION.md](../../../MIGRATION.md).
 
