@@ -7,6 +7,21 @@ func TestValidBrowserOrigin(t *testing.T) {
 		origin         string
 		loopback, want bool
 	}{
+		{"https://*", false, false},
+		{"https://*.example.com", false, false},
+		{"https://a'b.com", false, false},
+		{"https://a\"b.com", false, false},
+		{"https://a..com", false, false},
+		{"https://.a.com", false, false},
+		{"https://a.com.", false, false},
+		{"https://a.com:", false, false},
+		{"https://a.com:abc", false, false},
+		{"https://[example.com]", false, false},
+		{"https://[127.0.0.1]", false, false},
+		{"https://::1", false, false},
+		{"https://[fe80::1%25eth0]", false, false},
+		{"https://a-b.example:443", false, true},
+		{"https://[2001:db8::1]:443", false, true},
 		{"https://a.com", false, true},
 		{"https://a.com;x", false, false},
 		{"https://a.com,evil", false, false},

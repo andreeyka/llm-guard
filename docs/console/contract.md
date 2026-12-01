@@ -256,6 +256,8 @@ HSTS выставляют только собственный TLS listener по�
 запросов с TLS. Встраиваемый `Portal` не задаёт HSTS на маршрутах CPA.
 Общий `console.ValidBrowserOrigin` допускает HTTPS origin без пути, query,
 fragment и userinfo, в каноническом URL-представлении; разделители CSP запрещены.
+Хост — IP-литерал (IPv6 в скобках, без зоны) либо имя из букв ASCII, цифр,
+дефисов и точек без пустых меток. Порт — непустой десятичный; wildcard запрещён.
 Для management origin разрешён HTTP только с литеральным loopback-IP;
 `localhost` не разрешён. Origin MC и брокера требуют HTTPS.
 

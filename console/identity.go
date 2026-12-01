@@ -253,9 +253,42 @@ func ValidBrowserOrigin(origin string, allowLoopbackHTTP bool) bool {
 	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.String() != origin {
 		return false
 	}
+	host := u.Hostname()
+	ip, ipErr := netip.ParseAddr(host)
+	authority := host
+	if ipErr == nil {
+		if ip.Zone() != "" {
+			return false
+		}
+		if ip.Is6() {
+			authority = "[" + host + "]"
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if label == "" {
+				return false
+			}
+			for _, c := range label {
+				if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+					return false
+				}
+			}
+		}
+	}
+	if port := u.Port(); port != "" {
+		for _, c := range port {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		authority += ":" + port
+	}
+	if u.Host != authority {
+		return false
+	}
 	if u.Scheme == "https" {
 		return true
 	}
-	ip, err := netip.ParseAddr(u.Hostname())
+	err = ipErr
 	return allowLoopbackHTTP && u.Scheme == "http" && err == nil && ip.Unmap().IsLoopback()
 }
