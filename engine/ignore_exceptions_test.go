@@ -7,6 +7,8 @@ import (
 	"testing/fstest"
 
 	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/ruleset"
 )
 
 const ignoreExceptionsRule = "id: ticket\ncategory: SECRETS\naction: enforce\npattern: 'tk-abcd1234'\nlayout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}\n"
@@ -94,5 +96,29 @@ func TestIgnoreExceptionsCompileExamples(t *testing.T) {
 	spec.IgnoreExceptions = true
 	if _, err := engine.Compile(bg, spec); err == nil {
 		t.Fatal("Compile accepted a skip example that needs an ignored exception")
+	}
+}
+
+// Keep the pre-EN-10 settings encoding as a compatibility fixture.
+func TestIgnoreExceptionsDefaultRevisionMatchesBaseline(t *testing.T) {
+	spec := ignoreExceptionsSpec()
+	legacySettings := struct {
+		Mode    engine.Mode
+		Style   engine.Style
+		Failure engine.FailurePolicy
+		Budget  engine.BudgetPolicy
+		Capture engine.CapturePolicy
+		Creds   engine.CredentialPolicy
+	}{engine.MaskMode, spec.Style, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
+	baseline, err := ruleset.Compile(ruleset.Input{
+		Builtins: spec.Builtins,
+		Layers:   []catalog.LayerFile{{Name: spec.Layers[0].Name, Data: spec.Layers[0].YAML}},
+		Bound:    []any{legacySettings},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := compile(t, spec).Revision(); string(got) != baseline.Revision {
+		t.Fatalf("default revision %s differs from pre-EN-10 revision %s", got, baseline.Revision)
 	}
 }

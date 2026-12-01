@@ -176,7 +176,7 @@ type Policy struct {
 
 // settings is the part of a policy outside its rules that Revision covers.
 type settings struct {
-	IgnoreExceptions bool
+	IgnoreExceptions bool `json:",omitempty"`
 	Mode             Mode
 	Style            Style
 	Failure          FailurePolicy
