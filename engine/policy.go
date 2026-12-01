@@ -128,6 +128,11 @@ type Coverage struct {
 // Compilation never reads CWD or downloads rules. Layers and named checks, boundaries,
 // macros and structures are compiled into one policy.
 type PolicySpec struct {
+	// RevisionSalt binds the revision to a host instance. Compile only hashes
+	// these bytes; it does not retain them or change evaluation behavior.
+	// Nonempty salts produce s1- prefixed revisions. Nil and empty preserve
+	// the revision of an unsalted specification.
+	RevisionSalt []byte
 	// IgnoreExceptions compiles the rules without any catalog exception, for
 	// previews by principals who may not see exceptions. False preserves exceptions.
 	IgnoreExceptions bool
@@ -230,7 +235,11 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 		builtins = builtin.FS
 	}
 	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
-	set, err := ruleset.Compile(ruleset.Input{Context: ctx, Builtins: builtins, Layers: files, IgnoreExceptions: spec.IgnoreExceptions, Bound: []any{settings{spec.IgnoreExceptions, mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}})
+	bound := []any{settings{spec.IgnoreExceptions, mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}
+	if len(spec.RevisionSalt) != 0 {
+		bound = append(bound, spec.RevisionSalt)
+	}
+	set, err := ruleset.Compile(ruleset.Input{Context: ctx, Builtins: builtins, Layers: files, IgnoreExceptions: spec.IgnoreExceptions, Bound: bound})
 	if err := ctx.Err(); err != nil {
 		return nil, contextFault(StageCompile, err)
 	}
@@ -238,6 +247,9 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 		return nil, &Fault{Code: CodeInvalidPolicy, Stage: StageCompile, Diagnostics: diagnostics(err)}
 	}
 	p.set, p.revision = set, Revision(set.Revision)
+	if len(spec.RevisionSalt) != 0 {
+		p.revision = Revision("s1-" + string(p.revision))
+	}
 	return p, nil
 }
 
