@@ -384,7 +384,35 @@ TLS-сертификат и `portal.tls_key` читаются однократн
 каждый не больше 1 MiB. Ключ должен быть обычным файлом без записи для группы
 и без любых прав для остальных (`perm & 0o027 == 0`): `0600` и `0640` допустимы,
 `0644` и `0660` отвергаются. Симлинки TLS-файлов разрешены, проверяется открытый
-конечный файл; это поддерживает certbot и Kubernetes Secrets. Пара сертификата
+конечный файл; это поддерживает симлинки certbot и Kubernetes Secrets. Для
+Kubernetes Secret стандартный `defaultMode: 0644` не подходит для `tls_key`:
+задайте `defaultMode` или `items[].mode` равным `0400`, `0440`, `0600` или `0640`
+и обеспечьте процессу доступ от владельца или разрешённой группы. Меняйте режим
+в манифесте Secret volume, а не через `chmod` внутри read-only mount. Например,
+фрагмент Pod spec с группой, которой разрешено читать ключ:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: cliproxy
+      image: your-cliproxy-image
+      volumeMounts:
+        - name: portal-tls
+          mountPath: /etc/llm-guard/tls
+          readOnly: true
+  volumes:
+    - name: portal-tls
+      secret:
+        secretName: portal-tls
+        defaultMode: 0440
+```
+
+Укажите `portal.tls_cert: /etc/llm-guard/tls/tls.crt` и
+`portal.tls_key: /etc/llm-guard/tls/tls.key`. Пара сертификата
 и ключа проверяется до принятия кандидата и используется без повторного чтения.
 
 **Reconfigure.** CPA вызывает `plugin.reconfigure` при каждом применении своей конфигурации. Если процессные ресурсы не изменились (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`, `rules.packs`/`remote`), движок переиспользуется, а политика публикуется через Reload: продолжения из памяти не теряются. Смена ресурсов строит новый движок; старый закрывается, когда закреплённые за ним обмены закончились.
@@ -454,7 +482,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 - Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
 - Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации. Для `rules.layers[].path` перенесите файлы под `data_dir` и используйте относительный путь: абсолютные пути и выход через симлинки больше не допускаются.
-- Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). При необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`; симлинки TLS-файлов менять не требуется.
+- Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.
 
 - Каталог `data_dir/keys` с доступом группы или остальных пользователей теперь отвергается: перед обновлением выполните `chmod 700 <data_dir>/keys`. Для `marker.key`, `history-index.key` и `history-epoch-*.key` требуются обычные файлы по 32 байта с правами не шире 0600. Симлинки на каталог и файлы ключей замените настоящими каталогом и файлами, сохранив исходные байты ключей; не генерируйте новые ключи для существующей истории.
 

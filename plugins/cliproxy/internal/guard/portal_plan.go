@@ -23,6 +23,8 @@ type portalPlan struct {
 	material             [32]byte
 }
 
+// planPortal returns only fixed diagnostic text: file and parser errors may
+// contain private paths or configuration values and must not reach logs.
 func planPortal(cfg Config) (*portalPlan, error) {
 	c := cfg.Portal
 	if !c.Enabled {
@@ -32,7 +34,7 @@ func planPortal(cfg Config) (*portalPlan, error) {
 		return nil, fmt.Errorf("portal requires llm-guard id, instance_id and management_origin")
 	}
 	if err := safeProbeOrigin(c.ManagementOrigin); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid management_origin")
 	}
 	if cfg.Journal.Store == journalOff {
 		return nil, fmt.Errorf("portal requires a journal store")
@@ -62,15 +64,15 @@ func planPortal(cfg Config) (*portalPlan, error) {
 		var err error
 		plan.certPEM, err = keyfile.ReadFile(c.TLSCert, keyfile.Policy{MaxBytes: 1 << 20, AllowSymlink: true})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("portal TLS certificate file is unreadable or invalid")
 		}
 		plan.keyPEM, err = keyfile.ReadFile(c.TLSKey, keyfile.Policy{MaxBytes: 1 << 20, AllowSymlink: true, ForbidPerm: 0o027})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("portal TLS key file is unreadable or has forbidden permissions")
 		}
 		cert, err := tls.X509KeyPair(plan.certPEM, plan.keyPEM)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("portal TLS certificate and key do not form a valid pair")
 		}
 		plan.tls = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}
@@ -83,10 +85,10 @@ func planPortal(cfg Config) (*portalPlan, error) {
 	var err error
 	pc.Broker, err = portalBroker(plan, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("portal scoped broker configuration is invalid")
 	}
 	if _, err = portal.New(pc); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("portal management configuration is invalid")
 	}
 	if c.Listen != "" {
 		u, _ := url.Parse(c.ListenerURL) // portal.New has validated the URL.
@@ -95,11 +97,11 @@ func planPortal(cfg Config) (*portalPlan, error) {
 		}
 		lp, err := portal.New(localPortalConfig(plan, pc, []console.Scope{console.ScopeRead}))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("portal local configuration is invalid")
 		}
 		// Validate the address and loopback/TLS policy without binding a socket.
 		if _, err = portal.NewListener(portal.ListenerConfig{Address: c.Listen, Handler: lp, TLS: plan.tls, Broker: pc.Broker}); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("portal listener address or TLS policy is invalid")
 		}
 	}
 	return plan, nil

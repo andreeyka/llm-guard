@@ -218,6 +218,9 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 		next = newRuntime(cfg, nil, "config_invalid")
 	} else {
 		plan, portalErr = planPortal(cfg)
+		if portalErr != nil {
+			slog.Warn("console configuration rejected", "reason", portalErr.Error())
+		}
 		if portalErr != nil && prev.ready() {
 			next = newRuntime(cfg, nil, "portal_invalid")
 		} else {

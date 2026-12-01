@@ -1,10 +1,12 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +19,24 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 	cj "github.com/andreeyka/llm-guard/console/journal"
 )
+
+func TestPortalRejectionLogsSafeReasonOnce(t *testing.T) {
+	cfg := pl3Config(t)
+	h := newHarness(t, cfg)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	privatePath := filepath.Join(t.TempDir(), "private-certificate-name")
+	broken := strings.Replace(cfg, "key_env: PL3_KEY", fmt.Sprintf("key_env: PL3_KEY, tls_cert: %q, tls_key: %q", privatePath, privatePath+"-key"), 1)
+	h.register(broken)
+	if strings.Count(logs.String(), "console configuration rejected") != 1 || !strings.Contains(logs.String(), "TLS certificate file") {
+		t.Fatalf("expected one rejection with its reason: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), privatePath) || strings.Contains(logs.String(), strings.Repeat("k", 32)) {
+		t.Fatal("rejection log exposed configuration material")
+	}
+}
 
 func TestPlanPortalRejectsInvalidPortal(t *testing.T) {
 	cfg, err := ParseConfig([]byte("data_dir: " + t.TempDir() + "\n" + pl3Config(t)))
