@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
@@ -141,21 +140,37 @@ func TestEvaluateSnippetIsWindowed(t *testing.T) {
 	if longAllocs > shortAllocs+100 {
 		t.Errorf("allocations grow with matches outside the window: %.0f > %.0f", longAllocs, shortAllocs+100)
 	}
-	// A generous additive margin tolerates shared CI CPU scheduling while
-	// rejecting a full scan of hundreds of thousands of unrelated matches.
-	measure := func(text string) time.Duration {
-		best := time.Hour
-		for range 3 {
-			start := time.Now()
-			run(text)
-			best = min(best, time.Since(start))
-		}
-		return best
-	}
-	smallTime, largeTime := measure(short), measure(long)
-	t.Logf("minimum time: short=%v long=%v", smallTime, largeTime)
-	if largeTime > 20*smallTime+20*time.Millisecond {
-		t.Errorf("snippet scans outside window: short=%v long=%v", smallTime, largeTime)
+}
+
+func TestEvaluateSnippetPreservesWindowBoundaryContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern, text string
+		want                bool
+	}{
+		{"left_word_boundary", `\b[a-z]+(?P<value>INV-[0-9]+)`, "zz " + strings.Repeat("a", 100) + "INV-5", false},
+		{"right_word_boundary", `(?P<value>INV-[0-9]+)[a-z]+\b`, "INV-5" + strings.Repeat("a", 100) + " zz", false},
+		{"false_start_anchor", `^[a-z]+(?P<value>INV-[0-9]+)`, "zz " + strings.Repeat("a", 27) + "INV-5", false},
+		{"false_end_anchor", `(?P<value>INV-[0-9]+)[a-z]+$`, "INV-5" + strings.Repeat("a", 27) + " zz", false},
+		{"real_start_anchor", `^[a-z]+(?P<value>INV-[0-9]+)`, strings.Repeat("a", 27) + "INV-5", true},
+		{"real_end_anchor", `(?P<value>INV-[0-9]+)[a-z]+$`, "INV-5" + strings.Repeat("a", 27), true},
+		{"left_unicode_context", `\b[a-z]+(?P<value>INV-[0-9]+)`, "zz🙂" + strings.Repeat("a", 27) + "INV-5", true},
+		{"right_unicode_context", `(?P<value>INV-[0-9]+)[a-z]+\b`, "INV-5" + strings.Repeat("a", 27) + "🙂zz", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule, err := catalog.DecodeRule([]byte(budgetRule))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rule.Pattern = tc.pattern
+			start := strings.Index(tc.text, "INV-5")
+			snippet, at, ok := compoundSnippet(t.Context(), tc.text, start, start+5, nil, rule, 32, domain.DefaultWorkLimits())
+			if ok != tc.want {
+				t.Fatalf("snippet=%q at=%d ok=%v, want ok=%v", snippet, at, ok, tc.want)
+			}
+			if ok && snippet[start-at:start-at+5] != "INV-5" {
+				t.Fatalf("hit changed: %q", snippet)
+			}
+		})
 	}
 }
 

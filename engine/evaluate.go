@@ -717,6 +717,17 @@ func compoundSnippet(ctx context.Context, text string, start, end int, others []
 	for winEnd < len(text) && !utf8.RuneStart(text[winEnd]) {
 		winEnd++
 	}
+	// Keep one surrounding rune so anchors and word boundaries inside the
+	// eligible window see the original field context. A match covering the hit
+	// and reaching an artificial edge exceeds limit and is rejected below.
+	if winStart > 0 {
+		_, size := utf8.DecodeLastRuneInString(text[:winStart])
+		winStart -= size
+	}
+	if winEnd < len(text) {
+		_, size := utf8.DecodeRuneInString(text[winEnd:])
+		winEnd += size
+	}
 	if ctx.Err() != nil {
 		return "", 0, false
 	}
