@@ -229,8 +229,8 @@ type WebhookStatus struct {
 	Configured    bool      `json:"configured"`
 	Failures      uint64    `json:"failures"`
 	LastError     string    `json:"last_error,omitempty"`
-	LastErrorAt   time.Time `json:"last_error_at,omitempty"`
-	LastSuccessAt time.Time `json:"last_success_at,omitempty"`
+	LastErrorAt   time.Time `json:"last_error_at,omitzero"`
+	LastSuccessAt time.Time `json:"last_success_at,omitzero"`
 }
 type AlertsStatus struct {
 	Meta
