@@ -385,6 +385,8 @@ func TestTargetAuthorityCatalogAgreement(t *testing.T) {
 		accept               bool
 	}{
 		{local, local, true}, {"LOCALHOST.", "localhost", true},
+		{"пример.рф", "xn--e1afmkfd.xn--p1ai", false},
+		{"xn--e1afmkfd.xn--p1ai", "xn--e1afmkfd.xn--p1ai", true},
 		{"[::1]", "[::1]", true}, {"[2001:db8::a]:443", "[2001:db8::a]:443", true},
 		{"127.0.0.1", "127.0.0.1", true},
 		{"[0:0:0:0:0:0:0:1]", "[::1]", false},
@@ -396,6 +398,36 @@ func TestTargetAuthorityCatalogAgreement(t *testing.T) {
 	} {
 		for _, tunnel := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/tunnel=%v", tc.authority, tunnel), func(t *testing.T) {
+				if tc.authority == "пример.рф" {
+					// net/http rejects a Unicode Host before the proxy handler,
+					// including CONNECT before a TLS tunnel can be established.
+					_, err := endpoints.Load(nil, fstest.MapFS{"unicode.yaml": {Data: []byte("endpoints:\n  - {id: agreement, url: 'http://" + tc.authority + "/custom', format: openai-responses}\n")}})
+					if err == nil {
+						t.Fatal("catalog accepted Unicode authority")
+					}
+					c := dialTest(t, addr)
+					defer c.Close()
+					method, target := "POST", "http://"+tc.authority+"/custom"
+					if tunnel {
+						method, target = "CONNECT", tc.authority+":443"
+					}
+					fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 0\r\n\r\n", method, target, tc.authority)
+					r, err := http.ReadResponse(bufio.NewReader(c), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					io.Copy(io.Discard, r.Body)
+					r.Body.Close()
+					if r.StatusCode != 400 {
+						t.Fatalf("Unicode authority status=%d", r.StatusCode)
+					}
+					select {
+					case observed := <-probe.targets:
+						t.Fatalf("Unicode authority reached addon: %s", observed)
+					default:
+					}
+					return
+				}
 				var c net.Conn
 				scheme, target := "http", "http://"+tc.authority+"/custom"
 				if tunnel {

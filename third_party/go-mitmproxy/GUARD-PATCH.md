@@ -299,3 +299,9 @@ TestTunnelSNIMustMatchAuthority (both certificate modes, no upstream
 ClientHello), TestUpstreamTLSAtLeast12, TestUpstreamTLSUsesIndependentCipherSuites,
 TestTLSEntryConnectionCloseDeliversFullResponse. The console separately rejects non-ASCII registry
 hosts with a punycode hint, without adding a dependency to the fork.
+
+PX-4 review follow-up: normalizedAuthority rejects non-ASCII bytes before
+normalization, returning 400 invalid_authority from requestTarget. Requests
+and registry entries must use ASCII/punycode names. TestRequestTargetAuthorities
+covers both authority fields, and TestTargetAuthorityCatalogAgreement checks
+punycode acceptance and Unicode refusal by the HTTP parser and registry.
