@@ -244,7 +244,7 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 			defer tr.CloseIdleConnections()
 			client := testClient(t, tr)
 			large := []byte(`{"input":"` + strings.Repeat("a", 270) + `"}`)
-			zipped, err := encode(large, "gzip")
+			zipped, err := encode(large, []string{"gzip"})
 			if err != nil {
 				t.Fatal(err)
 			}

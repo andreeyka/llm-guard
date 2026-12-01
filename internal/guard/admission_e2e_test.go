@@ -21,7 +21,7 @@ import (
 func TestCompatibleGatewayFailsClosed(t *testing.T) {
 	plain := []byte(`{"model":"m","messages":[{"role":"user","content":"` + canaryEmail + `"}]}`)
 	padded := append(bytes.Clone(plain[:len(plain)-1]), []byte(strings.Repeat(" ", 512)+"}")...)
-	gzipped, err := encode(padded, "gzip")
+	gzipped, err := encode(padded, []string{"gzip"})
 	if err != nil {
 		t.Fatal(err)
 	}

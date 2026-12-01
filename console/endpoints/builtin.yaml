@@ -93,7 +93,7 @@ endpoints:
   - {id: anthropic-privacy-consents, url: 'https://api.anthropic.com/v1/privacy-consents', format: json, operation: store}
   # Google Gemini API
   - {id: gemini-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent', format: gemini}
-  - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: gemini-stream, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:streamGenerateContent', format: gemini, stream: true}
   - {id: gemini-count-tokens, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: gemini-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:embedContent', format: gemini, operation: embed}
   - {id: gemini-batch-embed, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchEmbedContents', format: gemini, operation: embed}
@@ -108,18 +108,18 @@ endpoints:
   - {id: azure-responses-compact, url: 'https://*.openai.azure.com/openai/v1/responses/compact', format: openai-responses}
   # Google Vertex AI: Gemini, Claude (Claude Code on Vertex) and the OpenAI-compatible endpoint
   - {id: vertex-generate, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
-  - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini, stream: true}
   - {id: vertex-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: vertex-claude, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
-  - {id: vertex-claude-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-claude-stream, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude, stream: true}
   - {id: vertex-claude-count-tokens, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
   - {id: vertex-openai-chat, url: 'https://*-aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
   # Vertex AI global endpoint (location global, no regional host prefix)
   - {id: vertex-global-generate, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
-  - {id: vertex-global-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: vertex-global-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini, stream: true}
   - {id: vertex-global-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/google/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: vertex-global-claude, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:rawPredict', format: claude}
-  - {id: vertex-global-claude-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude}
+  - {id: vertex-global-claude-stream, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/*:streamRawPredict', format: claude, stream: true}
   - {id: vertex-global-claude-count-tokens, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/publishers/anthropic/models/count-tokens:rawPredict', format: claude, operation: count_tokens}
   - {id: vertex-global-openai-chat, url: 'https://aiplatform.googleapis.com/v1/projects/*/locations/*/endpoints/openapi/chat/completions', format: openai-chat}
   # Other providers
@@ -163,13 +163,13 @@ compatible:
   - {id: compatible-anthropic-messages, path: '/v1/messages', format: claude}
   - {id: compatible-anthropic-count-tokens, path: '/v1/messages/count_tokens', format: claude, operation: count_tokens}
   - {id: compatible-gemini-generate, path: '/v1/models/*:generateContent', format: gemini}
-  - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-stream, path: '/v1/models/*:streamGenerateContent', format: gemini, stream: true}
   - {id: compatible-gemini-count-tokens, path: '/v1/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: compatible-gemini-beta-generate, path: '/v1beta/models/*:generateContent', format: gemini}
-  - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-gemini-beta-stream, path: '/v1beta/models/*:streamGenerateContent', format: gemini, stream: true}
   - {id: compatible-gemini-beta-count-tokens, path: '/v1beta/models/*:countTokens', format: gemini, operation: count_tokens}
   - {id: compatible-vertex-generate, path: '/v1/projects/*/locations/*/publishers/google/models/*:generateContent', format: gemini}
-  - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini}
+  - {id: compatible-vertex-stream, path: '/v1/projects/*/locations/*/publishers/google/models/*:streamGenerateContent', format: gemini, stream: true}
 # WebSocket protocols. An endpoint or compatible path that names one with
 # `websocket:` has its WebSocket sessions masked message by message; an
 # upgrade to any other protected operation is refused (websocket_unsupported)

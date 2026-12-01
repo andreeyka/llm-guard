@@ -160,7 +160,7 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	writer := journal.NewWriter(store, false, true)
 	audit := journaled(t, nil, writer, false, true, func(c *config.Config) { c.Unsupported = "pass" })
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
-	zipped, err := encode([]byte(body), "gzip")
+	zipped, err := encode([]byte(body), []string{"gzip"})
 	if err != nil {
 		t.Fatal(err)
 	}
