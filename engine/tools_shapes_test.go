@@ -1,11 +1,73 @@
 package engine_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine"
 )
+
+func TestEN3ReviewSchemaKinds(t *testing.T) {
+	for _, schema := range []string{
+		`{"properties":{"x":{"format":"contact ada@lab.test"}}}`,
+		`{"type":"string, ask ada@lab.test"}`,
+		`{"minimum":"ask ada@lab.test"}`,
+		`{"properties":{"x":{"items":"Ask ada@lab.test"}}}`,
+		`{"not":"Ask ada@lab.test"}`,
+		`{"minLength":{"value":"ada@lab.test"}}`,
+		`{"uniqueItems":"ada@lab.test"}`,
+	} {
+		for _, cache := range []bool{false, true} {
+			w := newWorld(t)
+			if cache {
+				w = newWorld(t, withCache())
+			}
+			body := `{"tools":[{"name":"f","input_schema":` + schema + `}]}`
+			r := w.begin(engine.Claude, false).Mask(bg, doc(engine.Claude, body))
+			if r.Action != engine.Reject || r.Body != nil {
+				t.Errorf("cache=%v accepted malformed schema %s: %s", cache, schema, r.Body)
+			}
+		}
+	}
+}
+
+func TestEN3ReviewNamespace(t *testing.T) {
+	for _, cache := range []bool{false, true} {
+		w := newWorld(t)
+		if cache {
+			w = newWorld(t, withCache())
+		}
+		body := `{"tools":[{"type":"namespace","name":"crm","description":"Contact ada@lab.test","tools":[{"type":"function","name":"lookup_user","parameters":{"$id":"https://schemas.acme.internal/user.json","type":"object","properties":{"email":{"type":"string","format":"email"}}}}]}]}`
+		for i := 0; i < 2; i++ {
+			r := w.begin(engine.OpenAIResponses, false).Mask(bg, doc(engine.OpenAIResponses, body))
+			if r.Action != engine.ForwardProtected || strings.Contains(string(r.Body), "ada@lab.test") || !strings.Contains(string(r.Body), `"$id":"https://schemas.acme.internal/user.json"`) {
+				t.Fatalf("namespace changed syntax or leaked text: %s %v", r.Body, r.Fault)
+			}
+		}
+	}
+}
+
+func TestEN3ReviewRetrievalEndpoint(t *testing.T) {
+	for _, external := range []string{"externalApi", "external_api"} {
+		for _, secret := range []bool{false, true} {
+			w := newWorld(t, withCache())
+			url := "https://schemas.acme.internal/search"
+			if secret {
+				url += "?token=" + probeKey
+			}
+			body := fmt.Sprintf(`{"contents":[],"tools":[{"retrieval":{%q:{"endpoint":%q,"description":"ada@lab.test"}}}]}`, external, url)
+			r := w.begin(engine.Gemini, false).Mask(bg, doc(engine.Gemini, body))
+			if secret {
+				if r.Action != engine.Reject {
+					t.Fatalf("secret endpoint forwarded: %s", r.Body)
+				}
+			} else if r.Action != engine.ForwardProtected || !strings.Contains(string(r.Body), url) || strings.Contains(string(r.Body), "ada@lab.test") {
+				t.Fatalf("endpoint changed or description leaked: %s %v", r.Body, r.Fault)
+			}
+		}
+	}
+}
 
 func TestEN3SDKToolsAndSchemas(t *testing.T) {
 	for _, tc := range []struct {

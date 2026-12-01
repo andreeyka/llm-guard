@@ -508,9 +508,15 @@ var geminiFunctionShape = shape{
 	"parameters": schemaOf("parameters"), "parametersJsonSchema": schemaOf("parametersJsonSchema"), "parameters_json_schema": schemaOf("parameters_json_schema"),
 	"response": schemaOf("response"), "responseJsonSchema": schemaOf("responseJsonSchema"), "response_json_schema": schemaOf("response_json_schema"),
 }
+var geminiExternalAPIShape = shape{"endpoint": optionString("endpoint")}
+var geminiRetrievalShape = shape{
+	"externalApi":  objectOf("externalApi", geminiExternalAPIShape),
+	"external_api": objectOf("external_api", geminiExternalAPIShape),
+}
 var geminiToolShape = shape{
 	"functionDeclarations":  listOf("functionDeclarations", geminiFunctionShape),
 	"function_declarations": listOf("function_declarations", geminiFunctionShape),
+	"retrieval":             objectOf("retrieval", geminiRetrievalShape),
 }
 var outputFormatShape = shape{
 	"type": token("type"), "name": token("name"), "description": stringOf("description"), "schema": schemaOf("schema"), "strict": scalar("strict"),

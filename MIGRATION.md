@@ -928,3 +928,7 @@ enum/const могут содержать маркеры вместо исход�
 принимают только scalar, type/format/contentEncoding/contentMediaType — token.
 Строки вместо схем отклоняются; строковые массивы имён в legacy dependencies
 сохраняются как неизменяемые значения.
+
+Responses namespace теперь применяет формы ко вложенным инструментам, сохраняя
+синтаксис их схем. Gemini retrieval.externalApi.endpoint (external_api) больше
+не маскируется как текст: это неизменяемая ссылка, секрет в ней приводит к отказу.
