@@ -217,12 +217,31 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.headers(w)
-	if p.sessions != nil && r.URL.Path == p.cfg.Transport.BasePath+"session" && r.Method == http.MethodDelete && r.Header.Get("Authorization") != "" && p.rateLimited(w, r) {
-		return
-	}
-	if p.sessions != nil && r.URL.Path == p.cfg.Transport.BasePath+"session" && (r.Method != http.MethodDelete || r.Header.Get("Authorization") == "" || p.cfg.Local.Credential.Match(bearer(r))) {
-		p.sessions.ServeHTTP(w, r)
-		return
+	var logoutPrincipal *console.Principal
+	if r.URL.Path == p.cfg.Transport.BasePath+"session" {
+		if r.Method == http.MethodDelete && r.Header.Get("Authorization") != "" {
+			principal, err := p.authenticate(r)
+			if errors.Is(err, console.ErrRateLimited) {
+				if !p.rateLimited(w, r) {
+					p.fail(w, err)
+				}
+				return
+			}
+			// Credential failure and cross-origin refusal must have the same wire
+			// response; authentication still accounts for failed guesses first.
+			if err != nil || !originOK(r, p.origin, false) || (principal.Model == console.ModelL && !localauth.SameOrigin(r)) {
+				p.fail(w, console.ErrForbidden)
+				return
+			}
+			if p.sessions != nil && principal.Model == console.ModelL {
+				p.sessions.ServeHTTP(w, r)
+				return
+			}
+			logoutPrincipal = &principal
+		} else if p.sessions != nil {
+			p.sessions.ServeHTTP(w, r)
+			return
+		}
 	}
 	if p.serveAsset(w, r) {
 		return
@@ -269,7 +288,13 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, console.SessionWire{Meta: s.Meta, Principal: s.Principal, Session: s.Bearer, ExpiresAt: s.ExpiresAt})
 		return
 	}
-	principal, err := p.authenticate(r)
+	var principal console.Principal
+	var err error
+	if logoutPrincipal != nil {
+		principal = *logoutPrincipal
+	} else {
+		principal, err = p.authenticate(r)
+	}
 	if err != nil {
 		if errors.Is(err, console.ErrRateLimited) {
 			if !p.rateLimited(w, r) {

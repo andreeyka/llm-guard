@@ -275,3 +275,35 @@ func TestManagementOriginRejectsUnsafe(t *testing.T) {
 		}
 	}
 }
+
+func TestPortalLogoutBearerHasNoOriginOracle(t *testing.T) {
+	p, _, _, _ := portalFixture(t)
+	var baseline *httptest.ResponseRecorder
+	for _, tt := range []struct{ key, origin string }{
+		{"wrong", ""}, {"wrong", "https://listener.test"}, {"wrong", "https://evil.test"}, {"local", "https://evil.test"},
+	} {
+		w := request(p, "DELETE", "/api/session", tt.key, tt.origin, nil)
+		if baseline == nil {
+			baseline = w
+		}
+		if w.Code != baseline.Code || w.Body.String() != baseline.Body.String() || w.Header().Get("Content-Type") != baseline.Header().Get("Content-Type") {
+			t.Errorf("key=%q origin=%q: %d %q, want %d %q", tt.key, tt.origin, w.Code, w.Body.String(), baseline.Code, baseline.Body.String())
+		}
+	}
+}
+
+func TestPortalLogoutCrossOriginFailuresAreLimited(t *testing.T) {
+	p, _, _, _ := portalFixture(t)
+	for i := 0; i < 10; i++ {
+		w := request(p, "DELETE", "/api/session", "wrong", "https://evil.test", nil)
+		if w.Code != 403 {
+			t.Fatal(i, w.Code)
+		}
+	}
+	for _, key := range []string{"wrong", "local"} {
+		w := request(p, "DELETE", "/api/session", key, "https://evil.test", nil)
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" {
+			t.Fatal(key, w.Code, w.Header())
+		}
+	}
+}
