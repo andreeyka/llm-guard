@@ -52,7 +52,7 @@ export async function login(credential, principal) {
 export async function logout() {
   try {
     if (sessionID) await wire('ticket/revoke', 'POST', {}, { session_id: sessionID })
-    else if (model === 'L') await fetch(transport.base_path + 'session', { method: 'DELETE', credentials: 'same-origin' })
+    else if (model === 'L') await fetch(transport.base_path + 'session', { method: 'DELETE', credentials: 'same-origin', headers: csrf ? { 'X-CSRF-Token': csrf } : {} })
   } finally { forget() }
 }
 if (cookieLogin) {

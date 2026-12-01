@@ -126,6 +126,9 @@ func TestUnauthenticatedDeleteDoesNotRevoke(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, r)
+		if cookie != nil && (w.Code != 403 || len(w.Result().Cookies()) != 0) {
+			t.Fatal("cookie logout without CSRF was not rejected", w.Code)
+		}
 		r = httptest.NewRequest("GET", "https://local.test/", nil)
 		r.AddCookie(c)
 		if !a.Authorized(r) {
