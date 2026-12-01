@@ -123,6 +123,24 @@ func TestDuplicateMethodPanics(t *testing.T) {
 
 type transportFunc func(string, []byte) ([]byte, error)
 
+func TestHostCallNonZeroStatusWithOKEnvelopeFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, code string
+		status          int
+	}{
+		{"success envelope", `{"ok":true,"result":{}}`, "host_call", 502},
+		{"error envelope", `{"ok":false,"error":{"code":"upstream","http_status":429}}`, "upstream", 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := transportFunc(func(string, []byte) ([]byte, error) { return []byte(tc.raw), errors.New("rc=1") })
+			_, err := HostCall[struct{}](transport, "m", nil)
+			if err == nil || err.Code != tc.code || err.HTTPStatus != tc.status {
+				t.Fatalf("error = %v, want %s/%d", err, tc.code, tc.status)
+			}
+		})
+	}
+}
+
 func (f transportFunc) Call(m string, b []byte) ([]byte, error) { return f(m, b) }
 
 func TestHostCall(t *testing.T) {
