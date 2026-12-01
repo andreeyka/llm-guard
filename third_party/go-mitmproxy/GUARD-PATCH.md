@@ -22,8 +22,8 @@ encoded bytes, framing and the local error for both request policies.
 The optional FlowFinished callback reports bytes accepted by the downstream
 writer and delivery completion before the flow is released. The journal uses
 this boundary when a stream breaks between two fragments of a placeholder.
-DisableSSERecording bypasses the upstream in-memory event list while keeping
-streamed transport. The upstream web client is not included: the journal
+The upstream in-memory SSE event list and its DisableSSERecording switch were
+removed in PX-6; streamed transport is unchanged. The upstream web client is not included: the journal
 viewer lives in internal/inspector/web.
 
 When ClientHello omits SNI, the proxy uses the CONNECT hostname for its

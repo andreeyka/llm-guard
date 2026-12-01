@@ -24,8 +24,8 @@ func (a *Addon) Responseheaders(f *proxy.Flow) {
 	}
 	fl.streamType = ct
 	f.Stream = true
-	// The library's built-in SSE recorder retains every event. Stream directly
-	// to the engine, then restore the header before the response is sent.
+	// Stream directly to the engine; the header is restored before the
+	// response is sent.
 	f.Response.Header.Del("Content-Type")
 }
 
