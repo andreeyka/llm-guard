@@ -27,7 +27,7 @@ func usage(t *testing.T, s *Store, epoch string) int64 {
 func TestSealBudgetRequiresRotation(t *testing.T) {
 	smallSealBudget(t, 3)
 	k := keys()
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, nil)
 	p := snapshot()
 	p.ChainID = "old-chain"
 	for i := range 3 {
@@ -78,7 +78,7 @@ func TestSealBudgetRequiresRotation(t *testing.T) {
 
 func TestEpochUsageSurvivesRestart(t *testing.T) {
 	smallSealBudget(t, 1)
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	k := keys()
 	s := openTest(t, path, k, nil)
 	if err := s.Publish(t.Context(), scope, "first", snapshot()); err != nil {
@@ -97,7 +97,7 @@ func TestEpochUsageSurvivesRestart(t *testing.T) {
 }
 
 func TestSchemaV2Migrates(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	k := keys()
 	s := openTest(t, path, k, nil)
 	if err := s.Publish(t.Context(), scope, "old", snapshot()); err != nil {

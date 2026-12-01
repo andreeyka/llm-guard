@@ -9,13 +9,11 @@ import (
 	"errors"
 	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
@@ -95,20 +93,12 @@ type Event struct {
 }
 
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	abs, err := filepath.Abs(path)
+	abs, err := sqlitefile.Prepare(path, false)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	f.Close()
-	uri := url.URL{Scheme: "file", Path: abs, RawQuery: "_journal_mode=WAL&_busy_timeout=2500&_txlock=immediate"}
-	db, err := sql.Open("sqlite3", uri.String())
+	q := url.Values{"_journal_mode": {"WAL"}, "_busy_timeout": {"2500"}, "_txlock": {"immediate"}}
+	db, err := sql.Open(sqlitefile.Driver, sqlitefile.URI(abs, q))
 	if err != nil {
 		return nil, err
 	}
@@ -305,8 +295,14 @@ type Filter struct {
 	Rule, Principal, Operation string
 }
 
+// ErrInvalidLimit indicates that a history page size is not positive.
+var ErrInvalidLimit = errors.New("rule history limit must be positive")
+
 // Find returns events matching f older than before (0: the newest).
 func (s *Store) Find(ctx context.Context, f Filter, limit int, before int64) (Page, error) {
+	if limit < 1 {
+		return Page{}, ErrInvalidLimit
+	}
 	if before <= 0 {
 		before = 1<<63 - 1
 	}

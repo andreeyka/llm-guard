@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 )
 
 type Store struct {
@@ -60,32 +62,12 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 	if dir == "" || ttl <= 0 || now == nil {
 		return nil, errors.New("invalid journal directory, clock or retention")
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(dir)
+	path, err := sqlitefile.Prepare(filepath.Join(dir, "journal.db"), true)
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("journal directory requires owner-only permissions")
-	}
-	path, err := filepath.Abs(filepath.Join(dir, "journal.db"))
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err = file.Close(); err != nil {
-		return nil, err
-	}
-	if err = os.Chmod(path, 0600); err != nil {
-		return nil, err
-	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_journal_mode=WAL&_foreign_keys=on&_busy_timeout=5000&_secure_delete=on&_synchronous=FULL&_txlock=immediate"}
-	db, err := sql.Open(journalDriver, uri.String())
+	q := url.Values{"_journal_mode": {"WAL"}, "_foreign_keys": {"on"}, "_busy_timeout": {"5000"}, "_txlock": {"immediate"}}
+	db, err := sql.Open(journalDriver, sqlitefile.URI(path, q))
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +158,8 @@ func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyP
 		db.Close()
 		return nil, err
 	}
-	uri.RawQuery = "mode=ro&_query_only=on&_foreign_keys=on&_txlock=deferred&_busy_timeout=5000"
-	s.readDB, err = sql.Open(journalDriver, uri.String())
+	q = url.Values{"mode": {"ro"}, "_query_only": {"on"}, "_foreign_keys": {"on"}, "_txlock": {"deferred"}, "_busy_timeout": {"5000"}}
+	s.readDB, err = sql.Open(journalDriver, sqlitefile.URI(path, q))
 	if err != nil {
 		db.Close()
 		return nil, err

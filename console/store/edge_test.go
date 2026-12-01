@@ -13,7 +13,7 @@ import (
 )
 
 func TestAliasAndProvenance(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	p := engine.StateSnapshot{Pairs: []engine.ReplacementPair{
 		{Marker: "Веларск", Original: "Минск", AliasType: "city", Group: "Веларск", Source: engine.PairSource{RuleID: "city", EntityType: "city", Origin: engine.Origin{ExchangeID: "ex", OccurrenceID: "occ", RuleVersion: "v1"}}},
 		{Marker: "Веларске", Original: "Минске", AliasType: "city", Group: "Веларск"},
@@ -43,7 +43,7 @@ func TestAliasAndProvenance(t *testing.T) {
 func TestBackgroundCleanupPreservesDetachedSnapshot(t *testing.T) {
 	var tick atomic.Int64
 	tick.Store(time.Now().UnixNano())
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), Clock: func() time.Time { return time.Unix(0, tick.Load()) }, CleanupInterval: time.Millisecond})
+	s, err := Open(Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), Clock: func() time.Time { return time.Unix(0, tick.Load()) }, CleanupInterval: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,14 +92,14 @@ loop:
 
 func TestInvalidOptionsAndFiles(t *testing.T) {
 	for _, mutate := range []func(*Options){func(o *Options) { o.TTL = 0 }, func(o *Options) { o.Keys = nil }, func(o *Options) { o.MaxPairs = -1 }, func(o *Options) { o.MaxSnapshotBytes = 1 }, func(o *Options) { o.CleanupInterval = -1 }} {
-		o := Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
+		o := Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys()}
 		mutate(&o)
 		if s, err := Open(o); err == nil {
 			s.Close()
 			t.Fatal("invalid option accepted")
 		}
 	}
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	if err := os.WriteFile(path, []byte("not a SQLite database"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestInvalidOptionsAndFiles(t *testing.T) {
 		s.Close()
 		t.Fatal("corrupt file accepted")
 	}
-	path = filepath.Join(t.TempDir(), "unsafe.db")
+	path = filepath.Join(privateTempDir(t), "unsafe.db")
 	if err := os.WriteFile(path, nil, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestInvalidOptionsAndFiles(t *testing.T) {
 }
 
 func TestUnknownSchemaAndOversizedCiphertext(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	s := openTest(t, path, keys(), nil)
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestUnknownSchemaAndOversizedCiphertext(t *testing.T) {
 }
 
 func TestConcurrentConflictHasOneWinner(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	stores := []*Store{openTest(t, path, keys(), nil), openTest(t, path, keys(), nil)}
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -168,7 +168,7 @@ func TestInvalidKeysRollback(t *testing.T) {
 	for _, key := range [][]byte{nil, make([]byte, 31), make([]byte, 33)} {
 		k := keys()
 		k.keys["one"] = key
-		s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
+		s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, nil)
 		if err := s.Publish(t.Context(), scope, "p", snapshot()); !errors.Is(err, ErrKeyUnavailable) {
 			t.Fatal(err)
 		}

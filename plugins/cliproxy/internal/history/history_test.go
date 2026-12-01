@@ -113,6 +113,9 @@ func mustJSON(v any) []byte {
 // The durable store keeps continuity across a plugin restart.
 func TestDurableContinuityAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	host := &provider{}
 	p := start(t, dir, host)
 	first, payload := turn(t, p, "r1", map[string]any{"model": "echo", "input": "token " + secret + " please"})
@@ -139,6 +142,9 @@ func TestDurableContinuityAcrossRestart(t *testing.T) {
 // Marker, index and storage keys are independent random files (state.md "Ключи").
 func TestKeysAreSeparate(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := start(t, dir, &provider{})
 	turn(t, p, "r1", map[string]any{"model": "echo", "input": "token " + secret})
 	p.Shutdown()
@@ -162,6 +168,9 @@ func TestKeysAreSeparate(t *testing.T) {
 // Rotation: a new epoch becomes current; the old epoch stays readable.
 func TestEpochRotation(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	host := &provider{}
 	p := start(t, dir, host)
 	first, _ := turn(t, p, "r1", map[string]any{"model": "echo", "input": "token " + secret})

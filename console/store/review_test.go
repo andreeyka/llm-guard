@@ -20,7 +20,7 @@ func TestExpiredOtherScopeDoesNotBlockWrites(t *testing.T) {
 		t.Run(map[bool]string{false: "retired-key", true: "tampered-expiry"}[tamper], func(t *testing.T) {
 			now := time.Unix(10000, 0)
 			k := keys()
-			s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, func() time.Time { return now })
+			s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, func() time.Time { return now })
 			if err := s.Publish(t.Context(), scope, "expired", snapshot()); err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestRotationConverges(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			now := time.Unix(10000, 0)
 			k := keys()
-			s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, func() time.Time { return now })
+			s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, func() time.Time { return now })
 			if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +113,7 @@ type otherIndexKey struct{}
 func (otherIndexKey) IndexKey(context.Context) ([]byte, error) { return make([]byte, 32), nil }
 
 func TestWrongIndexKeyRefused(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	s := openTest(t, path, keys(), nil)
 	s.Close()
 	if bad, err := Open(Options{Path: path, TTL: time.Hour, Keys: keys(), IndexKeys: otherIndexKey{}}); !errors.Is(err, ErrKeyUnavailable) {
@@ -126,7 +126,7 @@ func TestWrongIndexKeyRefused(t *testing.T) {
 
 func TestRewrapFailureRollsBackEpochCounters(t *testing.T) {
 	k := keys()
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), k, nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), k, nil)
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestRewrapFailureRollsBackEpochCounters(t *testing.T) {
 }
 
 func TestMetadataBlindIndexes(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	s := openTest(t, filepath.Join(dir, "state.db"), keys(), nil)
 	sc := scope
 	sc.Tenant = "private-tenant-identifier"
@@ -186,7 +186,7 @@ func TestMetadataBlindIndexes(t *testing.T) {
 
 func TestQuotaIsPerScopeAndCountersReclaim(t *testing.T) {
 	now := time.Unix(10000, 0)
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 2, Clock: func() time.Time { return now }})
+	s, err := Open(Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: keys(), IndexKeys: keys(), MaxEntriesPerScope: 2, Clock: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestQuotaIsPerScopeAndCountersReclaim(t *testing.T) {
 func TestMaintenanceContinuesAfterCorruptLiveChain(t *testing.T) {
 	k := keys()
 	var reports atomic.Int64
-	s, err := Open(Options{Path: filepath.Join(t.TempDir(), "state.db"), TTL: time.Hour, Keys: k, IndexKeys: k, CleanupInterval: 5 * time.Millisecond, OnMaintenanceError: func(error) { reports.Add(1) }})
+	s, err := Open(Options{Path: filepath.Join(privateTempDir(t), "state.db"), TTL: time.Hour, Keys: k, IndexKeys: k, CleanupInterval: 5 * time.Millisecond, OnMaintenanceError: func(error) { reports.Add(1) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestMaintenanceContinuesAfterCorruptLiveChain(t *testing.T) {
 }
 
 func TestLoadDoesNotWaitForWriter(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -283,14 +283,14 @@ func TestLoadDoesNotWaitForWriter(t *testing.T) {
 }
 
 func TestReadersAreReadOnly(t *testing.T) {
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), nil)
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), nil)
 	if _, err := s.readDB.Exec("DELETE FROM state_chains"); err == nil {
 		t.Fatal("reader connection permits mutation")
 	}
 }
 
 func TestOpenExistingDoesNotWaitForWriter(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	s := openTest(t, path, keys(), nil)
 	tx, err := s.db.BeginTx(t.Context(), nil)
 	if err != nil {
@@ -308,7 +308,7 @@ func TestExpiryBoundaryCannotSkipAuthentication(t *testing.T) {
 	start := time.Unix(10000, 0)
 	advance := false
 	calls := 0
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), func() time.Time {
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), func() time.Time {
 		if advance {
 			calls++
 			if calls > 1 {
@@ -373,7 +373,7 @@ func BenchmarkLoadWithWriter(b *testing.B) {
 
 func TestConcurrentRenewAndPrune(t *testing.T) {
 	now := time.Unix(10000, 0)
-	s := openTest(t, filepath.Join(t.TempDir(), "state.db"), keys(), func() time.Time { return now })
+	s := openTest(t, filepath.Join(privateTempDir(t), "state.db"), keys(), func() time.Time { return now })
 	if err := s.Publish(t.Context(), scope, "p", snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestMultiprocessCrash(t *testing.T) {
 		}
 		return
 	}
-	path := filepath.Join(t.TempDir(), "state.db")
+	path := filepath.Join(privateTempDir(t), "state.db")
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMultiprocessCrash$")
 	cmd.Env = append(os.Environ(), "S10_CRASH_DB="+path)
 	stdin, err := cmd.StdinPipe()

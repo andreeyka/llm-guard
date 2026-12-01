@@ -3,6 +3,7 @@ package history
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -15,6 +16,9 @@ import (
 
 func TestHistoryRotationReportsPublishAndRenew(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	var reports []string
 	s, closeStore, err := Open(t.Context(), guard.StoreConfig{DataDir: dir, TTL: time.Hour,
 		Report: func(code string) { reports = append(reports, code) }})
