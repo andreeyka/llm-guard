@@ -6,6 +6,8 @@
 
 ## Хранение и изоляция
 
+Общий `sqlitefile` отклоняет симлинки и широкие права БД (нужны `0600`), запись группы/остальных в родительский каталог; на каждом соединении включает `secure_delete=ON`, `synchronous=FULL`, `temp_store=MEMORY`.
+
 SQLite/mattn v1.14.32 выбран как уже используемый проектом драйвер журнала.
 WAL, `synchronous=FULL`, foreign keys, busy timeout 5 секунд. Один writer connection
 с `BEGIN IMMEDIATE`; отдельный read-only пул (по умолчанию 4 connections),
