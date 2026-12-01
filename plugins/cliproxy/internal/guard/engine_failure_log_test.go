@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -87,5 +88,42 @@ func TestEngineFailureLogOmitsRuleValues(t *testing.T) {
 		if strings.Count(logs.String(), `"msg":"engine unavailable"`) != 1 || strings.Contains(logs.String(), "private-rule-value") {
 			t.Fatalf("unsafe or missing failure log: %s", logs.String())
 		}
+	}
+}
+
+func TestEngineFailureLogNamesBrokenLayer(t *testing.T) {
+	for name, rule := range map[string]string{
+		"yaml":  "rules: [private-rule-value",
+		"regex": strings.Replace(localRule, "LOCALFOO[0-9]+", "private-rule-value[", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, "rules"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "rules", "x.yaml"), []byte(rule), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			defer slog.SetDefault(previous)
+			p := New(Options{})
+			defer p.Shutdown()
+			_, err := p.register(t.Context(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.runtime().ready() {
+				t.Fatal("broken layer accepted")
+			}
+			got := logs.String()
+			if !strings.Contains(got, `"layer":"x.yaml"`) || strings.Contains(got, "private-rule-value") {
+				t.Fatalf("missing layer or leaked rule contents: %s", got)
+			}
+		})
 	}
 }

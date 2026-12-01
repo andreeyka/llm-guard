@@ -24,6 +24,7 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -383,7 +384,12 @@ func (c *candidate) fail(err error) {
 	} else if errors.As(err, &pathErr) {
 		reason = pathErr.Error()
 	}
-	slog.Error("engine unavailable", "fault", code, "reason", reason)
+	attrs := []any{"fault", code, "reason", reason}
+	var layerErr *rules.LayerError
+	if errors.As(err, &layerErr) {
+		attrs = append(attrs, "layer", layerErr.File)
+	}
+	slog.Error("engine unavailable", attrs...)
 }
 func (c *candidate) stage(ctx context.Context) (err error) {
 	defer func() {
