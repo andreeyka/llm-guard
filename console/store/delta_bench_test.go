@@ -18,13 +18,23 @@ func turnPairs(p engine.StateSnapshot, turn int) engine.StateSnapshot {
 	return p
 }
 
-func BenchmarkStoreTurns(b *testing.B) {
+func BenchmarkStoreTurns(b *testing.B) { benchmarkStoreTurns(b, 0, []int{100, 1000}) }
+
+// BenchmarkCheckpointDepth is an explicit, heavier depth comparison. It is
+// separate from the default BenchmarkStoreTurns acceptance run.
+func BenchmarkCheckpointDepth(b *testing.B) {
+	for _, depth := range []int{32, 64, 1024} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) { benchmarkStoreTurns(b, depth, []int{1000}) })
+	}
+}
+
+func benchmarkStoreTurns(b *testing.B, depth int, counts []int) {
 	for _, mode := range []string{"SequentialPublish", "LoadLatest", "LoadOld"} {
-		for _, count := range []int{100, 1000} {
+		for _, count := range counts {
 			b.Run(fmt.Sprintf("%s/%d", mode, count), func(b *testing.B) {
 				path := filepath.Join(privateTempDir(b), "state.db")
 				k := keys()
-				s, err := Open(Options{Path: path, TTL: time.Hour, Keys: k, IndexKeys: k})
+				s, err := Open(Options{Path: path, TTL: time.Hour, Keys: k, IndexKeys: k, MaxDeltaDepth: depth})
 				if err != nil {
 					b.Fatal(err)
 				}
