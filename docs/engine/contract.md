@@ -296,6 +296,8 @@ response_format, Responses text.format и объявлениям mcp_list_tools 
 additional_tools, Claude output_format / output_config.format, Gemini
 generationConfig.responseSchema / responseJsonSchema и их snake_case-формам.
 Responses text читается целиком по форме и при format.type=text/json_object.
+Responses namespace рекурсивно использует те же формы для вложенных tools:
+синтаксис схем сохраняется, описания маскируются.
 Полный и фрагментный обход инструментов вызывают один обработчик toolsOf.
 
 Члены Gemini объявлены в camelCase и snake_case. Неверная форма члена или

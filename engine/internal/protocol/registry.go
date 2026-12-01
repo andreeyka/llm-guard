@@ -545,6 +545,10 @@ var toolShapes = map[domain.WireFormat]map[string]shape{
 var claudeHostedToolPrefixes = []string{"web_search_", "web_fetch_", "bash_", "text_editor_", "computer_", "code_execution_", "memory_"}
 
 func init() {
+	toolShapes[domain.WireFormatOpenAIResponses]["namespace"] = shape{
+		"type": token("type"), "name": token("name"), "description": stringOf("description"),
+		"tools": listHandler("tools", (*redaction).tool),
+	}
 	for _, typ := range []string{"web_search", "web_search_preview", "web_search_preview_2025_03_11", "file_search", "code_interpreter", "image_generation", "computer_use_preview", "local_shell", "shell", "apply_patch"} {
 		toolShapes[domain.WireFormatOpenAIResponses][typ] = hostedToolShape
 	}

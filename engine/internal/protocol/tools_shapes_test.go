@@ -52,9 +52,10 @@ func TestToolShapeRegistryCoverage(t *testing.T) {
 			"custom":   `{"type":"custom","custom":{"name":"f","description":"@@","format":{"type":"text","extra":"@@"}}}`,
 		},
 		domain.WireFormatOpenAIResponses: {
-			"function": `{"type":"function","name":"f","description":"@@","parameters":{"title":"@@"},"strict":true}`,
-			"custom":   `{"type":"custom","name":"f","description":"@@","format":{"type":"text","extra":"@@"}}`,
-			"mcp":      `{"type":"mcp","server_label":"docs","connector_id":"connector_abc","server_url":"https://example.com/mcp","require_approval":{"extra":"@@"},"allowed_tools":["@@"]}`,
+			"namespace": `{"type":"namespace","name":"crm","description":"@@","tools":[{"type":"function","name":"f","parameters":{"$id":"https://schemas.acme.internal/user.json","description":"@@"}}]}`,
+			"function":  `{"type":"function","name":"f","description":"@@","parameters":{"title":"@@"},"strict":true}`,
+			"custom":    `{"type":"custom","name":"f","description":"@@","format":{"type":"text","extra":"@@"}}`,
+			"mcp":       `{"type":"mcp","server_label":"docs","connector_id":"connector_abc","server_url":"https://example.com/mcp","require_approval":{"extra":"@@"},"allowed_tools":["@@"]}`,
 		},
 		domain.WireFormatClaude: {
 			"":       `{"name":"f","description":"@@","input_schema":{"title":"@@"},"cache_control":{"type":"ephemeral"}}`,
