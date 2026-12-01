@@ -56,6 +56,9 @@ func TestPrepareRejectsSymlinkWideFileAndWritableDir(t *testing.T) {
 				if kind == "wide-file" && (!strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "0644") || !strings.Contains(err.Error(), "chmod 600")) {
 					t.Fatalf("unhelpful error: %v", err)
 				}
+				if kind == "owner-only-dir" && !strings.Contains(err.Error(), "require 0700 or narrower") {
+					t.Fatalf("ambiguous journal directory error: %v", err)
+				}
 				return
 			}
 			if err != nil {

@@ -47,7 +47,11 @@ func Prepare(path string, ownerOnlyDir bool) (string, error) {
 		return "", fmt.Errorf("database directory %s must be a real directory, not a symlink (found %s)", dir, info.Mode())
 	}
 	if info.Mode().Perm()&mask != 0 {
-		return "", fmt.Errorf("database directory %s has permissions %04o; require no group/other write (owner-only for journal); run chmod 700 %q", dir, info.Mode().Perm(), dir)
+		required := "no group/other write"
+		if ownerOnlyDir {
+			required = "0700 or narrower (owner-only)"
+		}
+		return "", fmt.Errorf("database directory %s has permissions %04o; require %s; run chmod 700 %q", dir, info.Mode().Perm(), required, dir)
 	}
 	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err == nil {
