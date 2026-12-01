@@ -394,3 +394,10 @@ keep admitted sessions with Content-Length alive beyond IdleTimeout (WebSocket
 both at entry and inside CONNECT). TestHijackedConnectClearsRetainedDeadline
 uses a conforming Hijacker that retains its deadline: current Go net/http
 clears deadlines internally, but the Hijacker API does not guarantee that.
+
+## PX-5 extended CONNECT test fixture
+
+`TestExtendedConnectRefused` now uses the attacker initialized by `NewProxy`
+with default options and a temporary CA directory. This matches the production
+handler's required proxy configuration, including request-body idle deadlines,
+in both the parent test and its `GODEBUG=http2xconnect=1` subprocess.
