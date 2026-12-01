@@ -18,6 +18,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	log "github.com/sirupsen/logrus"
+	"golang.org/x/net/http2"
 )
 
 func px4Proxy(t *testing.T, opts *Options, addons ...Addon) (*Proxy, string) {
@@ -335,5 +338,338 @@ func TestProxyKeepAliveAfterPinnedUpstreamCloses(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type dualChanListener struct {
+	ch     chan net.Conn
+	addr   net.Addr
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *dualChanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *dualChanListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *dualChanListener) Addr() net.Addr { return l.addr }
+
+type dualBufferedConn struct {
+	net.Conn
+	r  *bufio.Reader
+	id int64
+}
+
+func (c *dualBufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+type dualIDKey struct{}
+
+func TestPlainProxyKeepAliveSchemeSwitchDoesNotReusePinnedSocket(t *testing.T) {
+	// Borrow a valid self-signed TLS config from httptest.
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	tlsCfg := certSrv.TLS.Clone()
+	certSrv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	plainLn := &dualChanListener{ch: make(chan net.Conn, 16), addr: ln.Addr(), closed: make(chan struct{})}
+	tlsLn := &dualChanListener{ch: make(chan net.Conn, 16), addr: ln.Addr(), closed: make(chan struct{})}
+
+	newServer := func(kind string) *http.Server {
+		return &http.Server{
+			ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+				if tc, ok := c.(*tls.Conn); ok {
+					c = tc.NetConn()
+				}
+				return context.WithValue(ctx, dualIDKey{}, c.(*dualBufferedConn).id)
+			},
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				id := r.Context().Value(dualIDKey{}).(int64)
+				fmt.Fprintf(w, "%s:%d:%s", kind, id, r.URL.Path)
+			}),
+		}
+	}
+	plainSrv := newServer("plain")
+	tlsSrv := newServer("tls")
+	go plainSrv.Serve(plainLn)
+	go tlsSrv.Serve(tlsLn)
+	defer func() {
+		plainSrv.Close()
+		tlsSrv.Close()
+		plainLn.Close()
+		tlsLn.Close()
+	}()
+
+	var nextID atomic.Int64
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			id := nextID.Add(1)
+			go func(c net.Conn, id int64) {
+				br := bufio.NewReader(c)
+				b, err := br.Peek(1)
+				if err != nil {
+					c.Close()
+					return
+				}
+				bc := &dualBufferedConn{Conn: c, r: br, id: id}
+				if b[0] == 0x16 {
+					select {
+					case tlsLn.ch <- tls.Server(bc, tlsCfg):
+					case <-tlsLn.closed:
+						c.Close()
+					}
+				} else {
+					select {
+					case plainLn.ch <- bc:
+					case <-plainLn.closed:
+						c.Close()
+					}
+				}
+			}(c, id)
+		}
+	}()
+
+	_, proxyAddr := px4Proxy(t, &Options{SslInsecure: true})
+	hostPort := ln.Addr().String()
+
+	for _, tc := range []struct {
+		name         string
+		firstScheme  string
+		secondScheme string
+		firstKind    string
+		secondKind   string
+	}{
+		{"http-then-https", "http", "https", "plain", "tls"},
+		{"https-then-http", "https", "http", "tls", "plain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := px4Dial(t, proxyAddr)
+			br := bufio.NewReader(c)
+			do := func(scheme, path string) string {
+				t.Helper()
+				fmt.Fprintf(c, "GET %s://%s%s HTTP/1.1\r\nHost: %s\r\n\r\n", scheme, hostPort, path, hostPort)
+				r, err := http.ReadResponse(br, nil)
+				if err != nil {
+					t.Fatalf("%s %s: %v", scheme, path, err)
+				}
+				body, err := io.ReadAll(r.Body)
+				r.Body.Close()
+				if err != nil || r.StatusCode != 200 {
+					t.Fatalf("%s %s: status=%d body=%q err=%v", scheme, path, r.StatusCode, body, err)
+				}
+				return string(body)
+			}
+
+			r1 := do(tc.firstScheme, "/a")
+			r2 := do(tc.secondScheme, "/b")
+			r3 := do(tc.firstScheme, "/c")
+
+			p1 := strings.Split(r1, ":")
+			p2 := strings.Split(r2, ":")
+			p3 := strings.Split(r3, ":")
+			if p1[0] != tc.firstKind || p1[2] != "/a" {
+				t.Fatalf("req1 = %q", r1)
+			}
+			if p2[0] != tc.secondKind || p2[2] != "/b" {
+				t.Fatalf("req2 = %q", r2)
+			}
+			if p3[0] != tc.firstKind || p3[2] != "/c" {
+				t.Fatalf("req3 = %q", r3)
+			}
+			if p1[1] == p2[1] {
+				t.Fatalf("scheme switch reused pinned socket id=%s (%q then %q)", p1[1], r1, r2)
+			}
+			if p1[1] != p3[1] {
+				t.Fatalf("same-scheme follow-up did not reuse pinned socket: %q then %q", r1, r3)
+			}
+		})
+	}
+}
+
+func TestPinnedTransportsRefuseSecondDial(t *testing.T) {
+	t.Run("initHttpDialFn", func(t *testing.T) {
+		s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		defer s.Close()
+		p, addr := px4Proxy(t, &Options{})
+		client := newWrapClientConn(px4Dial(t, addr), p)
+		cc := newConnContext(client, p)
+		client.connCtx = cc
+		r := httptest.NewRequest("GET", s.URL, nil)
+		r = r.WithContext(context.WithValue(r.Context(), connContextKey, cc))
+		p.attacker.initHttpDialFn(r)
+		if err := cc.dialFn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer cc.ServerConn.Conn.Close()
+		tr := cc.ServerConn.client.Transport.(*http.Transport)
+		if _, err := tr.DialContext(t.Context(), "tcp", "other.test:80"); !errors.Is(err, errPinnedTransport) {
+			t.Fatalf("wrong destination: got %v, want errPinnedTransport", err)
+		}
+		got, err := tr.DialContext(t.Context(), "tcp", cc.ServerConn.Address)
+		if err != nil || got != cc.ServerConn.Conn {
+			t.Fatalf("first dial: conn=%v err=%v", got, err)
+		}
+		if _, err := tr.DialContext(t.Context(), "tcp", cc.ServerConn.Address); !errors.Is(err, errPinnedTransport) {
+			t.Fatalf("second dial: got %v, want errPinnedTransport", err)
+		}
+	})
+
+	t.Run("serverTlsHandshake", func(t *testing.T) {
+		s := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		defer s.Close()
+		c := px4Dial(t, s.Listener.Addr().String())
+		a := &attacker{proxy: &Proxy{Opts: &Options{SslInsecure: true}}}
+		cc := &ConnContext{
+			ClientConn: &ClientConn{clientHello: &tls.ClientHelloInfo{}},
+			ServerConn: &ServerConn{Conn: c, Address: s.Listener.Addr().String()},
+		}
+		if err := a.serverTlsHandshake(t.Context(), cc); err != nil {
+			t.Fatal(err)
+		}
+		tr := cc.ServerConn.client.Transport.(*http.Transport)
+		got, err := tr.DialTLSContext(t.Context(), "tcp", cc.ServerConn.Address)
+		if err != nil || got != cc.ServerConn.tlsConn {
+			t.Fatalf("first dial: conn=%v err=%v", got, err)
+		}
+		if _, err := tr.DialTLSContext(t.Context(), "tcp", cc.ServerConn.Address); !errors.Is(err, errPinnedTransport) {
+			t.Fatalf("second dial: got %v, want errPinnedTransport", err)
+		}
+	})
+
+	t.Run("serveTunnel", func(t *testing.T) {
+		p, _ := px4Proxy(t, &Options{})
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+		u1, u2 := net.Pipe()
+		defer u1.Close()
+		defer u2.Close()
+
+		// Only the method token and separator are needed for plainHTTP to classify
+		// the stream; keeping the request incomplete stops attacker.server from
+		// calling DialContext concurrently with this unit check.
+		go io.WriteString(c1, "GET ")
+		wc := newWrapClientConn(c2, p)
+		cc := newConnContext(wc, p)
+		wc.connCtx = cc
+		cc.ServerConn = newServerConn()
+		cc.ServerConn.Conn = u1
+		f := newFlow()
+		f.ConnContext = cc
+
+		p.entry.serveTunnel(wc, u1, f, log.NewEntry(log.StandardLogger()))
+		tr := cc.ServerConn.client.Transport.(*http.Transport)
+		got, err := tr.DialContext(t.Context(), "tcp", "example.test:80")
+		if err != nil || got != u1 {
+			t.Fatalf("first dial: conn=%v err=%v", got, err)
+		}
+		if _, err := tr.DialContext(t.Context(), "tcp", "example.test:80"); !errors.Is(err, errPinnedTransport) {
+			t.Fatalf("second dial: got %v, want errPinnedTransport", err)
+		}
+	})
+
+	t.Run("serveConnH2", func(t *testing.T) {
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		s.EnableHTTP2 = true
+		s.StartTLS()
+		defer s.Close()
+
+		p, _ := px4Proxy(t, &Options{SslInsecure: true})
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+		wc := newWrapClientConn(c2, p)
+		cc := newConnContext(wc, p)
+		wc.connCtx = cc
+
+		upConn := px4Dial(t, s.Listener.Addr().String())
+		cc.ServerConn = &ServerConn{
+			Conn:    upConn,
+			Address: s.Listener.Addr().String(),
+		}
+		cc.ClientConn.clientHello = &tls.ClientHelloInfo{SupportedProtos: []string{"h2"}}
+		if err := p.attacker.serverTlsHandshake(t.Context(), cc); err != nil {
+			t.Fatal(err)
+		}
+
+		serverTLS := tls.Server(wc, &tls.Config{
+			Certificates: s.TLS.Certificates,
+			NextProtos:   []string{"h2"},
+		})
+		clientTLS := tls.Client(c1, &tls.Config{
+			InsecureSkipVerify: true,
+			NextProtos:         []string{"h2"},
+		})
+		errCh := make(chan error, 1)
+		go func() { errCh <- clientTLS.Handshake() }()
+		if err := serverTLS.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+
+		p.attacker.serveConn(serverTLS, cc)
+		tr := cc.ServerConn.client.Transport.(*http2.Transport)
+		got, err := tr.DialTLSContext(t.Context(), "tcp", cc.ServerConn.Address, nil)
+		if err != nil || got != cc.ServerConn.tlsConn {
+			t.Fatalf("first h2 dial: conn=%v err=%v", got, err)
+		}
+		if _, err := tr.DialTLSContext(t.Context(), "tcp", cc.ServerConn.Address, nil); !errors.Is(err, errPinnedTransport) {
+			t.Fatalf("second h2 dial: got %v, want errPinnedTransport", err)
+		}
+		clientTLS.Close()
+		serverTLS.Close()
+	})
+}
+
+func TestAbsoluteHTTPSHonorsSslInsecure(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "secure-ok")
+	}))
+	defer s.Close()
+
+	for _, insecure := range []bool{true, false} {
+		t.Run(fmt.Sprintf("SslInsecure=%v", insecure), func(t *testing.T) {
+			_, proxyAddr := px4Proxy(t, &Options{SslInsecure: insecure})
+			c := px4Dial(t, proxyAddr)
+			fmt.Fprintf(c, "GET %s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", s.URL, s.Listener.Addr())
+			r, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if insecure {
+				if r.StatusCode != 200 || string(body) != "secure-ok" {
+					t.Fatalf("got %d %q, want 200 secure-ok", r.StatusCode, body)
+				}
+			} else {
+				if r.StatusCode != 502 {
+					t.Fatalf("got %d %q, want 502 with SslInsecure=false", r.StatusCode, body)
+				}
+			}
+		})
 	}
 }

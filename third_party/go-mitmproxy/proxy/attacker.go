@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/cert"
@@ -169,10 +170,16 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 		a.h2Conns[clientTlsConn] = false
 		a.h2WG.Add(1)
 		a.h2Mu.Unlock()
+		var dialed atomic.Bool
+		tlsConn := connCtx.ServerConn.tlsConn
+		connCtx.ServerConn.scheme = "https"
 		connCtx.ServerConn.client = &http.Client{
 			Transport: &http2.Transport{
 				DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-					return connCtx.ServerConn.tlsConn, nil
+					if dialed.Swap(true) {
+						return nil, errPinnedTransport
+					}
+					return tlsConn, nil
 				},
 				DisableCompression: true,
 			},
@@ -244,6 +251,7 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 	connCtx := req.Context().Value(connContextKey).(*ConnContext)
 	connCtx.dialFn = func(ctx context.Context) error {
 		addr := helper.CanonicalAddr(req.URL)
+		scheme := strings.ToLower(req.URL.Scheme)
 		c, err := a.proxy.getUpstreamConn(ctx, req)
 		if err != nil {
 			return err
@@ -255,20 +263,27 @@ func (a *attacker) initHttpDialFn(req *http.Request) {
 			connCtx: connCtx,
 		}
 
+		var dialed atomic.Bool
 		serverConn := newServerConn()
 		serverConn.Conn = cw
 		serverConn.Address = addr
+		serverConn.scheme = scheme
 		serverConn.client = &http.Client{
 			Transport: &http.Transport{
 				// Absolute-form HTTPS starts TLS over cw; DialContext never opens another socket.
 				DialContext: func(ctx context.Context, network, dialAddr string) (net.Conn, error) {
-					if !strings.EqualFold(dialAddr, addr) {
+					if !strings.EqualFold(dialAddr, addr) || dialed.Swap(true) {
 						return nil, errPinnedTransport
 					}
 					return cw, nil
 				},
 				ForceAttemptHTTP2:  false, // disable http2
 				DisableCompression: true,  // To get the original response from the server, set Transport.DisableCompression to true.
+				TLSClientConfig: &tls.Config{
+					MinVersion:         tls.VersionTLS12,
+					InsecureSkipVerify: proxy.Opts.SslInsecure,
+					KeyLogWriter:       helper.GetTlsKeyLogWriter(),
+				},
 			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				// 禁止自动重定向
@@ -350,10 +365,15 @@ func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext)
 		addon.TlsEstablishedServer(connCtx)
 	}
 
+	var dialed atomic.Bool
+	serverConn.scheme = "https"
 	serverConn.client = &http.Client{
 		Transport: &http.Transport{
 			DialContext: refuseDial,
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if dialed.Swap(true) {
+					return nil, errPinnedTransport
+				}
 				return serverTlsConn, nil
 			},
 			ForceAttemptHTTP2:  true,
@@ -714,10 +734,11 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	// A plain proxy connection carries requests to any host. Its pinned
-	// upstream serves only the address it was dialed for.
+	// A plain proxy connection carries requests to any host or scheme. Its pinned
+	// upstream serves only the address and scheme it was dialed for.
 	if !useSeparateClient && f.ConnContext.ServerConn != nil &&
-		!strings.EqualFold(f.ConnContext.ServerConn.Address, helper.CanonicalAddr(f.Request.URL)) {
+		(!strings.EqualFold(f.ConnContext.ServerConn.Address, helper.CanonicalAddr(f.Request.URL)) ||
+			(f.ConnContext.ServerConn.scheme != "" && !strings.EqualFold(f.ConnContext.ServerConn.scheme, f.Request.URL.Scheme))) {
 		useSeparateClient = true
 	}
 	// An idle upstream may close while the downstream connection stays alive.

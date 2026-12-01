@@ -444,3 +444,33 @@ Offline go mod tidy cannot resolve the fork's golang.org/x/net v0.61.0 from
 the shared cache, so go.mod and go.sum are retained as permitted by the brief.
 The now-unused brotli and zstd dependencies can be pruned when that version is
 available. See the PX-6 section in the root MIGRATION.md for API migration.
+
+## Audit review follow-up: WebSocket upstream cleanup and pinned transport isolation
+
+R-H4 (WebSocket upstream socket/FD leak): `handleWSS` now closes any prior
+`connCtx.ServerConn.Conn` (such as an eagerly-dialed `UpstreamCert: true`
+CONNECT socket) before overwriting `connCtx.ServerConn`, keeping
+`ServerDisconnected` paired with the previous `ServerConn`. It also guards
+ownership of the newly dialed `serverConn.Conn` with a one-shot `NetDialContext`
+and ensures `serverConn.Conn` is closed (via idempotent `wrapServerConn.Close`)
+if `dialer.DialContext` fails before or after invoking `NetDialContext`, or if
+`upgrader.Upgrade` fails. Regression tests:
+`TestWebSocketEagerConnectClosesFirstUpstream` and
+`TestWebSocketDialFailureClosesUpstreamConn` in `proxy/websocket_test.go`.
+
+R-H5 (Pinned `net.Conn` scheme isolation, one-shot dial guards, and absolute-form
+HTTPS TLS config): `ServerConn` now records its pinned `scheme`, and `attack()`
+routes to `a.client` (`useSeparateClient = true`) whenever the request's scheme
+differs from the pinned `ServerConn.scheme` (e.g. `GET http://host:port/a`
+followed by `GET https://host:port/b` on one keep-alive proxy socket). Every
+pinned `DialContext` / `DialTLSContext` closure (`attacker.serveConn` HTTP/2,
+`attacker.initHttpDialFn`, `attacker.serverTlsHandshake`, and
+`entry.serveTunnel`) enforces a one-shot `atomic.Bool` guard returning
+`errPinnedTransport` on any second dial attempt so one `net.Conn` can never be
+handed to two transport loops concurrently. `initHttpDialFn` now sets
+`TLSClientConfig` with `MinVersion: tls.VersionTLS12`,
+`InsecureSkipVerify: proxy.Opts.SslInsecure`, and `KeyLogWriter` matching
+`attacker.client`. Regression tests:
+`TestPlainProxyKeepAliveSchemeSwitchDoesNotReusePinnedSocket`,
+`TestPinnedTransportsRefuseSecondDial`, and
+`TestAbsoluteHTTPSHonorsSslInsecure` in `proxy/attacker_test.go`.

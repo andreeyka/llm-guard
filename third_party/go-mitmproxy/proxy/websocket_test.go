@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -606,5 +609,172 @@ func TestWebSocketAbsoluteFormUpgrade(t *testing.T) {
 				wsWaitFlowDone(t, observe)
 			})
 		}
+	}
+}
+
+func TestWebSocketEagerConnectClosesFirstUpstream(t *testing.T) {
+	var mu sync.Mutex
+	connIDs := map[net.Conn]int{}
+	nextID := 0
+	opened := make(chan int, 8)
+	closed := make(chan int, 8)
+	wsClosed := make(chan struct{}, 1)
+
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() {
+			c.Close()
+			wsClosed <- struct{}{}
+		}()
+		for {
+			k, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if err := c.WriteMessage(k, msg); err != nil {
+				return
+			}
+		}
+	}))
+	upstream.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch state {
+		case http.StateNew:
+			nextID++
+			connIDs[c] = nextID
+			opened <- nextID
+		case http.StateClosed:
+			if id, ok := connIDs[c]; ok {
+				delete(connIDs, c)
+				closed <- id
+			}
+		}
+	}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	d := wsTestProxy(t, NewUpstreamCertAddon(true))
+	target := "wss" + strings.TrimPrefix(upstream.URL, "https") + "/socket"
+	c, _, err := d.Dial(target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Both the eager CONNECT probe (#1) and the WSS upgrade (#2) must have opened.
+	for i := 1; i <= 2; i++ {
+		select {
+		case id := <-opened:
+			if id != i {
+				t.Fatalf("opened conn %d, want %d", id, i)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for upstream conn %d to open", i)
+		}
+	}
+
+	// Conn #1 (eager CONNECT) must close promptly while the WSS session is still open.
+	select {
+	case id := <-closed:
+		if id != 1 {
+			t.Fatalf("closed conn %d while WSS open, want 1", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("eager CONNECT upstream connection leaked (not closed on WSS upgrade)")
+	}
+
+	// Verify the WSS session on conn #2 is still active and echoing messages.
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := c.WriteMessage(websocket.TextMessage, []byte("still-open")); err != nil {
+		t.Fatal(err)
+	}
+	_, msg, err := c.ReadMessage()
+	if err != nil || string(msg) != "still-open" {
+		t.Fatalf("echo after conn #1 close: %q %v", msg, err)
+	}
+
+	// Closing the WSS session must close conn #2 as well (hijacked by Upgrader,
+	// so net/http stops firing ConnState and we observe the handler's defer).
+	c.Close()
+	select {
+	case <-wsClosed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WSS upstream connection did not close")
+	}
+}
+
+type wsCancelOnConnectAddon struct {
+	BaseAddon
+	cancel       context.CancelFunc
+	disconnected atomic.Int32
+}
+
+func (a *wsCancelOnConnectAddon) ServerConnected(*ConnContext) {
+	a.cancel()
+}
+
+func (a *wsCancelOnConnectAddon) ServerDisconnected(*ConnContext) {
+	a.disconnected.Add(1)
+}
+
+func TestWebSocketDialFailureClosesUpstreamConn(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	peerClosed := make(chan struct{}, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c)
+		peerClosed <- struct{}{}
+	}()
+
+	reqCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	addon := &wsCancelOnConnectAddon{cancel: cancel}
+	p, err := NewProxy(&Options{CaRootPath: t.TempDir(), SslInsecure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.AddAddon(addon)
+
+	clientPipe, serverPipe := net.Pipe()
+	defer clientPipe.Close()
+	defer serverPipe.Close()
+	wc := newWrapClientConn(serverPipe, p)
+	cc := newConnContext(wc, p)
+	wc.connCtx = cc
+
+	req := httptest.NewRequest("GET", "http://"+ln.Addr().String()+"/socket", nil).WithContext(
+		context.WithValue(reqCtx, connContextKey, cc),
+	)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	f := newFlow()
+	f.Request = newRequest(req)
+	f.ConnContext = cc
+	w := httptest.NewRecorder()
+
+	if err := p.webSocketHandler.handleWSS(w, req, f, nil); err == nil {
+		t.Fatal("expected dial failure on cancelled context")
+	}
+	select {
+	case <-peerClosed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream TCP connection leaked after DialContext failure")
+	}
+	if n := addon.disconnected.Load(); n != 1 {
+		t.Fatalf("ServerDisconnected called %d times, want 1", n)
 	}
 }

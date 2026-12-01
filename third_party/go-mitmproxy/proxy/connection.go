@@ -44,6 +44,7 @@ type ServerConn struct {
 	Address string
 	Conn    net.Conn
 
+	scheme   string
 	client   *http.Client
 	tlsConn  *tls.Conn
 	tlsState *tls.ConnectionState

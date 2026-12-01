@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -97,10 +98,15 @@ func (e *entry) serveTunnel(cconn net.Conn, conn net.Conn, f *Flow, logger *log.
 		conn.Close()
 		return
 	}
+	var dialed atomic.Bool
+	f.ConnContext.ServerConn.scheme = "http"
 	f.ConnContext.ServerConn.client = &http.Client{
 		Transport: &http.Transport{
 			DialTLSContext: refuseDial,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if dialed.Swap(true) {
+					return nil, errPinnedTransport
+				}
 				return conn, nil
 			},
 			ForceAttemptHTTP2:  false, // disable http2

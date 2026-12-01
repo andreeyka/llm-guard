@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -248,7 +249,18 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 		proxy:   h.proxy,
 		connCtx: connCtx,
 	}
+	// Close any eagerly-dialed CONNECT or prior HTTP upstream before replacing
+	// connCtx.ServerConn; otherwise wrapClientConn.Close loses its reference.
+	if prev := connCtx.ServerConn; prev != nil && prev.Conn != nil {
+		_ = prev.Conn.Close()
+	}
 	connCtx.ServerConn = serverConn
+	wsOwned := false
+	defer func() {
+		if !wsOwned {
+			_ = serverConn.Conn.Close()
+		}
+	}()
 
 	// 步骤 3: 调用 addon 的 ServerConnected 回调
 	for _, addon := range connCtx.proxy.Addons {
@@ -256,8 +268,12 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 	}
 
 	// 步骤 4: 创建 Dialer，使用自定义 NetDial
+	var dialed atomic.Bool
 	dialer := &websocket.Dialer{
 		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dialed.Swap(true) {
+				return nil, errPinnedTransport
+			}
 			return serverConn.Conn, nil
 		},
 		HandshakeTimeout: wsHandshakeTimeout,
@@ -270,9 +286,14 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 	upstreamHeader := cloneHeaderWithoutWSHandshake(req.Header)
 	serverWS, response, err := dialer.DialContext(ctx, target.String(), upstreamHeader)
 	if err != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		_ = serverConn.Conn.Close()
 		writeUpstreamFailure(res, response, err)
 		return err
 	}
+	wsOwned = true
 	defer serverWS.Close()
 
 	// No extension is negotiated on either side: the upstream handshake
