@@ -213,6 +213,9 @@ func TestMemoryStoreEvictsOldestChainOverBudget(t *testing.T) {
 		if err := h.Save(t.Context(), scope, fmt.Sprint(i), s); err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 {
+			h.maxBytes = 3 * h.used
+		}
 	}
 	if h.used > h.maxBytes {
 		t.Fatal("budget exceeded", h.used)

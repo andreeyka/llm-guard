@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 )
@@ -16,12 +17,24 @@ type responseKey struct {
 
 var ErrHistoryFull = errors.New("history memory budget exceeded")
 
+// memoryNode is immutable. Its pairs contain only additions to parent.
+// Nodes are removed with their entire chain, so a live descendant never loses
+// a base. Snapshots that do not extend a verified base are independent roots.
+type memoryNode struct {
+	chainID string
+	parent  *memoryNode
+	pairs   Pairs
+}
+
 type chain struct {
-	used      int64
-	element   *list.Element
-	expires   time.Time
-	responses map[string]struct{}
-	renewals  map[string]struct{}
+	latest     *memoryNode
+	cache      Pairs
+	cacheBytes int64
+	used       int64
+	element    *list.Element
+	expires    time.Time
+	responses  map[string]struct{}
+	renewals   map[string]struct{}
 }
 type MemoryHistory struct {
 	used, maxBytes int64
@@ -29,12 +42,12 @@ type MemoryHistory struct {
 	mu             sync.Mutex
 	ttl            time.Duration
 	now            func() time.Time
-	responses      map[responseKey]Snapshot
+	responses      map[responseKey]*memoryNode
 	chains         map[responseKey]*chain
 }
 
 func NewMemoryHistory(ttl time.Duration, maxBytes int64, now func() time.Time) *MemoryHistory {
-	return &MemoryHistory{ttl: ttl, maxBytes: maxBytes, now: now, responses: make(map[responseKey]Snapshot), chains: make(map[responseKey]*chain)}
+	return &MemoryHistory{ttl: ttl, maxBytes: maxBytes, now: now, responses: make(map[responseKey]*memoryNode), chains: make(map[responseKey]*chain)}
 }
 func (h *MemoryHistory) Load(ctx context.Context, scope Scope, id string) (Snapshot, bool, error) {
 	h.mu.Lock()
@@ -46,13 +59,17 @@ func (h *MemoryHistory) Load(ctx context.Context, scope Scope, id string) (Snaps
 	if !ok {
 		return Snapshot{}, false, nil
 	}
-	group := responseKey{scope, s.ChainID}
+	group := responseKey{scope, s.chainID}
 	if !h.now().Before(h.chains[group].expires) {
 		h.remove(group)
 		return Snapshot{}, false, nil
 	}
-	s.Pairs = s.Pairs.Clone()
-	return s, true, nil
+	c := h.chains[group]
+	pairs := h.pairs(c, s)
+	if c.latest == s {
+		pairs = pairs.Clone()
+	}
+	return Snapshot{ChainID: s.chainID, BaseID: id, BaseScope: scope, BaseChainID: s.chainID, Pairs: pairs}, true, nil
 }
 func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snapshot) error {
 	h.mu.Lock()
@@ -66,9 +83,12 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 	key := responseKey{scope, id}
 	now := h.now()
 	old, exists := h.responses[key]
-	oldGroup := responseKey{scope, old.ChainID}
+	oldGroup := responseKey{scope, ""}
+	if exists {
+		oldGroup.id = old.chainID
+	}
 	if exists && h.currentChain(oldGroup, now) != nil {
-		if (s.ChainID == "" || s.ChainID == old.ChainID) && old.Pairs.sameMappings(s.Pairs) {
+		if (s.ChainID == "" || s.ChainID == old.chainID) && h.pairs(h.chains[oldGroup], old).sameMappings(s.Pairs) {
 			return nil
 		}
 		return errors.New("response id conflicts with published snapshot")
@@ -78,7 +98,7 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 	}
 	group := responseKey{scope, s.ChainID}
 	c := h.currentChain(group, now)
-	delta := snapshotBytes(scope, id, s)
+	node, cacheBytes, delta := h.prepare(scope, id, s, c)
 	if !h.fits(group, c, delta) {
 		return ErrHistoryFull
 	}
@@ -86,8 +106,8 @@ func (h *MemoryHistory) Save(ctx context.Context, scope Scope, id string, s Snap
 		h.remove(oldGroup)
 	}
 	c = h.liveChain(group, now)
-	s.Pairs = s.Pairs.Clone()
-	h.responses[key] = s
+	h.install(c, node, s.Pairs, cacheBytes)
+	h.responses[key] = node
 	c.responses[id] = struct{}{}
 	h.charge(c, delta, now)
 
@@ -109,9 +129,12 @@ func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, comple
 	now := h.now()
 	key := responseKey{scope, parentID}
 	old, exists := h.responses[key]
-	oldGroup := responseKey{scope, old.ChainID}
+	oldGroup := responseKey{scope, ""}
+	if exists {
+		oldGroup.id = old.chainID
+	}
 	liveParent := exists && h.currentChain(oldGroup, now) != nil
-	if liveParent && (old.ChainID != parent.ChainID || !old.Pairs.sameMappings(parent.Pairs)) {
+	if liveParent && (old.chainID != parent.ChainID || !h.pairs(h.chains[oldGroup], old).sameMappings(parent.Pairs)) {
 		return errors.New("parent conflicts with published snapshot")
 	}
 	group := responseKey{scope, parent.ChainID}
@@ -125,8 +148,12 @@ func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, comple
 		}
 	}
 	delta := int64(64) + int64(len(completedID))
+	var node *memoryNode
+	var cacheBytes int64
 	if !liveParent {
-		delta += snapshotBytes(scope, parentID, parent)
+		var added int64
+		node, cacheBytes, added = h.prepare(scope, parentID, parent, c)
+		delta += added
 	}
 	if !h.fits(group, c, delta) {
 		return ErrHistoryFull
@@ -136,8 +163,8 @@ func (h *MemoryHistory) Renew(ctx context.Context, scope Scope, parentID, comple
 	}
 	c = h.liveChain(group, now)
 	if !liveParent {
-		parent.Pairs = parent.Pairs.Clone()
-		h.responses[key] = parent
+		h.install(c, node, parent.Pairs, cacheBytes)
+		h.responses[key] = node
 		c.responses[parentID] = struct{}{}
 	}
 	if c.renewals == nil {
@@ -222,21 +249,119 @@ func (h *MemoryHistory) Prune() {
 func scopeBytes(s Scope) int64 {
 	return int64(len(s.Project)) + int64(len(s.Client)) + int64(len(s.Upstream))
 }
-func chainBytes(k responseKey) int64 { return 128 + scopeBytes(k.scope) + int64(len(k.id)) }
+func chainBytes(k responseKey) int64 { return 256 + scopeBytes(k.scope) + int64(len(k.id)) }
 func snapshotBytes(scope Scope, id string, s Snapshot) int64 {
-	n := 128 + scopeBytes(scope) + int64(len(id)) + int64(len(s.ChainID))
-	for k, v := range s.Pairs.values {
+	return 128 + scopeBytes(scope) + int64(len(id)) + int64(len(s.ChainID)) + pairsBytes(s.Pairs)
+}
+
+func pairsBytes(p Pairs) int64 {
+	var n int64
+	for k, v := range p.values {
 		n += 64 + int64(len(k)) + int64(len(v.Reveal()))
 	}
-	for k, v := range s.Pairs.aliases {
+	for k, v := range p.aliases {
 		n += 48 + int64(len(k)) + int64(len(v))
 	}
-	for k, v := range s.Pairs.groups {
+	for k, v := range p.groups {
 		n += 48 + int64(len(k)) + int64(len(v))
 	}
-	for k, v := range s.Pairs.sources {
+	for k, v := range p.sources {
 		n += 128 + int64(len(k)) + int64(len(v.RuleID)) + int64(len(v.Type)) +
 			int64(len(v.Origin.ExchangeID)) + int64(len(v.Origin.OccurrenceID)) + int64(len(v.Origin.RuleVersion))
 	}
 	return n
+}
+
+// pairs returns a read-only view. The latest materialization avoids walking
+// ancestors on the usual sequential path. Older nodes are folded once, with
+// no full-snapshot copies at each ancestor.
+func (h *MemoryHistory) pairs(c *chain, node *memoryNode) Pairs {
+	if c.latest == node {
+		return c.cache
+	}
+	var result Pairs
+	for n := node; n != nil; n = n.parent {
+		mergePairs(&result, n.pairs)
+	}
+	return result
+}
+
+// prepare validates the hint in this scope and live chain, then verifies all
+// base mappings and metadata against the supplied snapshot. A bad hint is only
+// an optimization miss, never a reason to import foreign pairs or reject input.
+func (h *MemoryHistory) prepare(scope Scope, id string, s Snapshot, c *chain) (*memoryNode, int64, int64) {
+	node := &memoryNode{chainID: s.ChainID}
+	if c != nil && s.BaseID != "" && s.BaseScope == scope && s.BaseChainID == s.ChainID {
+		if base := h.responses[responseKey{scope, s.BaseID}]; base != nil && base.chainID == s.ChainID {
+			p := h.pairs(c, base)
+			if extendsPairs(s.Pairs, p) {
+				node.parent = base
+				node.pairs = Pairs{
+					values:  addedEntries(s.Pairs.values, p.values),
+					aliases: addedEntries(s.Pairs.aliases, p.aliases),
+					groups:  addedEntries(s.Pairs.groups, p.groups),
+					sources: addedEntries(s.Pairs.sources, p.sources),
+				}
+			}
+		}
+	}
+	if node.parent == nil {
+		node.pairs = s.Pairs.Clone()
+	}
+	cacheBytes := pairsBytes(s.Pairs)
+	delta := snapshotBytes(scope, id, Snapshot{ChainID: s.ChainID, Pairs: node.pairs}) + cacheBytes
+	if c != nil {
+		delta -= c.cacheBytes
+	}
+	return node, cacheBytes, delta
+}
+
+func (h *MemoryHistory) install(c *chain, node *memoryNode, full Pairs, cacheBytes int64) {
+	if node.parent != nil && node.parent == c.latest {
+		// Cache maps are separate from every immutable delta and every Load result.
+		mergePairs(&c.cache, node.pairs)
+	} else {
+		c.cache = full.Clone()
+	}
+	c.latest, c.cacheBytes = node, cacheBytes
+}
+
+func extendsPairs(full, base Pairs) bool {
+	return containsEntries(full.values, base.values) && containsEntries(full.aliases, base.aliases) &&
+		containsEntries(full.groups, base.groups) && containsEntries(full.sources, base.sources)
+}
+func containsEntries[K comparable, V comparable](full, base map[K]V) bool {
+	for k, v := range base {
+		if got, ok := full[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
+}
+func addedEntries[K comparable, V any](full, base map[K]V) map[K]V {
+	var added map[K]V
+	for k, v := range full {
+		if _, ok := base[k]; !ok {
+			if added == nil {
+				added = make(map[K]V)
+			}
+			added[k] = v
+		}
+	}
+	return added
+}
+func mergeMap[K comparable, V any](dst *map[K]V, src map[K]V) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[K]V, len(src))
+	}
+	maps.Copy(*dst, src)
+}
+func mergePairs(dst *Pairs, src Pairs) {
+	mergeMap(&dst.values, src.values)
+	mergeMap(&dst.aliases, src.aliases)
+	mergeMap(&dst.groups, src.groups)
+	mergeMap(&dst.sources, src.sources)
 }
