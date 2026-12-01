@@ -353,3 +353,15 @@ TestHTTP2RequestBodyIdleTimeout verifies stream isolation. TestHTTP2IdleTimeout
 covers connections before and after a request, allowing the GOAWAY grace period;
 TestHTTP2ReplyAbortsOnlyStream checks INTERNAL_ERROR/RST_STREAM, incomplete
 FlowFinished, and a successful connection Ping afterward.
+
+## PX-5 re-review: bound unread bodies on early refusals
+
+Arm a body read deadline at the beginning of entry.ServeHTTP and
+attacker.ServeHTTP, before authentication, requestTarget and addon callbacks.
+This bounds net/http's synchronous unread-body drain both while writing an
+early response and when closing a refused request. Existing idleBodyReader
+then manages deadlines on the normal reading path.
+
+TestProxyFilterClosesStalledBody exercises real ProxyFilter 407 responses for
+POST/CONNECT and body sizes 0, 1000 and 300000. TestEarlyRefusalClosesStalledBody
+covers Requestheaders refusal and 421 inside CONNECT with an incomplete body.

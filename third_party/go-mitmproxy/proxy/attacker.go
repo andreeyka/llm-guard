@@ -216,6 +216,7 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 }
 
 func (a *attacker) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	armBodyReadDeadline(res, req, a.proxy.Opts.IdleTimeout)
 	// An HTTP/2 extended CONNECT (RFC 8441) opens a WebSocket inside a stream.
 	// The WebSocket handler serves only HTTP/1.1 upgrades, so such a request
 	// is refused before any addon or upstream write instead of reaching the
@@ -939,4 +940,12 @@ func (r *idleBodyReader) release() {
 		r.controller.SetReadDeadline(time.Now().Add(r.timeout))
 	}
 	r.controller = nil
+}
+
+// Early refusals may make net/http drain an unread body while writing headers
+// or closing the request. Arm the deadline before any filter or addon can reply.
+func armBodyReadDeadline(res http.ResponseWriter, req *http.Request, timeout time.Duration) {
+	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
+		http.NewResponseController(res).SetReadDeadline(time.Now().Add(timeout))
+	}
 }

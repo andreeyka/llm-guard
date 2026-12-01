@@ -184,6 +184,7 @@ func (e *entry) shutdown(ctx context.Context) error {
 }
 
 func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	armBodyReadDeadline(res, req, e.proxy.Opts.IdleTimeout)
 	proxy := e.proxy
 
 	log := log.WithFields(log.Fields{

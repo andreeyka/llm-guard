@@ -556,3 +556,42 @@ func TestHTTP2RequestBodyIdleTimeout(t *testing.T) {
 		t.Fatalf("body timeout closed unrelated streams: %v", err)
 	}
 }
+
+type refuseRequestHeaders struct{ BaseAddon }
+
+func (*refuseRequestHeaders) Requestheaders(f *Flow) {
+	if f.Request.Method != "CONNECT" {
+		f.Response = &Response{StatusCode: 422, Header: make(http.Header), Body: []byte("refused")}
+	}
+}
+func TestEarlyRefusalClosesStalledBody(t *testing.T) {
+	for _, status := range []int{422, 421} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("refused request reached upstream") }))
+			defer s.Close()
+			_, addr := px4Proxy(t, timeoutOptions(), &refuseRequestHeaders{})
+			c, br := px5Connect(t, addr, s.Listener.Addr().String())
+			defer c.Close()
+			host := s.Listener.Addr().String()
+			if status == 421 {
+				host = "other.test"
+			}
+			c.SetReadDeadline(time.Now().Add(time.Second))
+			fmt.Fprintf(c, "POST / HTTP/1.1\r\nHost: %s\r\nContent-Length: 100000\r\n\r\nhello", host)
+			res, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != status {
+				t.Fatalf("status=%d", res.StatusCode)
+			}
+			if _, err := io.Copy(io.Discard, res.Body); err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if _, err := br.ReadByte(); err != io.EOF {
+				t.Fatalf("connection not closed: %v", err)
+			}
+		})
+	}
+}
