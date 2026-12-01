@@ -156,6 +156,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		endpoint, known = path, true
 	} else if known && endpoint.Format == "auto" && compatible {
 		endpoint.Format = path.Format
+		endpoint.Stream = endpoint.Stream || path.Stream
 	}
 	// On a provider host, an operation the registry does not list is
 	// refused when it carries a body or opens a WebSocket session, unless

@@ -203,6 +203,38 @@ func TestCustomStreamRequiresRegistryFlag(t *testing.T) {
 	}
 }
 
+func TestAutoEndpointInheritsCompatibleStream(t *testing.T) {
+	dir := t.TempDir()
+	doc := "endpoints:\n  - {id: corp, url: 'https://corp.test/v1beta/models/*', format: auto}\n"
+	if err := os.WriteFile(filepath.Join(dir, "corp.yaml"), []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAddon(t, fixtureConfig(t), m, Services{State: memoryStore(t, nil)})
+	f := flowFor(streamRequests[engine.Gemini][0], streamRequests[engine.Gemini][1])
+	f.Request.URL.Host = "corp.test"
+	a.Requestheaders(f)
+	a.Request(f)
+	if f.Response != nil {
+		t.Fatalf("request refused: %s", f.Response.Body)
+	}
+	token := markerIn(t, string(f.Request.Body), "domain")
+	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
+	a.Responseheaders(f)
+	r := a.StreamResponseModifier(f, strings.NewReader(wireDelta(engine.Gemini, 0, token)))
+	if r == nil || f.Response.StatusCode != 200 {
+		t.Fatalf("stream refused: %+v", f.Response)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil || string(out) != wireDelta(engine.Gemini, 0, "lab.test") {
+		t.Fatalf("output=%q error=%v", out, err)
+	}
+	a.FlowFinished(f, int64(len(out)), true)
+}
+
 func TestStreamLifecycle(t *testing.T) {
 	a, h := fixtureAddon(t)
 	f := startTurn(a, "/v1/responses", `{"input":"ada@lab.test","stream":true}`)
