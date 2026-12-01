@@ -94,6 +94,7 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 |---|---|
 | `Layers []Layer` | YAML-слои поверх встроенного каталога; `Layer.Name` обязателен (это File в диагностике) |
 | `Builtins fs.FS` | nil — встроенный каталог (`rules.FS`); свой fs.FS — изолированный каталог (alone-превью) |
+| `IgnoreExceptions bool` | true — компиляция без исключений каталога для превью без права видеть исключения; false сохраняет прежнее поведение |
 | `Mode` | `MaskMode`, `RedactMode`, `ObserveMode` |
 | `Style` | `Aliases`, `AliasDomain`: меняет замены, не чувствительность |
 | `Failure` | `ObserveStrict` (по умолчанию observe best-effort), `AuditRequired` |
@@ -107,10 +108,16 @@ Compile никогда не читает рабочий каталог и не �
 при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
 правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
 `Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
-политики (Mode, Style, Failure, Budget, Capture, ProviderCredentials). Это
+политики (Mode, Style, Failure, Budget, Capture, ProviderCredentials, IgnoreExceptions). Это
 ревизия политики данных. Ревизия исходников control — `rules.Set.Revision`, см.
 «Две ревизии». `Policy.Mode()` — режим; `Policy.Costs()` — выборочная
 стоимость правил этой политики (`RuleCosts`: только ID правил и измерения).
+
+`IgnoreExceptions=true` удаляет исключения всех источников (паки, проектные и
+консольный слои) после загрузки, до проверки примеров и
+построения детектора. Это распространяется и на `EvaluateEditor`; ревизия
+отличается даже при пустом списке исключений. Ошибки разбора слоёв по-прежнему
+возвращаются из `Compile`.
 
 Observe-правила по умолчанию best-effort: сбой observe-прохода (бюджет, ошибка)
 не отменяет готового маскирования, запрос проходит с `Coverage.ObserveSkipped=1`
