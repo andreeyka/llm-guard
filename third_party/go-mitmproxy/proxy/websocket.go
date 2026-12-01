@@ -232,9 +232,6 @@ func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request,
 	dialReq.Host = target.Host
 
 	connCtx := req.Context().Value(connContextKey).(*ConnContext)
-	// Preserve the client connection until an upgrade failure is written.
-	// Successful upgrades never return to HTTP keep-alive; clientWS owns closure.
-	connCtx.closeAfterResponse = true
 
 	// 步骤 1: 获取上游连接
 	plainConn, err := h.proxy.getUpstreamConn(ctx, dialReq)

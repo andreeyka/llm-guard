@@ -70,6 +70,11 @@ func requestTarget(res http.ResponseWriter, req *http.Request) bool {
 // Keep this contract aligned with console/endpoints; the root agreement test
 // exercises both modules without making the fork depend on the console.
 func normalizedAuthority(authority string) (string, bool) {
+	for i := range len(authority) {
+		if authority[i] >= 0x80 {
+			return "", false
+		}
+	}
 	u, err := url.Parse("//" + authority)
 	if err != nil || u.Host != authority || u.Hostname() == "" || u.User != nil || strings.HasSuffix(authority, ":") {
 		return "", false

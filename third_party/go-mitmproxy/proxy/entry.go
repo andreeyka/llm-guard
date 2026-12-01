@@ -122,14 +122,10 @@ func (c *wrapServerConn) Close() error {
 		addon.ServerDisconnected(c.connCtx)
 	}
 
-	if !c.connCtx.ClientConn.Tls {
-		closeClientRead(c.connCtx.ClientConn.Conn.(*wrapClientConn).Conn)
-	} else {
-		// if keep-alive connection close
-		if !c.connCtx.closeAfterResponse {
-			c.connCtx.ClientConn.Conn.Close()
-		}
-	}
+	// The transport can close upstream before the handler delivers its response.
+	// Let the HTTP server close downstream after writing Connection: close (or
+	// on a client disconnect); closing or half-closing it here can truncate the
+	// response, especially when the entry itself is TLS.
 
 	return c.closeErr
 }
