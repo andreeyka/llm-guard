@@ -93,9 +93,11 @@ type CacheConfig struct {
 // operator's attestation that all upstream credentials of this CPA share
 // one response-ID namespace.
 type HistoryConfig struct {
-	Store   string        `yaml:"store"`
-	TTL     time.Duration `yaml:"ttl"`
-	Backend string        `yaml:"backend"`
+	MaxBytes    int64 `yaml:"max_bytes"`
+	maxBytesSet bool
+	Store       string        `yaml:"store"`
+	TTL         time.Duration `yaml:"ttl"`
+	Backend     string        `yaml:"backend"`
 	// Durable store settings (history.store: sqlite). Path is absolute or
 	// relative to data_dir. Epoch names the current storage key epoch; keys
 	// live in data_dir/keys, never in YAML.
@@ -106,6 +108,18 @@ type HistoryConfig struct {
 	MaxSnapshotBytes   int    `yaml:"max_snapshot_bytes"`
 	MaxEntriesPerChain int    `yaml:"max_entries_per_chain"`
 	MaxEntriesPerScope int    `yaml:"max_entries_per_scope"`
+}
+
+// UnmarshalYAML distinguishes an omitted budget from an explicitly invalid zero.
+func (c *HistoryConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain HistoryConfig
+	decoded := plain{MaxBytes: engine.DefaultMemoryStoreMaxBytes}
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = HistoryConfig(decoded)
+	c.maxBytesSet = true
+	return nil
 }
 
 // JournalConfig maps to engine.CapturePolicy and the event fan-out.
@@ -245,6 +259,9 @@ func (c *Config) applyDefaults() {
 	}
 	setDefault(&c.History.Store, historyMemory)
 	setDefault(&c.History.TTL, defaultHistoryTTL)
+	if !c.History.maxBytesSet {
+		setDefault(&c.History.MaxBytes, engine.DefaultMemoryStoreMaxBytes)
+	}
 	setDefault(&c.Journal.Capture, "metadata")
 	setDefault(&c.Journal.Store, journalOff)
 	setDefault(&c.Journal.Dir, "journal")
@@ -298,6 +315,9 @@ func (c Config) validate() error {
 	}
 	if _, ok := captureModes[c.Journal.Capture]; !ok {
 		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
+	}
+	if c.History.Store == historyMemory && c.History.MaxBytes <= 0 {
+		errs = append(errs, errors.New("config: history.max_bytes must be positive for memory storage"))
 	}
 	if c.History.TTL < 0 || c.Journal.Queue < 0 {
 		errs = append(errs, errors.New("config: history.ttl and journal.queue must be positive"))

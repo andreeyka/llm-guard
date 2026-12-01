@@ -554,7 +554,7 @@ func pair(marker, original string) engine.ReplacementPair {
 
 func publishIdentical(t *testing.T) {
 	now := time.Unix(0, 0)
-	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: func() time.Time { return now }})
+	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour, Clock: func() time.Time { return now }})
 	snap := engine.StateSnapshot{Pairs: []engine.ReplacementPair{pair("M1", "secret")}}
 	if err := store.Publish(bg, scope, "r1", snap); err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func publishIdentical(t *testing.T) {
 }
 
 func snapshotOwnership(t *testing.T) {
-	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour})
+	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour})
 	pairs := []engine.ReplacementPair{
 		pair("M1", "secret"),
 		{Marker: "Alice", Original: "Bob", AliasType: "person_name", Group: "Alice", Source: engine.PairSource{RuleID: "name", Origin: engine.Origin{ExchangeID: "e1", OccurrenceID: "q1"}}},
@@ -622,7 +622,7 @@ func snapshotOwnership(t *testing.T) {
 
 func renewUnstoredChild(t *testing.T) {
 	now := time.Unix(0, 0)
-	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: func() time.Time { return now }})
+	store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour, Clock: func() time.Time { return now }})
 	parent := engine.StateSnapshot{ChainID: "c1", Pairs: []engine.ReplacementPair{pair("M1", "secret")}}
 	if err := store.Publish(bg, scope, "p", parent); err != nil {
 		t.Fatal(err)

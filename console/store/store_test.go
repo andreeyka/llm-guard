@@ -20,7 +20,7 @@ func TestContract(t *testing.T) {
 	})
 	t.Run("memory", func(t *testing.T) {
 		storetest.Run(t, func(t *testing.T, clock func() time.Time) engine.StateStore {
-			s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: clock})
+			s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour, Clock: clock})
 			if err != nil {
 				t.Fatal(err)
 			}
