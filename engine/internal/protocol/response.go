@@ -114,6 +114,29 @@ func (r *responseRestorer) responses(root *jsonObject) error {
 	return r.walk(domain.WireFormatOpenAIResponses, shape{"output": listHandler("output", (*redaction).responsesItem)}, root)
 }
 
+// Structured output is a response concern; request parts keep their shared shape.
+func (r *responseRestorer) partShape(format domain.WireFormat, typ string, base shape) shape {
+	if r.jsonOutput && format == domain.WireFormatOpenAIResponses && typ == "output_text" {
+		return extended(base, shape{"text": func(w *redaction, m map[string]any, _ string) bool {
+			if w.err == nil {
+				w.err = r.outputText(m["text"])
+			}
+			return false
+		}})
+	}
+	return base
+}
+
+func (r *responseRestorer) outputText(value any) error {
+	if text, ok := stringValue(value); ok && text == "" {
+		return nil
+	}
+	if r.jsonOutput {
+		return r.jsonObjectText(value)
+	}
+	return r.text(value)
+}
+
 func (r *responseRestorer) claude(root *jsonObject) error {
 	return r.walk(domain.WireFormatClaude, shape{"content": contentOf("content")}, root)
 }

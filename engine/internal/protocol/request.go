@@ -209,8 +209,8 @@ func (r *redaction) part(o *jsonObject, path string) bool {
 		r.invalid()
 		return false
 	}
-	if r.restore != nil && r.restore.jsonOutput && r.format == domain.WireFormatOpenAIResponses && typ == "output_text" {
-		handler = extended(handler, shape{"text": encodedArgumentsOf("text")})
+	if r.restore != nil {
+		handler = r.restore.partShape(r.format, typ, handler)
 	}
 	return r.object(handler, o, path)
 }

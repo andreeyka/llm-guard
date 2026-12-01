@@ -179,12 +179,17 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			k := family + "/" + item + "/" + part
 			switch op {
 			case "delta":
-				err = s.add(k, f, o.field("delta"), jsonLane)
+				// Empty output has no JSON object or marker to hold in a lane.
+				if text, ok := stringValue(o.field("delta")); family != "output_text" || !ok || text != "" {
+					err = s.add(k, f, o.field("delta"), jsonLane)
+				}
 			case "done":
 				if l := s.lanes[k]; l != nil {
 					l.closed = true
 				}
-				if jsonLane {
+				if family == "output_text" {
+					err = r.outputText(o.field(lane.done))
+				} else if jsonLane {
 					err = r.jsonObjectText(o.field(lane.done))
 				} else {
 					err = r.text(o.field(lane.done))

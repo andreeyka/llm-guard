@@ -364,3 +364,31 @@ func TestResponseSchemasReuseImmutableKinds(t *testing.T) {
 		t.Errorf("key path: %s", hits[0].Path)
 	}
 }
+
+func TestResponseEmptyJSONOutput(t *testing.T) {
+	body := `{"text":{"format":{"type":"json_schema"}},"output":[{"type":"message","content":[{"type":"output_text","text":""},{"type":"output_text","text":"{\"host\":\"[dlp:domain:XXXXXXXX]\"}"}]}]}`
+	got, hits, err := DemaskObserved(t.Context(), []byte(body), domain.WireFormatOpenAIResponses, syntheticResolver{})
+	if err != nil || string(got) != strings.ReplaceAll(body, responseMarker, "lab.test") || len(hits) != 1 {
+		t.Errorf("buffer: %s, hits %v, error %v", got, hits, err)
+	}
+	for _, empty := range []string{
+		`{"type":"response.output_text.done","item_id":"i","text":""}`,
+		`{"type":"response.content_part.done","part":{"type":"output_text","text":""}}`,
+		`{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":""}]}}`,
+	} {
+		t.Run(empty, func(t *testing.T) {
+			input := "data: " + `{"type":"response.output_text.delta","item_id":"i","delta":""}` + "\n\n" +
+				"data: " + empty + "\n\n" +
+				"data: " + `{"type":"response.output_text.delta","item_id":"next","delta":"{\"host\":\"[dlp:domain:XXXXXXXX]\"}"}` + "\n\n" +
+				"data: " + `{"type":"response.output_text.done","item_id":"next","text":"{\"host\":\"[dlp:domain:XXXXXXXX]\"}"}` + "\n\n" +
+				"data: " + `{"type":"response.completed","response":{"id":"r","output":[]}}` + "\n\n"
+			s := NewPushStream(t.Context(), domain.WireFormatOpenAIResponses, syntheticResolver{}, StreamOptions{MaxPendingBytes: 65536, MaxPendingFrames: 100, JSONOutput: true})
+			s.Feed(t.Context(), []byte(input))
+			s.End(t.Context(), io.EOF)
+			got := string(bytes.Join(s.Take(), nil))
+			if s.PassThrough() || got != strings.ReplaceAll(input, responseMarker, "lab.test") || len(s.Restored()) != 2 {
+				t.Fatalf("stream: %s, hits %v, cause %v", got, s.Restored(), s.Cause())
+			}
+		})
+	}
+}
