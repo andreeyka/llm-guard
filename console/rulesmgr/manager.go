@@ -14,7 +14,6 @@ import (
 	"github.com/andreeyka/llm-guard/console/rulebundle"
 	"github.com/andreeyka/llm-guard/engine"
 	"io/fs"
-	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -117,7 +116,7 @@ type Manager struct {
 	mu                               sync.Mutex
 	current                          atomic.Pointer[Snapshot]
 	listeners                        []func(Change)
-	publisher                        func(Change) error
+	publisher                        Publisher
 	problemListeners                 []func(*Problem)
 	now                              func() time.Time
 	// readOnly keeps every change in memory, for checks.
@@ -150,14 +149,15 @@ func NewWithEndpoints(ruleDir string, optionalRules bool, endpointDir string, op
 }
 
 func NewWithSources(ruleDir string, optionalRules bool, endpointDir string, optionalEndpoints bool, packs []rulebundle.Pack, remote *rulebundle.Remote, listeners ...func(Change)) (*Manager, error) {
-	m := &Manager{ruleDir: ruleDir, optionalRules: optionalRules, endpointDir: endpointDir, optionalEndpoints: optionalEndpoints, now: time.Now, listeners: listeners}
-	if err := m.initRevisionSalt(); err != nil {
+	m, tx, err := Prepare(Sources{ruleDir, optionalRules, endpointDir, optionalEndpoints, packs, remote}, listeners...)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.initSources(packs, remote); err != nil {
+	defer tx.Close()
+	if err = tx.Stage(); err != nil {
 		return nil, err
 	}
-	if err := m.ReloadBy(TriggerStartup); err != nil {
+	if err = tx.Commit(nil); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -417,76 +417,15 @@ func (m *Manager) Guard(expected string, f func(revision string) error) error {
 }
 
 func (m *Manager) reloadLocked(trigger Trigger, audit Audit) error {
+	// An explicit ordinary reload supersedes an earlier expiry retry. Prepared
+	// plugin transactions defer this reset until their committed Close.
 	m.retryExpiryReload = ""
-	in, legacy, err := m.readInputs()
-	var next *Snapshot
-	if err == nil && !m.remoteOnly {
-		err = m.recoverPromotion(&in)
+	tx := m.prepareReload(trigger, audit)
+	if tx.diskErr != nil {
+		tx.recordDiskError()
+		return tx.diskErr
 	}
-	if err == nil {
-		next, err = m.build(in)
-	}
-	if err == nil && legacy != nil {
-		next, err = m.migrateActions(next, legacy)
-	}
-	loaded := next
-	if err == nil {
-		next, err = m.expiredSnapshot(loaded)
-		if err == nil && next != loaded && !m.readOnly {
-			err = m.writeConsole(next)
-		}
-		if err != nil {
-			m.retryExpiryReload = trigger
-			m.setExpiryError(err, in.files)
-			return err
-		}
-	}
-	if err == nil && legacy != nil && !m.readOnly {
-		if next == loaded {
-			err = m.writeConsole(next)
-		}
-		if err == nil {
-			err = os.Remove(filepath.Join(m.ruleDir, ActionsFile))
-			if err == nil {
-				delete(next.in.files, rulesPrefix+ActionsFile)
-				slog.Info("console switches moved into the console rules file", "from", ActionsFile, "to", RulesFile)
-			}
-		}
-	}
-	if err == nil && m.bootstrap && !m.readOnly {
-		err = m.persistBootstrap()
-	}
-	if err != nil {
-		m.failed(trigger, in.files, err)
-		m.reportProblem(Describe(err))
-		slog.Warn("rules not reloaded, the running catalog stays", "trigger", trigger, "error", err)
-		return err
-	}
-	m.setExpiryError(nil, nil)
-	previous := m.Snapshot()
-	change := Change{Trigger: trigger, Previous: previous, Next: loaded, Audit: audit}
-	if next == loaded {
-		if err := m.publish(change); err != nil {
-			return err
-		}
-	} else {
-		if err := m.accept(Change{Trigger: trigger, Previous: previous, Next: next, Audit: audit}); err != nil {
-			return err
-		}
-		if audit.Applied != nil {
-			*audit.Applied = next.Revision
-		}
-		// Only the cleaned snapshot enters service. History still records the
-		// loaded files followed by the expiry that changed them.
-		expiry := expiryChange(loaded, next)
-		m.current.Store(next)
-		m.recordChange(change)
-		m.recordChange(expiry)
-	}
-	if previous == nil || previous.Revision != next.Revision {
-		slog.Info("rules loaded", "trigger", trigger, "rules", len(next.Catalog.Rules), "revision", next.Revision[:12])
-	}
-	return nil
+	return m.applyTx(tx)
 }
 
 // migrateActions folds legacy switches into the candidate console layer.
@@ -515,37 +454,56 @@ func (m *Manager) migrateActions(next *Snapshot, legacy []byte) (*Snapshot, erro
 	return m.rebuild(next, console)
 }
 
-// SetPublisher installs the synchronous production policy commit. It runs under
-// the manager lock before the snapshot and success notifications are published.
-func (m *Manager) SetPublisher(f func(Change) error) {
+// Publisher prepares a policy without effects. Its commit must not perform I/O.
+type Publisher func(Change) (commit func() error, err error)
+
+// SetPublisher installs the two-phase production publisher, called under m.mu.
+func (m *Manager) SetPublisher(f Publisher) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.publisher = f
 }
-func (m *Manager) accept(c Change) error {
-	if m.publisher == nil {
-		return nil
+
+func (m *Manager) reject(c Change, err error) error {
+	c.Failure = err
+	m.failed(c.Trigger, c.Next.in.files, err)
+	m.reportProblem(Describe(err))
+	for _, f := range m.listeners {
+		f(c)
 	}
-	if err := m.publisher(c); err != nil {
-		c.Failure = err
-		m.failed(c.Trigger, c.Next.in.files, err)
-		m.reportProblem(Describe(err))
-		for _, f := range m.listeners {
-			f(c)
+	return err
+}
+
+// apply is the shared prepare, disk stage, production commit, snapshot pipeline.
+func (m *Manager) apply(c Change, effects diskEffects) error {
+	return m.applyTx(&ReloadTx{m: m, next: c.Next, changes: []Change{c}, effects: effects})
+}
+
+func (m *Manager) applyTx(tx *ReloadTx) error {
+	defer tx.Close()
+	c := tx.changes[0]
+	c.Next = tx.next
+	var commit func() error
+	if m.publisher != nil {
+		var err error
+		commit, err = m.publisher(c)
+		if err != nil {
+			return m.reject(c, err)
+		}
+	}
+	if err := tx.Stage(); err != nil {
+		if tx.trigger != "" {
+			// Ordinary reloads retain their failure status and expiry retry.
+			// Explicit transactions stay silent when their candidate aborts.
+			tx.diskErr = err
+			tx.expiryFailure = len(tx.changes) > 1
+			tx.recordDiskError()
 		}
 		return err
 	}
-	return nil
-}
-func (m *Manager) publish(c Change) error {
-	if err := m.accept(c); err != nil {
-		return err
+	if err := tx.Commit(commit); err != nil {
+		return m.reject(c, err)
 	}
-	m.current.Store(c.Next)
-	if c.Audit.Applied != nil {
-		*c.Audit.Applied = c.Next.Revision
-	}
-	m.recordChange(c)
 	return nil
 }
 

@@ -1,0 +1,417 @@
+package guard
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/rules"
+)
+
+const brokenCandidate = "rules: {layers: [{name: broken, yaml: 'rules: [ {id: x'}]}\n"
+const localRule = "version: 2\nrules:\n  - id: local-foo\n    category: PII\n    action: enforce\n    pattern: 'LOCALFOO[0-9]+'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: asset_id}}]}\n"
+
+func addDiskRule(t *testing.T, h *harness) {
+	t.Helper()
+	dir := filepath.Join(h.dataDir, "rules")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "extra.yaml"), []byte(localRule), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func historyCount(t *testing.T, r *realEngine) int {
+	t.Helper()
+	page, err := r.ruleHistory.List(context.Background(), "", 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(page.Items)
+}
+
+func TestReconfigureRejectedLeavesNoRulesTrace(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(map[bool]string{false: "disk", true: "expired"}[expired], func(t *testing.T) {
+			h := newRealHarness(t, "")
+			prev := h.p.runtime()
+			r := prev.eng.(*realEngine)
+			snap, st, rev := r.rules.Snapshot(), r.rules.Status(), r.Status().Revision
+			control, problem := r.ControlStatus()
+			count := historyCount(t, r)
+			addDiskRule(t, h)
+			path := filepath.Join(h.dataDir, "rules", rulesmgr.RulesFile)
+			var before []byte
+			if expired {
+				before = []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
+				if err := os.WriteFile(path, before, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.register(brokenCandidate)
+			if h.p.runtime() != prev {
+				t.Error("rejected candidate replaced runtime")
+			}
+			if r.rules.Snapshot() != snap {
+				t.Error("rejected candidate published rules")
+			}
+			after := r.rules.Status()
+			if st.Revision != after.Revision || st.LoadedAt != after.LoadedAt || st.AttemptAt != after.AttemptAt || !reflect.DeepEqual(st.Error, after.Error) {
+				t.Error("rejected candidate changed load status")
+			}
+			c, p := r.ControlStatus()
+			if c != control || p != problem || r.Status().Revision != rev {
+				t.Error("rejected candidate changed engine status")
+			}
+			if historyCount(t, r) != count {
+				t.Error("rejected candidate wrote history")
+			}
+			raw, _ := os.ReadFile(path)
+			if string(raw) != string(before) {
+				t.Error("rejected candidate wrote console rules")
+			}
+			if h.p.counters.get("reconfigure_rejected:invalid_policy") == 0 {
+				t.Error("missing rejection counter")
+			}
+			if h.p.counters.get("policy_not_applied:invalid_policy") != 0 {
+				t.Error("rejected candidate changed policy failure counter")
+			}
+		})
+	}
+}
+
+func TestReconfigureRejectedLeavesNoJournal(t *testing.T) {
+	j := &countingJournal{}
+	opens := 0
+	if err := RegisterJournal("pl6-rejected", func(context.Context, JournalSpec) (Journal, error) { opens++; return j, nil }); err != nil {
+		t.Fatal(err)
+	}
+	h := newRealHarness(t, "")
+	h.register("journal: {store: pl6-rejected}\n" + brokenCandidate)
+	st := h.p.journalStatus(h.p.runtime().cfg)
+	if st.Open || st.Fault != "" {
+		t.Errorf("rejected journal visible: %+v", st)
+	}
+	h.p.events.mu.RLock()
+	sinks := len(h.p.events.sinks)
+	h.p.events.mu.RUnlock()
+	if sinks != 0 {
+		t.Error("rejected journal sink attached")
+	}
+	if opens > 0 && !j.closed {
+		t.Error("rejected journal not closed")
+	}
+	h.before("after-rejection", "openai", nil)
+	h.p.table.sweep(time.Now().Add(1000*time.Hour), time.Hour)
+	h.p.events.remove(journalSinkName) // Drain any incorrectly attached sink before inspecting it.
+	if j.emits != 0 {
+		t.Error("old runtime emitted into rejected journal")
+	}
+}
+
+func TestReconfigureRejectedLeavesNoStartupHistory(t *testing.T) {
+	h := newRealHarness(t, "")
+	r := h.p.runtime().eng.(*realEngine)
+	count := historyCount(t, r)
+	addDiskRule(t, h)
+	before := ruleFiles(t, h.dataDir)
+	h.register("cache: {max_entries: 123, max_bytes: 1048576, ttl: 1m}\n" + brokenCandidate)
+	if historyCount(t, r) != count {
+		t.Error("rejected factory wrote startup history")
+	}
+	if !reflect.DeepEqual(before, ruleFiles(t, h.dataDir)) {
+		t.Error("rejected factory changed rule files")
+	}
+}
+
+func TestReconfigureCommitsAtomically(t *testing.T) {
+	h := newRealHarness(t, "")
+	r := h.p.runtime().eng.(*realEngine)
+	before := historyCount(t, r)
+	addDiskRule(t, h)
+	h.register("mode: redact\n")
+	rt := h.p.runtime()
+	if rt.eng != r || rt.cfg.Mode != engine.RedactMode {
+		t.Fatal("engine not reused with new config")
+	}
+	rev, problem := r.ControlStatus()
+	h.before("pl6", "openai", nil)
+	if problem != "" || rev != r.Status().Revision || rev != revisionOf(t, h, "pl6") {
+		t.Fatal("revisions differ")
+	}
+	if _, ok := r.rules.Snapshot().Rule("local-foo"); !ok {
+		t.Fatal("new disk rule missing")
+	}
+	page, err := r.ruleHistory.List(context.Background(), "", 1000, 0)
+	if err != nil || len(page.Items) != before+1 || page.Items[0].Trigger != "signal" || page.Items[0].Change != "added" {
+		t.Fatalf("history: %+v %v", page, err)
+	}
+	j := &countingJournal{}
+	_ = RegisterJournal("pl6-success", func(context.Context, JournalSpec) (Journal, error) { return j, nil })
+	h.register("mode: redact\njournal: {store: pl6-success}\n")
+	h.p.events.mu.RLock()
+	n := len(h.p.events.sinks)
+	h.p.events.mu.RUnlock()
+	if n != 1 || !h.p.journalStatus(h.p.runtime().cfg).Open {
+		t.Fatal("accepted journal missing or duplicated")
+	}
+}
+
+type observedGeneration struct {
+	mode            engine.Mode
+	control, policy engine.Revision
+	snapshot        string
+}
+
+func observeGeneration(p *Plugin) observedGeneration {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	rt := p.runtime()
+	r := rt.eng.(*realEngine)
+	rev, _ := r.ControlStatus()
+	return observedGeneration{rt.cfg.Mode, rev, r.Status().Revision, r.rules.Snapshot().Revision}
+}
+
+func TestReconfigureConcurrentObserversSeeOldOrNew(t *testing.T) {
+	h := newRealHarness(t, "")
+	addDiskRule(t, h)
+	h.register("mode: mask\n")
+	a := observeGeneration(h.p)
+	h.register("mode: redact\n")
+	b := observeGeneration(h.p)
+	stop := make(chan struct{})
+	errs := make(chan string, 4)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				got := observeGeneration(h.p)
+				if got != a && got != b {
+					select {
+					case errs <- fmt.Sprintf("mixed generation: %+v", got):
+					default:
+					}
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			rt, code := h.p.admit()
+			if code != "" {
+				continue
+			}
+			ex, f := rt.eng.Begin(context.Background(), engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
+			if f != nil {
+				rt.release()
+				select {
+				case errs <- fmt.Sprint(f):
+				default:
+				}
+				return
+			}
+			rev := ex.(realExchange).x.Revision()
+			ex.Finish(context.Background(), engine.Delivery{})
+			rt.release()
+			if rev != a.policy && rev != b.policy {
+				select {
+				case errs <- "exchange used rejected policy":
+				default:
+				}
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for i := range 50 {
+		raw := localRule
+		if i%3 == 2 {
+			raw = strings.Replace(raw, "LOCALFOO", "REJECTEDFOO", 1)
+		}
+		if err := os.WriteFile(filepath.Join(h.dataDir, "rules", "extra.yaml"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		h.register([]string{"mode: mask\n", "mode: redact\n", brokenCandidate}[i%3])
+	}
+	close(stop)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// A stage barrier models a real portal request waiting for the held rules lock.
+type barrierEngine struct {
+	*realEngine
+	entered, release chan struct{}
+}
+
+func (r *barrierEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, error) {
+	p, reused, err := r.realEngine.Prepare(ctx, cfg)
+	if err != nil || !reused {
+		return p, reused, err
+	}
+	return &barrierPrepared{Prepared: p, entered: r.entered, release: r.release}, true, nil
+}
+
+type barrierPrepared struct {
+	Prepared
+	entered, release chan struct{}
+}
+
+func (p *barrierPrepared) Stage(ctx context.Context) error {
+	close(p.entered)
+	<-p.release
+	return p.Prepared.Stage(ctx)
+}
+
+func TestReconfigureDoesNotDeadlockWithPortal(t *testing.T) {
+	cfg := pl3Config(t)
+	h := newRealHarness(t, cfg)
+	r := h.p.runtime().eng.(*realEngine)
+	mount := h.p.currentPortal()
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.p.runtime().eng = &barrierEngine{realEngine: r, entered: entered, release: release}
+	registered := make(chan struct{})
+	go func() {
+		defer close(registered)
+		h.register(strings.Replace(cfg, "https://cpa.test", "https://new.test", 1))
+	}()
+	<-entered
+	requestEntered, requestDone := make(chan struct{}), make(chan error, 1)
+	handler := mount.guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(requestEntered)
+		err := r.rules.SetAction("email", rules.Disabled)
+		requestDone <- err
+	}))
+	go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
+	<-requestEntered
+	close(release)
+	select {
+	case <-registered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconfigure deadlocked with portal")
+	}
+	select {
+	case err := <-requestDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("portal edit blocked")
+	}
+	rule, _ := r.rules.Snapshot().Rule("email")
+	if rule.Action != rules.Disabled {
+		t.Fatal("portal edit lost")
+	}
+}
+
+func TestFactorySuccessIsAccepted(t *testing.T) {
+	h := newHarness(t, "")
+	fresh := &fakeEngine{}
+	h.p.factory = func(context.Context, Config, Resources) (Engine, error) { return fresh, nil }
+	h.register("mode: redact\n")
+	if h.p.runtime().eng != fresh {
+		t.Fatal("ready factory candidate rejected")
+	}
+}
+
+func TestReconfigureFactoryFailureClosesPreparedJournal(t *testing.T) {
+	h := newHarness(t, "")
+	previous := h.p.runtime()
+	j, built := &countingJournal{}, &fakeEngine{}
+	if err := RegisterJournal("pl6-late-failure", func(context.Context, JournalSpec) (Journal, error) { return j, nil }); err != nil {
+		t.Fatal(err)
+	}
+	h.p.factory = func(ctx context.Context, _ Config, res Resources) (Engine, error) {
+		if _, err := res.Fingerprinter(ctx); err != nil {
+			return nil, err
+		}
+		return built, fmt.Errorf("factory failed after opening the journal")
+	}
+	h.register("journal: {store: pl6-late-failure}\n")
+	if h.p.runtime() != previous || h.p.journal != nil || !j.closed || !built.closed.Load() {
+		t.Fatal("rejected factory leaked its prepared resources")
+	}
+	h.p.events.mu.RLock()
+	sinks := len(h.p.events.sinks)
+	h.p.events.mu.RUnlock()
+	if sinks != 0 {
+		t.Fatal("rejected factory attached a journal")
+	}
+}
+
+func TestRealEngineLazyJournalFailurePolicy(t *testing.T) {
+	for _, required := range []bool{false, true} {
+		t.Run(fmt.Sprint(required), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\njournal: {store: pl6-direct}\nfailure: {audit_required: %t}\n", dir, required)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unavailable := fmt.Errorf("journal unavailable")
+			e, err := NewEngine(context.Background(), cfg, Resources{Fingerprinter: func(context.Context) (engine.Fingerprinter, error) { return nil, unavailable }})
+			if e != nil {
+				defer e.Close(context.Background())
+			}
+			if required && err != unavailable {
+				t.Fatalf("required audit did not reject journal failure: %v", err)
+			}
+			if !required && (err != nil || e == nil) {
+				t.Fatalf("optional audit rejected journal failure: %v", err)
+			}
+		})
+	}
+}
+
+func ruleFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	entries, err := os.ReadDir(filepath.Join(dir, "rules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		// Creating the instance salt is independent of accepting a candidate.
+		if entry.IsDir() || entry.Name() == ".revision-salt" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "rules", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[entry.Name()] = string(raw)
+	}
+	return out
+}

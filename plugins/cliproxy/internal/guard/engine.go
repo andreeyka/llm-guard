@@ -21,10 +21,16 @@ type Engine interface {
 	Begin(context.Context, engine.BeginRequest) (Exchange, *engine.Fault)
 	Status() engine.Status
 	Close(context.Context) error
-	// Reconfigure applies cfg to the running engine when its process-local
-	// resources are unchanged (policy published with Reload). reused=false
-	// asks the caller to build a new engine.
-	Reconfigure(context.Context, Config) (reused bool, err error)
+	// Prepare validates a candidate without visible effects. The caller owns
+	// the returned preparation and must close it. reused=false requests a factory.
+	Prepare(context.Context, Config) (prep Prepared, reused bool, err error)
+}
+
+// Prepared is a staged in-place reconfiguration of a running engine.
+type Prepared interface {
+	Stage(context.Context) error
+	Commit() error
+	Close()
 }
 
 // controlled is implemented by engines with a rules manager (realEngine).
@@ -53,9 +59,11 @@ type Stream interface {
 // Resources are the plugin-owned services an engine is built with. They
 // outlive a single engine: reconfiguration builds a new engine over them.
 type Resources struct {
-	Events        engine.EventSink
-	Fingerprinter engine.Fingerprinter // journal value fingerprints (may be nil)
-	Report        func(code string)    // secret-free problem counter
+	Events engine.EventSink
+	// Fingerprinter lazily opens the candidate journal. Nil means no value
+	// fingerprints; an error refuses the engine only when audit is required.
+	Fingerprinter func(context.Context) (engine.Fingerprinter, error)
+	Report        func(code string) // secret-free problem counter
 }
 
 // Factory builds an engine from a validated configuration. A failure leaves
@@ -142,7 +150,7 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 // resources of an engine — marker key, continuity store, cache and the
 // rules manager of data_dir/rules — and the first policy. Later
 // configuration and rule changes are published with engine.Reload
-// (Reconfigure, the control loop), so these resources survive them.
+// (Prepare, the control loop), so these resources survive them.
 func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	keys, err := loadKeyFile(cfg.DataDir)
 	if err != nil {
@@ -163,12 +171,16 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 			_ = r.ruleHistory.Close()
 		}
 	}()
-	r.rules, err = rulesmgr.NewWithSources(filepath.Join(cfg.DataDir, rulesDir), true,
-		filepath.Join(cfg.DataDir, endpointsDir), true, cfg.Rules.Packs, cfg.Rules.Remote, r.recordRules)
+	var tx *rulesmgr.ReloadTx
+	r.rules, tx, err = rulesmgr.Prepare(rulesmgr.Sources{
+		RuleDir: filepath.Join(cfg.DataDir, rulesDir), OptionalRules: true,
+		EndpointDir: filepath.Join(cfg.DataDir, endpointsDir), OptionalEndpoints: true,
+		Packs: cfg.Rules.Packs, Remote: cfg.Rules.Remote}, r.recordRules)
 	if err != nil {
 		return nil, fmt.Errorf("rules: %w", err)
 	}
-	policy, err := compilePolicy(ctx, cfg, r.rules.Snapshot())
+	defer tx.Close()
+	policy, err := compilePolicy(ctx, cfg, tx.Snapshot())
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +188,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	deps := engine.Dependencies{Keys: keys, Events: res.Events, Fingerprinter: res.Fingerprinter}
+	deps := engine.Dependencies{Keys: keys, Events: res.Events}
 	if store != nil {
 		routed, err := newCredentialStore(store, cfg.DataDir, cfg.History.Backend)
 		if err != nil {
@@ -184,6 +196,16 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 			return nil, err
 		}
 		deps.State = routed
+	}
+	if res.Fingerprinter != nil {
+		deps.Fingerprinter, err = res.Fingerprinter(ctx)
+		if err != nil {
+			deps.Fingerprinter = nil
+			if cfg.Failure.AuditRequired {
+				_ = closeStore()
+				return nil, err
+			}
+		}
 	}
 	e, err := engine.New(policy, engine.Options{Cache: engine.CacheOptions{
 		MaxBytes: cfg.Cache.MaxBytes, MaxEntries: cfg.Cache.MaxEntries, TTL: cfg.Cache.TTL,
@@ -196,8 +218,22 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 		return nil, err
 	}
 	r.e, r.closeStore = e, closeStore
-	r.policy, r.compiled = policy, time.Now()
+	r.policy, r.compiled, r.revision = policy, time.Now(), policy.Revision()
+	if err = tx.Stage(); err == nil {
+		err = tx.Commit(nil)
+	}
+	if err != nil {
+		_ = e.Close(context.WithoutCancel(ctx))
+		_ = closeStore()
+		return nil, err
+	}
+	tx.Close()
 	r.rules.SetPublisher(r.onRules)
+	r.rules.OnChange(func(c rulesmgr.Change) {
+		if c.Failure == nil {
+			r.report("policy_published")
+		}
+	})
 	r.runRules()
 	complete = true
 	return r, nil
@@ -301,50 +337,80 @@ func (r *realEngine) runRules() {
 
 // onRules publishes a rules manager change (portal edit, pack update,
 // expiry, promote) to the running engine.
-func (r *realEngine) onRules(c rulesmgr.Change) error {
-	if r.e == nil || c.Next == nil {
-		return nil // initial load: NewEngine compiles the first policy itself
-	}
+func (r *realEngine) onRules(c rulesmgr.Change) (func() error, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.publish(context.Background(), r.cfg, c.Next)
+	cfg := r.cfg
+	r.mu.Unlock()
+	policy, err := compilePolicy(context.Background(), cfg, c.Next)
+	if err != nil {
+		r.mu.Lock()
+		r.problem = faultCode(err)
+		r.mu.Unlock()
+		r.report("policy_not_applied:" + faultCode(err))
+		return nil, err
+	}
+	return func() error {
+		err := r.publish(context.Background(), cfg, policy)
+		if err != nil {
+			r.mu.Lock()
+			r.problem = faultCode(err)
+			r.mu.Unlock()
+			r.report("policy_not_applied:" + faultCode(err))
+		}
+		return err
+	}, nil
 }
 
-// publish must be called with r.mu held.
-func (r *realEngine) publish(ctx context.Context, cfg Config, snap *rulesmgr.Snapshot) error {
-	policy, err := compilePolicy(ctx, cfg, snap)
-	if err == nil {
-		err = r.e.Reload(ctx, policy)
-	}
-	if err != nil {
-		r.problem = faultCode(err)
-		r.report("policy_not_applied:" + r.problem)
+// publish is an in-memory commit; the manager lock serializes all publishers.
+func (r *realEngine) publish(ctx context.Context, cfg Config, policy *engine.Policy) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.e.Reload(context.WithoutCancel(ctx), policy); err != nil {
 		return err
 	}
-	r.problem, r.revision = "", policy.Revision()
+	r.cfg, r.problem, r.revision = cfg, "", policy.Revision()
 	r.policy, r.compiled = policy, time.Now()
-	r.report("policy_published")
 	return nil
 }
 
-// Reconfigure applies a new plugin configuration to the running engine when
-// its resources are unchanged: hand edits in data_dir/rules are re-read and
-// the policy is published with Reload. The history store, cache and keys
-// survive (CPA sends plugin.reconfigure on every ApplyConfig).
-func (r *realEngine) Reconfigure(ctx context.Context, cfg Config) (bool, error) {
+type reconfiguration struct {
+	r                 *realEngine
+	tx                *rulesmgr.ReloadTx
+	ctx               context.Context
+	cfg               Config
+	policy            *engine.Policy
+	committed, closed bool
+}
+
+func (r *realEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, error) {
 	if resourceKey(cfg) != r.key {
-		return false, nil
+		return nil, false, nil
 	}
-	if err := r.rules.Reload(); err != nil {
-		r.report("rules_reload_failed")
+	tx := r.rules.BeginReload(rulesmgr.TriggerSignal)
+	policy, err := compilePolicy(ctx, cfg, tx.Snapshot())
+	if err != nil {
+		tx.Close()
+		return nil, true, err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.publish(ctx, cfg, r.rules.Snapshot()); err != nil {
-		return true, err
+	return &reconfiguration{r: r, tx: tx, ctx: ctx, cfg: cfg, policy: policy}, true, nil
+}
+
+func (c *reconfiguration) Stage(context.Context) error { return c.tx.Stage() }
+func (c *reconfiguration) Commit() error {
+	err := c.tx.Commit(func() error { return c.r.publish(c.ctx, c.cfg, c.policy) })
+	c.committed = err == nil
+	return err
+}
+func (c *reconfiguration) Close() {
+	if c.closed {
+		return
 	}
-	r.cfg = cfg
-	return true, nil
+	c.closed = true
+	c.tx.Close()
+	if c.committed && c.tx.DiskErr() != nil {
+		c.r.report("policy_published")
+		c.r.report("rules_reload_failed")
+	}
 }
 
 // Rules is the control handle of the portal (S13): edits through it are

@@ -269,17 +269,11 @@ func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
 			return err
 		}
 	}
-	if err := m.writeConsole(next); err != nil {
-		return err
-	}
 	change := Change{Trigger: TriggerConsole, Previous: previous, Next: next}
 	if len(audit) > 0 {
 		change.Audit = audit[0]
 	}
-	if err := m.publish(change); err != nil {
-		return errors.Join(err, m.restoreConsole(previous, next))
-	}
-	return nil
+	return m.apply(change, m.consoleEffects(previous, next))
 }
 
 // SetAction switches one rule at runtime and keeps the switch across restarts.

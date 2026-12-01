@@ -213,22 +213,39 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	cfg, configErr := ParseConfig(req.ConfigYAML)
 	var plan *portalPlan
 	var portalErr error
-	var next *runtime
+	var cand *candidate
 	if configErr != nil {
-		next = newRuntime(cfg, nil, "config_invalid")
+		cand = &candidate{rt: newRuntime(cfg, nil, "config_invalid")}
 	} else {
 		plan, portalErr = planPortal(cfg)
 		if portalErr != nil {
 			slog.Warn("console configuration rejected", "reason", portalErr.Error())
 		}
 		if portalErr != nil && prev.ready() {
-			next = newRuntime(cfg, nil, "portal_invalid")
+			cand = &candidate{rt: newRuntime(cfg, nil, "portal_invalid")}
 		} else {
-			next = p.buildConfigured(ctx, cfg, prev)
+			cand = p.prepareCandidate(ctx, cfg, prev)
+		}
+	}
+	defer cand.close(p)
+	next := cand.rt
+	// A ready factory result is always accepted: its startup transaction is final.
+	accepted := next.ready() || !prev.ready()
+	if accepted && next.ready() {
+		if err := cand.stage(ctx); err != nil {
+			cand.fail(err)
+			next = cand.rt
+			accepted = !prev.ready()
 		}
 	}
 	p.gate.Lock()
-	accepted := next.ready() || !prev.ready()
+	if accepted && next.ready() {
+		if err := cand.commit(p); err != nil {
+			cand.fail(err)
+			next = cand.rt
+			accepted = !prev.ready()
+		}
+	}
 	if accepted {
 		p.schema.Store(min(req.SchemaVersion, pluginabi.SchemaVersion))
 		p.rt.Store(next)
@@ -241,6 +258,7 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	}
 	p.draining = false
 	p.gate.Unlock()
+	cand.close(p) // Release the rules lock before the portal drains its requests.
 	// Settings with process-wide effect follow the accepted runtime only
 	// (review: a rejected candidate must not switch audit or the journal).
 	p.startReaper()
@@ -292,50 +310,99 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	}, nil
 }
 
-// build makes the candidate runtime. A running engine whose process-local
-// resources are unchanged is reconfigured in place (policy Reload): history,
-// cache and keys survive CPA's frequent plugin.reconfigure. Otherwise a new
-// engine is built.
-func (p *Plugin) build(ctx context.Context, raw []byte, prev *runtime) *runtime {
-	cfg, err := ParseConfig(raw)
-	if err != nil {
-		return newRuntime(cfg, nil, "config_invalid")
-	}
-	return p.buildConfigured(ctx, cfg, prev)
+// candidate owns preparation until commit and close. Lock order is
+// rules manager m.mu -> p.gate -> realEngine.mu / journalMu / eventHub.mu.
+// Never acquire the manager lock while holding any of the latter locks.
+type candidate struct {
+	rt                *runtime
+	prep              Prepared
+	journal           *journalCandidate
+	built             Engine
+	err               error
+	committed, closed bool
 }
 
-// buildConfigured runs only after configuration and portal preparation succeed
-// (or on first start, when portal failure must not disable LLM traffic).
-func (p *Plugin) buildConfigured(ctx context.Context, cfg Config, prev *runtime) *runtime {
+func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime) *candidate {
+	c := &candidate{}
 	var eng Engine
-	guardErr := func() (err error) {
+	err := func() (err error) {
 		defer func() {
 			if recover() != nil {
 				err = &engine.Fault{Code: "engine_panic"}
 			}
 		}()
 		if prev.ready() {
-			reused, err := prev.eng.Reconfigure(ctx, cfg)
-			if reused {
-				eng = prev.eng
+			var reused bool
+			c.prep, reused, err = prev.eng.Prepare(ctx, cfg)
+			if err != nil {
 				return err
 			}
+			if reused {
+				eng = prev.eng
+				return nil
+			}
 		}
-		fp, ok := p.openJournal(ctx, cfg)
-		if !ok {
-			return &engine.Fault{Code: "journal_unavailable"}
+		var once sync.Once
+		var fp engine.Fingerprinter
+		var journalErr error
+		lazy := func(ctx context.Context) (engine.Fingerprinter, error) {
+			once.Do(func() { c.journal, fp, journalErr = p.prepareJournal(ctx, cfg) })
+			return fp, journalErr
 		}
-		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: fp, Report: p.counters.inc})
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: lazy, Report: p.counters.inc})
+		c.built = eng
 		return err
 	}()
-	if guardErr != nil || eng == nil {
-		if eng != nil && prev.ready() && eng == prev.eng {
-			eng = nil // the shared engine keeps its previous policy
-		}
-		return newRuntime(cfg, nil, faultCode(guardErr))
+	c.rt = newRuntime(cfg, eng, "")
+	if err != nil || eng == nil {
+		c.fail(err)
 	}
-	p.counters.inc(map[bool]string{true: "engine_reloaded", false: "engine_built"}[prev.ready() && eng == prev.eng])
-	return newRuntime(cfg, eng, "")
+	return c
+}
+
+func (c *candidate) fail(err error) {
+	c.err = err
+	c.rt = newRuntime(c.rt.cfg, nil, faultCode(err))
+}
+func (c *candidate) stage(ctx context.Context) error {
+	if c.prep != nil {
+		return c.prep.Stage(ctx)
+	}
+	return nil
+}
+func (c *candidate) commit(p *Plugin) error {
+	if c.prep != nil {
+		if err := c.prep.Commit(); err != nil {
+			return err
+		}
+	}
+	p.commitJournal(c.journal, c.rt.cfg)
+	c.committed = true
+	return nil
+}
+func (c *candidate) close(p *Plugin) {
+	if c.closed {
+		return
+	}
+	c.closed = true
+	if c.prep != nil {
+		c.prep.Close()
+	}
+	if c.committed {
+		p.counters.inc(map[bool]string{true: "engine_built", false: "engine_reloaded"}[c.built != nil])
+		if c.journal != nil && c.journal.ignored {
+			p.counters.inc("journal_reconfigure_ignored")
+		}
+	} else {
+		if c.built != nil {
+			guarded(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), c.rt.cfg.Limits.DrainTimeout)
+				defer cancel()
+				_ = c.built.Close(ctx)
+			})
+		}
+		c.journal.discard()
+	}
 }
 
 // Rules is the control handle for the portal (S13): rule edits, promote,

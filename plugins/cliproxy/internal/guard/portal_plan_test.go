@@ -201,11 +201,16 @@ func TestRulesLayerPathStaysInDataDir(t *testing.T) {
 			t.Errorf("%s: %v", path, err)
 		}
 		p := New(Options{})
-		rt := p.build(context.Background(), []byte(fmt.Sprintf("data_dir: %s\nrules: {layers: [{path: %q}]}", dir, path)), p.runtime())
+		cfg, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\nrules: {layers: [{path: %q}]}", dir, path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cand := p.prepareCandidate(context.Background(), cfg, p.runtime())
+		rt := cand.rt
 		if rt.ready() != (path == "ok.yaml") {
 			t.Errorf("runtime for %s: ready=%t fault=%s", path, rt.ready(), rt.fault)
 		}
-		rt.close(time.Second)
+		cand.close(p)
 		p.Shutdown()
 	}
 }
