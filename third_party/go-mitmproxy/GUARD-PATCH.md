@@ -305,3 +305,8 @@ normalization, returning 400 invalid_authority from requestTarget. Requests
 and registry entries must use ASCII/punycode names. TestRequestTargetAuthorities
 covers both authority fields, and TestTargetAuthorityCatalogAgreement checks
 punycode acceptance and Unicode refusal by the HTTP parser and registry.
+
+The obsolete closeAfterResponse field and its HTTP/WebSocket assignments were
+removed after review: wrapServerConn.Close no longer reads it. This supersedes
+the PX-3 flag workaround; HTTP response framing and WebSocket ownership still
+control downstream closure.

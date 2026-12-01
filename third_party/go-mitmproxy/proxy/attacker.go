@@ -687,10 +687,6 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if proxyRes.Close {
-		f.ConnContext.closeAfterResponse = true
-	}
-
 	defer proxyRes.Body.Close()
 
 	f.Response = &Response{
