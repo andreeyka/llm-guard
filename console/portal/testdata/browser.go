@@ -49,7 +49,7 @@ func main() {
 	}
 	opts := []inspector.Option{inspector.WithRuleControl(m), inspector.WithSnapshots(m.Snapshot), inspector.WithRuleStatus(m.Status), inspector.WithEvaluation(eval), inspector.WithAnalytics(store, true, true)}
 	h := inspector.NewHandler(inspector.WithCatalog(store, m), status, opts...)
-	local := httptest.NewTLSServer(inspector.RequireKey(h, key("fixture-console-key"), time.Now, console.SessionPolicy{}))
+	local := httptest.NewTLSServer(inspector.RequireKey(h, key("fixture-console-key"), time.Now))
 	defer local.Close()
 	defer store.Close()
 	defer eng.Close(context.Background())

@@ -137,3 +137,32 @@ func TestListenerForceCloseReleasesPort(t *testing.T) {
 	}
 	ln.Close()
 }
+
+func TestListenerHSTSOnlyWithTLS(t *testing.T) {
+	seed := httptest.NewTLSServer(http.NotFoundHandler())
+	defer seed.Close()
+	for _, secure := range []bool{false, true} {
+		cfg := ListenerConfig{Address: "127.0.0.1:0", Handler: http.NotFoundHandler()}
+		scheme := "http"
+		if secure {
+			cfg.TLS = seed.TLS.Clone()
+			scheme = "https"
+		}
+		l, err := NewListener(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = l.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		resp, err := seed.Client().Get(scheme + "://" + l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Strict-Transport-Security") != ""; got != secure {
+			t.Fatalf("TLS %v HSTS %v", secure, got)
+		}
+	}
+}

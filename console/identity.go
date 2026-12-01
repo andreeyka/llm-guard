@@ -2,6 +2,9 @@ package console
 
 import (
 	"context"
+	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -111,14 +114,10 @@ type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// SessionPolicy is trusted host configuration; zero LocalTTL uses the default.
-type SessionPolicy struct{ LocalTTL time.Duration }
-
 const (
-	DefaultLocalSessionTTL = 30 * 24 * time.Hour
-	TicketTTL              = 60 * time.Second
-	ScopedSessionTTL       = 15 * time.Minute
-	TicketAudience         = "llm-guard-console"
+	TicketTTL        = 60 * time.Second
+	ScopedSessionTTL = 15 * time.Minute
+	TicketAudience   = "llm-guard-console"
 )
 
 // TicketBroker owns plugin-internal state shared by the management issuer and
@@ -242,4 +241,54 @@ func PrincipalFromContext(ctx context.Context) (Principal, error) {
 	}
 	p.Scopes = append([]Scope(nil), p.Scopes...)
 	return p, nil
+}
+
+// ValidBrowserOrigin validates origins before they enter browser security headers.
+// HTTP is permitted only for literal loopback addresses when explicitly enabled.
+func ValidBrowserOrigin(origin string, allowLoopbackHTTP bool) bool {
+	if strings.ContainsAny(origin, " ;,\t\r\n?#") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.String() != origin {
+		return false
+	}
+	host := u.Hostname()
+	ip, ipErr := netip.ParseAddr(host)
+	authority := host
+	if ipErr == nil {
+		if ip.Zone() != "" {
+			return false
+		}
+		if ip.Is6() {
+			authority = "[" + host + "]"
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if label == "" {
+				return false
+			}
+			for _, c := range label {
+				if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+					return false
+				}
+			}
+		}
+	}
+	if port := u.Port(); port != "" {
+		for _, c := range port {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		authority += ":" + port
+	}
+	if u.Host != authority {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	err = ipErr
+	return allowLoopbackHTTP && u.Scheme == "http" && err == nil && ip.Unmap().IsLoopback()
 }

@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +30,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 	f := &authFixture{t: t, now: time.Unix(1_800_000_000, 0)}
 	store := fixtureStore{journal.Record{ID: "flow1", Path: "/v1/responses"}}
 	inner := legacyHandler(store, func() Status { return Status{ConsoleAuth: true} })
-	f.handler = RequireKey(inner, key, func() time.Time { return f.now }, console.SessionPolicy{})
+	f.handler = RequireKey(inner, key, func() time.Time { return f.now })
 	return f
 }
 
@@ -94,7 +93,7 @@ func TestConsoleSession(t *testing.T) {
 		t.Fatalf("sign-in: %d %v", w.Code, cookies)
 	}
 	c := cookies[0]
-	if c.Name != "__Host-llmguard" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge != 30*24*3600 || c.Domain != "" {
+	if c.Name != "__Host-llmguard" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge != 7*24*3600 || c.Domain != "" {
 		t.Fatalf("cookie attributes: %+v", c)
 	}
 	if strings.Contains(c.Value, consoleKey) {
@@ -112,7 +111,7 @@ func TestConsoleSession(t *testing.T) {
 			t.Fatalf("forged %q: %d", forged, code)
 		}
 	}
-	f.now = f.now.Add(30*24*time.Hour + time.Second)
+	f.now = f.now.Add(7*24*time.Hour + time.Second)
 	if code := withCookie(c.Value); code != 401 {
 		t.Fatalf("expired cookie: %d", code)
 	}
@@ -166,4 +165,33 @@ func (k hexKey) Derive(label string) []byte {
 	m := hmac.New(sha256.New, []byte(k))
 	m.Write([]byte(label))
 	return m.Sum(nil)
+}
+
+func TestRequireKeyHSTSOnlyOverTLS(t *testing.T) {
+	f := newAuthFixture(t)
+	for _, scheme := range []string{"http", "https"} {
+		r := httptest.NewRequest("GET", scheme+"://console.example/", nil)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if got := w.Header().Get("Strict-Transport-Security") != ""; got != (scheme == "https") {
+			t.Fatalf("%s HSTS=%v", scheme, got)
+		}
+	}
+}
+
+func TestConsoleBearerRateLimitedBeforeMatch(t *testing.T) {
+	f := newAuthFixture(t)
+	for i := 0; i < 10; i++ {
+		if w := f.do("GET", "/api/v1/status", "", map[string]string{"Authorization": "Bearer wrong"}); w.Code != 401 {
+			t.Fatal(w.Code)
+		}
+	}
+	w := f.do("GET", "/api/v1/status", "", map[string]string{"Authorization": "Bearer " + consoleKey})
+	if w.Code != 429 || w.Header().Get("Retry-After") != "60" {
+		t.Fatal(w.Code, w.Header())
+	}
+	f.now = f.now.Add(time.Minute)
+	if w = f.do("GET", "/api/v1/status", "", map[string]string{"Authorization": "Bearer " + consoleKey}); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
 }
