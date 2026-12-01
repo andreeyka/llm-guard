@@ -36,6 +36,10 @@ type recordingProvider struct {
 func newRecordingProvider(t *testing.T) *recordingProvider {
 	p := &recordingProvider{}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodGet {
+			http.Error(w, "unexpected provider request", http.StatusBadRequest)
+			return
+		}
 		b, _ := io.ReadAll(r.Body)
 		p.mu.Lock()
 		p.requests++
@@ -52,6 +56,35 @@ func (p *recordingProvider) received() (int, [][]byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.requests, p.bodies
+}
+
+func TestRecordingProviderRejectsForeignTraffic(t *testing.T) {
+	p := newRecordingProvider(t)
+	for _, method := range []string{http.MethodConnect, http.MethodHead, http.MethodOptions} {
+		req, err := http.NewRequestWithContext(t.Context(), method, p.URL+"/v1/responses", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d", method, res.StatusCode)
+		}
+	}
+	if n, _ := p.received(); n != 0 {
+		t.Fatalf("foreign requests counted: %d", n)
+	}
+	res, err := http.Post(p.URL+"/v1/responses", "application/json", strings.NewReader(`{"input":"hello"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if n, _ := p.received(); n != 1 {
+		t.Fatalf("POST requests counted: %d", n)
+	}
 }
 
 // startGuardProxy serves addon on a real proxy listener and returns its address.
