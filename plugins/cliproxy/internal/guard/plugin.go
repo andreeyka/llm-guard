@@ -14,12 +14,15 @@ package guard
 
 import (
 	"context"
-	"github.com/andreeyka/llm-guard/console"
+	"errors"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
@@ -368,7 +371,19 @@ func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime
 
 func (c *candidate) fail(err error) {
 	c.err = err
-	c.rt = newRuntime(c.rt.cfg, nil, faultCode(err))
+	code := faultCode(err)
+	c.rt = newRuntime(c.rt.cfg, nil, code)
+	// Rule loading and compilation may carry rule values in nested diagnostics.
+	// Only known filesystem errors and the rule-history open failure are logged
+	// verbatim; all other failures retain their safe fault code.
+	reason := code
+	var pathErr *os.PathError
+	if err != nil && strings.HasPrefix(err.Error(), "rule history: ") {
+		reason = err.Error()
+	} else if errors.As(err, &pathErr) {
+		reason = pathErr.Error()
+	}
+	slog.Error("engine unavailable", "fault", code, "reason", reason)
 }
 func (c *candidate) stage(ctx context.Context) (err error) {
 	defer func() {
