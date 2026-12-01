@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -101,22 +100,10 @@ func (m *Manager) saveManifest(replace *managedSource, next installation) error 
 	if err != nil {
 		return err
 	}
-	dir, err := os.Open(m.packDir())
-	if err != nil {
+	if err := syncDir(m.packDir()); err != nil {
 		return err
 	}
-	defer dir.Close()
-	if err = dir.Sync(); err != nil {
-		return err
-	}
-	if err = writeAtomic(m.packDir(), "installed.json", data); err != nil {
-		return err
-	}
-	// The rename has committed even if the filesystem cannot confirm durability.
-	if err = dir.Sync(); err != nil {
-		slog.Warn("cannot sync rule bundle manifest directory", "error", err)
-	}
-	return nil
+	return writeAtomic(m.packDir(), "installed.json", data)
 }
 
 func (m *Manager) addSource(c rulebundle.Remote, mode string, remote bool) error {

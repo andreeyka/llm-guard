@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/andreeyka/llm-guard/engine"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -218,7 +219,7 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged)
+		defer removeStaged(staged)
 	}
 	if err := checkFileHash(path, next.in.files[key], ErrConsoleChanged); err != nil {
 		return err
@@ -229,8 +230,12 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 		}
 	}
 	if staged == "" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else {
+			syncInstalledDir(m.ruleDir)
 		}
 		delete(next.in.files, key)
 		return nil
@@ -238,6 +243,7 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 	if err := os.Rename(staged, path); err != nil {
 		return err
 	}
+	syncInstalledDir(m.ruleDir)
 	next.in.files[key] = digest(next.in.console)
 	return nil
 }
@@ -545,13 +551,39 @@ func writeAtomic(dir, name string, data []byte) error {
 	return replaceAtomic(dir, name, data, 0600)
 }
 
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// A committed change must still be published when durability cannot be confirmed.
+func syncInstalledDir(dir string) {
+	if err := syncDir(dir); err != nil {
+		slog.Warn("cannot sync rule directory", "directory", dir, "error", err)
+	}
+}
+
+func removeStaged(path string) {
+	if err := os.Remove(path); err == nil {
+		syncInstalledDir(filepath.Dir(path))
+	}
+}
+
 func replaceAtomic(dir, name string, data []byte, mode os.FileMode) error {
 	staged, err := stageFile(dir, data, mode)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staged)
-	return os.Rename(staged, filepath.Join(dir, name))
+	defer removeStaged(staged)
+	if err := os.Rename(staged, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	syncInstalledDir(dir)
+	return nil
 }
 
 func stageFile(dir string, data []byte, mode os.FileMode) (string, error) {
