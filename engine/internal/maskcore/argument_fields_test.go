@@ -159,12 +159,12 @@ func TestFieldRulePolicy(t *testing.T) {
 			t.Fatalf("observed %+v", observed)
 		}
 		for _, raw := range []string{`{"metadata":{"user_name":"sensitive"}}`, `{"metadata":{"tz":"PST"}}`} {
-			if RevealsNothing(t.Context(), engine, []byte(raw), &tr, 1<<20) {
+			if RevealsNothing(t.Context(), engine, []byte(raw), &tr, 1<<20, domain.DefaultWorkLimits()) {
 				t.Fatalf("retained original argument in private journal: %s", raw)
 			}
 		}
 		masked := `{"metadata":{"user_name":"` + string(tr.Occurrences[0].Replacement) + `","tz":"EST"}}`
-		if !RevealsNothing(t.Context(), engine, []byte(masked), &tr, 1<<20) {
+		if !RevealsNothing(t.Context(), engine, []byte(masked), &tr, 1<<20, domain.DefaultWorkLimits()) {
 			t.Fatalf("missing safe masked copy: %s", masked)
 		}
 	}

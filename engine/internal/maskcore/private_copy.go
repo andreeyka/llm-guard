@@ -22,30 +22,38 @@ var ErrRevealLimit = errors.New("body exceeds the private copy limit")
 // wire, with the same rules and field context as the request itself. Aliases
 // the turn issued are its own output and do not count. A body whose fields
 // hold more than limit bytes of text is not read and reveals too much.
-func RevealsNothing(ctx context.Context, engine *detect.Engine, body []byte, turn *Turn, limit int) bool {
-	found, err := Reveals(ctx, engine, body, turn, limit)
+func RevealsNothing(ctx context.Context, engine *detect.Engine, body []byte, turn *Turn, limit int, limits domain.WorkLimits) bool {
+	found, err := Reveals(ctx, engine, body, turn, limit, limits)
 	return err == nil && !found
 }
 
 // Reveals is RevealsNothing that tells a finding apart from a failure: a
 // body it cannot read, parse or fit in the budget returns an error, never
 // "nothing found". A body over limit bytes of text is ErrRevealLimit.
-func Reveals(ctx context.Context, engine *detect.Engine, body []byte, turn *Turn, limit int) (bool, error) {
+func Reveals(ctx context.Context, engine *detect.Engine, body []byte, turn *Turn, limit int, limits domain.WorkLimits) (bool, error) {
 	var reader Turn
 	if turn != nil {
 		reader = Turn{Endpoint: turn.Endpoint, issued: payload.NewAliasMatcher(turn.AliasForms())}
 	}
-	var budget domain.WorkBudget
+	engines := []*detect.Engine{engine}
+	if observer := engine.Observer(); observer != nil {
+		engines = append(engines, observer)
+	}
+	budgets := make([]*domain.WorkBudget, len(engines))
+	for i := range engines {
+		var err error
+		budgets[i], err = domain.NewWorkBudget(limits)
+		if err != nil {
+			return false, err
+		}
+	}
 	remaining := limit
 	err := protocol.VisitJSON(body, func(f protocol.Field) error {
 		if remaining -= len(f.Text); remaining < 0 {
 			return ErrRevealLimit
 		}
-		for _, e := range []*detect.Engine{engine, engine.Observer()} {
-			if e == nil {
-				continue
-			}
-			scan, err := reader.read(ctx, e, f, &budget)
+		for i, e := range engines {
+			scan, err := reader.read(ctx, e, f, budgets[i])
 			if err != nil {
 				return err
 			}

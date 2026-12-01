@@ -1,7 +1,10 @@
 package catalog
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"regexp"
 	"strings"
@@ -68,8 +71,10 @@ func (e Exception) Compile(index int) (*regexp.Regexp, error) {
 
 // DecodeException reads one console entry with the same schema as a project layer.
 func DecodeException(data []byte) (Exception, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) != 1 {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var doc, trailing yaml.Node
+	if err := decoder.Decode(&doc); err != nil || len(doc.Content) != 1 || !errors.Is(decoder.Decode(&trailing), io.EOF) {
 		return Exception{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "exceptions[0]"}
 	}
 	return decodeException(doc.Content[0], 0)

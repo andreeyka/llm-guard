@@ -1099,7 +1099,7 @@ func (x *Exchange) event(ctx context.Context, kind, stage string, responseHits [
 	}
 	c := &Capture{OriginalsOmitted: cp.Mode != CaptureOriginals, FindingsTruncated: truncated}
 	check := func(body []byte) bool {
-		found, err := maskcore.Reveals(ctx, p.set.Engine, body, &x.turn, int(min(cp.MaxBodyBytes, uint64(maxInt/2)))*2)
+		found, err := maskcore.Reveals(ctx, p.set.Engine, body, &x.turn, int(min(cp.MaxBodyBytes, uint64(maxInt/2)))*2, p.work.Limits(len(body)))
 		return err == nil && !found
 	}
 	for i, dst := range []*CapturedBody{&c.OriginalRequest, &c.ProtectedRequest, &c.ReceivedResponse, &c.ClientResponse} {

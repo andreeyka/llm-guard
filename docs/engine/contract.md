@@ -102,6 +102,10 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 | `ProviderCredentials` | `allow` (пусто) или `block`; см. «Запрос» |
 
 Compile никогда не читает рабочий каталог и не скачивает правила.
+Слой `console-rules.yaml`, если задан, должен быть единственным с таким именем
+и последним в `Layers`; иначе возвращается `invalid_policy`. Проверка примеров
+при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
+правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
 `Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
 политики (Mode, Style, Failure, Budget, Capture, ProviderCredentials). Это
 ревизия политики данных. Ревизия исходников control — `rules.Set.Revision`, см.
@@ -446,8 +450,16 @@ data; `MemoryStore` кодека не требует.
   применяет scope буквально; `SelectorOnlySample` — без контекста, с
   `SampleSelector{Keys,Structure}` правила, scope не применяется. Смешение
   Document и Sample — `invalid_input`. Образцы тратят бюджет политики.
+- `RuleYAML` в Editor и HitExampleRequest ограничен `Budget.MaxBodyBytes`;
+  превышение — `invalid_input`. Examples и Draft проверяют отмену контекста
+  перед каждым кейсом. Поиск составного совпадения для сниппета ограничен
+  окном вокруг находки, размер которого определяется лимитом контекста.
+- PrivateCopy и проверка захвата без оригиналов тратят бюджет политики,
+  рассчитанный по размеру тела; основной детектор и наблюдатель получают
+  независимые бюджеты, каждый общий для всех JSON-полей тела.
 - Поле, чей бюджет кончился, получает `Coverage{Complete:false}`; в Examples это
-  отказ операции. `Accepted=false` или Fault запрещают считать пустые находки
+  отказ операции с исходным кодом причины, а не всегда `work_budget_exceeded`.
+  `Accepted=false` или Fault запрещают считать пустые находки
   отсутствием секретов.
 - `Diagnostic{Code, Field, Rule, File, Detail, Message}` — в
   `EditorResult.Diagnostics` и `Fault.Diagnostics` (Compile/New/Reload). Message и
