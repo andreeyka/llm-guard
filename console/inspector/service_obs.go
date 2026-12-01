@@ -388,7 +388,7 @@ func (s *Services) Alerts(ctx context.Context, req console.Request) (console.Ale
 	}
 	st := s.h.alerts()
 	out := console.AlertsStatus{Meta: s.meta(), Active: st.Active, Alerts: []console.Alert{},
-		Webhook: console.WebhookStatus{Configured: st.Webhook.Configured, Failures: st.Webhook.Failures, LastError: st.Webhook.LastError}}
+		Webhook: console.WebhookStatus{Configured: st.Webhook.Configured, Failures: st.Webhook.Failures, LastError: st.Webhook.LastError, LastErrorAt: st.Webhook.LastErrorAt, LastSuccessAt: st.Webhook.LastSuccessAt}}
 	for _, a := range st.Alerts {
 		out.Alerts = append(out.Alerts, console.Alert{Kind: a.Kind, Rule: a.Rule, Severity: a.Severity, Message: a.Message, At: a.At.UTC(), Resolved: a.Resolved})
 	}
