@@ -150,7 +150,8 @@ func (s *Services) changed(a *applied) console.ChangeResult {
 }
 
 func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Catalog, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpRulesCatalog); err != nil {
+	p, err := s.authorize(ctx, req.Meta, console.OpRulesCatalog)
+	if err != nil {
 		return console.Catalog{}, err
 	}
 	rows, err := s.h.reader.Rules(ctx)
@@ -159,6 +160,9 @@ func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Ca
 	}
 	out := console.Catalog{Meta: s.meta(), Revision: s.revision(), Rules: make([]console.Rule, 0, len(rows))}
 	for _, r := range rows {
+		if !r.Active {
+			r.Revision = visiblePolicyRevision(r.Revision, has(p, console.ScopeReveal))
+		}
 		rule := console.Rule{ID: r.ID, Revision: r.Revision, Version: r.Version, Title: r.Title, Category: r.Category,
 			Scope: console.RuleScope{Endpoints: nonNil(r.Scope.Endpoints), Paths: nonNil(r.Scope.Paths), ExcludePaths: nonNil(r.Scope.ExcludePaths)},
 			Tags:  nonNil(r.Tags), Types: nonNil(r.Types), Pack: r.Pack, Set: r.Set, File: r.File,

@@ -63,6 +63,21 @@ func spanOf(start, end int, present bool) *console.Span {
 	return &console.Span{Start: start, End: end}
 }
 
+// visiblePolicyRevision keeps legacy unsalted identities behind reveal.
+// Salted policy identities have an explicit format marker, including history.
+func visiblePolicyRevision(revision string, reveal bool) string {
+	if reveal || strings.HasPrefix(revision, "s1-") {
+		return revision
+	}
+	return ""
+}
+
+func visibleHitRevisions(h journal.Hit, reveal bool) journal.Hit {
+	h.Revision = visiblePolicyRevision(h.Revision, reveal)
+	h.SourceRevision = visiblePolicyRevision(h.SourceRevision, reveal)
+	return h
+}
+
 func hitOf(flow string, h journal.Hit, revealed bool) console.Hit {
 	out := console.Hit{ID: h.ID, FlowID: cmpOr(h.FlowID, flow), Direction: h.Direction, RuleID: h.RuleID, Revision: h.Revision,
 		Type: h.Type, Replacement: h.Replacement, SourceID: h.SourceID, SourceFlowID: h.SourceFlowID,
@@ -120,7 +135,8 @@ func (s *Services) RequestSizeStats(ctx context.Context, req console.Request) (c
 }
 
 func (s *Services) Flows(ctx context.Context, q console.FlowQuery) (console.Page[console.FlowSummary], error) {
-	if _, err := s.authorize(ctx, q.Meta, console.OpJournalFlows); err != nil {
+	p, err := s.authorize(ctx, q.Meta, console.OpJournalFlows)
+	if err != nil {
 		return console.Page[console.FlowSummary]{}, err
 	}
 	limit, err := pageLimit(q.PageQuery, journal.MaxPage)
@@ -138,6 +154,7 @@ func (s *Services) Flows(ctx context.Context, q console.FlowQuery) (console.Page
 	}
 	out := console.Page[console.FlowSummary]{Meta: s.meta(), Items: make([]console.FlowSummary, 0, len(rows.Items)), Next: s.cursor(scope, rows.Next)}
 	for _, r := range rows.Items {
+		r.Revision = visiblePolicyRevision(r.Revision, has(p, console.ScopeReveal))
 		out.Items = append(out.Items, summaryOf(r))
 	}
 	return out, nil
@@ -175,6 +192,11 @@ func (s *Services) flowRecord(ctx context.Context, meta console.Meta, op console
 		ctx = journal.WithoutOriginals(ctx)
 	}
 	r, err := s.h.reader.Flow(ctx, flow)
+	r.Revision = visiblePolicyRevision(r.Revision, has(p, console.ScopeReveal))
+	r.Hits = slices.Clone(r.Hits)
+	for i := range r.Hits {
+		r.Hits[i] = visibleHitRevisions(r.Hits[i], has(p, console.ScopeReveal))
+	}
 	return r, p, mapped(err)
 }
 
@@ -291,7 +313,8 @@ func messageOf(m Message) console.Message {
 }
 
 func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.Page[console.Hit], error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpJournalHits, revealScope(req.Reveal)...); err != nil {
+	p, err := s.authorize(ctx, req.Meta, console.OpJournalHits, revealScope(req.Reveal)...)
+	if err != nil {
 		return console.Page[console.Hit]{}, err
 	}
 	limit, err := pageLimit(req.PageQuery, journal.MaxPage)
@@ -314,7 +337,7 @@ func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.P
 	}
 	out := console.Page[console.Hit]{Meta: s.meta(), Items: make([]console.Hit, 0, len(rows.Items)), Next: s.cursor(scope, rows.Next)}
 	for _, h := range rows.Items {
-		out.Items = append(out.Items, hitOf(h.FlowID, h, req.Reveal))
+		out.Items = append(out.Items, hitOf(h.FlowID, visibleHitRevisions(h, has(p, console.ScopeReveal)), req.Reveal))
 	}
 	return out, nil
 }

@@ -35,6 +35,8 @@ type Snapshot struct {
 	Endpoints *endpoints.Catalog
 
 	in inputs
+	// revisionSalt is private control metadata, not a rule or engine setting.
+	revisionSalt []byte
 }
 
 // inputs is everything a snapshot is built from, as read from disk.
@@ -560,7 +562,7 @@ func (m *Manager) recordChange(c Change) {
 // the bundles and project layers in order, then the console layer. Layer names
 // are logical (pack/file), never host paths.
 func (s *Snapshot) Spec() engine.PolicySpec {
-	spec := engine.PolicySpec{Builtins: rules.FS}
+	spec := engine.PolicySpec{Builtins: rules.FS, RevisionSalt: slices.Clone(s.revisionSalt)}
 	for _, f := range slices.Concat(s.in.bundles, s.in.layers) {
 		name := f.Name
 		if f.Pack != "" {
@@ -585,7 +587,7 @@ func (m *Manager) build(in inputs) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Snapshot{Set: *set, Endpoints: in.routes, in: in}, nil
+	return &Snapshot{Set: *set, Endpoints: in.routes, in: in, revisionSalt: slices.Clone(m.salt)}, nil
 }
 
 // Watch reloads the rules when their files change on disk, checking every

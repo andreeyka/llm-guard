@@ -507,6 +507,7 @@ func (m *Manager) draftFrom(snap *Snapshot, source []byte, replaces rules.RuleID
 	if err != nil {
 		return nil, err
 	}
+	alone.RevisionSalt = slices.Clone(snap.revisionSalt)
 	return &Draft{Rule: rule, Candidate: next, Current: snap, Alone: alone, previous: snap, next: next}, nil
 }
 

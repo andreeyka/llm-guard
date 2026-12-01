@@ -30,6 +30,23 @@ func TestRevisionSaltPersistenceAndIsolation(t *testing.T) {
 	if m.Snapshot().Revision != again.Snapshot().Revision {
 		t.Fatal("restart changed revision")
 	}
+	draft, err := m.Draft([]byte(inventory), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, salt := range [][]byte{draft.Current.Spec().RevisionSalt, draft.Candidate.Spec().RevisionSalt, draft.Alone.RevisionSalt} {
+		if !bytes.Equal(salt, b) {
+			t.Fatal("draft policy lost instance salt")
+		}
+	}
+	spec := m.Snapshot().Spec()
+	if !bytes.Equal(spec.RevisionSalt, b) {
+		t.Fatal("policy spec lost persisted salt")
+	}
+	spec.RevisionSalt[0] ^= 1
+	if !bytes.Equal(m.Snapshot().Spec().RevisionSalt, b) {
+		t.Fatal("policy spec exposed mutable snapshot salt")
+	}
 	other, err := New(t.TempDir(), false)
 	if err != nil {
 		t.Fatal(err)
