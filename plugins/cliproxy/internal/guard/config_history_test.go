@@ -12,6 +12,7 @@ func TestConfigHistoryMaxBytes(t *testing.T) {
 		invalid bool
 	}{
 		{"", 256 << 20, false},
+		{"history: {store: memory}", 256 << 20, false},
 		{"history: {store: memory, max_bytes: 4096}", 4096, false},
 		{"history: {store: memory, max_bytes: 0}", 0, true},
 		{"history: {store: memory, max_bytes: -1}", 0, true},
