@@ -75,6 +75,7 @@ type Plugin struct {
 	gate     sync.Mutex
 	draining bool
 	retired  map[*runtime]struct{} // replaced runtimes still holding slots
+	retireWG sync.WaitGroup        // tracks background retire goroutines
 
 	table    *table
 	counters *counters
@@ -268,8 +269,9 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	// (review: a rejected candidate must not switch audit or the journal).
 	p.startReaper()
 	var err error
+	var detachedJournal Journal
 	if accepted {
-		p.applyJournal(next.cfg)
+		p.applyAudit(next.cfg)
 		err = portalErr
 		if err == nil {
 			pctx, pcancel := context.WithTimeout(ctx, next.cfg.Limits.DrainTimeout)
@@ -283,20 +285,42 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 			}
 			rcancel()
 		}
+		if next.cfg.Journal.Store == journalOff {
+			detachedJournal = p.detachJournal()
+		}
 	}
 	if accepted && prev != next {
 		replaced := previousPortal != nil && previousPortal != p.currentPortal()
+		var portalIdle chan struct{}
+		portalBusy := false
+		if replaced {
+			previousPortal.mu.Lock()
+			portalIdle = previousPortal.idle
+			portalBusy = previousPortal.active > 0
+			previousPortal.mu.Unlock()
+		}
+		var deferredJournal Journal
+		if detachedJournal != nil {
+			if portalBusy {
+				deferredJournal = detachedJournal
+			} else {
+				closeJournalHandle(detachedJournal)
+			}
+			detachedJournal = nil
+		}
+		p.retireWG.Add(1)
 		spawn(p.counters.inc, "retire", func() {
-			if replaced {
-				previousPortal.mu.Lock()
-				idle := previousPortal.idle
-				previousPortal.mu.Unlock()
-				if idle != nil {
-					<-idle
-				}
+			defer p.retireWG.Done()
+			if replaced && portalIdle != nil {
+				<-portalIdle
+			}
+			if deferredJournal != nil {
+				closeJournalHandle(deferredJournal)
 			}
 			p.retire(prev)
 		})
+	} else if detachedJournal != nil {
+		closeJournalHandle(detachedJournal)
 	}
 	if accepted {
 		p.portalMu.Lock()
@@ -336,7 +360,8 @@ func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime
 				err = &engine.Fault{Code: "engine_panic"}
 			}
 		}()
-		if prev.ready() {
+		journalMissing := cfg.Journal.Store != journalOff && !p.hasJournal()
+		if prev.ready() && !journalMissing {
 			var reused bool
 			c.prep, reused, err = prev.eng.Prepare(ctx, cfg)
 			if err != nil {
@@ -617,8 +642,32 @@ func (p *Plugin) Shutdown() (drained bool) {
 	p.gate.Lock()
 	rt := p.runtime()
 	p.rt.Store(newRuntime(rt.cfg, nil, "shut_down"))
+	closeCurrent := rt.ready()
+	if closeCurrent {
+		for other := range p.retired {
+			if other != nil && other.eng == rt.eng {
+				closeCurrent = false
+				break
+			}
+		}
+	}
 	p.gate.Unlock()
-	rt.close(limits.CleanupTimeout)
+	if closeCurrent {
+		rt.close(limits.CleanupTimeout)
+	}
+	retiredDone := make(chan struct{})
+	spawn(p.counters.inc, "shutdown_wait", func() {
+		p.retireWG.Wait()
+		close(retiredDone)
+	})
+	timer := time.NewTimer(limits.CleanupTimeout)
+	defer timer.Stop()
+	select {
+	case <-retiredDone:
+	case <-timer.C:
+		p.counters.inc("shutdown_undrained")
+		return false
+	}
 	p.closeJournal()
 	return true
 }
@@ -633,7 +682,7 @@ func (p *Plugin) retire(rt *runtime) {
 		delete(p.retired, rt)
 		p.gate.Unlock()
 	}()
-	t := time.NewTicker(50 * time.Millisecond)
+	t := time.NewTicker(5 * time.Millisecond)
 	defer t.Stop()
 	for rt.active() > 0 {
 		<-t.C
@@ -646,7 +695,7 @@ func (p *Plugin) retire(rt *runtime) {
 		delete(p.retired, rt)
 		used := rt.ready() && p.runtime().eng == rt.eng
 		for other := range p.retired {
-			used = used || other.eng == rt.eng && rt.ready()
+			used = used || other != nil && other.eng == rt.eng && rt.ready()
 		}
 		return used
 	}()

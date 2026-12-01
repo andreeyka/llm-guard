@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -648,5 +649,237 @@ func TestReconfigureFailedFactoryPreservesSharedEngine(t *testing.T) {
 	h.register("mode: redact\n")
 	if h.p.runtime() != prev || h.eng.closed.Load() {
 		t.Fatal("factory failure closed the running engine")
+	}
+}
+
+type noopPrepared struct{}
+
+func (noopPrepared) Stage(context.Context) error { return nil }
+func (noopPrepared) Commit() error               { return nil }
+func (noopPrepared) Close()                      {}
+
+type countingCloseEngine struct {
+	fakeEngine
+	reuse        bool
+	closeCalls   atomic.Int32
+	closeEntered chan struct{}
+	closeRelease chan struct{}
+	enterOnce    sync.Once
+}
+
+func (e *countingCloseEngine) Prepare(context.Context, Config) (Prepared, bool, error) {
+	if e.reuse {
+		return noopPrepared{}, true, nil
+	}
+	return nil, false, nil
+}
+
+func (e *countingCloseEngine) Close(ctx context.Context) error {
+	e.closeCalls.Add(1)
+	if e.closeEntered != nil {
+		e.enterOnce.Do(func() { close(e.closeEntered) })
+	}
+	if e.closeRelease != nil {
+		<-e.closeRelease
+	}
+	return e.fakeEngine.Close(ctx)
+}
+
+func TestShutdownAfterInPlaceReconfigureClosesSharedEngineOnce(t *testing.T) {
+	for range 30 {
+		eng := &countingCloseEngine{reuse: true}
+		p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
+		dir := t.TempDir()
+		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: mask\n"), SchemaVersion: 11}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\n"), SchemaVersion: 11}); err != nil {
+			t.Fatal(err)
+		}
+		if !p.Shutdown() {
+			t.Fatal("Shutdown returned false")
+		}
+		if got := eng.closeCalls.Load(); got != 1 {
+			t.Fatalf("shared engine Close calls = %d, want 1", got)
+		}
+	}
+
+	// Deterministic overlap: hold previousPortal so retire(prev) still keeps prev in p.retired when Shutdown swaps p.rt.
+	eng := &countingCloseEngine{reuse: true}
+	p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
+	dir := t.TempDir()
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: mask\nlimits: {drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	// Install a dummy portalMount that stays active across the in-place reconfigure so retire(prev) blocks on <-portalIdle.
+	idle := make(chan struct{})
+	pm := &portalMount{active: 1, idle: idle}
+	p.portalMu.Lock()
+	p.portal = pm
+	p.portalMu.Unlock()
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	shutdownDone := make(chan bool, 1)
+	spawn(nil, "test_rm11_inplace_shutdown", func() {
+		shutdownDone <- p.Shutdown()
+	})
+	// Shutdown must wait for retire(prev) before returning, and must not close the shared engine itself.
+	select {
+	case ok := <-shutdownDone:
+		t.Fatalf("Shutdown returned early (%v) while retire goroutine was still pending", ok)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if got := eng.closeCalls.Load(); got != 0 {
+		t.Fatalf("shared engine closed prematurely: %d", got)
+	}
+	pm.leave()
+	select {
+	case ok := <-shutdownDone:
+		if !ok {
+			t.Fatal("Shutdown returned false after retire unblocked")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not complete after retire unblocked")
+	}
+	if got := eng.closeCalls.Load(); got != 1 {
+		t.Fatalf("shared engine Close calls = %d, want 1", got)
+	}
+}
+
+func TestShutdownWaitsForRetiredEngineClose(t *testing.T) {
+	eng1 := &countingCloseEngine{closeEntered: make(chan struct{}), closeRelease: make(chan struct{})}
+	eng2 := &countingCloseEngine{}
+	release1 := sync.OnceFunc(func() { close(eng1.closeRelease) })
+	defer release1()
+
+	var n atomic.Int32
+	p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) {
+		if n.Add(1) == 1 {
+			return eng1, nil
+		}
+		return eng2, nil
+	}})
+	dir := t.TempDir()
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-eng1.closeEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retire did not start closing eng1")
+	}
+	shutdownDone := make(chan bool, 1)
+	spawn(nil, "test_rm11_replace_shutdown", func() {
+		shutdownDone <- p.Shutdown()
+	})
+	select {
+	case ok := <-shutdownDone:
+		t.Fatalf("Shutdown returned %v before retired engine finished closing", ok)
+	case <-time.After(50 * time.Millisecond):
+	}
+	release1()
+	select {
+	case ok := <-shutdownDone:
+		if !ok {
+			t.Fatal("Shutdown returned false after retired engine closed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not finish after retired engine closed")
+	}
+	if eng1.closeCalls.Load() != 1 || eng2.closeCalls.Load() != 1 {
+		t.Fatalf("close counts: eng1=%d eng2=%d, want 1,1", eng1.closeCalls.Load(), eng2.closeCalls.Load())
+	}
+}
+
+func TestShutdownReturnsFalseWhenRetireExceedsCleanupTimeout(t *testing.T) {
+	eng1 := &countingCloseEngine{closeEntered: make(chan struct{}), closeRelease: make(chan struct{})}
+	eng2 := &countingCloseEngine{}
+	release1 := sync.OnceFunc(func() { close(eng1.closeRelease) })
+	defer release1()
+
+	var n atomic.Int32
+	p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) {
+		if n.Add(1) == 1 {
+			return eng1, nil
+		}
+		return eng2, nil
+	}})
+	dir := t.TempDir()
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {cleanup_timeout: 30ms}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {cleanup_timeout: 30ms}\n"), SchemaVersion: 11}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-eng1.closeEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retire did not start closing eng1")
+	}
+	if p.Shutdown() {
+		t.Fatal("Shutdown returned true while retired engine close hung beyond cleanup_timeout")
+	}
+	if p.counters.get("shutdown_undrained") == 0 {
+		t.Fatal("missing shutdown_undrained counter")
+	}
+	release1()
+	waitLifecycle(t, eng1.closed.Load)
+	if !p.Shutdown() {
+		t.Fatal("second Shutdown after retired engine finished returned false")
+	}
+}
+
+func TestReconfigureRecoversFailedJournalAndRejectsAuditRequiredWhenMissing(t *testing.T) {
+	var allowOpen atomic.Bool
+	var opened atomic.Pointer[countingJournal]
+	if err := RegisterJournal("rm13-recoverable", func(context.Context, JournalSpec) (Journal, error) {
+		if !allowOpen.Load() {
+			return nil, os.ErrPermission
+		}
+		j := &countingJournal{}
+		opened.Store(j)
+		return j, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := newRealHarness(t, "journal: {store: rm13-recoverable}\n")
+	if !h.p.runtime().ready() {
+		t.Fatalf("startup with optional audit failed: %+v", h.p.Status())
+	}
+	if st := h.p.Status().Journal; st.Open || st.Fault != "journal_unavailable" {
+		t.Fatalf("unexpected startup journal status: %+v", st)
+	}
+
+	// Same-key reconfigure enabling audit_required while journal is still broken must be rejected.
+	prev := h.p.runtime()
+	h.register("journal: {store: rm13-recoverable}\nfailure: {audit_required: true}\n")
+	if h.p.runtime() != prev {
+		t.Fatal("reconfigure accepted audit_required: true with nil journal")
+	}
+	if h.p.runtime().cfg.Failure.AuditRequired || h.p.events.sync.Load() {
+		t.Fatal("audit_required enabled despite unavailable journal")
+	}
+	if h.p.counters.get("reconfigure_rejected:journal_unavailable") != 1 {
+		t.Fatalf("expected reconfigure_rejected:journal_unavailable counter, got %d", h.p.counters.get("reconfigure_rejected:journal_unavailable"))
+	}
+
+	// Fixing permissions and reconfiguring with the exact same config must recover the journal.
+	allowOpen.Store(true)
+	h.register("journal: {store: rm13-recoverable}\n")
+	if st := h.p.Status().Journal; !st.Open || st.Fault != "" {
+		t.Fatalf("journal did not recover on same-key reconfigure: %+v", st)
+	}
+	if opened.Load() == nil || !h.p.hasJournal() {
+		t.Fatal("recovered journal handle missing")
+	}
+
+	// Now that the journal is open, enabling audit_required succeeds.
+	h.register("journal: {store: rm13-recoverable}\nfailure: {audit_required: true}\n")
+	if !h.p.runtime().cfg.Failure.AuditRequired || !h.p.events.sync.Load() || !h.p.Status().Journal.Open {
+		t.Fatalf("audit_required did not activate after journal recovery: %+v", h.p.Status())
 	}
 }

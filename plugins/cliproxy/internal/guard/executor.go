@@ -69,11 +69,17 @@ func (p *Plugin) claimExchange(ctx context.Context, r executorRequest) (*entry, 
 	case claimConflict:
 		return nil, nil, p.execRefusal(http.StatusConflict, codeDoubleExecution, "the exchange is already being executed")
 	}
+	keep := false
+	defer func() {
+		if !keep {
+			p.table.release(e)
+		}
+	}()
 	body, perr := p.authorize(ctx, e, r)
 	if perr != nil {
-		p.table.release(e)
 		return nil, nil, perr
 	}
+	keep = true
 	return e, body, nil
 }
 

@@ -39,15 +39,17 @@ func (m *portalMount) verdictLocked() routeVerdict {
 }
 
 // Credentials are used transiently and never stored, logged or sent off-origin.
-type probeCredential struct{ header, value string }
+type probeHeader struct{ name, value string }
+type probeCredential []probeHeader
 
 func probeCredentialFrom(h http.Header) (probeCredential, bool) {
+	var out probeCredential
 	for _, name := range []string{"Authorization", "X-Management-Key"} {
 		if value := h.Get(name); value != "" {
-			return probeCredential{name, value}, true
+			out = append(out, probeHeader{name, value})
 		}
 	}
-	return probeCredential{}, false
+	return out, len(out) > 0
 }
 
 // Stock CPA cannot acknowledge registration. The first authenticated management
@@ -88,7 +90,9 @@ func (m *portalMount) checkRoutes(parent context.Context, cred probeCredential) 
 			failed = true
 			continue
 		}
-		req.Header.Set(cred.header, cred.value)
+		for _, h := range cred {
+			req.Header.Set(h.name, h.value)
+		}
 		req.Header.Set("X-LLMGuard-Route-Probe", m.probe)
 		resp, err := client.Do(req)
 		if err != nil {

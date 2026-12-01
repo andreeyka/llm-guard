@@ -13,11 +13,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
 	cj "github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/engine"
 )
 
 func TestPortalRejectionLogsSafeReasonOnce(t *testing.T) {
@@ -346,5 +348,171 @@ func testPL3Drain(t *testing.T, timeout time.Duration, force, canceledParent boo
 	}
 	if h.p.currentPortal() != nil {
 		t.Fatal("portal retained after failure")
+	}
+}
+
+type trackedPortalJournal struct {
+	store  *cj.Store
+	closed atomic.Bool
+}
+
+func (j *trackedPortalJournal) Store() *cj.Store                         { return j.store }
+func (j *trackedPortalJournal) Emit(context.Context, engine.Event) error { return nil }
+func (j *trackedPortalJournal) EmitDurable(context.Context, engine.Event) error {
+	return nil
+}
+func (j *trackedPortalJournal) Fingerprinter() engine.Fingerprinter { return nil }
+func (j *trackedPortalJournal) Dropped() uint64                     { return 0 }
+func (j *trackedPortalJournal) Close() error {
+	j.closed.Store(true)
+	return j.store.Close()
+}
+
+type journalReadSlowService struct {
+	store   *cj.Store
+	entered chan struct{}
+	release chan struct{}
+	readErr chan error
+}
+
+func (s *journalReadSlowService) Call(ctx context.Context, r console.OperationRequest) (console.OperationResponse, error) {
+	if r.Operation == console.OpCapabilitiesGet {
+		return console.OperationResponse{Body: []byte(`{"operations":["status.get"]}`)}, nil
+	}
+	close(s.entered)
+	<-s.release
+	// ForceClose cancels the listener's request context on drain timeout; use
+	// WithoutCancel to verify the underlying SQLite journal DB is still open.
+	_, err := s.store.Flows(context.WithoutCancel(ctx), cj.FlowQuery{Limit: 10})
+	s.readErr <- err
+	if err != nil {
+		return console.OperationResponse{}, err
+	}
+	return console.OperationResponse{Body: []byte(`{}`)}, nil
+}
+
+func TestPortalJournalRemainsOpenUntilInFlightHandlerFinishes(t *testing.T) {
+	for _, drainTimeout := range []bool{false, true} {
+		name := "graceful_drain"
+		if drainTimeout {
+			name = "drain_timeout_and_reopen"
+		}
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var opened []*trackedPortalJournal
+			storeName := "rh8-" + name
+			_ = RegisterJournal(storeName, func(context.Context, JournalSpec) (Journal, error) {
+				s, err := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+				if err != nil {
+					return nil, err
+				}
+				j := &trackedPortalJournal{store: s}
+				mu.Lock()
+				opened = append(opened, j)
+				mu.Unlock()
+				return j, nil
+			})
+			t.Setenv("RH8_KEY", strings.Repeat("k", 32))
+			timeout := "2s"
+			if drainTimeout {
+				timeout = "30ms"
+			}
+			portalCfg := fmt.Sprintf("journal: {store: %s}\nlimits: {drain_timeout: %s}\nportal: {enabled: true, instance_id: test, listen: '127.0.0.1:0', listener_url: 'http://127.0.0.1:19081/console/', management_origin: 'https://cpa.test', key_env: RH8_KEY}\n", storeName, timeout)
+			h := newHarness(t, portalCfg)
+			m := h.p.currentPortal()
+			if m == nil {
+				t.Fatal("missing portal", h.p.Status())
+			}
+			mu.Lock()
+			firstJournal := opened[0]
+			mu.Unlock()
+			svc := &journalReadSlowService{
+				store:   firstJournal.store,
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+				readErr: make(chan error, 1),
+			}
+			release := sync.OnceFunc(func() { close(svc.release) })
+			defer release()
+			m.service.replace(svc, h.p.runtime())
+
+			reqDone := make(chan struct{})
+			spawn(h.p.counters.inc, "rh8-client", func() {
+				defer close(reqDone)
+				req, _ := http.NewRequest("GET", "http://"+m.listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+				req.Header.Set("Authorization", "Bearer "+strings.Repeat("k", 32))
+				resp, err := http.DefaultClient.Do(req)
+				if err == nil {
+					resp.Body.Close()
+				}
+			})
+			select {
+			case <-svc.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("portal handler did not enter")
+			}
+
+			reconfigDone := make(chan struct{})
+			spawn(h.p.counters.inc, "rh8-reconfig", func() {
+				defer close(reconfigDone)
+				h.register(fmt.Sprintf("journal: {store: off}\nlimits: {drain_timeout: %s}\nportal: {enabled: false}\n", timeout))
+			})
+
+			if !drainTimeout {
+				// Reconfigure must wait for the in-flight portal handler rather than closing the journal early.
+				select {
+				case <-reconfigDone:
+					t.Fatal("reconfigure finished before in-flight portal handler drained")
+				case <-time.After(50 * time.Millisecond):
+				}
+				if firstJournal.closed.Load() {
+					t.Fatal("journal closed while portal handler was still in flight")
+				}
+				release()
+				select {
+				case <-reconfigDone:
+				case <-time.After(3 * time.Second):
+					t.Fatal("reconfigure did not finish after portal handler released")
+				}
+			} else {
+				// Drain times out, reconfigure returns, but the detached journal must stay open until the handler exits.
+				select {
+				case <-reconfigDone:
+				case <-time.After(3 * time.Second):
+					t.Fatal("reconfigure did not return after drain timeout")
+				}
+				if firstJournal.closed.Load() {
+					t.Fatal("journal closed before timed-out portal handler finished")
+				}
+				// Re-opening a fresh journal before the old handler finishes must not be closed by the old retire goroutine.
+				h.register(fmt.Sprintf("journal: {store: %s}\nlimits: {drain_timeout: %s}\nportal: {enabled: false}\n", storeName, timeout))
+				mu.Lock()
+				if len(opened) < 2 {
+					mu.Unlock()
+					t.Fatal("expected second journal to open after re-enabling")
+				}
+				secondJournal := opened[1]
+				mu.Unlock()
+				if firstJournal.closed.Load() {
+					t.Fatal("first journal closed prematurely while old portal handler was still running")
+				}
+				release()
+				waitLifecycle(t, firstJournal.closed.Load)
+				if secondJournal.closed.Load() || !h.p.hasJournal() {
+					t.Fatal("re-opened journal was closed by old retire goroutine")
+				}
+			}
+
+			select {
+			case err := <-svc.readErr:
+				if err != nil {
+					t.Fatalf("in-flight portal journal read failed: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("portal handler did not complete journal read")
+			}
+			<-reqDone
+			waitLifecycle(t, firstJournal.closed.Load)
+		})
 	}
 }

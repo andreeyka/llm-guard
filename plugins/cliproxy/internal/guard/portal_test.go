@@ -207,7 +207,7 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			if exchangeErr != nil {
 				t.Fatal(exchangeErr)
 			}
-			err := m.checkRoutes(context.Background(), probeCredential{"Authorization", "Bearer admin"})
+			err := m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}})
 			if (err != nil) != conflict {
 				t.Fatal(err)
 			}
@@ -318,14 +318,14 @@ func TestPortalProbeTransientRetry(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := &portalMount{checkOrigin: srv.URL, probe: "proof", checks: map[string]string{}, management: []portal.Registration{{Method: "GET", Path: "/probe"}}}
-	if m.checkRoutes(context.Background(), probeCredential{"Authorization", "Bearer admin"}) == nil || m.checked {
+	if m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}) == nil || m.checked {
 		t.Fatal("transient became final")
 	}
-	if m.checkRoutes(context.Background(), probeCredential{"Authorization", "Bearer admin"}) == nil || n != 1 {
+	if m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}) == nil || n != 1 {
 		t.Fatal("backoff skipped")
 	}
 	m.retryAt = time.Time{}
-	if err := m.checkRoutes(context.Background(), probeCredential{"Authorization", "Bearer admin"}); err != nil || !m.checked || n != 2 {
+	if err := m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}); err != nil || !m.checked || n != 2 {
 		t.Fatal("retry failed", err, n)
 	}
 }
@@ -601,5 +601,33 @@ func TestPortalStockSelfCheckIncludesScopedRoutes(t *testing.T) {
 		if !registered[route] {
 			t.Errorf("missing scoped route %s", route)
 		}
+	}
+}
+
+func TestPortalStockSelfCheckForwardsBothAuthHeaders(t *testing.T) {
+	var managementProbes atomic.Int64
+	p, m, count := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/v0/management/") {
+			managementProbes.Add(1)
+			if r.Header.Get("Authorization") != "Basic dXNlcjpwYXNz" || r.Header.Get("X-Management-Key") != "admin" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return true
+			}
+		}
+		return false
+	})
+	headers := http.Header{
+		"Authorization":    {"Basic dXNlcjpwYXNz"},
+		"X-Management-Key": {"admin"},
+	}
+	out := portalRead(m, "/v0/management/llm-guard/capabilities", headers)
+	if out.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200 (body=%s, portal=%+v)", out.StatusCode, out.Body, p.Status())
+	}
+	if managementProbes.Load() == 0 || count.Load() == 0 {
+		t.Fatalf("expected probes to run: management=%d total=%d", managementProbes.Load(), count.Load())
+	}
+	if s := p.Status(); s.PortalFault != "" || s.PortalRegistration != "self_checked" {
+		t.Fatalf("unexpected portal status after dual-header self-check: %+v", s)
 	}
 }

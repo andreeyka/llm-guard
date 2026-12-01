@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -246,4 +247,123 @@ func TestInterceptAfterSkipsTerminalReferencedCredential(t *testing.T) {
 	if attempt != "" {
 		t.Errorf("BindAttempt ran on a terminal entry: %q", attempt)
 	}
+}
+
+func TestAnnotatePanicDoesNotLeakSlots(t *testing.T) {
+	t.Run("interceptBefore_before_begin", func(t *testing.T) {
+		h := newHarness(t, "")
+		h.p.annotate = func(context.Context, ExchangeInfo) context.Context {
+			panic("annotate before begin")
+		}
+		out := h.before("panic-before-begin", "openai", nil)
+		if !out.Terminate {
+			t.Fatal("expected fail-closed refusal after annotate panic")
+		}
+		if got := h.p.runtime().active(); got != 0 {
+			t.Fatalf("rt.active() = %d, want 0", got)
+		}
+		if got := h.p.busy(); got != 0 {
+			t.Fatalf("p.busy() = %d, want 0", got)
+		}
+	})
+
+	t.Run("interceptBefore_during_mask", func(t *testing.T) {
+		h := newHarness(t, "")
+		var calls atomic.Int32
+		h.p.annotate = func(ctx context.Context, _ ExchangeInfo) context.Context {
+			if calls.Add(1) == 2 {
+				panic("annotate during mask")
+			}
+			return ctx
+		}
+		out := h.before("panic-before-mask", "openai", nil)
+		if !out.Terminate {
+			t.Fatal("expected fail-closed refusal after annotate panic in mask")
+		}
+		waitLifecycle(t, func() bool { return h.p.busy() == 0 && h.p.runtime().active() == 0 })
+		if xs := h.eng.all(); len(xs) != 1 || len(xs[0].finished()) != 1 {
+			t.Fatalf("expected exchange to be finalized after panic before insert: %d", len(xs))
+		}
+	})
+
+	t.Run("claimExchange", func(t *testing.T) {
+		h := newHarness(t, "")
+		out := h.before("panic-claim", "openai", nil)
+		e := h.p.table.get(keyOf(meta("panic-claim"), "scope-1"))
+		if e == nil {
+			t.Fatal("missing prepared exchange")
+		}
+		var calls atomic.Int32
+		e.annotate = func(ctx context.Context) context.Context {
+			if calls.Add(1) == 1 {
+				panic("annotate in claimExchange authorize")
+			}
+			return ctx
+		}
+		perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq("panic-claim", "openai", out.Body, nil), nil)
+		if perr == nil {
+			t.Fatal("expected error envelope on panic in claimExchange")
+		}
+		h.complete("panic-claim", pluginapi.RequestCompletionFailed)
+		waitLifecycle(t, func() bool { return h.p.busy() == 0 && h.p.runtime().active() == 0 })
+		if xs := h.eng.all(); len(xs) != 1 || len(xs[0].finished()) != 1 {
+			t.Fatalf("expected exchange Finish after claimExchange panic")
+		}
+	})
+
+	t.Run("executeStream_before_open", func(t *testing.T) {
+		h := newHarness(t, "")
+		out := h.before("panic-stream-pre", "openai", nil)
+		e := h.p.table.get(keyOf(meta("panic-stream-pre"), "scope-1"))
+		if e == nil {
+			t.Fatal("missing prepared exchange")
+		}
+		var calls atomic.Int32
+		e.annotate = func(ctx context.Context) context.Context {
+			// Call 1: verify in claimExchange; Call 2: e.ctx in executeStream before HostCall.
+			if calls.Add(1) == 2 {
+				panic("annotate in executeStream before open")
+			}
+			return ctx
+		}
+		perr := h.call(pluginabi.MethodExecutorExecuteStream, h.executorReq("panic-stream-pre", "openai", out.Body, nil), nil)
+		if perr == nil {
+			t.Fatal("expected error envelope on panic in executeStream")
+		}
+		h.complete("panic-stream-pre", pluginapi.RequestCompletionFailed)
+		waitLifecycle(t, func() bool { return h.p.busy() == 0 && h.p.runtime().active() == 0 })
+		if xs := h.eng.all(); len(xs) != 1 || len(xs[0].finished()) != 1 {
+			t.Fatalf("expected exchange Finish after executeStream pre-open panic")
+		}
+	})
+
+	t.Run("executeStream_after_open_closes_nested", func(t *testing.T) {
+		h := newHarness(t, "")
+		out := h.before("panic-stream-post", "openai", nil)
+		e := h.p.table.get(keyOf(meta("panic-stream-post"), "scope-1"))
+		if e == nil {
+			t.Fatal("missing prepared exchange")
+		}
+		var calls atomic.Int32
+		e.annotate = func(ctx context.Context) context.Context {
+			// Call 1: verify in claimExchange; Call 2: f.ctx in executeStream;
+			// Call 3: entryOp(start_stream) after HostCall opened the nested stream.
+			if calls.Add(1) == 3 {
+				panic("annotate in executeStream start_stream")
+			}
+			return ctx
+		}
+		perr := h.call(pluginabi.MethodExecutorExecuteStream, h.executorReq("panic-stream-post", "openai", out.Body, nil), nil)
+		if perr == nil {
+			t.Fatal("expected error envelope on panic in executeStream start_stream")
+		}
+		if got := h.host.nestedClosed.Load(); got != 1 {
+			t.Fatalf("nestedClosed = %d, want 1", got)
+		}
+		h.complete("panic-stream-post", pluginapi.RequestCompletionFailed)
+		waitLifecycle(t, func() bool { return h.p.busy() == 0 && h.p.runtime().active() == 0 })
+		if xs := h.eng.all(); len(xs) != 1 || len(xs[0].finished()) != 1 {
+			t.Fatalf("expected exchange Finish after executeStream post-open panic")
+		}
+	})
 }

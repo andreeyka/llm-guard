@@ -128,27 +128,45 @@ func (c *journalCandidate) discard() {
 	})
 }
 
-// applyJournal follows the accepted configuration: the audit mode of the
-// event fan-out, and closing (with drain) a journal the configuration
-// turned off. It runs only after a reconfiguration was accepted.
-func (p *Plugin) applyJournal(cfg Config) {
+// hasJournal reports whether a journal handle is currently open.
+func (p *Plugin) hasJournal() bool {
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+	return p.journal != nil
+}
+
+// applyAudit updates the event fan-out's synchronous audit settings for an
+// accepted configuration without closing the journal.
+func (p *Plugin) applyAudit(cfg Config) {
 	p.events.setAudit(cfg.Failure.AuditRequired, cfg.Journal.AuditTimeout, cfg.Journal.AuditConcurrency)
-	if cfg.Journal.Store == journalOff {
-		p.closeJournal()
+}
+
+// detachJournal detaches the journal from the plugin and event fan-out, lets
+// its async queue drain, and returns the detached handle so the caller can
+// close it once any draining portal readers have finished.
+func (p *Plugin) detachJournal() Journal {
+	p.journalMu.Lock()
+	defer p.journalMu.Unlock()
+	j := p.journal
+	if j == nil {
+		return nil
+	}
+	p.events.remove(journalSinkName)
+	p.journal = nil
+	p.journalKey = ""
+	return j
+}
+
+func closeJournalHandle(j Journal) {
+	if j != nil {
+		guarded(func() { _ = j.Close() })
 	}
 }
 
 // closeJournal detaches the journal from the fan-out, lets its queue drain
 // and closes it.
 func (p *Plugin) closeJournal() {
-	p.journalMu.Lock()
-	defer p.journalMu.Unlock()
-	if p.journal == nil {
-		return
-	}
-	p.events.remove(journalSinkName)
-	guarded(func() { _ = p.journal.Close() })
-	p.journal = nil
+	closeJournalHandle(p.detachJournal())
 }
 
 // JournalStatus is the secret-free journal summary of the status page.
