@@ -118,7 +118,7 @@ func stateStore(ctx context.Context, cfg Config, report func(string)) (engine.St
 // newMemoryStore is the default continuity store with periodic Prune
 // (contract "История": the host prunes every min(TTL, 1 min)).
 func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func() error, error) {
-	s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: c.TTL, Clock: c.Clock})
+	s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: c.TTL, MaxBytes: c.History.MaxBytes, Clock: c.Clock})
 	if err != nil {
 		return nil, nil, err
 	}

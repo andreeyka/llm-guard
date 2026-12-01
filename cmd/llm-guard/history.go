@@ -32,7 +32,7 @@ func openHistory(cfg config.Config, project []byte, getenv func(string) string) 
 	if cfg.State.Store == config.StoreSQLite {
 		return openSQLiteHistory(cfg.State, project, getenv)
 	}
-	m, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: cfg.State.TTL})
+	m, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: cfg.State.TTL})
 	if err != nil {
 		return nil, err
 	}

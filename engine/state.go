@@ -75,11 +75,20 @@ type StateStore interface {
 	Renew(ctx context.Context, scope Scope, parentID, completedID string, parent StateSnapshot) error
 }
 
-// MemoryStoreOptions configures chain expiration; TTL must be positive.
-// Nil Clock uses time.Now.
+// DefaultMemoryStoreMaxBytes is the recommended retained-history budget for hosts
+// using a MemoryStore. NewMemoryStore still requires an explicit positive MaxBytes.
+const DefaultMemoryStoreMaxBytes int64 = 256 << 20
+
+// MemoryStoreOptions configures chain expiration and memory bounds.
+// TTL and MaxBytes must be positive. MaxBytes bounds retained pairs, response
+// IDs and renewal IDs using an estimate including fixed entry overhead.
+// Oldest chains (by last publication/renewal) are evicted first; a continuation
+// of an evicted chain fails as missing_parent.
+// Nil Clock uses time.Now; a custom Clock must not move backwards.
 type MemoryStoreOptions struct {
-	TTL   time.Duration
-	Clock func() time.Time
+	TTL      time.Duration
+	MaxBytes int64
+	Clock    func() time.Time
 }
 
 // MemoryStore is the process-local StateStore. Expired chains disappear on
@@ -89,13 +98,13 @@ type MemoryStore struct{ h *state.MemoryHistory }
 
 // NewMemoryStore constructs an empty memory store.
 func NewMemoryStore(o MemoryStoreOptions) (*MemoryStore, error) {
-	if o.TTL <= 0 {
-		return nil, &Fault{Code: CodeInvalidOptions, Stage: StageNew, Reason: "memory store TTL must be positive"}
+	if o.TTL <= 0 || o.MaxBytes <= 0 {
+		return nil, &Fault{Code: CodeInvalidOptions, Stage: StageNew, Reason: "memory store TTL and MaxBytes must be positive"}
 	}
 	if o.Clock == nil {
 		o.Clock = time.Now
 	}
-	return &MemoryStore{h: state.NewMemoryHistory(o.TTL, o.Clock)}, nil
+	return &MemoryStore{h: state.NewMemoryHistory(o.TTL, o.MaxBytes, o.Clock)}, nil
 }
 
 func (s *MemoryStore) Load(ctx context.Context, scope Scope, id string) (StateSnapshot, bool, error) {
@@ -114,7 +123,7 @@ func (s *MemoryStore) Publish(ctx context.Context, scope Scope, id string, snap 
 	if err != nil {
 		return err
 	}
-	return s.h.Save(ctx, stateScope(scope), id, internal)
+	return memoryStoreError(s.h.Save(ctx, stateScope(scope), id, internal))
 }
 
 func (s *MemoryStore) Renew(ctx context.Context, scope Scope, parentID, completedID string, parent StateSnapshot) error {
@@ -122,7 +131,14 @@ func (s *MemoryStore) Renew(ctx context.Context, scope Scope, parentID, complete
 	if err != nil {
 		return err
 	}
-	return s.h.Renew(ctx, stateScope(scope), parentID, completedID, internal)
+	return memoryStoreError(s.h.Renew(ctx, stateScope(scope), parentID, completedID, internal))
+}
+
+func memoryStoreError(err error) error {
+	if errors.Is(err, state.ErrHistoryFull) {
+		return &Fault{Code: CodeHistory, Stage: StageFinish, Reason: "history memory budget exceeded"}
+	}
+	return err
 }
 
 // Prune removes every expired chain.

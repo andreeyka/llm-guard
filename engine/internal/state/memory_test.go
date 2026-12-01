@@ -2,7 +2,9 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,7 +25,7 @@ var scope = Scope{Project: "project", Upstream: "api", Client: "local"}
 func TestHistoryIsolationAndReplay(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
-	h := NewMemoryHistory(time.Hour, func() time.Time { return now })
+	h := NewMemoryHistory(time.Hour, 256<<20, func() time.Time { return now })
 	root := Snapshot{}
 	root.Pairs.Remember("a", secret("one"))
 	if e := h.Save(ctx, scope, "A", root); e != nil {
@@ -85,7 +87,7 @@ func TestSlidingTTL(t *testing.T) {
 	ctx := context.Background()
 	monday := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
 	now := monday
-	h := NewMemoryHistory(24*time.Hour, func() time.Time { return now })
+	h := NewMemoryHistory(24*time.Hour, 256<<20, func() time.Time { return now })
 	var root Snapshot
 	root.Pairs.Remember("a", secret("one"))
 	if e := h.Save(ctx, scope, "A", root); e != nil {
@@ -126,7 +128,7 @@ func TestSlidingTTL(t *testing.T) {
 	if _, ok, _ := h.Load(ctx, scope, "C"); ok {
 		t.Fatal("descendant did not expire")
 	}
-	fresh := NewMemoryHistory(24*time.Hour, time.Now)
+	fresh := NewMemoryHistory(24*time.Hour, 256<<20, time.Now)
 	if _, ok, _ := fresh.Load(ctx, scope, "C"); ok {
 		t.Fatal("restart retained state")
 	}
@@ -134,7 +136,7 @@ func TestSlidingTTL(t *testing.T) {
 
 func TestUnstoredReplayLeavesDeadline(t *testing.T) {
 	now := time.Unix(1000, 0)
-	h := NewMemoryHistory(time.Hour, func() time.Time { return now })
+	h := NewMemoryHistory(time.Hour, 256<<20, func() time.Time { return now })
 	var root Snapshot
 	root.Pairs.Remember("a", secret("one"))
 	if err := h.Save(t.Context(), scope, "A", root); err != nil {
@@ -200,5 +202,144 @@ func TestAliasFormsCollisionIsAtomicAndCloned(t *testing.T) {
 	}
 	if _, ok := p.AliasForms()["ВЛТ"]; ok {
 		t.Fatal("shared snapshot")
+	}
+}
+
+func TestMemoryStoreEvictsOldestChainOverBudget(t *testing.T) {
+	h := NewMemoryHistory(time.Hour, 1700, time.Now)
+	for i := 0; i < 5; i++ {
+		var s Snapshot
+		s.Pairs.Remember("m", secret(strings.Repeat("x", 100)))
+		if err := h.Save(t.Context(), scope, fmt.Sprint(i), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h.used > h.maxBytes {
+		t.Fatal("budget exceeded", h.used)
+	}
+	for i := 0; i < 5; i++ {
+		_, ok, err := h.Load(t.Context(), scope, fmt.Sprint(i))
+		if err != nil || ok != (i >= 2) {
+			t.Fatalf("response %d: found=%v err=%v", i, ok, err)
+		}
+	}
+}
+
+func TestMemoryStoreRejectsSnapshotOverBudget(t *testing.T) {
+	h := NewMemoryHistory(time.Hour, 1024, time.Now)
+	var s Snapshot
+	s.Pairs.Remember("m", secret(strings.Repeat("x", 2048)))
+	if err := h.Save(t.Context(), scope, "big", s); err == nil {
+		t.Fatal("oversize accepted")
+	}
+	if h.used != 0 || len(h.responses) != 0 || len(h.chains) != 0 {
+		t.Fatal("rejected save changed state")
+	}
+	if err := h.Save(t.Context(), scope, "small", Snapshot{}); err != nil {
+		t.Fatal(err)
+	}
+	parent, _, _ := h.Load(t.Context(), scope, "small")
+	before := h.used
+	s.ChainID = parent.ChainID
+	if err := h.Save(t.Context(), scope, "big", s); err == nil {
+		t.Fatal("oversize extension accepted")
+	}
+	if h.used != before || len(h.responses) != 1 {
+		t.Fatal("rejected extension changed state")
+	}
+}
+
+func TestRenewalsCountAgainstBudget(t *testing.T) {
+	h := NewMemoryHistory(time.Hour, 1024, time.Now)
+	for _, id := range []string{"old", "active"} {
+		if err := h.Save(t.Context(), scope, id, Snapshot{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parent, _, _ := h.Load(t.Context(), scope, "active")
+	for i := 0; i < 100; i++ {
+		before := h.used
+		err := h.Renew(t.Context(), scope, "active", fmt.Sprint(i), parent)
+		if h.used > h.maxBytes {
+			t.Fatal("renewal exceeded budget")
+		}
+		if err != nil {
+			if h.used != before {
+				t.Fatal("rejected renewal changed state")
+			}
+			if _, ok, _ := h.Load(t.Context(), scope, "old"); ok {
+				t.Fatal("old chain not evicted")
+			}
+			if _, ok, _ := h.Load(t.Context(), scope, "active"); !ok {
+				t.Fatal("active chain lost")
+			}
+			return
+		}
+		charged := h.used
+		if err := h.Renew(t.Context(), scope, "active", fmt.Sprint(i), parent); err != nil || h.used != charged {
+			t.Fatal("replayed renewal changed budget", err)
+		}
+	}
+	t.Fatal("unbounded renewal IDs")
+}
+
+func TestMemoryStoreCountsMetadataAndKeys(t *testing.T) {
+	for _, field := range []string{"source", "response", "chain", "scope", "renewal"} {
+		t.Run(field, func(t *testing.T) {
+			h := NewMemoryHistory(time.Hour, 1024, time.Now)
+			s := Snapshot{}
+			s.Pairs.Remember("m", secret("v"))
+			large := strings.Repeat("x", 2048)
+			id, namespace := "r", scope
+			switch field {
+			case "source":
+				s.Pairs.Attribute("m", PairSource{Origin: domain.Origin{ExchangeID: large}})
+			case "response":
+				id = large
+			case "chain":
+				s.ChainID = large
+			case "scope":
+				namespace.Client = large
+			case "renewal":
+				s.ChainID = "chain"
+				if err := h.Renew(t.Context(), scope, id, large, s); err == nil {
+					t.Fatal("oversize renewal accepted")
+				}
+				if h.used != 0 || len(h.chains) != 0 {
+					t.Fatal("rejected renewal retained state")
+				}
+				return
+			}
+			if err := h.Save(t.Context(), namespace, id, s); err == nil {
+				t.Fatal("oversize metadata accepted")
+			}
+			if h.used != 0 || len(h.chains) != 0 {
+				t.Fatal("rejected metadata retained state")
+			}
+		})
+	}
+}
+
+func TestPruneRemovesExpiredInOrder(t *testing.T) {
+	now := time.Unix(1000, 0)
+	h := NewMemoryHistory(time.Hour, 4096, func() time.Time { return now })
+	h.Save(t.Context(), scope, "A", Snapshot{})
+	now = now.Add(time.Minute)
+	h.Save(t.Context(), scope, "B", Snapshot{})
+	parent, _, _ := h.Load(t.Context(), scope, "A")
+	now = now.Add(time.Minute)
+	h.Renew(t.Context(), scope, "A", "renewed", parent)
+	now = now.Add(time.Hour - time.Minute)
+	h.Prune()
+	if _, ok, _ := h.Load(t.Context(), scope, "B"); ok {
+		t.Fatal("expired B survived")
+	}
+	if _, ok, _ := h.Load(t.Context(), scope, "A"); !ok {
+		t.Fatal("renewed A expired")
+	}
+	now = now.Add(time.Minute)
+	h.Prune()
+	if h.used != 0 || len(h.chains) != 0 || len(h.responses) != 0 || h.order.Len() != 0 {
+		t.Fatal("prune retained state")
 	}
 }
