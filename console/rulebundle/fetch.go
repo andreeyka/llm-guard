@@ -174,8 +174,8 @@ func download(ctx context.Context, c *http.Client, u *url.URL, etag string, limi
 }
 
 // newClient connects directly unless the source explicitly trusts an environment
-// proxy to enforce destination policy. Control checks the peer socket (the proxy
-// when used), not the origin behind a CONNECT tunnel.
+// proxy to enforce destination policy. Only the selected proxy authority is
+// trusted; direct connections, including NO_PROXY, retain destination checks.
 func newClient(src Source, control func(string, string, syscall.RawConn) error) *http.Client {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	if !src.PrivateNetwork {
@@ -188,6 +188,30 @@ func newClient(src Source, control func(string, string, syscall.RawConn) error) 
 	}
 	if src.EnvironmentProxy {
 		transport.Proxy = http.ProxyFromEnvironment
+		if u, err := src.location(); err == nil && u != nil {
+			if proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && proxy != nil {
+				port := proxy.Port()
+				if port == "" {
+					switch proxy.Scheme {
+					case "https":
+						port = "443"
+					case "socks5", "socks5h":
+						port = "1080"
+					default:
+						port = "80"
+					}
+				}
+				proxyAddress := net.JoinHostPort(proxy.Hostname(), port)
+				proxyDialer := *dialer
+				proxyDialer.Control = nil
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address == proxyAddress {
+						return proxyDialer.DialContext(ctx, network, address)
+					}
+					return dialer.DialContext(ctx, network, address)
+				}
+			}
+		}
 	}
 	return &http.Client{Transport: transport, CheckRedirect: checkRedirect}
 }

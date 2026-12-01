@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console/egress"
-	"gopkg.in/yaml.v3"
 )
 
 func TestFetchDefaultClientRefusesLoopback(t *testing.T) {
@@ -274,59 +273,36 @@ func TestEnvironmentProxyOptIn(t *testing.T) {
 	defer proxy.Close()
 	t.Setenv("HTTPS_PROXY", proxy.URL)
 	t.Setenv("https_proxy", proxy.URL)
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
-	proxyURL, _ := url.Parse(proxy.URL)
+	t.Setenv("NO_PROXY", "10.1.2.3")
+	t.Setenv("no_proxy", "10.1.2.3")
 	for _, enabled := range []bool{false, true} {
-		var src Source
-		if err := yaml.Unmarshal([]byte(fmt.Sprintf("environment_proxy: %t", enabled)), &src); err != nil {
-			t.Fatal(err)
-		}
-		var dialed string
-		client := newClient(src, func(_, address string, _ syscall.RawConn) error {
-			dialed = address
-			if address == proxyURL.Host {
-				return nil
-			}
-			return egress.ErrDestination
-		})
-		_, err := client.Get("https://192.0.2.1/bundle")
-		client.CloseIdleConnections()
+		src := Source{Source: "https://192.0.2.1/bundle", EnvironmentProxy: enabled}
+		client := newClient(src, egress.Control(nil))
+		_, err := client.Get(src.Source)
 		if enabled {
-			if dialed != proxyURL.Host {
-				t.Fatalf("proxy opt-in dialed %q instead of %q: %v", dialed, proxyURL.Host, err)
-			}
 			select {
 			case got := <-requests:
 				if got != "CONNECT 192.0.2.1:443" {
 					t.Fatal(got)
 				}
 			default:
-				t.Fatal("proxy did not receive CONNECT")
+				t.Errorf("trusted loopback proxy not reached without private_network: %v", err)
 			}
-		} else if !errors.Is(err, egress.ErrDestination) || dialed != "192.0.2.1:443" {
-			t.Fatalf("default dial=%q error=%v", dialed, err)
+		} else if !errors.Is(err, egress.ErrDestination) {
+			t.Errorf("default request used proxy: %v", err)
 		}
-	}
-	// Proxy opt-in does not bypass the policy on the proxy socket itself.
-	for _, private := range []bool{false, true} {
-		client := newClient(Source{EnvironmentProxy: true, PrivateNetwork: private}, egress.Control(nil))
-		_, err := client.Get("https://192.0.2.1/bundle")
+		// A direct request excluded by NO_PROXY must keep its destination check,
+		// even when this client initially selected a trusted proxy.
+		if _, err := client.Get("https://10.1.2.3/bundle"); !errors.Is(err, egress.ErrDestination) {
+			t.Errorf("NO_PROXY destination was not rejected: %v", err)
+		}
 		client.CloseIdleConnections()
-		if !private {
-			if !errors.Is(err, egress.ErrDestination) {
-				t.Fatalf("private proxy accepted: %v", err)
-			}
-		} else {
-			select {
-			case got := <-requests:
-				if got != "CONNECT 192.0.2.1:443" {
-					t.Fatal(got)
-				}
-			default:
-				t.Fatalf("private proxy not reached: %v", err)
-			}
-		}
 	}
-
+	// Also cover a source that selects a direct connection from the start.
+	src := Source{Source: "https://10.1.2.3/bundle", EnvironmentProxy: true}
+	client := newClient(src, egress.Control(nil))
+	defer client.CloseIdleConnections()
+	if _, err := client.Get(src.Source); !errors.Is(err, egress.ErrDestination) {
+		t.Fatalf("direct source: %v", err)
+	}
 }
