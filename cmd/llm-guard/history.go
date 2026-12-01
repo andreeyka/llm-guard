@@ -1,21 +1,20 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/store"
 	"github.com/andreeyka/llm-guard/engine"
+	"llm-guard/internal/access"
 	"llm-guard/internal/config"
+	"llm-guard/internal/securefs"
 )
 
 // history is the replacement history of continuations: the store the engine
@@ -28,9 +27,9 @@ type history struct {
 
 // openHistory opens state.store: the memory store by default, or the
 // encrypted SQLite store (console/store) whose keys come from the environment.
-func openHistory(cfg config.Config, project []byte, getenv func(string) string) (*history, error) {
+func openHistory(cfg config.Config, keys *historyKeys) (*history, error) {
 	if cfg.State.Store == config.StoreSQLite {
-		return openSQLiteHistory(cfg.State, project, getenv)
+		return openSQLiteHistory(cfg.State, keys)
 	}
 	m, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: cfg.State.TTL})
 	if err != nil {
@@ -60,6 +59,7 @@ type historyKeys struct {
 	current  store.StorageKey
 	previous map[string]store.StorageKey
 	index    []byte
+	secrets  []secret
 }
 
 func (k *historyKeys) Current(context.Context, engine.Scope) (store.StorageKey, error) {
@@ -83,9 +83,9 @@ func epochID(key []byte) string {
 	return "h-" + hex.EncodeToString(sum[:8])
 }
 
-// loadHistoryKeys reads the storage and index keys. Marker, index and storage
-// keys must all differ: each protects something else.
-func loadHistoryKeys(project []byte, getenv func(string) string) (*historyKeys, error) {
+// loadHistoryKeys decodes history keys and exposes every occurrence to the
+// process registry, including duplicate previous keys before map deduplication.
+func loadHistoryKeys(getenv func(string) string) (*historyKeys, error) {
 	data, err := config.SecretKey("LLM_GUARD_HISTORY_KEY", getenv("LLM_GUARD_HISTORY_KEY"))
 	if err != nil {
 		return nil, err
@@ -95,10 +95,7 @@ func loadHistoryKeys(project []byte, getenv func(string) string) (*historyKeys, 
 		return nil, err
 	}
 	keys := &historyKeys{current: store.StorageKey{ID: epochID(data), Bytes: data}, previous: map[string]store.StorageKey{}, index: index}
-	distinct := [][]byte{data, index}
-	if project != nil {
-		distinct = append(distinct, project)
-	}
+	keys.secrets = []secret{{"LLM_GUARD_HISTORY_KEY", access.KeyFromBytes(data)}, {"LLM_GUARD_HISTORY_INDEX_KEY", access.KeyFromBytes(index)}}
 	if v := getenv("LLM_GUARD_HISTORY_KEY_PREVIOUS"); v != "" {
 		for _, encoded := range strings.Split(v, ",") {
 			old, err := config.SecretKey("LLM_GUARD_HISTORY_KEY_PREVIOUS", strings.TrimSpace(encoded))
@@ -106,25 +103,15 @@ func loadHistoryKeys(project []byte, getenv func(string) string) (*historyKeys, 
 				return nil, err
 			}
 			keys.previous[epochID(old)] = store.StorageKey{ID: epochID(old), Bytes: old}
-			distinct = append(distinct, old)
-		}
-	}
-	for i := range distinct {
-		for j := i + 1; j < len(distinct); j++ {
-			if bytes.Equal(distinct[i], distinct[j]) {
-				return nil, errors.New("LLM_GUARD_HISTORY_KEY, LLM_GUARD_HISTORY_INDEX_KEY, previous history keys and LLM_GUARD_PROJECT_KEY must all differ")
-			}
+			keys.secrets = append(keys.secrets, secret{"LLM_GUARD_HISTORY_KEY_PREVIOUS", access.KeyFromBytes(old)})
 		}
 	}
 	return keys, nil
 }
 
-func openSQLiteHistory(c config.StateConfig, project []byte, getenv func(string) string) (*history, error) {
-	keys, err := loadHistoryKeys(project, getenv)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(c.Path), 0o700); err != nil {
+func openSQLiteHistory(c config.StateConfig, keys *historyKeys) (*history, error) {
+	// A bare relative filename deliberately checks the working directory itself.
+	if err := securefs.OwnerDir(filepath.Dir(c.Path)); err != nil {
 		return nil, fmt.Errorf("history directory: %w", err)
 	}
 	s, err := store.Open(store.Options{Path: c.Path, TTL: c.TTL, Keys: keys, IndexKeys: keys,

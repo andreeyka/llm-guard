@@ -13,17 +13,93 @@ import (
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
 	"llm-guard/internal/guard"
+	"llm-guard/internal/securefs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
 
-func run(file string) (result error) {
+// secret names a process key without exposing its value in diagnostics.
+type secret struct {
+	name string
+	key  access.Key
+}
+
+func distinctSecrets(secrets []secret) error {
+	for i, a := range secrets {
+		for _, b := range secrets[i+1:] {
+			if a.key.Equal(b.key) {
+				return fmt.Errorf("%s and %s must differ", a.name, b.name)
+			}
+		}
+	}
+	return nil
+}
+
+type processSecrets struct {
+	proxy   access.Key
+	admin   *access.Key
+	history *historyKeys
+}
+
+func loadProcessSecrets(cfg config.Config, project []byte, getenv func(string) string) (processSecrets, error) {
+	var out processSecrets
+	var all []secret
+	if project != nil {
+		all = append(all, secret{"LLM_GUARD_PROJECT_KEY", access.KeyFromBytes(project)})
+	}
+	for _, item := range []struct {
+		name     string
+		required bool
+	}{
+		{"LLM_GUARD_PROXY_KEY", cfg.Public()},
+		{"LLM_GUARD_ADMIN_KEY", cfg.Public() && cfg.Journal.Enabled},
+	} {
+		value := getenv(item.name)
+		if value == "" && !item.required {
+			continue
+		}
+		key, err := access.ParseKey(item.name, value)
+		if err != nil {
+			return out, err
+		}
+		all = append(all, secret{item.name, key})
+		if item.name == "LLM_GUARD_PROXY_KEY" {
+			out.proxy = key
+		} else {
+			out.admin = &key
+		}
+	}
+	if cfg.State.Store == config.StoreSQLite {
+		var err error
+		out.history, err = loadHistoryKeys(getenv)
+		if err != nil {
+			return out, err
+		}
+		all = append(all, out.history.secrets...)
+	}
+	return out, distinctSecrets(all)
+}
+
+func run(file string) error {
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	// Restore the default signal action as soon as shutdown is requested, so
+	// a second interrupt can abort a long drain.
+	restore := context.AfterFunc(signals, stopSignals)
+	defer restore()
+	return runContext(signals, file, net.Listen)
+}
+
+// runContext accepts cancellation and a listener factory so embedders and tests
+// can own the lifecycle without process-wide signals or choosing unused ports.
+func runContext(signals context.Context, file string, listen func(string, string) (net.Listener, error)) (result error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
@@ -37,7 +113,11 @@ func run(file string) (result error) {
 	if err != nil {
 		return err
 	}
-	pub, err := loadPublic(cfg, key)
+	secrets, err := loadProcessSecrets(cfg, key, os.Getenv)
+	if err != nil {
+		return err
+	}
+	pub, err := loadPublic(cfg, secrets.proxy)
 	if err != nil {
 		return err
 	}
@@ -72,15 +152,8 @@ func run(file string) (result error) {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(cfg.CADir, 0700); err != nil {
+	if err = securefs.OwnerDir(cfg.CADir); err != nil {
 		return err
-	}
-	info, err := os.Stat(cfg.CADir)
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0077 != 0 {
-		return errors.New("CA directory requires owner-only permissions")
 	}
 	opts := &proxy.Options{Addr: cfg.Listen, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1, CaRootPath: cfg.CADir}
 	if pub != nil {
@@ -97,7 +170,7 @@ func run(file string) (result error) {
 		p.SetEntryFilter(access.ProxyFilter(pub.proxyKey, cfg.Egress.Ports))
 	}
 	p.SetShouldInterceptRule(func(req *http.Request) bool { return !cfg.Bypassed(req.URL.Hostname()) })
-	history, err := openHistory(cfg, key, os.Getenv)
+	history, err := openHistory(cfg, secrets.history)
 	if err != nil {
 		return err
 	}
@@ -123,49 +196,50 @@ func run(file string) (result error) {
 	var listener net.Listener
 	if cfg.Journal.Enabled {
 		alertJournal = store
-		if listener, err = net.Listen("tcp", cfg.Admin.Listen); err != nil {
-			return fmt.Errorf("listen for journal viewer: %w", err)
-		}
-		adminKey, err := consoleKey(pub, key, filepath.Join(cfg.CADir, "console.key"), os.Stderr)
+		adminKey, err := consoleKey(secrets.admin, key, filepath.Join(cfg.CADir, "console.key"), os.Stderr)
 		if err != nil {
 			return err
 		}
+		if listener, err = listen("tcp", cfg.Admin.Listen); err != nil {
+			return fmt.Errorf("listen for journal viewer: %w", err)
+		}
+		defer listener.Close()
 		handler := consolePortal(cfg, pub, adminKey, consoleParts{store: store, writer: writer, history: ruleLog, rules: rules, detector: detector, costs: addon.RuleCosts, policy: addon.PolicyRevision})
-		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 		if pub != nil {
 			viewer.TLSConfig = pub.certs.Config()
 		}
 		defer viewer.Close()
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if alertJournal != nil || cfg.Alerts.Webhook.URL != "" {
-		done := make(chan struct{})
-		go func() { defer close(done); detector.Run(ctx, alertJournal) }()
-		defer func() { stop(); <-done }()
+	proxyListener, err := listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen for proxy: %w", err)
 	}
-	sourcesDone := make(chan struct{})
-	go func() { defer close(sourcesDone); rules.RunSources(ctx) }()
-	defer func() { stop(); <-sourcesDone }()
-	historyDone := make(chan struct{})
-	go func() { defer close(historyDone); history.run(ctx) }()
-	defer func() { stop(); <-historyDone }()
-	go rules.RunExpiry(ctx.Done())
+	defer proxyListener.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	var bg sync.WaitGroup
+	spawn := func(f func()) { bg.Add(1); go func() { defer bg.Done(); f() }() }
+	defer func() { stop(); bg.Wait() }()
+	if alertJournal != nil || cfg.Alerts.Webhook.URL != "" {
+		spawn(func() { detector.Run(ctx, alertJournal) })
+	}
+	spawn(func() { rules.RunSources(ctx) })
+	spawn(func() { history.run(ctx) })
+	spawn(func() { rules.RunExpiry(ctx.Done()) })
 	if pub != nil && pub.acme != nil {
-		go pub.acme.Run(ctx)
+		spawn(func() { pub.acme.Run(ctx) })
 	}
 	if every := time.Duration(cfg.Rules.Watch); every > 0 {
-		go rules.Watch(ctx.Done(), every)
+		spawn(func() { rules.Watch(ctx.Done(), every) })
 	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
-	go func() {
+	spawn(func() {
 		for {
 			select {
 			case <-ctx.Done():
-				p.Close()
 				return
 			case <-reload:
 				// The manager logs the outcome and the console shows it.
@@ -177,23 +251,56 @@ func run(file string) (result error) {
 				}
 			}
 		}
-	}()
+	})
 	serveErrors := make(chan error, 2)
 	if viewer != nil && pub != nil {
 		go func() { serveErrors <- viewer.ServeTLS(listener, "", "") }()
 	} else if viewer != nil {
 		go func() { serveErrors <- viewer.Serve(listener) }()
 	}
-	go func() { serveErrors <- p.Start() }()
-	err = <-serveErrors
+	go func() { serveErrors <- p.Serve(proxyListener) }()
+	servers := 1
 	if viewer != nil {
-		viewer.Close()
+		servers++
 	}
-	p.Close()
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+	select {
+	case <-signals.Done():
+	case err = <-serveErrors:
+		servers--
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+	}
+	shutdownServers(viewer, p)
+	for ; servers > 0; servers-- {
+		e := <-serveErrors
+		if e != nil && !errors.Is(e, http.ErrServerClosed) {
+			err = errors.Join(err, e)
+		}
 	}
 	return err
+}
+
+// shutdownServers drains both listeners before callers stop background tasks and stores.
+func shutdownServers(viewer *http.Server, p *proxy.Proxy) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	drain := func(server string, shutdown func(context.Context) error, close func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := shutdown(ctx); err != nil {
+				slog.Warn("graceful shutdown failed, closing connections", "server", server, "error", err)
+				_ = close()
+			}
+		}()
+	}
+	if viewer != nil {
+		drain("console", viewer.Shutdown, viewer.Close)
+	}
+	drain("proxy", p.Shutdown, p.Close)
+	wg.Wait()
 }
 
 func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
@@ -224,6 +331,8 @@ func withCADownload(next http.Handler, file string) http.Handler {
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		w.Header().Set("Content-Disposition", `attachment; filename="llm-guard-ca.pem"`)
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		http.ServeFile(w, r, file)
 	})
 	mux.Handle("/", next)

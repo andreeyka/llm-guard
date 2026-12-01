@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,12 +22,8 @@ func TestHistoryRotationReportsPublishAndRenew(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "history.sqlite")
-	h, err := openSQLiteHistory(config.StateConfig{Path: path, TTL: time.Hour}, nil,
+	path := filepath.Join(t.TempDir(), "state", "history.sqlite")
+	h, err := openTestHistory(config.Config{State: config.StateConfig{Store: config.StoreSQLite, Path: path, TTL: time.Hour}}, nil,
 		env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +34,7 @@ func TestHistoryRotationReportsPublishAndRenew(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	keys, err := loadHistoryKeys(nil, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
+	keys, err := loadHistoryKeys(env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
 	if err != nil {
 		t.Fatal(err)
 	}

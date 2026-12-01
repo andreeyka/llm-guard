@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,6 +25,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
+	"llm-guard/internal/securefs"
 )
 
 // consoleParts are what the proxy hands to the console module: the journal
@@ -45,12 +45,9 @@ type consoleParts struct {
 // it), otherwise a key derived from the project key, so it is stable across
 // restarts, or a persisted random key without a project key. Only creation
 // prints the key; operators can explicitly read keyPath (mode 0600).
-func consoleKey(pub *public, project []byte, keyPath string, stderr io.Writer) (access.Key, error) {
-	if pub != nil {
-		return pub.adminKey, nil
-	}
-	if v := os.Getenv("LLM_GUARD_ADMIN_KEY"); v != "" {
-		return access.ParseKey("LLM_GUARD_ADMIN_KEY", v)
+func consoleKey(admin *access.Key, project []byte, keyPath string, stderr io.Writer) (access.Key, error) {
+	if admin != nil {
+		return *admin, nil
 	}
 	previous, readErr := os.ReadFile(keyPath)
 	if readErr != nil && !os.IsNotExist(readErr) {
@@ -77,19 +74,7 @@ func consoleKey(pub *public, project []byte, keyPath string, stderr io.Writer) (
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
 		return access.Key{}, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(keyPath), ".console-key-*")
-	if err != nil {
-		return access.Key{}, err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.WriteString(encoded + "\n"); err == nil {
-		err = f.Sync()
-	}
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		return access.Key{}, err
-	}
-	if err = os.Rename(f.Name(), keyPath); err != nil {
+	if err := securefs.WriteFile(keyPath, []byte(encoded+"\n")); err != nil {
 		return access.Key{}, err
 	}
 	fmt.Fprintf(stderr, "console key (LLM_GUARD_ADMIN_KEY overrides): %s\n", hex.EncodeToString(raw))

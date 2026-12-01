@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -98,22 +99,116 @@ func (c *childProcess) running() bool {
 	}
 }
 
-func waitTCP(t *testing.T, addr string, child *childProcess) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+// waitPublicTLS accepts only the certificate generated for this test process.
+func waitPublicTLS(ctx context.Context, addr string, roots *x509.CertPool, child *childProcess) error {
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		if !child.running() {
-			t.Fatalf("guard exited during startup: %v", child.err)
+			return fmt.Errorf("guard exited during startup: %w", child.err)
 		}
-		if c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond); err == nil {
+		d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 200 * time.Millisecond}, Config: &tls.Config{RootCAs: roots}}
+		c, err := d.DialContext(ctx, "tcp", addr)
+		if err == nil {
 			c.Close()
-			return
+			return nil
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not start", addr)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s did not serve the expected TLS certificate: %w", addr, ctx.Err())
+		case <-child.exited:
+			return fmt.Errorf("guard exited during startup: %w", child.err)
+		case <-tick.C:
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestPublicReadinessRejectsForeignListener(t *testing.T) {
+	_, _, cert := listenerCert(t, t.TempDir())
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	for _, tlsServer := range []bool{false, true} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("readiness sent an HTTP request to a foreign server")
+		})
+		var server *httptest.Server
+		if tlsServer {
+			server = httptest.NewTLSServer(handler)
+		} else {
+			server = httptest.NewServer(handler)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		err := waitPublicTLS(ctx, server.Listener.Addr().String(), roots, &childProcess{exited: make(chan struct{})})
+		cancel()
+		server.Close()
+		if err == nil {
+			t.Fatal("accepted foreign listener")
+		}
+	}
+}
+
+func TestPublicStartupRetriesOccupiedPort(t *testing.T) {
+	dir := t.TempDir()
+	certFile, keyFile, cert := listenerCert(t, dir)
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("HTTP request reached occupied port") }))
+	defer foreign.Close()
+	attempts := 0
+	source := func(proxyAddr, adminAddr string) string {
+		return fmt.Sprintf("mode: observe\nlisten: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\nadmin: {listen: %s}\njournal: {dir: %s}\n", proxyAddr, filepath.Join(dir, "ca"), certFile, keyFile, adminAddr, filepath.Join(dir, "journal"))
+	}
+	_, _, _ = startPublicProcess(t, cert, filepath.Join(dir, "config.yaml"), source, []string{"LLM_GUARD_PROXY_KEY=" + testProxyKey, "LLM_GUARD_ADMIN_KEY=" + testAdminKey}, func(attempt int) (string, string) {
+		attempts++
+		if attempt == 0 {
+			return foreign.Listener.Addr().String(), freeAddr(t)
+		}
+		return freeAddr(t), freeAddr(t)
+	})
+	if attempts < 2 {
+		t.Fatal("occupied port was accepted as ready")
+	}
+}
+
+// startPublicProcess retries only a confirmed bind collision. Failed children
+// are reaped before their stderr is read or another attempt is started.
+func startPublicProcess(t *testing.T, cert *x509.Certificate, file string, source func(string, string) string, childEnv []string, addresses func(int) (string, string)) (string, string, *childProcess) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	for attempt := 0; attempt < 3; attempt++ {
+		proxyAddr, adminAddr := addresses(attempt)
+		must(t, os.WriteFile(file, []byte(source(proxyAddr, adminAddr)), 0600))
+		child := exec.Command(os.Args[0], "-test.run=^$")
+		child.Env = append([]string{"LLM_GUARD_TEST_RUN_CONFIG=" + file}, childEnv...)
+		var stderr strings.Builder
+		child.Stderr = &stderr
+		must(t, child.Start())
+		proc := &childProcess{exited: make(chan struct{})}
+		go func() { proc.err = child.Wait(); close(proc.exited) }()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		err := waitPublicTLS(ctx, proxyAddr, roots, proc)
+		if err == nil {
+			err = waitPublicTLS(ctx, adminAddr, roots, proc)
+		}
+		cancel()
+		if err == nil {
+			t.Cleanup(func() {
+				_ = child.Process.Kill()
+				<-proc.exited
+				if t.Failed() {
+					t.Log(stderr.String())
+				}
+			})
+			return proxyAddr, adminAddr, proc
+		}
+		_ = child.Process.Kill()
+		<-proc.exited
+		if strings.Contains(stderr.String(), "address already in use") && attempt < 2 {
+			continue
+		}
+		t.Fatalf("public startup: %v\n%s", err, stderr.String())
+	}
+	t.Fatal("public startup exhausted attempts")
+	return "", "", nil
 }
 
 // rawConnect sends one CONNECT over TLS to the proxy and returns the status
@@ -150,32 +245,18 @@ func TestPublicMode(t *testing.T) {
 	must(t, os.WriteFile(upstreamCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}), 0600))
 	upURL, _ := url.Parse(upstream.URL)
 
-	proxyAddr, adminAddr := freeAddr(t), freeAddr(t)
 	caDir := filepath.Join(dir, "ca")
-	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\negress: {ports: [%s], allow_cidrs: ['127.0.0.1/32']}\n",
-		proxyAddr, caDir, certFile, keyFile, upURL.Port())
-	cfg += fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: '%s'}\nrules: {extra_dir: %s}\n", filepath.Join(dir, "journal"), adminAddr, t.TempDir())
+	rulesDir := t.TempDir()
 	file := filepath.Join(dir, "config.yaml")
-	must(t, os.WriteFile(file, []byte(cfg), 0600))
-
-	child := exec.Command(os.Args[0], "-test.run=^$")
-	child.Env = []string{"LLM_GUARD_TEST_RUN_CONFIG=" + file, "SSL_CERT_FILE=" + upstreamCA, "SSL_CERT_DIR=" + t.TempDir(),
+	source := func(proxyAddr, adminAddr string) string {
+		cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\negress: {ports: [%s], allow_cidrs: ['127.0.0.1/32']}\n", proxyAddr, caDir, certFile, keyFile, upURL.Port())
+		return cfg + fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: %s}\nrules: {extra_dir: %s}\n", filepath.Join(dir, "journal"), adminAddr, rulesDir)
+	}
+	proxyAddr, adminAddr, proc := startPublicProcess(t, listener, file, source, []string{
+		"SSL_CERT_FILE=" + upstreamCA, "SSL_CERT_DIR=" + t.TempDir(),
 		"LLM_GUARD_PROJECT_KEY=" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
-		"LLM_GUARD_PROXY_KEY=" + testProxyKey, "LLM_GUARD_ADMIN_KEY=" + testAdminKey}
-	var stderr strings.Builder
-	child.Stderr = &stderr
-	must(t, child.Start())
-	proc := &childProcess{exited: make(chan struct{})}
-	go func() { proc.err = child.Wait(); close(proc.exited) }()
-	defer func() {
-		child.Process.Kill()
-		<-proc.exited
-		if t.Failed() {
-			t.Log(stderr.String())
-		}
-	}()
-	waitTCP(t, proxyAddr, proc)
-	waitTCP(t, adminAddr, proc)
+		"LLM_GUARD_PROXY_KEY=" + testProxyKey, "LLM_GUARD_ADMIN_KEY=" + testAdminKey,
+	}, func(int) (string, string) { return freeAddr(t), freeAddr(t) })
 
 	mitm, err := os.ReadFile(filepath.Join(caDir, "mitmproxy-ca-cert.pem"))
 	must(t, err)

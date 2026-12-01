@@ -38,11 +38,11 @@ func TestHistoryKeysMustDiffer(t *testing.T) {
 		"missing index": {"LLM_GUARD_HISTORY_KEY": encodedKey(2)},
 		"short":         {"LLM_GUARD_HISTORY_KEY": "c2hvcnQ=", "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)},
 	} {
-		if _, err := loadHistoryKeys(project, env(vars)); err == nil {
+		if _, err := checkedHistoryKeys(project, env(vars)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	keys, err := loadHistoryKeys(project, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3), "LLM_GUARD_HISTORY_KEY_PREVIOUS": encodedKey(4)}))
+	keys, err := checkedHistoryKeys(project, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3), "LLM_GUARD_HISTORY_KEY_PREVIOUS": encodedKey(4)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestOpenHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, err := openHistory(cfg, nil, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
+		h, err := openTestHistory(cfg, nil, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
 		if err != nil {
 			t.Fatal(source, err)
 		}
@@ -91,7 +91,7 @@ func TestOpenHistory(t *testing.T) {
 		}
 	}
 	cfg, _ := config.Read(strings.NewReader("state: {store: sqlite, path: '" + filepath.Join(dir, "x.sqlite") + "'}"))
-	if _, err := openHistory(cfg, nil, env(nil)); err == nil {
+	if _, err := openTestHistory(cfg, nil, env(nil)); err == nil {
 		t.Fatal("sqlite history opened without keys")
 	}
 }
@@ -126,12 +126,12 @@ func TestProductionProfileRequiresKeys(t *testing.T) {
 		"equal keys":   {"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(2)},
 		"project key":  {"LLM_GUARD_HISTORY_KEY": encodedKey(0), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)},
 	} {
-		if h, err := openHistory(cfg, project, env(vars)); err == nil {
+		if h, err := openTestHistory(cfg, project, env(vars)); err == nil {
 			h.close()
 			t.Errorf("%s: the production profile started", name)
 		}
 	}
-	h, err := openHistory(cfg, project, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
+	h, err := openTestHistory(cfg, project, env(map[string]string{"LLM_GUARD_HISTORY_KEY": encodedKey(2), "LLM_GUARD_HISTORY_INDEX_KEY": encodedKey(3)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,4 +147,18 @@ func TestProductionProfileRequiresKeys(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatal("history file", info, err)
 	}
+}
+
+// Test adapters exercise the process registry before opening history.
+func checkedHistoryKeys(project []byte, getenv func(string) string) (*historyKeys, error) {
+	cfg := config.Config{State: config.StateConfig{Store: config.StoreSQLite}}
+	keys, err := loadProcessSecrets(cfg, project, getenv)
+	return keys.history, err
+}
+func openTestHistory(cfg config.Config, project []byte, getenv func(string) string) (*history, error) {
+	keys, err := loadProcessSecrets(config.Config{State: cfg.State}, project, getenv)
+	if err != nil {
+		return nil, err
+	}
+	return openHistory(cfg, keys.history)
 }
