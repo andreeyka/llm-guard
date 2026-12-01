@@ -153,19 +153,29 @@ const (
 	schemaSyntax schemaKind = iota + 1
 	schemaChild
 	schemaMap
+	schemaScalar
+	schemaToken
+	schemaDependencies
 )
 
 var schemaKeywords = func() map[string]schemaKind {
 	m := map[string]schemaKind{}
-	for _, k := range []string{"type", "format", "$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "id", "$anchor", "$dynamicAnchor", "$recursiveAnchor", "$vocabulary", "pattern", "required", "dependentRequired", "propertyOrdering", "property_ordering", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains", "minProperties", "maxProperties", "readOnly", "writeOnly", "deprecated", "nullable", "contentEncoding", "contentMediaType"} {
+	for _, k := range []string{"$ref", "$dynamicRef", "$recursiveRef", "$schema", "$id", "id", "$anchor", "$dynamicAnchor", "$recursiveAnchor", "$vocabulary", "pattern", "required", "dependentRequired", "propertyOrdering", "property_ordering"} {
 		m[k] = schemaSyntax
+	}
+	for _, k := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "minContains", "maxContains", "minProperties", "maxProperties", "readOnly", "writeOnly", "deprecated", "nullable"} {
+		m[k] = schemaScalar
+	}
+	for _, k := range []string{"type", "format", "contentEncoding", "contentMediaType"} {
+		m[k] = schemaToken
 	}
 	for _, k := range []string{"items", "prefixItems", "additionalItems", "contains", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "propertyNames", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema"} {
 		m[k] = schemaChild
 	}
-	for _, k := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"} {
+	for _, k := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"} {
 		m[k] = schemaMap
 	}
+	m["dependencies"] = schemaDependencies
 	return m
 }()
 
@@ -189,14 +199,22 @@ func (r *redaction) schema(v any, path string) {
 			switch schemaKeywords[key] {
 			case schemaSyntax:
 				r.immutableValue(child, p)
+			case schemaScalar:
+				scalar(key)(r, v.fields, path)
+			case schemaToken:
+				token(key)(r, v.fields, path)
 			case schemaChild:
 				r.schema(child, p)
-			case schemaMap:
+			case schemaMap, schemaDependencies:
 				if entries, ok := child.(*jsonObject); ok {
 					for _, name := range entries.keys {
 						at := joinPath(p, name)
 						r.immutableText(name, memberPath(at))
-						r.schema(entries.fields[name], at)
+						if schemaKeywords[key] == schemaDependencies {
+							r.schemaDependency(entries.fields[name], at)
+						} else {
+							r.schema(entries.fields[name], at)
+						}
 					}
 				} else {
 					r.schema(child, p)
@@ -209,11 +227,26 @@ func (r *redaction) schema(v any, path string) {
 		for i, child := range v.items {
 			r.schema(child, indexPath(path, i))
 		}
+	case nil, jsonNull, bool:
+		// Null stands for an absent optional schema; booleans are schemas.
 	default:
-		// Boolean schemas contain no text. Legacy dependencies arrays carry
-		// property names; malformed scalar schemas must not bypass rules.
-		r.immutableValue(v, path)
+		r.invalid()
 	}
+}
+
+// Legacy dependencies allows arrays of arbitrary property names, not schemas.
+func (r *redaction) schemaDependency(v any, path string) {
+	if names, ok := v.(*jsonArray); ok {
+		for i, name := range names.items {
+			if n, ok := name.(*jsonString); ok {
+				r.immutableText(n.value, indexPath(path, i))
+			} else {
+				r.invalid()
+			}
+		}
+		return
+	}
+	r.schema(v, path)
 }
 
 // Hosted tool calls can be replayed as input. Their action contains payload

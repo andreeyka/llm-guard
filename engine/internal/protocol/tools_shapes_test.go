@@ -149,6 +149,41 @@ func TestSchemaStructuresAreRead(t *testing.T) {
 	}
 }
 
+func TestSchemaKindsAndLegacyDependencies(t *testing.T) {
+	for _, schema := range []string{
+		`{"type":["string","null"],"format":"date-time","contentMediaType":"application/json","minLength":1,"maximum":100,"uniqueItems":true,"items":false}`,
+		`{"dependencies":{"email":["first name","email"],"address":{"properties":{"city":{"type":"string"}}}}}`,
+		`{"properties":{"x":{"type":"string"}},"items":[true,{"type":"number"}]}`,
+	} {
+		if _, _, err := walkMasked(t, domain.WireFormatClaude, `{"tools":[{"name":"f","input_schema":`+schema+`}]}`); err != nil {
+			t.Errorf("valid schema refused: %s: %v", schema, err)
+		}
+	}
+	for _, schema := range []string{`{"items":["name"]}`, `{"dependencies":{"x":"name"}}`, `{"dependencies":{"x":[1]}}`} {
+		if _, _, err := walkMasked(t, domain.WireFormatClaude, `{"tools":[{"name":"f","input_schema":`+schema+`}]}`); err == nil {
+			t.Errorf("invalid schema accepted: %s", schema)
+		}
+	}
+}
+
+func TestSchemaUnknownKeywordValues(t *testing.T) {
+	check(t, domain.WireFormatClaude, "unknown keyword values", fixture{body: `{"tools":[{"name":"f","input_schema":{"x-text":"@@","x-list":["@@"],"x-object":{"value":"@@"},"x-number":12,"x-flag":true}}]}`})
+	d, _ := PrepareRequestDocument([]byte(`{"tools":[{"name":"f","input_schema":{"x-point":{"latitude":12,"longitude":34}}}]}`))
+	points := 0
+	_, err := d.RedactFields(domain.WireFormatClaude, func(f Field) ([]domain.BodyEdit, error) {
+		if f.Structure != "" {
+			points++
+		}
+		if f.Path == "/tools/0/input_schema/x-point/~key" && !f.Immutable {
+			t.Error("extension key must remain immutable")
+		}
+		return nil, nil
+	})
+	if err != nil || points != 1 {
+		t.Fatalf("unknown keyword structure: %d %v", points, err)
+	}
+}
+
 func TestUnknownToolTypeIsReadWhole(t *testing.T) {
 	for _, format := range []domain.WireFormat{domain.WireFormatOpenAIChat, domain.WireFormatOpenAIResponses, domain.WireFormatClaude, domain.WireFormatGemini} {
 		check(t, format, "future tool", fixture{body: `{"tools":[{"type":"future_tool","@@":{"signature":"@@","name":"@@"}}]}`})

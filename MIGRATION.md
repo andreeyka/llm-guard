@@ -923,3 +923,8 @@ enum/const могут содержать маркеры вместо исход�
 включая Chat functions, Claude output_config.format и Gemini responseJsonSchema.
 Дополнительный текст Responses text теперь проверяется и вне json_schema.
 Публичный API, зависимости, правила opaque и реестр credentials не изменены.
+
+Уточнение EN-3 после ревью: числовые и булевы ключевые слова JSON Schema
+принимают только scalar, type/format/contentEncoding/contentMediaType — token.
+Строки вместо схем отклоняются; строковые массивы имён в legacy dependencies
+сохраняются как неизменяемые значения.

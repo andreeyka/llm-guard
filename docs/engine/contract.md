@@ -281,7 +281,10 @@ URL-ссылка; описания и необъявленные члены чи
 Вид **schema** рекурсивно обходит JSON Schema. Все ключи, включая имена
 свойств и определений, и значения синтаксических ключевых слов (type, format,
 $ref, pattern, required и другие из schemaKeywords) неизменяемы и проверяются
-правилами с применимостью scope.immutable. Вложенные схемы properties, $defs,
+правилами с применимостью scope.immutable. Числовые и булевы ключевые слова
+проверяются как scalar, type/format/contentEncoding/contentMediaType — как token.
+Строка вместо схемы отклоняется; исключение — массив имён свойств внутри
+legacy dependencies. Вложенные схемы properties, $defs,
 items, anyOf/allOf/oneOf, if/then/else и другие используют тот же обход.
 Значения title, description, default, const, enum, examples, $comment и
 неизвестных ключевых слов читаются как текст, включая ключи и координатные
