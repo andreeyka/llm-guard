@@ -67,6 +67,7 @@ port_busy() {
 }
 
 valid_ipv4() {
+    local LC_ALL=C
     local a b c d
     [[ $1 =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
     a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} c=${BASH_REMATCH[3]} d=${BASH_REMATCH[4]}
@@ -397,6 +398,11 @@ selftest() (
     for value in $(locale -a); do
         if LC_ALL=$value valid_email 'é@b.co'; then fail "non-ASCII email accepted under $value"; fi
         LC_ALL=$value valid_email 'ops@example.com' || fail "ASCII email rejected under $value"
+        if LC_ALL=$value valid_ipv4 '٣.1.2.3' 2>"$work/ipv4-error"; then
+            fail "non-ASCII IPv4 accepted under $value"
+        fi
+        [[ ! -s $work/ipv4-error ]] || fail "non-ASCII IPv4 produced diagnostics under $value"
+        LC_ALL=$value valid_ipv4 '123.1.2.3' || fail "ASCII IPv4 rejected under $value"
     done
 
     # The fake ss implements the requested filter, with an IPv6 group equal to 443.
