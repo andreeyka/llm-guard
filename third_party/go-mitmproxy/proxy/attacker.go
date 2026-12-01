@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/cert"
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
@@ -64,6 +65,11 @@ type attacker struct {
 	h2Server *http2.Server
 	client   *http.Client
 	listener *attackerListener
+	h2Mu     sync.Mutex
+	h2Closed bool
+	// The value records whether ServeConn has reached its first ConnState callback.
+	h2Conns map[*tls.Conn]bool
+	h2WG    sync.WaitGroup
 }
 
 func newAttacker(proxy *Proxy) (*attacker, error) {
@@ -73,8 +79,9 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 	}
 
 	a := &attacker{
-		proxy: proxy,
-		ca:    ca,
+		proxy:   proxy,
+		h2Conns: make(map[*tls.Conn]bool),
+		ca:      ca,
 		client: &http.Client{
 			Transport: &http.Transport{
 				Proxy:              proxy.realUpstreamProxy(),
@@ -98,7 +105,26 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 	}
 
 	a.server = &http.Server{
-		Handler: a,
+		Handler:           a,
+		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
+		IdleTimeout:       proxy.Opts.IdleTimeout,
+		ConnState: func(c net.Conn, state http.ConnState) {
+			tc, ok := c.(*tls.Conn)
+			if !ok {
+				return
+			}
+			a.h2Mu.Lock()
+			ready, exists := a.h2Conns[tc]
+			reject := exists && !ready && a.h2Closed
+			if exists {
+				a.h2Conns[tc] = true
+			}
+			a.h2Mu.Unlock()
+			// A connection starting during shutdown may miss ConfigureServer's GOAWAY snapshot. It has no requests yet.
+			if reject {
+				tc.Close()
+			}
+		},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*attackerConn).connCtx)
 		},
@@ -108,6 +134,10 @@ func newAttacker(proxy *Proxy) (*attacker, error) {
 		MaxConcurrentStreams: 100, // todo: wait for remote server setting
 	}
 
+	// ConfigureServer also registers manually served H2 connections for GOAWAY.
+	if err := http2.ConfigureServer(a.server, a.h2Server); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -130,6 +160,15 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 	connCtx.ClientConn.NegotiatedProtocol = clientTlsConn.ConnectionState().NegotiatedProtocol
 
 	if connCtx.ClientConn.NegotiatedProtocol == "h2" && connCtx.ServerConn != nil {
+		a.h2Mu.Lock()
+		if a.h2Closed {
+			a.h2Mu.Unlock()
+			clientTlsConn.Close()
+			return
+		}
+		a.h2Conns[clientTlsConn] = false
+		a.h2WG.Add(1)
+		a.h2Mu.Unlock()
 		connCtx.ServerConn.client = &http.Client{
 			Transport: &http2.Transport{
 				DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
@@ -146,10 +185,21 @@ func (a *attacker) serveConn(clientTlsConn *tls.Conn, connCtx *ConnContext) {
 		ctx := context.WithValue(context.Background(), connContextKey, connCtx)
 		ctx, cancel := context.WithCancel(ctx)
 		go func() {
-			<-connCtx.ClientConn.Conn.(*wrapClientConn).closeChan
-			cancel()
+			select {
+			case <-connCtx.ClientConn.Conn.(*wrapClientConn).closeChan:
+				cancel()
+			case <-ctx.Done():
+			}
 		}()
 		go func() {
+			defer a.h2WG.Done()
+			defer func() {
+				cancel()
+				clientTlsConn.Close()
+				a.h2Mu.Lock()
+				delete(a.h2Conns, clientTlsConn)
+				a.h2Mu.Unlock()
+			}()
 			a.h2Server.ServeConn(clientTlsConn, &http2.ServeConnOpts{
 				Context:    ctx,
 				Handler:    a,
@@ -249,6 +299,11 @@ func connectTLSName(authority, sni string) (string, error) {
 
 // send clientHello to server, server handshake
 func (a *attacker) serverTlsHandshake(ctx context.Context, connCtx *ConnContext) error {
+	if timeout := a.proxy.Opts.HandshakeTimeout; timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	proxy := a.proxy
 	clientHello := connCtx.ClientConn.clientHello
 	serverConn := connCtx.ServerConn
@@ -352,6 +407,8 @@ func (a *attacker) httpsDial(ctx context.Context, req *http.Request) (net.Conn, 
 }
 
 func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Conn) {
+	ctx, cancel := context.WithTimeout(ctx, a.proxy.Opts.HandshakeTimeout)
+	defer cancel()
 	connCtx := cconn.(*wrapClientConn).connCtx
 	log := log.WithFields(log.Fields{
 		"in":   "Proxy.attacker.httpsTlsDial",
@@ -444,11 +501,14 @@ func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Co
 	case <-clientHandshakeDoneChan:
 	}
 
+	cconn.SetReadDeadline(time.Time{})
 	// will go to attacker.ServeHTTP
 	a.serveConn(clientTlsConn, connCtx)
 }
 
 func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *http.Request) {
+	ctx, cancel := context.WithTimeout(ctx, a.proxy.Opts.HandshakeTimeout)
+	defer cancel()
 	connCtx := cconn.(*wrapClientConn).connCtx
 	log := log.WithFields(log.Fields{
 		"in":   "Proxy.attacker.httpsLazyAttack",
@@ -482,6 +542,7 @@ func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *htt
 		return
 	}
 
+	cconn.SetReadDeadline(time.Time{})
 	// will go to attacker.ServeHTTP
 	a.initHttpsDialFn(req)
 	a.serveConn(clientTlsConn, connCtx)
@@ -514,27 +575,27 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			err := copyResponseStream(delivery, body)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if response.BodyReader != nil {
 			err := copyResponseStream(delivery, response.BodyReader)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if len(response.Body) > 0 {
 			_, err := delivery.Write(response.Body)
 			if err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		if delivery.written != delivery.confirmed || delivery.written == 0 {
 			if err := delivery.FlushError(); err != nil {
 				logErr(log, err)
-				return
+				panic(http.ErrAbortHandler)
 			}
 		}
 		delivery.complete = true
@@ -543,6 +604,9 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	// when addons panic
 	defer func() {
 		if err := recover(); err != nil {
+			if err == http.ErrAbortHandler {
+				panic(err)
+			}
 			log.Warnf("Recovered: %v\n%s", err, debug.Stack())
 		}
 	}()
@@ -784,5 +848,42 @@ func copyResponseStream(res http.ResponseWriter, r io.Reader) error {
 			}
 			return err
 		}
+	}
+}
+
+// stopH2Admission serializes shutdown with registration before any Wait.
+func (a *attacker) stopH2Admission() {
+	a.h2Mu.Lock()
+	a.h2Closed = true
+	a.h2Mu.Unlock()
+}
+
+func (a *attacker) closeH2() {
+	a.h2Mu.Lock()
+	a.h2Closed = true
+	conns := make([]*tls.Conn, 0, len(a.h2Conns))
+	for c := range a.h2Conns {
+		conns = append(conns, c)
+	}
+	a.h2Mu.Unlock()
+	// Close outside the lock: connection callbacks belong to addons.
+	// A forced stop must not wait for TLS close_notify writes to a stalled peer.
+	for _, c := range conns {
+		c.NetConn().Close()
+	}
+	a.h2WG.Wait()
+}
+
+// Shutdown on a.server initiates GOAWAY; wait for ServeConn to drain.
+func (a *attacker) shutdownH2(ctx context.Context) error {
+	a.stopH2Admission()
+	done := make(chan struct{})
+	go func() { a.h2WG.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		a.closeH2()
+		return ctx.Err()
 	}
 }

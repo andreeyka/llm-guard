@@ -198,3 +198,26 @@ func TestCertificatesReload(t *testing.T) {
 		t.Fatal("missing file")
 	}
 }
+
+func TestProxyFilterClosesRefused(t *testing.T) {
+	key, _ := ParseKey("K", syntheticKey)
+	for _, tc := range []struct {
+		method, target, auth string
+		status               int
+	}{
+		{"CONNECT", "api.test:443", "", 407},
+		{"GET", "http://api.test/", basic("u", syntheticKey), 405},
+		{"CONNECT", "api.test:22", basic("u", syntheticKey), 403},
+	} {
+		r := httptest.NewRequest(tc.method, tc.target, nil)
+		if tc.method == "CONNECT" {
+			r.Host = tc.target
+		}
+		r.Header.Set("Proxy-Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		ProxyFilter(key, []int{443})(w, r)
+		if w.Code != tc.status || w.Header().Get("Connection") != "close" {
+			t.Errorf("status=%d Connection=%q", w.Code, w.Header().Get("Connection"))
+		}
+	}
+}

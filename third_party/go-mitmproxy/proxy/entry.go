@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
 	log "github.com/sirupsen/logrus"
@@ -141,6 +142,7 @@ func newEntry(proxy *Proxy) *entry {
 		Addr:              proxy.Opts.Addr,
 		Handler:           e,
 		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
+		IdleTimeout:       proxy.Opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*wrapClientConn).connCtx)
 		},
@@ -351,6 +353,7 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()
@@ -381,6 +384,7 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()

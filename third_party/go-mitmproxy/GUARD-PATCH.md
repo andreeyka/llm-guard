@@ -310,3 +310,23 @@ The obsolete closeAfterResponse field and its HTTP/WebSocket assignments were
 removed after review: wrapServerConn.Close no longer reads it. This supersedes
 the PX-3 flag workaround; HTTP response framing and WebSocket ownership still
 control downstream closure.
+
+## PX-5: connection timeouts, stream failures, and HTTP/2 shutdown
+
+- Default ReadHeaderTimeout to 30 seconds, IdleTimeout to two minutes, and
+  HandshakeTimeout to 30 seconds. Apply header/idle limits to both HTTP servers.
+  Bound post-CONNECT protocol detection and both TLS handshakes; clear the read
+  deadline before handing the connection to HTTP or raw transfer. The common
+  serverTlsHandshake applies the timeout to lazy upstream TLS too, retaining
+  the parent request context so client cancellation still stops the handshake.
+- Abort a response on stream read/write/flush errors with http.ErrAbortHandler.
+  Preserve that sentinel through the addon panic recovery so net/http closes
+  HTTP/1.1 or resets the H2 stream; FlowFinished still runs with incomplete delivery.
+- Track manually served TLS H2 connections and reject admission during shutdown.
+  ConfigureServer registers the existing manual ServeConn path for graceful
+  GOAWAY; it does not move these wrapped connections through TLSNextProto.
+  Wait for ServeConn completion; close remaining H2 connections on context expiry
+  or Close. A first ConnState callback rejects startup racing with shutdown.
+- Regression coverage in proxy/timeouts_test.go includes partial CONNECT/TLS,
+  idle entry/tunnel clients, slow headers, active streams outliving idle deadlines,
+  broken response readers, H2 close/idle shutdown/drain/deadline and single service.

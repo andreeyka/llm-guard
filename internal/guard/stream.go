@@ -74,8 +74,11 @@ func (a *Addon) streamResponse(f *proxy.Flow, fl *flow, r io.Reader) io.Reader {
 	start := fl.exchange.StartStream(ctx, engine.ResponseInfo{Format: fl.format, StatusCode: f.Response.StatusCode, Framing: engine.RawSSE, MediaType: fl.streamType})
 	if start.Fault != nil {
 		// Nothing of a stream the engine refuses reaches the client.
-		fl.reason = start.Fault.Code
-		return &engineStream{err: errStreamAborted, close: closeFn}
+		if closeFn != nil {
+			closeFn()
+		}
+		a.abort(f, fl, start.Fault.Code)
+		return nil
 	}
 	fl.identity = true
 	return &engineStream{src: r, stream: start.Stream, fl: fl, close: closeFn, buf: make([]byte, 32<<10)}

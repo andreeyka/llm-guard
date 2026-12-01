@@ -1,0 +1,389 @@
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"golang.org/x/net/http2"
+)
+
+func timeoutOptions() *Options {
+	return &Options{SslInsecure: true, ReadHeaderTimeout: 100 * time.Millisecond, IdleTimeout: 100 * time.Millisecond, HandshakeTimeout: 100 * time.Millisecond}
+}
+
+func px5Connect(t *testing.T, addr, authority string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	c := px4Dial(t, addr)
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", authority, authority)
+	br := bufio.NewReader(c)
+	r, err := http.ReadResponse(br, nil)
+	if err != nil || r.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", r, err)
+	}
+	return c, br
+}
+
+func expectClosed(t *testing.T, c net.Conn, br *bufio.Reader) {
+	t.Helper()
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := br.ReadByte(); err == nil {
+		t.Fatal("connection still produced bytes")
+	} else if e, ok := err.(net.Error); ok && e.Timeout() {
+		t.Fatal("connection was not closed within one second")
+	}
+}
+
+func TestConnectHandshakeTimeout(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer s.Close()
+	for _, lazy := range []bool{false, true} {
+		for _, prefix := range []string{"", "\x16", "GET", "\x16\x03\x01"} {
+			t.Run(fmt.Sprintf("lazy=%v/%x", lazy, prefix), func(t *testing.T) {
+				_, addr := px4Proxy(t, timeoutOptions(), NewUpstreamCertAddon(!lazy))
+				c, br := px5Connect(t, addr, s.Listener.Addr().String())
+				io.WriteString(c, prefix)
+				expectClosed(t, c, br)
+			})
+		}
+	}
+}
+
+func TestAttackerIdleTimeout(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	defer s.Close()
+	for _, tunnel := range []bool{false, true} {
+		t.Run(fmt.Sprint(tunnel), func(t *testing.T) {
+			_, addr := px4Proxy(t, timeoutOptions())
+			var c net.Conn
+			var br *bufio.Reader
+			target := s.URL
+			if tunnel {
+				c, br = px5Connect(t, addr, s.Listener.Addr().String())
+				target = "/"
+			} else {
+				c = px4Dial(t, addr)
+				br = bufio.NewReader(c)
+			}
+			fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, s.Listener.Addr())
+			r, e := http.ReadResponse(br, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			b, e := io.ReadAll(r.Body)
+			r.Body.Close()
+			if e != nil || string(b) != "ok" {
+				t.Fatalf("%q %v", b, e)
+			}
+			// Upstream closure must not leave an idle downstream alive indefinitely.
+			s.CloseClientConnections()
+			expectClosed(t, c, br)
+		})
+	}
+}
+
+type brokenReply struct {
+	BaseAddon
+	reader   bool
+	finished chan bool
+}
+
+func (a *brokenReply) Requestheaders(f *Flow) {
+	if f.Request.Method == "CONNECT" {
+		return
+	}
+	f.Response = &Response{StatusCode: 200, Header: make(http.Header)}
+	if a.reader {
+		f.Response.BodyReader = io.MultiReader(strings.NewReader("first"), iotest.ErrReader(errors.New("broken")))
+	}
+}
+func (a *brokenReply) FlowFinished(_ *Flow, _ int64, complete bool) { a.finished <- complete }
+func TestReplyAbortsOnStreamError(t *testing.T) {
+	a := &brokenReply{reader: true, finished: make(chan bool, 1)}
+	_, addr := px4Proxy(t, &Options{}, a)
+	c := px4Dial(t, addr)
+	fmt.Fprint(c, "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	r, e := http.ReadResponse(bufio.NewReader(c), nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := io.ReadAll(r.Body)
+	r.Body.Close()
+	if string(b) != "first" || !errors.Is(e, io.ErrUnexpectedEOF) {
+		t.Fatalf("body=%q err=%v", b, e)
+	}
+	if <-a.finished {
+		t.Fatal("failed delivery marked complete")
+	}
+}
+
+type forceStream struct{ BaseAddon }
+
+func (*forceStream) Responseheaders(f *Flow) { f.Stream = true }
+
+func TestCloseStopsHTTP2(t *testing.T) {
+	for _, mode := range []string{"close", "close-active", "idle", "drain", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				close(entered)
+				w.WriteHeader(200)
+				io.WriteString(w, "first")
+				w.(http.Flusher).Flush()
+				if mode == "drain" || mode == "deadline" || mode == "close-active" {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				io.WriteString(w, "complete")
+			}))
+			s.EnableHTTP2 = true
+			s.StartTLS()
+			defer s.Close()
+			defer close(release)
+			p, addr := px4Proxy(t, &Options{SslInsecure: true}, &forceStream{})
+			c, _ := px5Connect(t, addr, s.Listener.Addr().String())
+			tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
+			if e := tc.Handshake(); e != nil {
+				t.Fatal(e)
+			}
+			if tc.ConnectionState().NegotiatedProtocol != "h2" {
+				t.Fatal("ALPN did not select h2")
+			}
+			tr := &http2.Transport{}
+			cc, e := tr.NewClientConn(tc)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer cc.Close()
+			req, _ := http.NewRequestWithContext(t.Context(), "GET", s.URL, nil)
+			r, e := cc.RoundTrip(req)
+			if e != nil {
+				t.Fatal(e)
+			}
+			<-entered
+			if mode == "idle" || mode == "close" {
+				if b, e := io.ReadAll(r.Body); e != nil || string(b) != "firstcomplete" {
+					t.Fatalf("%q %v", b, e)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if mode == "deadline" {
+				cancel()
+				ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+			}
+			done := make(chan error, 1)
+			go func() {
+				if mode == "close" || mode == "close-active" {
+					done <- p.Close()
+				} else {
+					done <- p.Shutdown(ctx)
+				}
+			}()
+			if mode == "drain" {
+				select {
+				case e := <-done:
+					t.Fatalf("returned before active response: %v", e)
+				case <-time.After(50 * time.Millisecond):
+				}
+				release <- struct{}{}
+				b, e := io.ReadAll(r.Body)
+				if e != nil || string(b) != "firstcomplete" {
+					t.Fatalf("drain %q %v", b, e)
+				}
+			}
+			e = <-done
+			if mode == "deadline" {
+				if !errors.Is(e, context.DeadlineExceeded) {
+					t.Fatalf("deadline: %v", e)
+				}
+				if _, e := io.ReadAll(r.Body); e == nil {
+					t.Fatal("active response not aborted")
+				}
+			} else if e != nil {
+				t.Fatal(e)
+			}
+			if mode == "close-active" {
+				if _, err := io.ReadAll(r.Body); err == nil {
+					t.Fatal("Close did not abort active response")
+				}
+			}
+			pingCtx, stop := context.WithTimeout(t.Context(), time.Second)
+			defer stop()
+			if e := cc.Ping(pingCtx); e == nil {
+				t.Fatal("H2 connection survived shutdown")
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("request served %d times", calls.Load())
+			}
+			r.Body.Close()
+			p.attacker.h2Mu.Lock()
+			remaining := len(p.attacker.h2Conns)
+			p.attacker.h2Mu.Unlock()
+			if remaining != 0 {
+				t.Fatalf("%d ServeConn goroutines remain", remaining)
+			}
+		})
+	}
+}
+
+func TestTimeoutDefaults(t *testing.T) {
+	p, _ := px4Proxy(t, &Options{})
+	if p.Opts.ReadHeaderTimeout != 30*time.Second || p.Opts.IdleTimeout != 2*time.Minute || p.Opts.HandshakeTimeout != 30*time.Second {
+		t.Fatalf("defaults: %+v", p.Opts)
+	}
+	if p.attacker.server.ReadHeaderTimeout != p.Opts.ReadHeaderTimeout || p.attacker.server.IdleTimeout != p.Opts.IdleTimeout || p.entry.server.IdleTimeout != p.Opts.IdleTimeout {
+		t.Fatal("server timeouts not propagated")
+	}
+}
+
+func TestAttackerReadHeaderTimeout(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("incomplete request reached upstream") }))
+	defer s.Close()
+	_, addr := px4Proxy(t, timeoutOptions())
+	c, br := px5Connect(t, addr, s.Listener.Addr().String())
+	fmt.Fprintf(c, "GET / HTTP/1.1\r\nHost: %s\r\n", s.Listener.Addr())
+	expectClosed(t, c, br)
+}
+
+func TestActiveStreamSurvivesTimeouts(t *testing.T) {
+	for _, tlsTunnel := range []bool{false, true} {
+		t.Run(fmt.Sprint(tlsTunnel), func(t *testing.T) {
+			s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, "first")
+				w.(http.Flusher).Flush()
+				time.Sleep(300 * time.Millisecond)
+				io.WriteString(w, "last")
+			}))
+			if tlsTunnel {
+				s.StartTLS()
+			} else {
+				s.Start()
+			}
+			defer s.Close()
+			_, addr := px4Proxy(t, timeoutOptions(), &forceStream{})
+			c, br := px5Connect(t, addr, s.Listener.Addr().String())
+			if tlsTunnel {
+				tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+				if err := tc.Handshake(); err != nil {
+					t.Fatal(err)
+				}
+				c = tc
+				br = bufio.NewReader(c)
+			}
+			fmt.Fprintf(c, "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", s.Listener.Addr())
+			r, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			if err != nil || string(b) != "firstlast" {
+				t.Fatalf("active stream: %q %v", b, err)
+			}
+			expectClosed(t, c, br)
+		})
+	}
+}
+
+func TestUpstreamTLSHandshakeTimeout(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		t.Run(fmt.Sprint(lazy), func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			accepted := make(chan net.Conn, 1)
+			go func() {
+				c, e := ln.Accept()
+				if e == nil {
+					accepted <- c
+				}
+			}()
+			_, addr := px4Proxy(t, timeoutOptions(), NewUpstreamCertAddon(!lazy))
+			c, _ := px5Connect(t, addr, ln.Addr().String())
+			tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true})
+			start := time.Now()
+			if lazy {
+				if err := tc.Handshake(); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr())
+			}
+			upstream := <-accepted
+			defer upstream.Close()
+			if lazy {
+				tc.SetReadDeadline(time.Now().Add(time.Second))
+				r, e := http.ReadResponse(bufio.NewReader(tc), nil)
+				if e == nil {
+					r.Body.Close()
+					if r.StatusCode != 502 {
+						t.Fatalf("status %d", r.StatusCode)
+					}
+				} else if ne, ok := e.(net.Error); ok && ne.Timeout() {
+					t.Fatalf("lazy upstream TLS did not time out: %v", e)
+				}
+			} else {
+				err = tc.Handshake()
+				if err == nil || time.Since(start) > time.Second {
+					t.Fatalf("TLS handshake: %v after %v", err, time.Since(start))
+				}
+			}
+		})
+	}
+}
+
+func TestUpstreamTLSHandshakeClientCancellation(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, e := ln.Accept()
+		if e == nil {
+			accepted <- c
+		}
+	}()
+	opts := timeoutOptions()
+	opts.HandshakeTimeout = 5 * time.Second
+	_, addr := px4Proxy(t, opts, NewUpstreamCertAddon(false))
+	c, _ := px5Connect(t, addr, ln.Addr().String())
+	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true})
+	if err := tc.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr())
+	upstream := <-accepted
+	defer upstream.Close()
+	upstream.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 4096)
+	if _, err := upstream.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	// Cancel the downstream request while upstream is waiting for ServerHello.
+	c.Close()
+	upstream.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, upstream); err != nil {
+		t.Fatalf("client cancellation did not close upstream before HandshakeTimeout: %v", err)
+	}
+}
