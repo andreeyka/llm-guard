@@ -683,6 +683,11 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 		return console.ChangeResult{}, mapped(rulesmgr.ErrRename)
 	}
 	replaces := rules.RuleID(req.Rule)
+	if !req.Create {
+		if err := s.readViewGuard(ctx, req.Rule); err != nil {
+			return console.ChangeResult{}, err
+		}
+	}
 	switch {
 	case req.Create && req.ExpectedVersion != "":
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "a new rule has no version"}
@@ -690,10 +695,6 @@ func (s *Services) Save(ctx context.Context, req console.SaveRuleRequest) (conso
 		replaces = ""
 	case req.ExpectedVersion == "":
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "expected_version is required"}
-	default:
-		if err := s.readViewGuard(ctx, req.Rule); err != nil {
-			return console.ChangeResult{}, err
-		}
 	}
 	if _, err := s.h.control.SaveRuleAtVersion([]byte(req.Source), replaces, req.ExpectedVersion, audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
@@ -706,11 +707,11 @@ func (s *Services) Delete(ctx context.Context, req console.DeleteRuleRequest) (c
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	if req.ExpectedVersion == "" {
-		return console.ChangeResult{}, mapped(rulesmgr.ErrRuleChanged)
-	}
 	if err := s.readViewGuard(ctx, req.Rule); err != nil {
 		return console.ChangeResult{}, err
+	}
+	if req.ExpectedVersion == "" {
+		return console.ChangeResult{}, mapped(rulesmgr.ErrRuleChanged)
 	}
 	if err := s.h.control.DeleteRuleAtVersion(rules.RuleID(req.Rule), req.ExpectedVersion, audit); err != nil {
 		return console.ChangeResult{}, mapped(err)
