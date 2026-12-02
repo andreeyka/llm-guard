@@ -105,15 +105,15 @@ func TestOpenFailsClosed(t *testing.T) {
 	if !errors.Is(err, policyctl.ErrNoRuleSets) {
 		t.Fatalf("no rule-sets: %v", err)
 	}
-	missing := ruleset.Subscription{ID: "gone", Type: ruleset.SourceLocal, Path: filepath.Join(t.TempDir(), "gone.lgr"), InsecureUnsigned: true, Enabled: true}
+	missing := ruleset.Subscription{ID: "gone", Type: ruleset.SourceLocal, Path: filepath.Join(t.TempDir(), "gone.yaml"), Enabled: true}
 	if _, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir(t), Host: mitm, Bootstrap: policyctl.Bootstrap{RuleSets: []ruleset.Subscription{missing}}}); err == nil {
 		t.Fatal("a missing rule-set was accepted")
 	}
-	pub, _ := func() (string, string) { p, q, _ := ruleset.GenerateKeys(); return q, p }()
-	unsigned := fixtureSet(t)
-	unsigned.InsecureUnsigned, unsigned.PublicKey = false, pub
-	if _, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir(t), Host: mitm, Bootstrap: policyctl.Bootstrap{RuleSets: []ruleset.Subscription{unsigned}}}); err == nil {
-		t.Fatal("an unsigned rule-set was accepted with a public key")
+	badFile := filepath.Join(t.TempDir(), "bad.yaml")
+	_ = os.WriteFile(badFile, []byte("format: 1\nid: acme\n"), 0o600)
+	invalid := ruleset.Subscription{ID: "acme", Type: ruleset.SourceLocal, Path: badFile, Enabled: true}
+	if _, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir(t), Host: mitm, Bootstrap: policyctl.Bootstrap{RuleSets: []ruleset.Subscription{invalid}}}); err == nil {
+		t.Fatal("an invalid YAML rule-set was accepted")
 	}
 }
 
@@ -421,7 +421,7 @@ func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
 		t.Fatalf("rule-sets = %+v", list)
 	}
 	for _, it := range list.Items {
-		if !it.Status.Loaded || it.Status.RuleCount == 0 || it.Status.Signed {
+		if !it.Status.Loaded || it.Status.RuleCount == 0 {
 			t.Fatalf("status = %+v", it.Status)
 		}
 	}
@@ -429,7 +429,7 @@ func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
 		t.Fatalf("compiled rules = %d", v.CompiledRuleCount)
 	}
 	// A broken subscription is refused and changes nothing.
-	gone := ruleset.Subscription{ID: "gone", Type: ruleset.SourceLocal, Path: filepath.Join(t.TempDir(), "x.lgr"), InsecureUnsigned: true, Enabled: true}
+	gone := ruleset.Subscription{ID: "gone", Type: ruleset.SourceLocal, Path: filepath.Join(t.TempDir(), "x.yaml"), Enabled: true}
 	rev := ctl.Current().Revision
 	if _, err := ctl.UpsertRuleSet(ctx, ch(ctl), gone); err == nil {
 		t.Fatal("a missing rule-set was subscribed")

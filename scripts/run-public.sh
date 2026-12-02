@@ -218,11 +218,11 @@ tls:
 intercept: {bypass: [$bypass], sniff_body: true}
 data_dir: .llm-guard
 rulesets:
-  - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-ru.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-global, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-global.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-infra-geo, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-infra-geo.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: saas-gitleaks, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/saas-gitleaks.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
+  - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-global, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-global.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-infra-geo, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-infra-geo.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: saas-gitleaks, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/saas-gitleaks.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
 bootstrap:
   mode: mask
   provider_credentials: block

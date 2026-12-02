@@ -1,6 +1,6 @@
 // Package policyctltest provides rule-set fixtures for tests and local
 // development: the engine's reference catalog (engine/rules.FS) converted
-// into unsigned local `.lgr` rule-sets. Production hosts subscribe to signed
+// into local YAML rule-sets. Production hosts subscribe to external YAML
 // rule-sets instead; nothing here is a runtime fallback.
 package policyctltest
 
@@ -98,7 +98,7 @@ func BuiltinArtifacts() ([]ruleset.Artifact, error) {
 	return out, nil
 }
 
-// WriteRuleSets writes artifacts as unsigned local `.lgr` files under dir
+// WriteRuleSets writes artifacts as local `.yaml` files under dir
 // and returns enabled local subscriptions for them.
 func WriteRuleSets(dir string, artifacts ...ruleset.Artifact) ([]ruleset.Subscription, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -110,11 +110,11 @@ func WriteRuleSets(dir string, artifacts ...ruleset.Artifact) ([]ruleset.Subscri
 		if err != nil {
 			return nil, err
 		}
-		path := filepath.Join(dir, a.ID+".lgr")
+		path := filepath.Join(dir, a.ID+".yaml")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			return nil, err
 		}
-		subs = append(subs, ruleset.Subscription{ID: a.ID, Type: ruleset.SourceLocal, Path: path, InsecureUnsigned: true, Enabled: true})
+		subs = append(subs, ruleset.Subscription{ID: a.ID, Type: ruleset.SourceLocal, Path: path, Enabled: true})
 	}
 	return subs, nil
 }
