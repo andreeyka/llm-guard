@@ -5,6 +5,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/placeholder"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,14 +53,28 @@ func New(source catalog.Catalog) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newEngine(source.Rules, x)
+	// A loaded catalog is already expanded; one built in Go may still refer
+	// to its wordlists.
+	rules, cloned := source.Rules, false
+	for i, r := range source.Rules {
+		if !r.HasWordlistRefs() {
+			continue
+		}
+		if !cloned {
+			rules, cloned = slices.Clone(source.Rules), true
+		}
+		if rules[i], err = catalog.ExpandWordlists(r, source.Wordlists); err != nil {
+			return nil, err
+		}
+	}
+	return newEngine(rules, x)
 }
 
 func newEngine(rules []catalog.Rule, x *exceptions) (*Engine, error) {
 	engine := &Engine{exceptions: x}
 	var observed []catalog.Rule
 	seen := make(map[domain.RuleID]struct{}, len(rules))
-	for order, rule := range rules {
+	for _, rule := range rules {
 		if _, duplicate := seen[rule.ID]; duplicate {
 			return nil, configError(catalog.ConfigErrorDuplicateRule, rule.ID)
 		}
@@ -76,7 +91,7 @@ func newEngine(rules []catalog.Rule, x *exceptions) (*Engine, error) {
 			observed = append(observed, rule)
 			continue
 		}
-		compiled, err := compileRule(rule, order)
+		compiled, err := compileRule(rule)
 		if err != nil {
 			return nil, err
 		}

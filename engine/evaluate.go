@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"unicode"
 	"unicode/utf8"
 
@@ -229,7 +230,10 @@ type EditorResult struct {
 	Templates, Macros                                                []RegistryEntry
 	Checks, Boundaries, Layouts, Structures                          []RegistryEntry
 	Categories, Actions, Specificities, Flags, Keywords, EntityTypes []RegistryEntry
-	CaptureNames                                                     []string
+	// Tiers (with their rank in Group) and Merges are the overlap
+	// precedence vocabularies of Rule.Tier and Rule.Merge.
+	Tiers, Merges []RegistryEntry
+	CaptureNames  []string
 }
 
 // EvaluationResult is accepted only with Accepted=true and Fault=nil. Exactly the
@@ -880,6 +884,12 @@ func registries(out *EditorResult) {
 	}
 	for _, s := range catalog.Specificities() {
 		out.Specificities = append(out.Specificities, RegistryEntry{Name: string(s), Description: s.Description()})
+	}
+	for _, t := range catalog.Tiers() {
+		out.Tiers = append(out.Tiers, RegistryEntry{Name: string(t), Description: t.Description(), Group: strconv.Itoa(t.Rank())})
+	}
+	for _, m := range catalog.MergePolicies() {
+		out.Merges = append(out.Merges, RegistryEntry{Name: string(m), Description: m.Description()})
 	}
 	for _, f := range catalog.RegexFlags() {
 		out.Flags = append(out.Flags, RegistryEntry{Name: string(f), Description: f.Description()})

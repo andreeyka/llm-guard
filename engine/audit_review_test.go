@@ -78,7 +78,26 @@ func TestAuditReviewPredictionMissingContent(t *testing.T) {
 }
 
 func TestAuditReviewEvaluateRespectsImmutable(t *testing.T) {
-	w := newWorld(t)
+	// A compound secret rule that hides two components of the URL query, so
+	// its sample widens over the email it also covers.
+	w := newWorld(t, withSpec(func(s *engine.PolicySpec) {
+		s.Layers = []engine.Layer{{Name: "compound.yaml", YAML: []byte(`version: 3
+rules:
+  - id: test_query_credentials
+    category: SECRETS
+    action: enforce
+    tier: structured
+    scope: {immutable: true}
+    pattern: 'user=(?P<user>[^&\s]+)&token=(?P<token>[A-Za-z0-9]{20,})'
+    layout:
+      value: $match
+      parts:
+        - literal: user=
+        - hide: {capture: user, type: secret}
+        - literal: '&token='
+        - hide: {capture: token, type: secret}
+`)}}
+	}))
 	// Immutable field carrying a non-immutable PII value (email) must not produce findings
 	// in EvaluateReplay, matching live Mask behavior.
 	body := `{"contents":[{"parts":[{"text":"hello"}]}],"generationConfig":{"speechConfig":{"multiSpeakerVoiceConfig":{"speakerVoiceConfigs":[{"speaker":"` + email + `","voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"Kore"}}}]}}}}`

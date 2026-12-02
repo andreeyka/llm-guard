@@ -213,7 +213,7 @@ const (
 func (s Specificity) Description() string {
 	switch s {
 	case SpecificityDefault:
-		return "Apply catalog order"
+		return "No explicit context: tier, priority and category decide"
 	case SpecificityExplicitContext:
 		return "Prefer a role established by explicit context on identical coverage"
 	default:
@@ -270,4 +270,88 @@ const (
 	CheckAssignmentValue            CheckID = "assignment_value"
 	CheckQuotedBase64Continuation   CheckID = "quoted_base64_continuation"
 	ContextOutsideNumberRow         CheckID = "outside_number_row"
+)
+
+// PriorityTier is the coarse precedence class of a rule when its findings
+// overlap those of another rule. The empty tier is inferred from the rule
+// shape at compile time (Rule.EffectiveTier).
+type PriorityTier string
+
+const (
+	TierInferred   PriorityTier = ""
+	TierStructured PriorityTier = "structured"
+	TierVendor     PriorityTier = "vendor"
+	TierContextual PriorityTier = "contextual"
+	TierGeneric    PriorityTier = "generic"
+)
+
+// Rank orders the tiers: a higher rank wins an overlap. The inferred tier has
+// no rank of its own.
+func (t PriorityTier) Rank() int {
+	switch t {
+	case TierStructured:
+		return 400
+	case TierVendor:
+		return 300
+	case TierContextual:
+		return 200
+	case TierGeneric:
+		return 100
+	default:
+		return 0
+	}
+}
+
+func (t PriorityTier) Description() string {
+	switch t {
+	case TierInferred:
+		return "Infer the tier from the rule shape"
+	case TierStructured:
+		return "Parses a complete structure, such as a URI or a DSN"
+	case TierVendor:
+		return "Matches a vendor-specific or self-describing format"
+	case TierContextual:
+		return "Relies on a keyword or field context around the value"
+	case TierGeneric:
+		return "Broad pattern that yields to every other tier"
+	default:
+		return ""
+	}
+}
+
+// Tiers returns every tier, the inferred default first.
+func Tiers() []PriorityTier {
+	return []PriorityTier{TierInferred, TierStructured, TierVendor, TierContextual, TierGeneric}
+}
+
+// MergePolicy decides whether overlapping findings of two rules may be joined
+// into one span.
+type MergePolicy string
+
+const (
+	MergeDefault MergePolicy = ""
+	MergeAuto    MergePolicy = "auto"
+	MergeNone    MergePolicy = "none"
+)
+
+func (m MergePolicy) Description() string {
+	switch m {
+	case MergeDefault:
+		return "Same as auto"
+	case MergeAuto:
+		return "Join overlaps with rules of the same tier, category and entity type"
+	case MergeNone:
+		return "Never join overlaps; the higher-ranked finding keeps its exact span"
+	default:
+		return ""
+	}
+}
+
+// MergePolicies returns every merge policy, the empty default first.
+func MergePolicies() []MergePolicy { return []MergePolicy{MergeDefault, MergeAuto, MergeNone} }
+
+// MinPriority and MaxPriority bound Rule.Priority.
+const (
+	MinPriority = -1000
+	MaxPriority = 1000
 )

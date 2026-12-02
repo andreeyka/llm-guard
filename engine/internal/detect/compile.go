@@ -29,7 +29,8 @@ type compiledRule struct {
 	behaviors                []catalog.CheckID
 	assignment               *catalog.AssignmentValue
 	quotedBase64             bool
-	order                    int
+	rank                     ruleRank
+	slidePattern             *regexp.Regexp
 }
 
 func configError(kind catalog.ConfigErrorKind, id domain.RuleID) *catalog.ConfigError {
@@ -69,7 +70,7 @@ func CompilePattern(rule catalog.Rule) (*regexp.Regexp, error) {
 	return regexp.Compile(source)
 }
 
-func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
+func compileRule(rule catalog.Rule) (compiledRule, error) {
 	if err := rule.Validate(); err != nil {
 		return compiledRule{}, err
 	}
@@ -90,7 +91,7 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		e.Field, e.Detail = "pattern", "the pattern is too complex to prefilter"
 		return compiledRule{}, e
 	}
-	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, order: order}
+	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, rank: rankOf(rule)}
 	c.immutable = rule.Category == domain.CategorySecrets
 	if rule.Scope.Immutable != nil {
 		c.immutable = *rule.Scope.Immutable
@@ -148,6 +149,11 @@ func compileRule(rule catalog.Rule, order int) (compiledRule, error) {
 		default:
 			c.behaviors = append(c.behaviors, check.ID)
 		}
+	}
+	if err := c.compileSlide(); err != nil {
+		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+		e.Field, e.Detail = "pattern", regexDetail(err)
+		return compiledRule{}, e
 	}
 	c.rule.Keywords = slices.Clone(rule.Keywords)
 	for i := range c.rule.Keywords {
