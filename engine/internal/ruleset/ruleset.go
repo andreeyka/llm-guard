@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
@@ -40,6 +41,8 @@ type Input struct {
 // Set is a compiled rule set. It is immutable.
 type Set struct {
 	Engine *detect.Engine
+	// Masks is how each rule replaces what it finds.
+	Masks *alias.Set
 	// Revision identifies the rules, their order, the exceptions and Bound.
 	Revision string
 	RuleYAML map[domain.RuleID]string
@@ -50,6 +53,9 @@ type Set struct {
 	// Configured holds the action defined below the console layer for each
 	// rule whose action the console changed.
 	Configured map[domain.RuleID]domain.RuleAction
+	// ConfiguredMask holds the mask mode defined below the console layer for
+	// each rule whose mode the console changed, by rule or by group.
+	ConfiguredMask map[domain.RuleID]catalog.MaskMode
 	// Expires holds active deadlines, including those on orphaned patches.
 	Expires map[domain.RuleID]time.Time
 	// Sources tells which layers define each rule.
@@ -79,6 +85,7 @@ func Compile(in Input) (*Set, error) {
 	}
 	full := below.Clone()
 	configured := map[domain.RuleID]domain.RuleAction{}
+	configuredMask := map[domain.RuleID]catalog.MaskMode{}
 	if in.Console != nil {
 		if err = full.Apply(*in.Console); err != nil {
 			return nil, err
@@ -87,6 +94,9 @@ func Compile(in Input) (*Set, error) {
 		for i, rule := range below.Rules {
 			if full.Rules[i].Action != rule.Action {
 				configured[rule.ID] = rule.Action
+			}
+			if full.Rules[i].MaskMode() != rule.MaskMode() {
+				configuredMask[rule.ID] = rule.MaskMode()
 			}
 		}
 	}
@@ -97,6 +107,16 @@ func Compile(in Input) (*Set, error) {
 		return nil, err
 	}
 	engine, err := detect.New(full)
+	if err != nil {
+		var ce *catalog.ConfigError
+		if errors.As(err, &ce) {
+			if file := full.Sources[ce.RuleID].File; file != "" {
+				return nil, &catalog.LayerError{File: file, Err: err}
+			}
+		}
+		return nil, err
+	}
+	masks, err := alias.Compile(full.Rules)
 	if err != nil {
 		var ce *catalog.ConfigError
 		if errors.As(err, &ce) {
@@ -132,12 +152,22 @@ func Compile(in Input) (*Set, error) {
 			return nil, err
 		}
 	}
+	// Datasets change what lexicon rules find and what pools render.
+	if len(full.Datasets) > 0 {
+		data, err := yaml.Marshal(full.Datasets)
+		if err != nil {
+			return nil, err
+		}
+		if err := enc.Encode(string(data)); err != nil {
+			return nil, err
+		}
+	}
 	for _, b := range in.Bound {
 		if err = enc.Encode(b); err != nil {
 			return nil, err
 		}
 	}
-	return &Set{Engine: engine, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, ExceptionsYAML: exceptionsYAML,
+	return &Set{Engine: engine, Masks: masks, ConfiguredMask: configuredMask, Revision: hex.EncodeToString(h.Sum(nil)), RuleYAML: source, ExceptionsYAML: exceptionsYAML,
 		Versions: versions, Configured: configured, Expires: full.Expires, Sources: full.Sources, Orphans: full.Orphans,
 		Catalog: full, Below: below}, nil
 }

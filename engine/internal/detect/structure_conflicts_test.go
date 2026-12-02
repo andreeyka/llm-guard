@@ -11,7 +11,7 @@ import (
 // one, the same text keeps its structure. The built-in host:port needs a dot
 // in the host, so a project rule that reads single-label hosts shows it.
 func TestStructureYieldsToExplicitValue(t *testing.T) {
-	e := fixtureEngine(t, `version: 2
+	e := fixtureEngine(t, `version: 4
 rules:
 - id: single_label_host
   category: PII

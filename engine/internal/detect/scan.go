@@ -23,6 +23,9 @@ type scanState struct {
 }
 
 func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit int, budget *domain.WorkBudget) ([][]int, error) {
+	if r.lexicon != nil {
+		return r.lexicon.find(text, s, limit, r.rule.Boundary, budget)
+	}
 	plan, pattern := r.anchorPlan, r.pattern
 	if opaque {
 		plan, pattern = r.opaqueAnchor, r.opaquePattern
@@ -88,7 +91,11 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 			continue
 		}
 		first := len(candidates)
-		candidates, err = r.addCandidates(text, match, value, opaque, protected, candidates, budget)
+		var lexeme domain.Lexeme
+		if r.lexicon != nil {
+			lexeme = s.lexemes[i]
+		}
+		candidates, err = r.addCandidates(text, match, value, opaque, protected, lexeme, candidates, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +110,7 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 	return candidates, nil
 }
 
-func (r *compiledRule) addCandidates(text string, match []int, value domain.Span, opaque, protected []placeholder.Token, candidates []candidate, budget *domain.WorkBudget) ([]candidate, error) {
+func (r *compiledRule) addCandidates(text string, match []int, value domain.Span, opaque, protected []placeholder.Token, lexeme domain.Lexeme, candidates []candidate, budget *domain.WorkBudget) ([]candidate, error) {
 	if r.layout.structured.Format != "" {
 		return r.addStructured(text, value, candidates, protected, budget)
 	}
@@ -130,7 +137,7 @@ func (r *compiledRule) addCandidates(text string, match []int, value domain.Span
 		candidates, err = appendUnprotected(candidates, candidate{
 			finding: domain.Finding{
 				RuleID: r.rule.ID, Category: r.rule.Category, Type: part.entity, Action: domain.Enforce,
-				Span: part.hiddenSpan(match, value),
+				Span: part.hiddenSpan(match, value), Lexeme: lexeme,
 			},
 			group: group, rank: r.rank,
 			specificity: r.rule.Specificity,
@@ -200,6 +207,11 @@ func (r *compiledRule) sourceValue(boundaries *textBoundaries, spans matchSpans,
 	}
 	if !boundaries.valid(start, end, matchEnd, r.rule.Boundary) {
 		return domain.Span{}, nil, nil
+	}
+	if r.notPreceded != nil {
+		if preceded, err := precededBy(r.notPreceded, text, int(spans.match.Start), budget); err != nil || preceded {
+			return domain.Span{}, nil, err
+		}
 	}
 	value := text[start:end]
 	if r.rule.Boundary == catalog.BoundaryDNS && len(value) > 253 ||

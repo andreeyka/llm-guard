@@ -9,7 +9,7 @@ import (
 	"testing/fstest"
 )
 
-const wordlistBase = `version: 3
+const wordlistBase = `version: 4
 wordlists:
   demo-words: [example, sample]
 rules:
@@ -45,8 +45,8 @@ func TestWordlistsExpandAcrossLayers(t *testing.T) {
 	// A later layer redefines the list: the lower rule reads the new words,
 	// and a patch keeps the references of the fields it does not touch.
 	c, err = LoadLayerFiles(builtins, []LayerFile{
-		{Name: "words.yaml", Data: []byte("version: 3\nwordlists:\n  demo-words: [placeholder]\n")},
-		{Name: "patch.yaml", Data: []byte("version: 2\nrules:\n  - {id: token, override: true, stopwords: [$demo-words, dummy]}\n")},
+		{Name: "words.yaml", Data: []byte("version: 4\nwordlists:\n  demo-words: [placeholder]\n")},
+		{Name: "patch.yaml", Data: []byte("version: 4\nrules:\n  - {id: token, override: true, stopwords: [$demo-words, dummy]}\n")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -55,17 +55,19 @@ func TestWordlistsExpandAcrossLayers(t *testing.T) {
 	if !slices.Equal(r.ContextDampeners, []string{"placeholder", "literal"}) || !slices.Equal(r.Stopwords, []string{"placeholder", "dummy"}) {
 		t.Fatalf("redefined: %+v", r)
 	}
-	_, err = LoadLayerFiles(builtins, []LayerFile{{Name: "bad.yaml", Data: []byte("version: 3\nrules:\n  - {id: token, override: true, banlist: [$nope]}\n")}})
+	_, err = LoadLayerFiles(builtins, []LayerFile{{Name: "bad.yaml", Data: []byte("version: 4\nrules:\n  - {id: token, override: true, banlist: [$nope]}\n")}})
 	var ce *ConfigError
 	var le *LayerError
 	if !errors.As(err, &ce) || ce.Kind != ConfigErrorUnknownWordlist || ce.Field != "banlist[0]" || !errors.As(err, &le) || le.File != "bad.yaml" {
 		t.Fatalf("unknown wordlist: %v", err)
 	}
-	if _, err := Decode("doc", []byte("version: 3\nwordlists: {Bad Name: [x]}\nrules: []\n")); err == nil {
+	if _, err := Decode("doc", []byte("version: 4\nwordlists: {Bad Name: [x]}\nrules: []\n")); err == nil {
 		t.Fatal("accepted an invalid wordlist name")
 	}
-	if _, err := Decode("doc", []byte("version: 4\nrules: []\n")); err == nil {
-		t.Fatal("accepted version 4")
+	for _, old := range []string{"2", "3", "5"} {
+		if _, err := Decode("doc", []byte("version: "+old+"\nrules: []\n")); err == nil {
+			t.Fatal("accepted version", old)
+		}
 	}
 }
 
@@ -115,6 +117,10 @@ func TestRuleJSONRoundTrip(t *testing.T) {
 		}
 		var back Rule
 		if err := json.Unmarshal(data, &back); err != nil {
+			t.Fatal(r.ID, err)
+		}
+		// Dataset bindings belong to the catalog, not to the rule's source.
+		if back, err = c.WithDatasets(back); err != nil {
 			t.Fatal(r.ID, err)
 		}
 		if !reflect.DeepEqual(r, back) {

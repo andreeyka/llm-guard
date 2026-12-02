@@ -12,11 +12,11 @@ import (
 )
 
 const ignoreExceptionsRule = "id: ticket\ncategory: SECRETS\naction: enforce\npattern: 'tk-abcd1234'\nlayout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}\n"
-const ignoreExceptionsLayer = "version: 2\nexceptions:\n  - value: tk-abcd1234\n"
+const ignoreExceptionsLayer = "version: 4\nexceptions:\n  - value: tk-abcd1234\n"
 
 func ignoreExceptionsSpec() engine.PolicySpec {
 	return engine.PolicySpec{
-		Builtins: fstest.MapFS{"base.yaml": &fstest.MapFile{Data: []byte("version: 2\nrules:\n  - " + indentIgnoreRule(ignoreExceptionsRule))}},
+		Builtins: fstest.MapFS{"base.yaml": &fstest.MapFile{Data: []byte("version: 4\nrules:\n  - " + indentIgnoreRule(ignoreExceptionsRule))}},
 		Budget:   engine.DefaultBudget(),
 		Layers: []engine.Layer{
 			{Name: "exceptions.yaml", YAML: []byte(ignoreExceptionsLayer)},
@@ -91,7 +91,7 @@ func TestIgnoreExceptionsEvaluateEditor(t *testing.T) {
 
 func TestIgnoreExceptionsCompileExamples(t *testing.T) {
 	spec := ignoreExceptionsSpec()
-	spec.Builtins.(fstest.MapFS)["base.yaml"].Data = []byte("version: 2\nrules:\n  - " + indentIgnoreRule(ignoreExceptionsRule+"examples: {skip: ['tk-abcd1234']}\n"))
+	spec.Builtins.(fstest.MapFS)["base.yaml"].Data = []byte("version: 4\nrules:\n  - " + indentIgnoreRule(ignoreExceptionsRule+"examples: {skip: ['tk-abcd1234']}\n"))
 	compile(t, spec)
 	spec.IgnoreExceptions = true
 	if _, err := engine.Compile(bg, spec); err == nil {
@@ -104,12 +104,11 @@ func TestIgnoreExceptionsDefaultRevisionMatchesBaseline(t *testing.T) {
 	spec := ignoreExceptionsSpec()
 	legacySettings := struct {
 		Mode    engine.Mode
-		Style   engine.Style
 		Failure engine.FailurePolicy
 		Budget  engine.BudgetPolicy
 		Capture engine.CapturePolicy
 		Creds   engine.CredentialPolicy
-	}{engine.MaskMode, spec.Style, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
+	}{engine.MaskMode, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
 	baseline, err := ruleset.Compile(ruleset.Input{
 		Builtins: spec.Builtins,
 		Layers:   []catalog.LayerFile{{Name: spec.Layers[0].Name, Data: spec.Layers[0].YAML}},

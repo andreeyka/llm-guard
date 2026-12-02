@@ -31,6 +31,8 @@ type compiledRule struct {
 	quotedBase64             bool
 	rank                     ruleRank
 	slidePattern             *regexp.Regexp
+	lexicon                  *lexiconMatcher
+	notPreceded              *regexp.Regexp
 }
 
 func configError(kind catalog.ConfigErrorKind, id domain.RuleID) *catalog.ConfigError {
@@ -74,11 +76,28 @@ func compileRule(rule catalog.Rule) (compiledRule, error) {
 	if err := rule.Validate(); err != nil {
 		return compiledRule{}, err
 	}
-	pattern, err := CompilePattern(rule)
-	if err != nil {
-		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
-		e.Field, e.Detail = "pattern", regexDetail(err)
-		return compiledRule{}, e
+	var lexicon *lexiconMatcher
+	pattern := lexiconPattern
+	if rule.Lexicon != "" {
+		table := rule.Dataset(rule.Lexicon)
+		if table == nil {
+			e := configError(catalog.ConfigErrorUnknownDataset, rule.ID)
+			e.Field, e.Detail = "lexicon", "no dataset named "+rule.Lexicon
+			return compiledRule{}, e
+		}
+		if len(rule.Flags) > 0 || rule.Layout.OpaqueTokens || rule.Context != "" || rule.Layout.Format != "" || rule.Field != nil {
+			e := configError(catalog.ConfigErrorInvalidRule, rule.ID)
+			e.Field, e.Detail = "lexicon", "a lexicon rule takes no flags, context, field selector, format or opaque tokens"
+			return compiledRule{}, e
+		}
+		lexicon = compileLexicon(table)
+	} else {
+		var err error
+		if pattern, err = CompilePattern(rule); err != nil {
+			e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+			e.Field, e.Detail = "pattern", regexDetail(err)
+			return compiledRule{}, e
+		}
 	}
 	layout, err := compileLayout(rule.ID, rule.Category, rule.Layout, pattern)
 	if err != nil {
@@ -91,7 +110,14 @@ func compileRule(rule catalog.Rule) (compiledRule, error) {
 		e.Field, e.Detail = "pattern", "the pattern is too complex to prefilter"
 		return compiledRule{}, e
 	}
-	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, rank: rankOf(rule)}
+	c := compiledRule{rule: rule, pattern: pattern, matcher: matcher, layout: layout, rank: rankOf(rule), lexicon: lexicon}
+	if rule.NotPrecededBy != "" {
+		if c.notPreceded, err = regexp.Compile(`(?:` + rule.NotPrecededBy + `)\z`); err != nil {
+			e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
+			e.Field, e.Detail = "not_preceded_by", regexDetail(err)
+			return compiledRule{}, e
+		}
+	}
 	c.immutable = rule.Category == domain.CategorySecrets
 	if rule.Scope.Immutable != nil {
 		c.immutable = *rule.Scope.Immutable
@@ -150,7 +176,9 @@ func compileRule(rule catalog.Rule) (compiledRule, error) {
 			c.behaviors = append(c.behaviors, check.ID)
 		}
 	}
-	if err := c.compileSlide(); err != nil {
+	if c.lexicon != nil {
+		// Its forms are the whole search; no expression slides.
+	} else if err := c.compileSlide(); err != nil {
 		e := configError(catalog.ConfigErrorInvalidRegex, rule.ID)
 		e.Field, e.Detail = "pattern", regexDetail(err)
 		return compiledRule{}, e
@@ -175,6 +203,7 @@ func compileRule(rule catalog.Rule) (compiledRule, error) {
 	c.rule.Layout = catalog.Layout{}
 	c.rule.Checks, c.rule.Flags = nil, nil
 	c.rule.Allowlist, c.rule.NegativeKeywords = nil, nil
+	c.rule.Mask, c.rule.NotPrecededBy = nil, ""
 	return c, nil
 }
 

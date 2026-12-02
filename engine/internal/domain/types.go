@@ -268,7 +268,19 @@ type Finding struct {
 	Type     EntityType
 	Span     Span
 	Action   RuleAction
+	// Lexeme is the dataset entry and form a lexicon rule found.
+	Lexeme Lexeme
 }
+
+// Lexeme locates a form in a dataset. Entry counts from one, so the zero
+// value locates nothing.
+type Lexeme struct {
+	Entry uint32
+	Slot  uint8
+}
+
+// Found reports whether the lexeme locates a form.
+func (l Lexeme) Found() bool { return l.Entry != 0 }
 
 // Shadowed counts candidates fully covered by a finding of another rule.
 type Shadowed struct {
@@ -284,9 +296,13 @@ type ScanResult struct {
 }
 
 type Value struct {
+	// Rule is the rule that found the value; its mask spec chooses the replacement.
+	Rule     RuleID
 	Type     EntityType
 	Category Category
 	Original SecretText
+	// Lexeme is the dataset form a lexicon rule found.
+	Lexeme Lexeme
 	// Structure is set when Original is the text of a structured value.
 	Structure Structure
 }

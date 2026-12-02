@@ -128,7 +128,7 @@ func TestFirstReaderFitsFullCache(t *testing.T) {
 
 func TestCacheAccountsForRuleIdentifiers(t *testing.T) {
 	id := strings.Repeat("a", 8192)
-	raw := "version: 2\nrules:\n  - id: " + id + "\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
+	raw := "version: 4\nrules:\n  - id: " + id + "\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
 	rules, err := catalog.Decode("custom", []byte(raw))
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +254,7 @@ func TestFieldCacheUsesCurrentAliasSnapshot(t *testing.T) {
 	before, _ := engine.Costs()
 	const body = `{"input":"ada@lab.test"}`
 	for _, inherited := range []bool{true, false, true} {
-		tr := Turn{Cache: cache, Style: Style{Aliases: true}}
+		tr := Turn{Cache: cache, Masks: aliasMasks(t)}
 		if inherited {
 			if err := tr.Snapshot.Pairs.RememberAlias(domain.EntityTypeDomainName, map[string]string{"lab.test": "source.example"}); err != nil {
 				t.Fatal(err)

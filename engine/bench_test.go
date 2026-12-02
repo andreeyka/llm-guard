@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
 	"github.com/andreeyka/llm-guard/engine/internal/protocol"
@@ -224,7 +225,7 @@ func BenchmarkExchangeOverhead(b *testing.B) {
 // findings; aliases/op counts their distinct display and canonical forms.
 func BenchmarkMaskingAliases(b *testing.B) {
 	ctx := context.Background()
-	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget()})
+	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget(), Layers: []Layer{aliasLayer(b)}})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func BenchmarkMaskingAliases(b *testing.B) {
 					for b.Loop() {
 						limits := p.work.Limits(len(body))
 						budget, _ := domain.NewWorkBudget(limits)
-						turn := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision), Style: maskcore.Style{Aliases: true}}
+						turn := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision), Masks: p.set.Masks}
 						out, err := turn.Mask(ctx, p.set.Engine, domain.Mask, domain.WireFormatClaude, body)
 						if err != nil || bytes.Contains(out, []byte(canaryEmail)) {
 							b.Fatalf("benchmark input did not pass masking: %v", err)
@@ -260,7 +261,7 @@ func BenchmarkMaskingAliases(b *testing.B) {
 // rather than repeated occurrences of the same few values in the log corpus.
 func BenchmarkMaskingManyAliases(b *testing.B) {
 	ctx := context.Background()
-	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget()})
+	p, err := Compile(ctx, PolicySpec{Budget: DefaultBudget(), Layers: []Layer{aliasLayer(b)}})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -278,7 +279,7 @@ func BenchmarkMaskingManyAliases(b *testing.B) {
 			measureCPU(b, func() {
 				for b.Loop() {
 					budget, _ := domain.NewWorkBudget(p.work.Limits(len(body)))
-					turn := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision), Style: maskcore.Style{Aliases: true}}
+					turn := maskcore.Turn{Key: domain.NewSessionKey([32]byte{}), Endpoint: "anthropic-messages", Budget: budget, RuleVersion: string(p.revision), Masks: p.set.Masks}
 					_, err := turn.Mask(ctx, p.set.Engine, domain.Mask, domain.WireFormatClaude, body)
 					if err != nil {
 						b.Fatal(err)
@@ -290,4 +291,21 @@ func BenchmarkMaskingManyAliases(b *testing.B) {
 			})
 		})
 	}
+}
+
+// aliasLayer switches every built-in rule that can alias to aliases.
+func aliasLayer(tb testing.TB) Layer {
+	tb.Helper()
+	c, err := catalog.Load()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("version: 4\nrules:\n")
+	for _, r := range c.Rules {
+		if r.AcceptsMaskMode(catalog.MaskAlias) && r.MaskMode() != catalog.MaskAlias {
+			fmt.Fprintf(&b, "  - {id: %s, override: true, mask_mode: alias}\n", r.ID)
+		}
+	}
+	return Layer{Name: "aliases.yaml", YAML: []byte(b.String())}
 }

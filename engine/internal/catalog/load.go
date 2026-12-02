@@ -29,6 +29,13 @@ type Catalog struct {
 	// layers: a later definition replaces an earlier one. Rules holds every
 	// rule with its references already expanded.
 	Wordlists map[string][]string
+	// Datasets are the tables rules search (Rule.Lexicon) or draw aliases
+	// from, merged over the layers: a later definition replaces an earlier one.
+	Datasets map[string]*Dataset
+	// Groups holds the last group override of each group, over all layers.
+	Groups map[string]GroupOverride
+	// GroupExpires holds the deadlines of temporary console group overrides.
+	GroupExpires map[string]time.Time
 	// unexpanded keeps the source of each rule that refers to a wordlist,
 	// so a later layer redefining the list expands it again.
 	unexpanded map[domain.RuleID]Rule
@@ -87,6 +94,15 @@ func load(data fs.FS) (Catalog, error) {
 			catalog.Wordlists = map[string][]string{}
 		}
 		maps.Copy(catalog.Wordlists, doc.Wordlists)
+		for id := range doc.Datasets {
+			if _, exists := catalog.Datasets[id]; exists {
+				return Catalog{}, &LayerError{File: name, Err: &ConfigError{Kind: ConfigErrorInvalidDataset, Field: "datasets." + id, Detail: "dataset defined twice"}}
+			}
+		}
+		if len(doc.Datasets) > 0 && catalog.Datasets == nil {
+			catalog.Datasets = map[string]*Dataset{}
+		}
+		maps.Copy(catalog.Datasets, doc.Datasets)
 		set := strings.TrimSuffix(name, ".yaml")
 		for _, r := range doc.Rules {
 			if _, exists := seen[r.ID]; exists {
@@ -96,9 +112,6 @@ func load(data fs.FS) (Catalog, error) {
 			catalog.Sources[r.ID] = Source{Builtin: true, Set: set}
 		}
 		raw = append(raw, doc.Rules...)
-	}
-	if len(raw) == 0 {
-		return Catalog{}, &ConfigError{Kind: ConfigErrorInvalidRule}
 	}
 	for _, r := range raw {
 		if _, err := catalog.setRule(-1, r); err != nil {
@@ -116,6 +129,9 @@ func (c Catalog) Clone() Catalog {
 	c.Expires = maps.Clone(c.Expires)
 	c.Orphans = slices.Clone(c.Orphans)
 	c.Wordlists = maps.Clone(c.Wordlists)
+	c.Datasets = maps.Clone(c.Datasets)
+	c.Groups = maps.Clone(c.Groups)
+	c.GroupExpires = maps.Clone(c.GroupExpires)
 	c.unexpanded = maps.Clone(c.unexpanded)
 	return c
 }
@@ -194,6 +210,9 @@ func (c *Catalog) Apply(file LayerFile) error {
 	if err := c.defineWordlists(layer.wordlists); err != nil {
 		return &LayerError{File: file.Name, Err: err}
 	}
+	if err := c.defineDatasets(layer.datasets); err != nil {
+		return &LayerError{File: file.Name, Err: err}
+	}
 	if c.Sources == nil {
 		c.Sources = map[domain.RuleID]Source{}
 	}
@@ -228,6 +247,10 @@ func (c *Catalog) Apply(file LayerFile) error {
 		default:
 			rule, err = decodeRuleNode(e.Fields)
 		}
+		if err == nil && e.MaskMode != "" {
+			rule = rule.WithMaskMode(e.MaskMode)
+			err = rule.Validate()
+		}
 		if err != nil {
 			return &LayerError{File: file.Name, Err: err}
 		}
@@ -242,7 +265,93 @@ func (c *Catalog) Apply(file LayerFile) error {
 		s.Layers = append(slices.Clone(s.Layers), file.Name)
 		c.Sources[e.ID] = s
 	}
+	if err := c.applyGroups(file, layer.groups, entries); err != nil {
+		return &LayerError{File: file.Name, Err: err}
+	}
 	c.Exceptions = append(c.Exceptions, exceptions...)
+	return nil
+}
+
+// applyGroups switches the rules of each group. A rule entry of the same
+// layer that sets the action or the mask mode keeps its own setting.
+func (c *Catalog) applyGroups(file LayerFile, groups []GroupOverride, entries []overlayEntry) error {
+	if len(groups) == 0 {
+		return nil
+	}
+	sets := map[domain.RuleID][2]bool{}
+	for _, e := range entries {
+		var own [2]bool
+		for i := 0; i+1 < len(e.Fields.Content); i += 2 {
+			switch e.Fields.Content[i].Value {
+			case "action":
+				own[0] = true
+			case "mask":
+				own[1] = true
+			}
+		}
+		own[1] = own[1] || e.MaskMode != ""
+		sets[e.ID] = own
+	}
+	if c.Groups == nil {
+		c.Groups = map[string]GroupOverride{}
+	}
+	for _, g := range groups {
+		c.Groups[g.ID] = g
+		if g.Expires != nil {
+			if c.GroupExpires == nil {
+				c.GroupExpires = map[string]time.Time{}
+			}
+			c.GroupExpires[g.ID] = *g.Expires
+		}
+		for i := range c.Rules {
+			if c.Rules[i].Group != g.ID {
+				continue
+			}
+			own := sets[c.Rules[i].ID]
+			raw := c.source(i)
+			changed := false
+			if g.Action != "" && !own[0] && raw.Action != g.Action {
+				raw.Action, changed = g.Action, true
+			}
+			if g.MaskMode != "" && !own[1] && raw.MaskMode() != g.MaskMode && raw.AcceptsMaskMode(g.MaskMode) {
+				raw, changed = raw.WithMaskMode(g.MaskMode), true
+			}
+			if !changed {
+				continue
+			}
+			if _, err := c.setRule(i, raw); err != nil {
+				return err
+			}
+			s := c.Sources[raw.ID]
+			if s.File != file.Name {
+				s.File = file.Name
+				s.Layers = append(slices.Clone(s.Layers), file.Name)
+			}
+			c.Sources[raw.ID] = s
+		}
+	}
+	return nil
+}
+
+// defineDatasets adds or redefines datasets and binds again every rule that
+// refers to one of them.
+func (c *Catalog) defineDatasets(sets map[string]*Dataset) error {
+	if len(sets) == 0 {
+		return nil
+	}
+	merged := maps.Clone(c.Datasets)
+	if merged == nil {
+		merged = map[string]*Dataset{}
+	}
+	maps.Copy(merged, sets)
+	c.Datasets = merged
+	for i := range c.Rules {
+		if slices.ContainsFunc(c.Rules[i].DatasetRefs(), func(id string) bool { return sets[id] != nil }) {
+			if _, err := c.setRule(i, c.source(i)); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
