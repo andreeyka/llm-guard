@@ -50,7 +50,7 @@ func wordlistFields(r *Rule) []struct {
 		list *[]string
 	}{
 		{"context_dampeners", &r.ContextDampeners}, {"negative_keywords", &r.NegativeKeywords},
-		{"banlist", &r.Banlist}, {"stopwords", &r.Stopwords},
+		{"banlist", &r.Banlist}, {"stopwords", &r.Stopwords}, {"allowlist", &r.Allowlist},
 	}
 }
 
