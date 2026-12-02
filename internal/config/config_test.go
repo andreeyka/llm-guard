@@ -190,17 +190,17 @@ func TestRuleSetSubscriptions(t *testing.T) {
 	}
 }
 
-func TestMaskStyle(t *testing.T) {
-	for _, tc := range []struct{ input, style string }{
-		{"{}", "classic"},
-		{"bootstrap: {mode: mask, mask_style: aliases, alias_domain: aliases.example.am}", "aliases"},
+func TestBootstrapGroupMasks(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"{}", ""},
+		{"bootstrap: {mode: mask, group_masks: {'*': alias, saas-gitleaks: redact}}", "alias"},
 	} {
 		cfg, err := Read(strings.NewReader(tc.input))
-		if err != nil || cfg.Bootstrap.MaskStyle != tc.style {
-			t.Fatalf("%s: style=%s err=%v", tc.input, cfg.Bootstrap.MaskStyle, err)
+		if err != nil || cfg.Bootstrap.GroupMasks["*"] != tc.want {
+			t.Fatalf("%s: masks=%v err=%v", tc.input, cfg.Bootstrap.GroupMasks, err)
 		}
 	}
-	for _, in := range []string{"bootstrap: {mask_style: other}", "bootstrap: {mask_style: aliases, mode: redact}", "bootstrap: {alias_domain: 'https://site.ru/path'}", "bootstrap: {alias_domain: '*.am'}", "bootstrap: {mask_style: enhanced}"} {
+	for _, in := range []string{"bootstrap: {group_masks: {'*': classic}}", "bootstrap: {mask_style: aliases}", "bootstrap: {alias_domain: aliases.example.am}"} {
 		if _, err := Read(strings.NewReader(in)); err == nil {
 			t.Fatalf("accepted %q", in)
 		}

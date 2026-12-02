@@ -265,7 +265,7 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 		t.Fatal("write service not installed")
 	}
 	status := call("GET", "status", nil)
-	if !strings.Contains(string(status.Body), `"mask_style":"classic"`) || !strings.Contains(string(status.Body), `"host_kind":"cliproxy"`) ||
+	if strings.Contains(string(status.Body), `"mask_style"`) || !strings.Contains(string(status.Body), `"host_kind":"cliproxy"`) ||
 		!strings.Contains(string(status.Body), `"supports_model_routes":true`) || !strings.Contains(string(status.Body), `"rule_control":true`) {
 		t.Fatal("status", string(status.Body))
 	}
@@ -277,15 +277,14 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 		}
 		return mustJSON(body)
 	}
-	call("PUT", "policy/mode", mutation(ctl.Current().Revision, map[string]any{"mode": "mask", "mask_style": "aliases"}))
+	call("PUT", "rules/group-mask", mutation(ctl.Current().Revision, map[string]any{"group": "*", "mask_mode": "alias"}))
 	before := h.p.Status().Revision
 	call("PUT", "rules/action", mutation(ctl.Current().Revision, map[string]any{"rules": []string{"github_token"}, "action": "disabled"}))
 	if h.p.Status().Revision == before {
 		t.Fatal("engine did not publish portal edit")
 	}
-	status = call("GET", "status", nil)
-	if !strings.Contains(string(status.Body), `"mask_style":"aliases"`) {
-		t.Fatal("rule edit reset the mask style", string(status.Body))
+	if got := ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+		t.Fatal("rule edit reset the group mask mode", got)
 	}
 	out = call("GET", "policy/revisions", nil)
 	if !strings.Contains(string(out.Body), `"actor":"M:cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {

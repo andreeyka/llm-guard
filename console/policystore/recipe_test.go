@@ -308,7 +308,7 @@ func TestCustomLayerYAML(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(out)
-	if !strings.HasPrefix(text, "version: 3\nrules:\n  - id: acme_token\n    group: acme\n") {
+	if !strings.HasPrefix(text, "version: 4\nrules:\n  - id: acme_token\n    group: acme\n") {
 		t.Fatalf("layer:\n%s", text)
 	}
 	var doc struct {
@@ -324,5 +324,25 @@ func TestCustomLayerYAML(t *testing.T) {
 	}
 	if _, err := rules.DecodeException([]byte("value: acme_test\nrules: [acme_token]\nnote: test fixture\n")); err != nil {
 		t.Fatalf("engine exception shape: %v", err)
+	}
+}
+
+func TestCustomRuleMaskMode(t *testing.T) {
+	rec := RuleRecipe{Kind: KindTokenPrefix, TokenPrefix: &TokenPrefixRecipe{Prefixes: []string{"acme_"}, Charset: CharsetAlnum}}
+	r := secretRule("acme_token", rec)
+	out, err := CompileRecipe(r)
+	if err != nil || out["mask"] != nil {
+		t.Fatalf("token: %v %v", out["mask"], err)
+	}
+	r.MaskMode = MaskRedact
+	if out, err = CompileRecipe(r); err != nil || out["mask"].(map[string]any)["mode"] != MaskRedact {
+		t.Fatalf("redact: %v %v", out["mask"], err)
+	}
+	engineAccepts(t, out)
+	for _, bad := range []string{MaskAlias, "classic"} {
+		r.MaskMode = bad
+		if _, err := CompileRecipe(r); !errors.Is(err, ErrInvalidRecipe) || !strings.Contains(err.Error(), "mask_mode") {
+			t.Errorf("%s: %v", bad, err)
+		}
 	}
 }

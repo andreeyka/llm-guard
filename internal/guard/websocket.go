@@ -105,7 +105,6 @@ func (s *socket) message(size int) *flow {
 	fl := &flow{bundle: s.a.bundle(), route: up.route, endpoint: up.endpoint, ctx: up.ctx, cancel: func() {}, format: engine.Format(s.proto.Format)}
 	fl.corr = engine.Correlation{ExchangeID: cmp.Or(up.corr.ExchangeID, "websocket") + "/" + strconv.Itoa(n), HostRequestID: up.corr.ExchangeID}
 	fl.record = journal.Exchange{Started: time.Now(), Method: websocketMethod, Path: s.upgrade.URL.EscapedPath(), Endpoint: up.record.Endpoint}
-	fl.record.MaskStyle = fl.maskStyle()
 	fl.requestBytes = new(uint64(size))
 	return fl
 }

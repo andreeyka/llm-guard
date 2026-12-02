@@ -67,16 +67,20 @@ rules:
 	if code != 0 || json.Unmarshal([]byte(out), &report) != nil {
 		t.Fatal(code, out, errOut)
 	}
-	dead := false
+	// ticket_copy is the generic fallback of ticket_ref: expected, not dead.
+	fallback := false
+	for _, f := range report.Fallbacks {
+		fallback = fallback || f.RuleID == "ticket_copy" && f.ShadowedBy == "ticket_ref"
+	}
 	for _, d := range report.DeadRules {
-		dead = dead || d.RuleID == "ticket_copy"
+		fallback = fallback && d.RuleID != "ticket_copy"
 	}
 	duplicate := false
 	for _, c := range report.Conflicts {
 		duplicate = duplicate || c.Kind == engine.ConflictDuplicatePattern && c.Critical && strings.Join(c.Rules, ",") == "ticket_copy,ticket_ref"
 	}
-	if !dead || !duplicate || !report.HasCritical() {
-		t.Fatalf("report: dead %+v conflicts %+v", report.DeadRules, report.Conflicts)
+	if !fallback || !duplicate || !report.HasCritical() || report.Summary.FallbackCount == 0 {
+		t.Fatalf("report: dead %+v fallbacks %+v conflicts %+v", report.DeadRules, report.Fallbacks, report.Conflicts)
 	}
 	if code, _, _ := run("-dir", empty, "-file", rsFile, "-strict"); code != 1 {
 		t.Fatalf("strict audit with a critical problem exited %d", code)
@@ -89,7 +93,7 @@ rules:
 	}
 
 	// Broken input: an unknown wordlist, an unsupported file, a missing directory.
-	bad := write("bad.yaml", "version: 3\nrules:\n  - {id: email, override: true, stopwords: [$missing]}\n")
+	bad := write("bad.yaml", "version: 4\nrules:\n  - {id: email, override: true, stopwords: [$missing]}\n")
 	if code, _, errOut := run("-dir", empty, "-file", bad); code != 1 || !strings.Contains(errOut, "wordlist") {
 		t.Fatal(code, errOut)
 	}

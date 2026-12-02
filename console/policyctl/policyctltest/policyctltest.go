@@ -20,11 +20,12 @@ import (
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
-// ArtifactFromYAML converts one rule document (version 2 or 3: wordlists,
-// rules and exceptions) into a rule-set artifact.
+// ArtifactFromYAML converts one rule document (version 4: wordlists,
+// datasets, rules and exceptions) into a rule-set artifact.
 func ArtifactFromYAML(id, name, version string, doc []byte) (ruleset.Artifact, error) {
 	var src struct {
 		Wordlists  map[string][]string `yaml:"wordlists"`
+		Datasets   map[string]any      `yaml:"datasets"`
 		Rules      []any               `yaml:"rules"`
 		Exceptions []any               `yaml:"exceptions"`
 	}
@@ -32,6 +33,16 @@ func ArtifactFromYAML(id, name, version string, doc []byte) (ruleset.Artifact, e
 		return ruleset.Artifact{}, err
 	}
 	a := ruleset.Artifact{Format: ruleset.FormatVersion, ID: id, Name: name, Version: version, Wordlists: src.Wordlists, Rules: []json.RawMessage{}}
+	for name, d := range src.Datasets {
+		raw, err := json.Marshal(jsonable(d))
+		if err != nil {
+			return ruleset.Artifact{}, err
+		}
+		if a.Datasets == nil {
+			a.Datasets = map[string]json.RawMessage{}
+		}
+		a.Datasets[name] = raw
+	}
 	for _, r := range src.Rules {
 		raw, err := json.Marshal(jsonable(r))
 		if err != nil {
@@ -139,7 +150,7 @@ func Builtin(t testing.TB) []ruleset.Subscription {
 	return subs
 }
 
-// RuleSet writes one artifact built from a rule document (version 2 or 3
+// RuleSet writes one artifact built from a rule document (version 4
 // YAML) into a test directory and returns its subscription.
 func RuleSet(t testing.TB, id string, doc string) ruleset.Subscription {
 	t.Helper()

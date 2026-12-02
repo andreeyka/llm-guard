@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/policystore"
@@ -63,10 +64,8 @@ type PolicyView struct {
 
 type ModeRequest struct {
 	PolicyMutation
-	Mode        string `json:"mode"`
-	MaskStyle   string `json:"mask_style"`
-	AliasDomain string `json:"alias_domain,omitempty"`
-	TTLSeconds  int64  `json:"ttl_seconds,omitempty"`
+	Mode       string `json:"mode"`
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
 }
 
 type SecurityRequest struct {
@@ -204,11 +203,28 @@ type ActionOverrideView struct {
 	RestoreAction string     `json:"restore_action,omitempty"`
 }
 
+// MaskOverrideView is a group or rule mask mode override as the catalog
+// shows it.
+type MaskOverrideView struct {
+	MaskMode        string     `json:"mask_mode"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	RestoreMaskMode string     `json:"restore_mask_mode,omitempty"`
+}
+
 type ActionCounts struct {
 	Total    int `json:"total"`
 	Enforce  int `json:"enforce"`
 	Observe  int `json:"observe"`
 	Disabled int `json:"disabled"`
+}
+
+// MaskCounts counts the effective mask modes of a group's rules.
+// AliasCapable counts the rules that have an alias source.
+type MaskCounts struct {
+	Token        int `json:"token"`
+	Alias        int `json:"alias"`
+	Redact       int `json:"redact"`
+	AliasCapable int `json:"alias_capable"`
 }
 
 type CatalogGroup struct {
@@ -221,7 +237,12 @@ type CatalogGroup struct {
 	EffectiveAction string              `json:"effective_action"`
 	Override        *ActionOverrideView `json:"override"`
 	Counts          ActionCounts        `json:"counts"`
-	Hits            int64               `json:"hits"`
+	// MaskMode is the mode the policy sets for the group ("" when none);
+	// MaskCounts the effective modes of its rules.
+	MaskMode     string            `json:"mask_mode"`
+	MaskOverride *MaskOverrideView `json:"mask_override"`
+	MaskCounts   MaskCounts        `json:"mask_counts"`
+	Hits         int64             `json:"hits"`
 }
 
 type CatalogRule struct {
@@ -238,9 +259,59 @@ type CatalogRule struct {
 	DefaultAction   string              `json:"default_action"`
 	EffectiveAction string              `json:"effective_action"`
 	Override        *ActionOverrideView `json:"override"`
-	EntityTypes     []string            `json:"entity_types"`
-	HasExamples     bool                `json:"has_examples"`
-	Hits            int64               `json:"hits"`
+	// DefaultMaskMode is the mode the rule declares, MaskMode the effective
+	// one; MaskModes the modes the rule supports (alias needs an alias
+	// source, a structure rule never masks with a marker).
+	DefaultMaskMode string            `json:"default_mask_mode"`
+	MaskMode        string            `json:"mask_mode"`
+	MaskModes       []string          `json:"mask_modes"`
+	AliasCapable    bool              `json:"alias_capable"`
+	MaskOverride    *MaskOverrideView `json:"mask_override"`
+	EntityTypes     []string          `json:"entity_types"`
+	HasExamples     bool              `json:"has_examples"`
+	Hits            int64             `json:"hits"`
+}
+
+// DatasetInfo describes a dataset a rule searches (lexicon) or draws
+// aliases from (pool, source), with the first forms of its entries.
+type DatasetInfo struct {
+	Name    string     `json:"name"`
+	Use     string     `json:"use"` // "lexicon" | "pool" | "source"
+	Arity   int        `json:"arity"`
+	Entries int        `json:"entries"`
+	Preview [][]string `json:"preview"`
+}
+
+// WordlistInfo describes a wordlist a rule references.
+type WordlistInfo struct {
+	Name    string   `json:"name"`
+	Use     []string `json:"use"` // the rule fields that reference it
+	Words   int      `json:"words"`
+	Preview []string `json:"preview"`
+}
+
+// RuleDetail is everything the rule page shows about one rule: its catalog
+// entry, how it detects (pattern or lexicon), what it references, how it
+// masks and its examples.
+type RuleDetail struct {
+	Meta
+	Revision  int64           `json:"revision"`
+	Rule      CatalogRule     `json:"rule"`
+	Group     *CatalogGroup   `json:"group,omitempty"`
+	Pattern   string          `json:"pattern,omitempty"`
+	Flags     []string        `json:"flags,omitempty"`
+	Lexicon   string          `json:"lexicon,omitempty"`
+	Boundary  string          `json:"boundary,omitempty"`
+	Keywords  []string        `json:"keywords,omitempty"`
+	Checks    []string        `json:"checks,omitempty"`
+	Mask      json.RawMessage `json:"mask,omitempty"`
+	Datasets  []DatasetInfo   `json:"datasets"`
+	Wordlists []WordlistInfo  `json:"wordlists"`
+	Examples  struct {
+		Match []string `json:"match"`
+		Skip  []string `json:"skip"`
+	} `json:"examples"`
+	YAML string `json:"yaml"`
 }
 
 type RulesCatalog struct {
@@ -262,6 +333,20 @@ type RuleActionRequest struct {
 	PolicyMutation
 	Rules      []string `json:"rules"`
 	Action     string   `json:"action"`
+	TTLSeconds int64    `json:"ttl_seconds,omitempty"`
+}
+
+type GroupMaskRequest struct {
+	PolicyMutation
+	Group      string `json:"group"`
+	MaskMode   string `json:"mask_mode"`
+	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+}
+
+type RuleMaskRequest struct {
+	PolicyMutation
+	Rules      []string `json:"rules"`
+	MaskMode   string   `json:"mask_mode"`
 	TTLSeconds int64    `json:"ttl_seconds,omitempty"`
 }
 
@@ -343,16 +428,18 @@ type ExampleCheck struct {
 	GotRules  []string `json:"got_rules"`
 }
 
+// PlaygroundFinding is one finding of a sample. Mask is its replacement
+// under the rule's effective mask mode (empty for observed findings).
 type PlaygroundFinding struct {
-	RuleID      string `json:"rule_id,omitempty"`
-	Start       int    `json:"start"`
-	End         int    `json:"end"`
-	Text        string `json:"text"`
-	EntityType  string `json:"entity_type"`
-	ClassicMask string `json:"classic_mask,omitempty"`
-	AliasMask   string `json:"alias_mask,omitempty"`
-	Observed    bool   `json:"observed"`
-	CoveredBy   string `json:"covered_by,omitempty"`
+	RuleID     string `json:"rule_id,omitempty"`
+	Start      int    `json:"start"`
+	End        int    `json:"end"`
+	Text       string `json:"text"`
+	EntityType string `json:"entity_type"`
+	Mask       string `json:"mask,omitempty"`
+	MaskMode   string `json:"mask_mode,omitempty"`
+	Observed   bool   `json:"observed"`
+	CoveredBy  string `json:"covered_by,omitempty"`
 }
 
 // Conflict kinds of the playground.
@@ -385,6 +472,41 @@ type BuilderPreview struct {
 	CaptureNames     []string       `json:"capture_names"`
 	ExampleResults   []ExampleCheck `json:"example_results"`
 	Playground       Playground     `json:"playground"`
+}
+
+// PlaygroundRequest evaluates a sample against the current catalog. Rules
+// names up to four rules to inspect: each is also run alone, and the
+// playground reports where the catalog shadows or merges it.
+type PlaygroundRequest struct {
+	Meta
+	Sample     string   `json:"sample"`
+	EndpointID string   `json:"endpoint_id,omitempty"`
+	Path       string   `json:"path,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Rules      []string `json:"rules,omitempty"`
+}
+
+// PlaygroundRule is one inspected rule: what it finds alone and where the
+// catalog overrides it.
+type PlaygroundRule struct {
+	RuleID    string               `json:"rule_id"`
+	Known     bool                 `json:"known"`
+	Findings  []PlaygroundFinding  `json:"findings"`
+	Conflicts []PlaygroundConflict `json:"conflicts"`
+}
+
+// CatalogPlayground is a sample run through the current catalog: every
+// finding with its mask under the rule's own mask mode, the masked text the
+// provider would receive and the text restored from it.
+type CatalogPlayground struct {
+	Meta
+	Revision  int64               `json:"revision"`
+	Mode      string              `json:"mode"`
+	Findings  []PlaygroundFinding `json:"findings"`
+	Masked    string              `json:"masked"`
+	Restored  string              `json:"restored"`
+	RoundTrip bool                `json:"round_trip"`
+	Rules     []PlaygroundRule    `json:"rules"`
 }
 
 type BuilderBacktestRequest struct {
@@ -472,6 +594,10 @@ type PolicyService interface {
 	Catalog(context.Context, Request) (RulesCatalog, error)
 	SetGroupAction(context.Context, GroupActionRequest) (PolicyView, error)
 	SetRuleAction(context.Context, RuleActionRequest) (PolicyView, error)
+	SetGroupMask(context.Context, GroupMaskRequest) (PolicyView, error)
+	SetRuleMask(context.Context, RuleMaskRequest) (PolicyView, error)
+	RuleDetail(context.Context, RuleRequest) (RuleDetail, error)
+	Playground(context.Context, PlaygroundRequest) (CatalogPlayground, error)
 	RulesHealth(context.Context, RulesHealthRequest) (RulesHealth, error)
 
 	BuilderMeta(context.Context, Request) (BuilderMeta, error)

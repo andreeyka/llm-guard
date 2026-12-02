@@ -49,8 +49,7 @@ rulesets:
 # console (policy.db revisions with rollback); this file no longer changes them.
 bootstrap:
   mode: mask              # mask | redact | observe (switch at runtime in the console)
-  mask_style: classic     # classic | aliases
-  # alias_domain: aliases.example.am  # optional domain you control for aliases
+  # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   # block refuses (HTTP 422 with the reason) whatever cannot be masked: an
   # exhausted work budget, an unknown format, a WebSocket to an AI endpoint.
   # pass is unsafe: such requests reach the provider unmasked (logged, journaled).
