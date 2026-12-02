@@ -3,7 +3,7 @@ module github.com/andreeyka/llm-guard/plugins/cliproxy
 go 1.26.10
 
 require (
-	github.com/andreeyka/llm-guard/console v0.2.0
+	github.com/andreeyka/llm-guard/console v0.3.0
 	github.com/andreeyka/llm-guard/engine v0.2.0
 	github.com/router-for-me/CLIProxyAPI/v8 v8.1.8
 	gopkg.in/yaml.v3 v3.0.1
