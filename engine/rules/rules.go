@@ -22,6 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"github.com/andreeyka/llm-guard/engine/internal/builtin"
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
@@ -86,11 +87,47 @@ type (
 	LayerFile       = catalog.LayerFile
 	PriorityTier    = catalog.PriorityTier
 	MergePolicy     = catalog.MergePolicy
+	MaskSpec        = catalog.MaskSpec
+	MaskMode        = catalog.MaskMode
+	AliasSource     = catalog.AliasSource
+	GeneratorID     = catalog.GeneratorID
+	Dataset         = catalog.Dataset
+	DatasetEntry    = catalog.DatasetEntry
+	DatasetTable    = catalog.Table
+	Lexeme          = domain.Lexeme
+	GroupOverride   = catalog.GroupOverride
 )
 
 // Version is the schema version of a rule file (Document.Version). Files of
 // version 2 load too.
 const Version = catalog.Version
+
+// Mask modes of a rule.
+const (
+	MaskToken  = catalog.MaskToken
+	MaskAlias  = catalog.MaskAlias
+	MaskRedact = catalog.MaskRedact
+)
+
+// Alias generators a rule can name.
+const (
+	GeneratorUsername    = catalog.GeneratorUsername
+	GeneratorDomain      = catalog.GeneratorDomain
+	GeneratorEmail       = catalog.GeneratorEmail
+	GeneratorIPv4        = catalog.GeneratorIPv4
+	GeneratorIPv6        = catalog.GeneratorIPv6
+	GeneratorURI         = catalog.GeneratorURI
+	GeneratorPhone       = catalog.GeneratorPhone
+	GeneratorTimezone    = catalog.GeneratorTimezone
+	GeneratorCoordinates = catalog.GeneratorCoordinates
+	GeneratorBBox        = catalog.GeneratorBBox
+)
+
+// MaskModes lists every mask mode, the default first.
+func MaskModes() []MaskMode { return catalog.MaskModes() }
+
+// Generators lists every alias generator.
+func Generators() []GeneratorID { return catalog.Generators() }
 
 // Priority tiers decide overlaps first (Rule.Tier). The inferred tier is
 // structured for grammars and field rules, contextual for rules with
@@ -194,6 +231,9 @@ const (
 	ConfigErrorMissingRule      = catalog.ConfigErrorMissingRule
 	ConfigErrorExample          = catalog.ConfigErrorExample
 	ConfigErrorUnknownWordlist  = catalog.ConfigErrorUnknownWordlist
+	ConfigErrorInvalidDataset   = catalog.ConfigErrorInvalidDataset
+	ConfigErrorUnknownDataset   = catalog.ConfigErrorUnknownDataset
+	ConfigErrorInvalidMask      = catalog.ConfigErrorInvalidMask
 )
 
 // Load returns the built-in catalog.
@@ -238,7 +278,10 @@ func PreserveMultilineText(n *yaml.Node) { catalog.PreserveMultilineText(n) }
 // Validate compiles a catalog the way a policy would, without keeping the
 // result: it reports invalid patterns, flags, checks and layouts.
 func Validate(c Catalog) error {
-	_, err := detect.New(c)
+	if _, err := detect.New(c); err != nil {
+		return err
+	}
+	_, err := alias.Compile(c.Rules)
 	return err
 }
 
@@ -271,6 +314,9 @@ type Set struct {
 	// Configured holds the action defined below the console layer for each
 	// rule whose action the console changed.
 	Configured map[RuleID]RuleAction
+	// ConfiguredMask holds the mask mode defined below the console layer for
+	// each rule whose mode the console changed, by rule or by group.
+	ConfiguredMask map[RuleID]MaskMode
 	// Expires holds active deadlines, including those on orphaned patches.
 	Expires map[RuleID]time.Time
 	// Sources tells which layers define each rule.
@@ -295,7 +341,7 @@ func Compile(in Input) (*Set, error) {
 		return nil, err
 	}
 	return &Set{Revision: s.Revision, RuleYAML: s.RuleYAML, ExceptionsYAML: s.ExceptionsYAML, Versions: s.Versions,
-		Configured: s.Configured, Expires: s.Expires, Sources: s.Sources, Orphans: s.Orphans, Catalog: s.Catalog, Below: s.Below}, nil
+		Configured: s.Configured, ConfiguredMask: s.ConfiguredMask, Expires: s.Expires, Sources: s.Sources, Orphans: s.Orphans, Catalog: s.Catalog, Below: s.Below}, nil
 }
 
 // Rule returns the rule as running, or false.

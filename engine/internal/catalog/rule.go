@@ -34,26 +34,37 @@ type Rule struct {
 	Scope    Scope        `yaml:"scope,omitempty" json:"scope,omitzero"`
 	// Field makes this a field rule: it checks one whole value, chosen by the
 	// JSON member that holds it or by its structure, instead of searching text.
-	Field            *FieldSelector `yaml:"field,omitempty" json:"field,omitempty"`
-	Pattern          string         `yaml:"pattern" json:"pattern"`
-	Flags            []RegexFlag    `yaml:"flags,omitempty" json:"flags,omitempty"`
-	Boundary         Boundary       `yaml:"boundary,omitempty" json:"boundary,omitempty"`
-	Layout           Layout         `yaml:"layout" json:"layout"`
-	Context          Capture        `yaml:"context,omitempty" json:"context,omitempty"`
-	Specificity      Specificity    `yaml:"specificity,omitempty" json:"specificity,omitempty"`
-	Keywords         []Keyword      `yaml:"keywords,omitempty" json:"keywords,omitempty"`
-	NegativeKeywords []string       `yaml:"negative_keywords,omitempty" json:"negative_keywords,omitempty"`
-	MinLength        int            `yaml:"min_length,omitempty" json:"min_length,omitempty"`
-	MinEntropy       float64        `yaml:"min_entropy,omitempty" json:"min_entropy,omitempty"`
-	MaxInputRunes    int            `yaml:"max_input_runes,omitempty" json:"max_input_runes,omitempty"`
-	Banlist          []string       `yaml:"banlist,omitempty" json:"banlist,omitempty"`
-	Stopwords        []string       `yaml:"stopwords,omitempty" json:"stopwords,omitempty"`
-	Allowlist        []string       `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
-	ContextDampeners []string       `yaml:"context_dampeners,omitempty" json:"context_dampeners,omitempty"`
-	Checks           []Check        `yaml:"checks,omitempty" json:"checks,omitempty"`
+	Field *FieldSelector `yaml:"field,omitempty" json:"field,omitempty"`
+	// Pattern is the regular expression the rule searches for. A lexicon
+	// rule has none: it searches for every form of the named dataset instead.
+	Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
+	Lexicon string `yaml:"lexicon,omitempty" json:"lexicon,omitempty"`
+	// NotPrecededBy drops a match when this expression matches the text of
+	// its line just before it, such as a password assignment before a value.
+	NotPrecededBy    string      `yaml:"not_preceded_by,omitempty" json:"not_preceded_by,omitempty"`
+	Flags            []RegexFlag `yaml:"flags,omitempty" json:"flags,omitempty"`
+	Boundary         Boundary    `yaml:"boundary,omitempty" json:"boundary,omitempty"`
+	Layout           Layout      `yaml:"layout" json:"layout"`
+	Context          Capture     `yaml:"context,omitempty" json:"context,omitempty"`
+	Specificity      Specificity `yaml:"specificity,omitempty" json:"specificity,omitempty"`
+	Keywords         []Keyword   `yaml:"keywords,omitempty" json:"keywords,omitempty"`
+	NegativeKeywords []string    `yaml:"negative_keywords,omitempty" json:"negative_keywords,omitempty"`
+	MinLength        int         `yaml:"min_length,omitempty" json:"min_length,omitempty"`
+	MinEntropy       float64     `yaml:"min_entropy,omitempty" json:"min_entropy,omitempty"`
+	MaxInputRunes    int         `yaml:"max_input_runes,omitempty" json:"max_input_runes,omitempty"`
+	Banlist          []string    `yaml:"banlist,omitempty" json:"banlist,omitempty"`
+	Stopwords        []string    `yaml:"stopwords,omitempty" json:"stopwords,omitempty"`
+	Allowlist        []string    `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
+	ContextDampeners []string    `yaml:"context_dampeners,omitempty" json:"context_dampeners,omitempty"`
+	Checks           []Check     `yaml:"checks,omitempty" json:"checks,omitempty"`
 	// Examples are texts the rule must find or must leave alone. The catalog
 	// does not load while one of them fails.
 	Examples *Examples `yaml:"examples,omitempty" json:"examples,omitempty"`
+	// Mask is how the rule replaces what it finds; nil masks with markers.
+	Mask *MaskSpec `yaml:"mask,omitempty" json:"mask,omitempty"`
+
+	// tables are the datasets the rule refers to, bound by its catalog.
+	tables map[string]*Table
 }
 
 // EffectiveTier is the declared tier, or the tier the rule shape implies: a
@@ -161,8 +172,12 @@ func (r Rule) Validate() error {
 		return invalid("category")
 	case r.Action.Validate() != nil:
 		return invalid("action")
-	case r.Pattern == "":
+	case (r.Pattern == "") == (r.Lexicon == ""):
 		return invalid("pattern")
+	case r.Lexicon != "" && !validGroup(r.Lexicon):
+		return invalid("lexicon")
+	case !utf8.ValidString(r.NotPrecededBy):
+		return invalid("not_preceded_by")
 	case r.Boundary.Description() == "":
 		return invalid("boundary")
 	case r.Specificity.Description() == "":
@@ -189,6 +204,9 @@ func (r Rule) Validate() error {
 	}
 	if field := r.Layout.problem(r.Category); field != "" {
 		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at(field)
+	}
+	if field, detail := r.maskProblem(); field != "" {
+		return &ConfigError{Kind: ConfigErrorInvalidMask, RuleID: r.ID, Field: field, Detail: detail}
 	}
 	if r.Context != "" && !r.Context.valid(false) {
 		return (&ConfigError{Kind: ConfigErrorInvalidLayout, RuleID: r.ID}).at("context")

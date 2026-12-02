@@ -42,7 +42,7 @@ func TestStructuredMasking(t *testing.T) {
 }
 
 func TestPortPolicyFromFile(t *testing.T) {
-	const text = `version: 2
+	const text = `version: 4
 rules:
 - id: explicit_host_port
   override: true

@@ -206,7 +206,7 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 	for i := range e.rules {
 		rule := &e.rules[i]
 		opaque := rule.opaquePattern != nil && len(protected) > 0
-		if rule.reads(field, key) && rule.acceptsInput(s) && (opaque || rule.matcher.possible(text, s)) {
+		if rule.reads(field, key) && rule.acceptsInput(s) && (opaque || rule.possible(text, s)) {
 			s.selected = append(s.selected, i)
 			needsURIContext = needsURIContext || rule.rule.Boundary == catalog.BoundaryUserHost
 		}

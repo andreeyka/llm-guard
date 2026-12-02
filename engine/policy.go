@@ -23,6 +23,9 @@ import (
 type Revision string
 
 // Mode selects rule processing; the empty value means MaskMode at compilation.
+// In MaskMode every rule replaces what it finds as its own mask spec says
+// (marker, alias or redaction). RedactMode and ObserveMode are gateway-wide
+// overrides: every rule redacts, or nothing is changed.
 type Mode string
 
 const (
@@ -30,12 +33,6 @@ const (
 	RedactMode  Mode = "redact"
 	ObserveMode Mode = "observe"
 )
-
-// Style changes replacements, not which values the rules consider sensitive.
-type Style struct {
-	Aliases     bool   // Use fictional values where a registered generator exists.
-	AliasDomain string // DNS suffix for fictional domain names.
-}
 
 // Layer supplies an ordered YAML overlay; later layers override earlier layers.
 // Name is the logical file name diagnostics report; "console-rules.yaml" is the console
@@ -139,7 +136,6 @@ type PolicySpec struct {
 	Layers           []Layer
 	Builtins         fs.FS
 	Mode             Mode
-	Style            Style
 	Failure          FailurePolicy
 	Budget           BudgetPolicy
 	Capture          CapturePolicy
@@ -171,7 +167,6 @@ type Policy struct {
 	set      *ruleset.Set
 	revision Revision
 	mode     Mode
-	style    Style
 	failure  FailurePolicy
 	budget   BudgetPolicy
 	work     domain.WorkPolicy
@@ -183,7 +178,6 @@ type Policy struct {
 type settings struct {
 	IgnoreExceptions bool `json:",omitempty"`
 	Mode             Mode
-	Style            Style
 	Failure          FailurePolicy
 	Budget           BudgetPolicy
 	Capture          CapturePolicy
@@ -234,8 +228,8 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	if builtins == nil {
 		builtins = builtin.FS
 	}
-	p := &Policy{mode: mode, style: spec.Style, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
-	bound := []any{settings{spec.IgnoreExceptions, mode, spec.Style, spec.Failure, spec.Budget, spec.Capture, creds}}
+	p := &Policy{mode: mode, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
+	bound := []any{settings{spec.IgnoreExceptions, mode, spec.Failure, spec.Budget, spec.Capture, creds}}
 	if len(spec.RevisionSalt) != 0 {
 		bound = append(bound, spec.RevisionSalt)
 	}
@@ -328,7 +322,7 @@ func (p *Policy) usable() bool { return p != nil && p.set != nil }
 
 // CacheOptions bounds the engine-owned cache. Zero MaxBytes or MaxEntries disables
 // caching. Enabled caches require positive TTL and isolate scope, key epoch,
-// revision, mode, style, format and field context.
+// revision, mode, format and field context.
 type CacheOptions struct {
 	MaxBytes, MaxEntries uint64
 	TTL                  time.Duration

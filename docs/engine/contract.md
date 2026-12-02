@@ -10,16 +10,16 @@
 - **Версия схемы событий** — `EventSchema = 1`, поле `Event.Schema`. Это версия
   формы событий для приёмников, а не модуля: тег v0.x не означает schema 0, и
   schema 1 не требует модуля v1.
-- **Версия файла правил** — `version: 3` в YAML (`rules.Version`), см.
-  [«Схема правил v3»](#схема-правил-v3). Файлы `version: 2` (без уровней,
-  приоритетов и словарей) загружаются без изменений.
+- **Версия файла правил** — `version: 4` в YAML (`rules.Version`), см.
+  [«Схема правил v4»](#схема-правил-v4). Другие версии не загружаются
+  (`invalid_version`): совместимости с v2/v3 нет.
 
 ## Пакеты
 
 | Пакет | Назначение |
 |---|---|
 | `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`), выбор политики по маршруту (`PolicyRouter`) |
-| `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v3, словари, слои, control-снимок `Set` |
+| `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v4, словари, наборы данных, маскирование правил, слои, control-снимок `Set` |
 | `engine/internal/…` | ядро (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); из других модулей импортировать нельзя |
 
 Сторонние зависимости — только `gopkg.in/yaml.v3`, `golang.org/x/net`,
@@ -92,10 +92,9 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 |---|---|
 | `RevisionSalt []byte` | необязательная соль экземпляра, только для хеша Revision; nil и пустой срез сохраняют прежнюю ревизию байт в байт |
 | `Layers []Layer` | YAML-слои поверх базового каталога `Builtins`, в порядке применения; `Layer.Name` обязателен (это File в диагностике) |
-| `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог. Control plane `console/policyctl` передаёт `policyctl.EmptyBuiltins()` (одно выключенное правило-заглушку): все правила приходят слоями rule-sets и консоли |
+| `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог, в том числе пустой (`fstest.MapFS{}`): тогда все правила приходят слоями rule-sets и консоли, правило-заглушка не нужно |
 | `IgnoreExceptions bool` | true — компиляция без исключений каталога для превью без права видеть исключения; false сохраняет прежнее поведение |
-| `Mode` | `MaskMode`, `RedactMode`, `ObserveMode` |
-| `Style` | `Aliases`, `AliasDomain`: меняет замены, не чувствительность |
+| `Mode` | `MaskMode` — каждое правило маскирует по своему `mask` (маркер, псевдоним или вымарывание); `RedactMode` и `ObserveMode` — аварийные режимы шлюза для всех правил сразу |
 | `Failure` | `ObserveStrict` (по умолчанию observe best-effort), `AuditRequired` |
 | `Budget` | см. «Бюджет»; нулевые и неполные бюджеты отклоняются |
 | `Capture` | см. «События и захват» |
@@ -110,7 +109,7 @@ Compile никогда не читает рабочий каталог и не �
 при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
 правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
 `Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
-политики (Mode, Style, Failure, Budget, Capture, ProviderCredentials, IgnoreExceptions), с добавлением непустой RevisionSalt. Это
+политики (Mode, Failure, Budget, Capture, ProviderCredentials, IgnoreExceptions) и наборы данных, с добавлением непустой RevisionSalt. Это
 ревизия политики данных. Ревизия документа политики консоли — целое число
 `policy.db`, см. «Две ревизии». `Policy.Mode()` — режим; `Policy.Costs()` — выборочная
 стоимость правил этой политики (`RuleCosts`: только ID правил и измерения).
@@ -134,16 +133,28 @@ Observe-правила по умолчанию best-effort: сбой observe-п�
 и `Coverage.Reason="observe_skipped: <код>"`. `ObserveStrict=true` отклоняет такой
 запрос (`observe_failed`). Отмена контекста запроса отклоняет всегда.
 
-## Схема правил v3
+## Схема правил v4
 
-Файл правил (`rules.Document`) — `version`, необязательные `wordlists` и
-`rules`. Слой rule-set (YAML-набор, рендер `console/ruleset.ToEngineLayerYAML`) и
-слой консоли (`console-custom.yaml`) — такие же документы `version: 3`.
+Файл правил (`rules.Document`) — `version`, необязательные `wordlists`,
+`datasets` и `rules`. Слой rule-set (YAML-набор, рендер `console/ruleset.ToEngineLayerYAML`) и
+слой консоли — такие же документы `version: 4`; слой проекта и слой консоли
+могут ещё содержать `groups` (ниже).
 
 ```yaml
-version: 3
+version: 4
 wordlists:
   test_hosts: [localhost, example.invalid]
+datasets:
+  towns:
+    arity: 6                      # форм у каждой записи: 1 — неизменяемый пул
+    templates: {f_a: [а, ы, е, у, ой, е], m_0: ['', а, у, '', ом, е]}
+    entries:
+      - {stem: Москв, template: f_a}
+      - {template: m_0, stems: [Омск, Томск]}
+      - {forms: [Нижний Новгород, Нижнего Новгорода, Нижнему Новгороду, Нижний Новгород, Нижним Новгородом, Нижнем Новгороде]}
+      - {forms: [Сочи]}           # одна форма — для всех позиций
+    guess: [m_0]                  # шаблоны для значения не из таблицы, по окончанию
+    slot_hints: {из: 1, в: 5}     # слово перед значением выбирает позицию среди равных форм
 rules:
   - id: acme_api_key
     title: Ключ API Acme
@@ -157,21 +168,36 @@ rules:
     boundary: word
     allowlist: [$test_hosts]      # ссылка на словарь
     layout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}
+    mask: {mode: redact}          # token (пусто) | alias | redact
     examples: {match: ['key=acme_0123456789abcdef0123456789abcdef'], skip: ['acme_short']}
+  - id: town
+    category: PII
+    action: enforce
+    lexicon: towns                # вместо pattern: все формы набора без учёта регистра
+    boundary: identifier
+    layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
+    mask: {mode: alias, pool: town_aliases}
 ```
 
 | Поле | Смысл |
 |---|---|
-| `group` | семейство правил (`[a-z0-9_-]`), например `cloud-ai-keys`. Rule-set описывает группы в `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); консоль показывает каталог по группам и меняет действие группы одним переключателем |
+| `group` | семейство правил (`[a-z0-9_-]`), например `cloud-ai-keys`. Rule-set описывает группы в `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); консоль показывает каталог по группам и меняет действие и режим маскирования группы одним переключателем |
 | `tier` | грубый класс приоритета при перекрытии: `structured` (400) > `vendor` (300) > `contextual` (200) > `generic` (100). Пустой уровень выводится из формы правила (`Rule.EffectiveTier`): `layout.format` или `field` — `structured`; `specificity: explicit-context` или `keywords` — `contextual`; иначе `vendor` |
 | `priority` | целое от `rules.MinPriority` (−1000) до `rules.MaxPriority` (1000), по умолчанию 0; решает внутри одного уровня, больше — сильнее |
 | `merge` | `auto` (пусто — то же): перекрывающиеся находки объединяются в один span, если оба правила это разрешают и совпадают уровень, категория и тип сущности. `none`: никогда не объединять, находка старшего правила сохраняет точный span |
 | `wordlists` | именованные списки слов документа (`name: [слова]`, имя `[a-z0-9_-]{1,64}`). Правило ссылается на список записью `$name` в `context_dampeners`, `negative_keywords`, `banlist`, `stopwords` и `allowlist`; при загрузке ссылка заменяется словами (`rules.ExpandWordlists`). Список не может ссылаться на другой список; ссылка на неизвестный список — `unknown_wordlist`. Поздний слой может добавить списки или переопределить список: все правила любого слоя, которые на него ссылаются, читают новые слова |
+| `datasets` | именованные таблицы записей по `arity` форм (`rules.Dataset`). Запись — `stem` + `template`, `stems` + `template` (каждая основа — своя запись) или явные `forms`. Шаблоны разворачиваются один раз при загрузке YAML; движок не знает грамматики. `guess` — шаблоны для значения не из таблицы, `slot_hints` — слово перед значением выбирает позицию среди равных форм, `case_variants` и `translit` — у пула: регистрировать варианты регистра и писать замену латиницей для латинского исходника. Ошибка — `invalid_dataset`, ссылка на неизвестный набор — `unknown_dataset`. Поздний слой переопределяет набор целиком |
+| `lexicon` | вместо `pattern`: правило ищет все формы набора автоматом Ахо–Корасик без учёта регистра, самую длинную слева, в пределах `boundary`. Находка несёт запись и позицию формы (`Lexeme`), маскирование их не ищет повторно. Нельзя вместе с `flags`, `context`, `field`, `layout.format` и `opaque_tokens` |
+| `not_preceded_by` | регулярное выражение: совпадение отбрасывается, если выражение совпадает с текстом своей строки прямо перед ним (не дальше 256 байт), например присваивание пароля перед значением |
+| `mask` | как правило заменяет найденное (`rules.MaskSpec`). `mode`: `token` (по умолчанию) — обратимый маркер `[dlp:…]`; `alias` — обратимое правдоподобное значение того же вида; `redact` — необратимое имя типа (`[SECRET]`, нули для структуры), пара не сохраняется. Источник псевдонима: `pool: <набор>` (запись пула той же формы, что исходник; `source: <набор>` — где искать формы значения, найденного не через `lexicon`) или `generator: <id>` с `params` (реестр: `username`, `domain`, `email`, `ipv4`, `ipv6`, `uri`, `phone`, `timezone`, `coordinates`, `bbox`; параметр `domain_suffix` у `domain`, `email`, `uri`). `types: {<тип>: {generator|pool…}}` задаёт источник по типу для правил с несколькими компонентами. `mode: alias` без источника — `invalid_mask`; структуру (`field.structure`) нельзя маскировать маркером. Источник без `mode: alias` лишь разрешает псевдоним — консоль включает его |
+| `groups` (слой) | `- {id, action?, mask_mode?, expires?}` — действие и/или режим маскирования всех правил группы. Запись правила того же слоя с `action`/`mask`/`mask_mode` сильнее группы; `mask_mode: alias` достаётся только правилам с источником псевдонима. `expires` — только в слое консоли (`Catalog.GroupExpires`), с `action` только `disabled`/`observe` |
+| `mask_mode` (запись слоя) | `- {id, override: true, mask_mode: token\|alias\|redact, expires?}` меняет только режим, сохраняя источники. `rules.Set.ConfiguredMask` хранит режим под слоем консоли для правил, чей режим консоль изменила (правилом или группой), как `Configured` для действий |
 
 Остальные поля правила (`scope`, `field`, `pattern`, `flags`, `boundary`,
 `layout`, `context`, `specificity`, `keywords`, `min_length`, `min_entropy`,
 `max_input_runes`, `checks`, `examples`, `title`, `description`, `tags`) не
-изменились; их описание — [configuration, «Схема правил v3»](../configuration.md#схема-правил-v3).
+изменились; их описание — [configuration, «Схема правил»](../configuration.md#схема-правил-v3).
+Неизвестные поля правила, в том числе прежний `origin`, отклоняются.
 
 **Разрешение перекрытий детерминировано** и не зависит ни от порядка правил в
 YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`). Кандидаты
@@ -208,9 +234,14 @@ YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`).
 другому; `same_type`, `same_category`, `observe`), `conflicts` с видами
 `type_mismatch`, `category_mismatch`, `partial_overlap`, `duplicate_pattern`,
 `example_failures` (пример не выполняется в полном каталоге),
-`missing_metadata` и `summary{critical_count, warning_count}`. Критичны мёртвые
+`missing_metadata`, `fallbacks` и `summary{critical_count, warning_count, fallback_count}`. Критичны мёртвые
 правила, падающие примеры и `duplicate_pattern` с полностью одинаковой
-детекцией; остальное — предупреждения. `AuditReport.HasCritical()` — есть ли
+детекцией; остальное — предупреждения. Ожидаемый откат по уровням — значение,
+которое правило отдаёт правилу той же категории и более высокого уровня
+(например `generic_api_key` — правилу поставщика), — не предупреждение: оно
+идёт в `fallbacks` и `fallback_count`, а правило, проигрывающее только так, не
+считается мёртвым. `AuditReport.Summarize()` пересчитывает `summary` по
+спискам — хост вызывает её, если отфильтровал отчёт. `AuditReport.HasCritical()` — есть ли
 критичная проблема.
 
 Пользователи: `llm-guard rules audit` (`-strict` — код выхода 1 при критичной

@@ -753,7 +753,7 @@ func coverageUnknownFields(t *testing.T) {
 	}
 }
 
-const observerCatalog = `version: 2
+const observerCatalog = `version: 4
 rules:
   - id: inventory
     category: PII
@@ -1033,7 +1033,7 @@ func evaluatePrivateCopy(t *testing.T) {
 func evaluateEditor(t *testing.T) {
 	w := newWorld(t)
 	res := evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{
-		RuleYAML: []byte("id: city\ncategory: PII\naction: enforce\npattern: '(?P<value>{{known_city}})'\nlayout: {value: value, parts: [{hide: {capture: value, type: city}}]}\n"), IncludeRegistries: true}})
+		RuleYAML: []byte("id: cell\ncategory: PII\naction: enforce\npattern: '(?P<value>{{geohash}})'\nlayout: {value: value, parts: [{hide: {capture: value, type: coordinates}}]}\n"), IncludeRegistries: true}})
 	e := res.Editor
 	if !e.Valid || strings.Contains(e.ExpandedPattern, "{{") || len(e.Macros) == 0 || len(e.Templates) == 0 {
 		t.Fatalf("editor: valid=%v diag=%+v", e.Valid, e.Diagnostics)
@@ -1485,7 +1485,7 @@ func keyLength(t *testing.T) {
 	}
 }
 
-const scopedRule = `version: 2
+const scopedRule = `version: 4
 rules:
   - id: inventory
     category: PII
@@ -1721,7 +1721,7 @@ func controlPolicyRevision(t *testing.T) {
 	if rev == "" || rev != w.pol.Revision() {
 		t.Fatal("status revision")
 	}
-	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: []engine.Layer{{Name: "x.yaml", YAML: []byte("version: 2\nrules: [{id: ''}]")}}}); err == nil {
+	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: []engine.Layer{{Name: "x.yaml", YAML: []byte("version: 4\nrules: [{id: ''}]")}}}); err == nil {
 		t.Fatal("invalid candidate compiled")
 	}
 	if w.eng.Reload(bg, &engine.Policy{}) == nil || w.eng.Reload(bg, nil) == nil {

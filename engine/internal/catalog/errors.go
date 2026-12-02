@@ -22,6 +22,9 @@ const (
 	ConfigErrorMissingRule      ConfigErrorKind = "missing_rule"
 	ConfigErrorExample          ConfigErrorKind = "example_failed"
 	ConfigErrorUnknownWordlist  ConfigErrorKind = "unknown_wordlist"
+	ConfigErrorInvalidDataset   ConfigErrorKind = "invalid_dataset"
+	ConfigErrorUnknownDataset   ConfigErrorKind = "unknown_dataset"
+	ConfigErrorInvalidMask      ConfigErrorKind = "invalid_mask"
 )
 
 func (k ConfigErrorKind) Description() string {
@@ -52,6 +55,12 @@ func (k ConfigErrorKind) Description() string {
 		return "Rule example does not behave as declared"
 	case ConfigErrorUnknownWordlist:
 		return "Reference to a wordlist that is not defined"
+	case ConfigErrorInvalidDataset:
+		return "Invalid dataset"
+	case ConfigErrorUnknownDataset:
+		return "Reference to a dataset that is not defined"
+	case ConfigErrorInvalidMask:
+		return "Invalid masking configuration"
 	default:
 		return "Invalid configuration"
 	}

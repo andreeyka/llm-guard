@@ -32,6 +32,9 @@ var surface = map[string]any{
 	"Hide": rules.Hide{}, "Literal": rules.Literal(""), "Capture": rules.Capture(""), "LayerFile": rules.LayerFile{},
 	"ConfigError": rules.ConfigError{}, "ConfigErrorKind": rules.ConfigErrorKind(""), "LayerError": rules.LayerError{},
 	"Input": rules.Input{}, "Set": rules.Set{}, "PriorityTier": rules.PriorityTier(""), "MergePolicy": rules.MergePolicy(""),
+	"MaskSpec": rules.MaskSpec{}, "MaskMode": rules.MaskMode(""), "AliasSource": rules.AliasSource{}, "GeneratorID": rules.GeneratorID(""),
+	"Dataset": rules.Dataset{}, "DatasetEntry": rules.DatasetEntry{}, "DatasetTable": rules.DatasetTable{}, "Lexeme": rules.Lexeme{},
+	"GroupOverride": rules.GroupOverride{},
 
 	// Constants.
 	"Disabled": constant{rules.Disabled}, "Enforce": constant{rules.Enforce}, "Observe": constant{rules.Observe},
@@ -57,6 +60,13 @@ var surface = map[string]any{
 	"ConfigErrorUnknownValidator": constant{rules.ConfigErrorUnknownValidator}, "ConfigErrorInvalidGroup": constant{rules.ConfigErrorInvalidGroup},
 	"ConfigErrorInvalidLayout": constant{rules.ConfigErrorInvalidLayout}, "ConfigErrorDuplicateRule": constant{rules.ConfigErrorDuplicateRule},
 	"ConfigErrorMissingRule": constant{rules.ConfigErrorMissingRule}, "ConfigErrorExample": constant{rules.ConfigErrorExample},
+	"ConfigErrorInvalidDataset": constant{rules.ConfigErrorInvalidDataset}, "ConfigErrorUnknownDataset": constant{rules.ConfigErrorUnknownDataset},
+	"ConfigErrorInvalidMask": constant{rules.ConfigErrorInvalidMask},
+	"MaskToken":              constant{rules.MaskToken}, "MaskAlias": constant{rules.MaskAlias}, "MaskRedact": constant{rules.MaskRedact},
+	"GeneratorUsername": constant{rules.GeneratorUsername}, "GeneratorDomain": constant{rules.GeneratorDomain}, "GeneratorEmail": constant{rules.GeneratorEmail},
+	"GeneratorIPv4": constant{rules.GeneratorIPv4}, "GeneratorIPv6": constant{rules.GeneratorIPv6}, "GeneratorURI": constant{rules.GeneratorURI},
+	"GeneratorPhone": constant{rules.GeneratorPhone}, "GeneratorTimezone": constant{rules.GeneratorTimezone},
+	"GeneratorCoordinates": constant{rules.GeneratorCoordinates}, "GeneratorBBox": constant{rules.GeneratorBBox},
 
 	// Variables and functions. The generic DecodeStrictDocument is
 	// instantiated with a local type, rendered as T.
@@ -64,6 +74,7 @@ var surface = map[string]any{
 	"DecodeRule": rules.DecodeRule, "DecodeException": rules.DecodeException, "DecodeStrictDocument": rules.DecodeStrictDocument[T],
 	"Diff": rules.Diff, "RuleVersion": rules.RuleVersion, "PreserveMultilineText": rules.PreserveMultilineText,
 	"Validate": rules.Validate, "Compile": rules.Compile, "ExpandWordlists": rules.ExpandWordlists,
+	"MaskModes": rules.MaskModes, "Generators": rules.Generators,
 }
 
 type (

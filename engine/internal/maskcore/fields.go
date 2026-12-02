@@ -4,22 +4,12 @@ import (
 	"context"
 	"strings"
 
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/payload"
 	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 )
-
-// Style is how a turn replaces what the rules find. It never changes what
-// they find: every style runs the same catalog over the same fields.
-type Style struct {
-	// Aliases replaces text with fictional values of the same kind where a
-	// generator exists, and with markers elsewhere. Structures always get
-	// aliases, whatever the style.
-	Aliases bool
-	// AliasDomain is the DNS suffix of fictional domain names.
-	AliasDomain string
-}
 
 // pass is one walk over a request with one engine and mode.
 type pass struct {
@@ -56,7 +46,7 @@ func (t *Turn) maskField(ctx context.Context, p *pass, f protocol.Field) ([]doma
 		if err != nil {
 			return nil, err
 		}
-		value := domain.Value{Type: finding.Type, Category: finding.Category, Original: original, Structure: f.Structure}
+		value := domain.Value{Rule: finding.RuleID, Type: finding.Type, Category: finding.Category, Original: original, Structure: f.Structure, Lexeme: finding.Lexeme}
 		replacement, err := t.replacement(ctx, p.mode, value, f, start)
 		if err != nil {
 			return nil, err
@@ -85,12 +75,14 @@ func (t *Turn) maskField(ctx context.Context, p *pass, f protocol.Field) ([]doma
 }
 
 // replacement is a reversible alias or marker in mask mode, and a fixed
-// rendering in redact mode: the type name for text, zeros for a structure.
+// rendering in redact mode or for a rule that redacts: the type name for
+// text, zeros for a structure. A redaction keeps no pair.
 func (t *Turn) replacement(ctx context.Context, mode domain.Mode, v domain.Value, f protocol.Field, at int) (string, error) {
 	switch {
-	case mode == domain.Redact && v.Structure != "":
+	case mode != domain.Redact && t.Masks.Mode(v.Rule) != catalog.MaskRedact:
+	case v.Structure != "":
 		return f.Zero(), nil
-	case mode == domain.Redact:
+	default:
 		return "[" + strings.ToUpper(string(v.Type)) + "]", nil
 	}
 	token, err := t.mint(ctx, v, f.Text[:at])
@@ -141,6 +133,8 @@ func protectAliasSpans(text string, matcher *payload.AliasMatcher, found domain.
 			i++
 		}
 		for j := i; j < len(opaque) && opaque[j].Start < f.Span.End; j++ {
+			// A cut piece is no longer the dataset form the rule found.
+			f.Lexeme = domain.Lexeme{}
 			if f.Span.Start < opaque[j].Start {
 				left := f
 				left.Span.End = opaque[j].Start

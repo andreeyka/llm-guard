@@ -6,7 +6,7 @@ import (
 )
 
 func TestOpaqueCaptureCannotSwallowReadableToken(t *testing.T) {
-	rules, err := catalog.Decode("fixture", []byte(`version: 2
+	rules, err := catalog.Decode("fixture", []byte(`version: 4
 rules:
 - id: unsafe_email
   action: enforce
