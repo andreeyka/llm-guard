@@ -16,22 +16,6 @@ type Verdicts interface {
 }
 type Health interface {
 	Status(context.Context, Request) (HealthStatus, error)
-	RuleStatus(context.Context, Request) (RuleStatus, error)
-}
-
-type MaskStyleControl interface {
-	SetMaskStyle(context.Context, MaskStyleRequest) (MaskStyleResult, error)
-}
-
-type MaskStyleRequest struct {
-	Meta
-	ExpectedStyle string `json:"expected_style"`
-	Style         string `json:"style"`
-}
-
-type MaskStyleResult struct {
-	Meta
-	Style string `json:"style"`
 }
 type Capabilities interface {
 	Capabilities(context.Context, Request) (CapabilitySet, error)
@@ -169,20 +153,29 @@ type HealthStatus struct {
 	EngineVersion string `json:"engine_version"`
 	APIVersion    string `json:"api_version"`
 	UIVersion     string `json:"ui_version"`
-	// Revision is the source revision of the published rules (rules.Set):
-	// the one mutations compare as expected_revision. PolicyRevision is the
-	// engine policy compiled from it with the host settings, the revision
-	// journal flows record. The two are different strings by design.
-	Revision       string        `json:"revision"`
-	PolicyRevision string        `json:"policy_revision,omitempty"`
-	MaskStyle      string        `json:"mask_style,omitempty"`
-	Healthy        bool          `json:"healthy"`
-	Capture        CapturePolicy `json:"capture"`
-	Dropped        uint64        `json:"dropped"`
-	QueueLagMS     int64         `json:"queue_lag_ms"`
-	DiskBytes      int64         `json:"disk_bytes"`
-	TLS            TLSStatus     `json:"tls"`
-	Problems       []Problem     `json:"problems"`
+	// CompiledRevision is the engine policy revision of the default route,
+	// the revision journal flows record. PolicyRevision is the PolicyStore
+	// revision mutations compare as expected_revision.
+	CompiledRevision string `json:"compiled_revision,omitempty"`
+	PolicyRevision   int64  `json:"policy_revision"`
+	Mode             string `json:"mode,omitempty"`
+	MaskStyle        string `json:"mask_style,omitempty"`
+	AliasDomain      string `json:"alias_domain,omitempty"`
+	// ModeExpiresAt is set while a temporary global mode switch is active.
+	ModeExpiresAt            string           `json:"mode_expires_at,omitempty"`
+	ActiveProfileID          string           `json:"active_profile_id,omitempty"`
+	ActiveProfileName        string           `json:"active_profile_name,omitempty"`
+	RuleSetsUpdatesAvailable int              `json:"rulesets_updates_available"`
+	HostCapabilities         HostCapabilities `json:"host_capabilities"`
+	// RuleControl is true when the caller may edit the policy.
+	RuleControl bool          `json:"rule_control"`
+	Healthy     bool          `json:"healthy"`
+	Capture     CapturePolicy `json:"capture"`
+	Dropped     uint64        `json:"dropped"`
+	QueueLagMS  int64         `json:"queue_lag_ms"`
+	DiskBytes   int64         `json:"disk_bytes"`
+	TLS         TLSStatus     `json:"tls"`
+	Problems    []Problem     `json:"problems"`
 }
 
 // Operations is the intersection of installed services, deployment policy and
@@ -194,44 +187,6 @@ type CapabilitySet struct {
 	Operations []Operation       `json:"operations"`
 	Replay     bool              `json:"replay"`
 	Transport  UITransportConfig `json:"transport"`
-}
-type FileChange struct {
-	File   string `json:"file"`
-	Change string `json:"change"`
-}
-type FileInfo struct {
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Rules int    `json:"rules"`
-}
-type PackStatus struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	Version        string     `json:"version"`
-	Signed         bool       `json:"signed"`
-	Update         string     `json:"update"`
-	Available      string     `json:"available,omitempty"`
-	LastFetch      *time.Time `json:"last_fetch,omitempty"`
-	Source         string     `json:"source"`
-	Digest         string     `json:"digest"`
-	PreviousDigest string     `json:"previous_digest,omitempty"`
-	LoadedAt       time.Time  `json:"loaded_at"`
-	Problem        *Problem   `json:"problem,omitempty"`
-}
-type RuleStatus struct {
-	Meta
-	Revision     string       `json:"revision"`
-	LoadedAt     time.Time    `json:"loaded_at"`
-	LoadedBy     string       `json:"loaded_by"`
-	AttemptAt    time.Time    `json:"attempt_at"`
-	AttemptBy    string       `json:"attempt_by"`
-	Error        *Problem     `json:"error,omitempty"`
-	Expiry       *Problem     `json:"expiry,omitempty"`
-	Changed      []FileChange `json:"changed"`
-	Files        []FileInfo   `json:"files"`
-	Orphans      []string     `json:"orphans"`
-	Packs        []PackStatus `json:"packs"`
-	WatchSeconds float64      `json:"watch_seconds"`
 }
 type Alert struct {
 	Kind     string    `json:"kind"`

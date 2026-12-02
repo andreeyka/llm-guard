@@ -1,21 +1,38 @@
 import { expect, test } from '@playwright/test'
 
+// The fixture console key (test/browser/fixture/main.go). Model L always
+// requires it: over plain HTTP the viewer keeps it as a remembered bearer key,
+// over HTTPS it trades it for the __Host- session cookie.
+const consoleKey = '5eed'.repeat(16)
+const instance = 'fixture'
+const bearer = { Authorization: 'Bearer ' + consoleKey }
+// api builds a Portal API v2 read URL; reads always carry schema and instance_id.
+const api = (path: string, query: Record<string, string> = {}) =>
+  '/api/' + path + '?' + new URLSearchParams({ ...query, schema: '1', instance_id: instance })
+
 test.beforeEach(async ({ page }) => {
   const errors: string[] = []
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   page.on('pageerror', e => errors.push(e.message))
   ;(page as any).errors = errors
+  // The HTTP console restores a remembered key; the HTTPS one ignores it.
+  await page.addInitScript(([name, key]) => { if (location.protocol === 'http:') localStorage.setItem(name, key) }, [`llm-guard:key:L:${instance}:/api/`, consoleKey])
 })
 test.afterEach(async ({ page }) => {
   // Includes CSP violations: the viewer must run under script-src/style-src 'self'.
   expect((page as any).errors).toEqual([])
 })
 
-const ruleRow = (page, id: string) => page.locator(`tr[data-rule="${id}"]`)
+// revealValues opts into disclosed originals; the choice lives only in memory.
+async function revealValues(page) {
+  await page.locator('header.top').getByRole('checkbox', { name: 'Раскрыть значения' }).check()
+}
 
 test('historical rule links select the precise UTF-8 occurrence on both sides', async ({ page }) => {
-  await page.goto('/#/rules')
-  await ruleRow(page, 'email').getByRole('link', { name: 'Последнее', exact: true }).click()
+  await page.goto('/#/flows?rule=email')
+  await revealValues(page)
+  await expect(page.locator('.list-pane')).toContainText('Срабатывания правила email')
+  await page.locator('.list-pane a[href*="/findings/second-domain"]').click()
   await expect(page).toHaveURL(/\/findings\/second-domain/)
   const card = page.locator('.card')
   await expect(card.locator('mark')).toHaveText(['lab.test', '[dlp:domain:O88xZYid]'])
@@ -25,27 +42,37 @@ test('historical rule links select the precise UTF-8 occurrence on both sides', 
   await expect(card).toContainText('Поток получен не полностью')
   await expect(card.locator('pre img')).toHaveCount(0)
   await page.reload()
+  await revealValues(page)
   await expect(card.locator('mark')).toHaveText(['lab.test', '[dlp:domain:O88xZYid]'])
-  await card.getByRole('link', { name: 'YAML правила' }).click()
-  await expect(page.locator('pre')).toContainText('synthetic-before-reload')
-  await page.goto('/#/rules')
-  await ruleRow(page, 'email').getByRole('link', { name: 'Все', exact: true }).click()
+  await card.getByRole('link', { name: 'Версия правила' }).click()
+  await expect(page).toHaveURL(/#\/rules\/email\/versions\/v1$/)
+  await expect(page.locator('main .page')).toContainText('Версия каталога v1')
+  await expect(page.locator('main .page pre')).toContainText('synthetic-before-reload')
+  await page.goto('/#/flows?rule=email')
+  await revealValues(page)
   const filtered = page.url()
-  await page.locator('a[href*="/findings/first-login"]').click()
+  await page.locator('.list-pane a[href*="/findings/first-login"]').click()
+  await expect(page).toHaveURL(/\/findings\/first-login\?rule=email$/)
   await expect(card.locator('mark')).toHaveText(['ada', '[dlp:login:7P-l_po_]'])
   await page.goBack()
   await expect(page).toHaveURL(filtered)
+  // An expired record answers not_found; the card shows the problem instead of a body.
   await page.goto('/#/flows/expired/findings/expired-hit')
-  await expect(page.getByRole('status')).toContainText('Запись отсутствует')
+  await expect(page.locator('.card .notice')).toContainText('record missing')
+  const errors = (page as any).errors as string[]
+  errors.splice(0, errors.length, ...errors.filter(e => !/status of 404/.test(e)))
 })
 
 test('metadata-only and masked records disclose no originals', async ({ page }) => {
+  // Even with reveal, a record written without originals serves only its masked copy.
   for (const kind of ['original_request', 'sent_request', 'client_response']) {
-    const response = await page.request.get('/api/v1/flows/masked/bodies/' + kind)
+    const response = await page.request.get(api('flow-body', { flow: 'masked', kind, reveal: 'true' }), { headers: bearer })
     expect(response.ok()).toBe(true)
     expect(await response.text()).not.toMatch(/ada@lab\.test|leo@other\.test/)
   }
   await page.goto('/#/flows/masked/findings/masked-hit')
+  await revealValues(page)
+  await expect(page.locator('.card .finding')).toContainText('Не сохранено')
   await expect(page.locator('.card')).toContainText('[dlp:login:7P-l_po_]@[dlp:domain:O88xZYid]')
   await expect(page.locator('body')).not.toContainText('ada@lab.test')
 })
@@ -62,19 +89,19 @@ test('size, local processing time and PII counts follow a request into its findi
   const summary = page.getByRole('region', { name: 'Обработка запросов' })
   await expect(summary.locator('.cards dd')).toHaveText(['4 из 51', '32 МиБ', '8 МиБ', '32 МиБ', '6,25 мс', '20 мс', '16'])
   await expect(summary.locator('.metric-coverage')).toHaveText(['Учтено 4 из 51', 'Учтено 4 из 51', 'Учтено 3 из 51'])
+  // Request paths are reveal-only, so list rows are told apart by their sizes.
   await page.goto('/#/flows')
-  const empty = page.getByRole('row').filter({ hasText: '/empty' })
-  await expect(empty.getByRole('cell', { name: '0 Б', exact: true })).toBeVisible()
+  const empty = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '0 Б', exact: true }) })
   await expect(empty.getByRole('cell', { name: '0 мкс', exact: true })).toBeVisible()
-  const large = page.getByRole('row').filter({ hasText: '/large' })
+  const large = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '32 МиБ', exact: true }) })
   await expect(large.getByRole('cell', { name: '20 мс', exact: true })).toBeVisible()
   await large.click()
   await expect(page.locator('.card .request-size')).toContainText(/32 МиБ \(33\s554\s432 Б\)/)
   await expect(page.locator('.card .request-processing')).toContainText('20 мс')
   await expect(page.locator('.card .request-findings')).toContainText('0')
   await page.getByRole('link', { name: '← К списку обменов' }).click()
-  await page.getByRole('link', { name: 'Правила', exact: true }).click()
-  await ruleRow(page, 'email').getByRole('link', { name: 'Последнее', exact: true }).click()
+  await page.goto('/#/rules/email/hits')
+  await page.locator('.list-pane a[href*="/findings/"]').first().click()
   await expect(page.locator('.card .request-size')).toContainText('121 Б')
   await expect(page.locator('.card .request-findings')).toContainText('8')
   await expect(page.locator('.card .request-processing')).toContainText('2,5 мс')
@@ -96,7 +123,7 @@ test('the exchange list loads in pages and keeps filters in the address', async 
   await page.getByLabel('Эндпоинт').selectOption('bulk.test')
   await expect(page).toHaveURL(/endpoint=bulk\.test/)
   await expect(rows).toHaveCount(20)
-  await expect(rows.first()).toContainText('/bulk/00')
+  await expect(rows.first().locator('a[href="#/flows/bulk-00?endpoint=bulk.test"]')).toBeVisible()
   await page.getByLabel('На странице').selectOption('50')
   await expect(rows).toHaveCount(45)
   await page.getByLabel('Статус').selectOption('blocked')
@@ -107,6 +134,7 @@ test('the exchange list loads in pages and keeps filters in the address', async 
 
 test('a long dialog opens on its latest messages and loads earlier ones on demand', async ({ page }) => {
   await page.goto('/#/flows/dialog')
+  await revealValues(page)
   const card = page.locator('.card')
   const messages = card.locator('article.msg')
   await expect(messages).toHaveCount(10)
@@ -136,20 +164,24 @@ test.describe('console behind a key', () => {
     const form = page.locator('form.login-card')
     await expect(form.getByRole('heading', { name: 'Журнал LLM Guard' })).toBeVisible()
     await expect(page.locator('.top')).toHaveCount(0)
-    expect((await page.request.get('/api/v1/flows')).status()).toBe(401)
+    expect((await page.request.get(api('flows'))).status()).toBe(401)
+    expect((await page.request.get(api('flows'), { headers: bearer })).status()).toBe(200)
 
     await form.getByLabel('Ключ').fill('ff'.repeat(32))
     await form.getByRole('button', { name: 'Войти' }).click()
-    await expect(form.getByRole('alert')).toHaveText('Ключ не подошёл.')
+    await expect(form.getByRole('alert')).toBeVisible()
 
-    await form.getByLabel('Ключ').fill('5eed'.repeat(16))
+    await form.getByLabel('Ключ').fill(consoleKey)
     await form.getByRole('button', { name: 'Войти' }).click()
     await expect(page.locator('.top')).toBeVisible()
     await expect(page.locator('.list-pane')).toContainText('synthetic.test')
     expect(await page.evaluate(() => document.cookie)).toBe('')
+    expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('5eed5eed')
     const cookies = await page.context().cookies()
     expect(cookies.map(c => [c.name, c.httpOnly, c.secure, c.sameSite])).toEqual([['__Host-llmguard', true, true, 'Strict']])
     expect(cookies[0].value).not.toContain('5eed5eed')
+    await page.reload()
+    await expect(page.locator('.top')).toBeVisible()
 
     await page.getByRole('button', { name: 'Выйти' }).click()
     await expect(form).toBeVisible()
@@ -167,16 +199,16 @@ test('shadowed rules link from the report to their winners', async ({ page }) =>
     { rule: 'half', masked: 2, lost: 2 },
     { rule: 'below', masked: 3, lost: 2 },
     { rule: 'trial', masked: 0, lost: 4 },
-  ].map(s => ({ ...s, observed: 0, top_by: 'winner' }))
-  await page.route('**/api/v1/alerts', r => r.fulfill({ json: { active: 0 } }))
-  await page.route('**/api/v1/rule-report', r => r.fulfill({ json: { flows: 3, rules: stats } }))
-  await page.route('**/api/v1/rules', r => r.fulfill({ json: [...stats.map(s => s.rule), 'winner'].map(id =>
-    ({ id, active: true, action: id === 'trial' ? 'observe' : 'enforce' })) }))
-  await page.route('**/api/v1/rules/*/analytics?*', r => r.fulfill({ json: {
-    since: '2026-01-01T00:00:00Z', total: 0, flows: 0, masked: 0, observed: 0, restored: 0,
+  ].map(s => ({ ...s, observed: 0, covered: 0, values: 0, top_value: 0, false_values: 0, false_hits: 0, top_by: 'winner' }))
+  const rules = [...stats.map(s => s.rule), 'winner'].map(id => ({ id, title: id, group: '', effective_action: id === 'trial' ? 'observe' : 'enforce' }))
+  await page.route('**/api/alerts?*', r => r.fulfill({ json: { active: 0, items: [] } }))
+  await page.route('**/api/rule-report?*', r => r.fulfill({ json: { flows: 3, rules: stats } }))
+  await page.route('**/api/rules?*', r => r.fulfill({ json: { revision: 1, groups: [], rules } }))
+  await page.route('**/api/rule-analytics?*', r => r.fulfill({ json: {
+    since: '2026-01-01T00:00:00Z', total: 0, flows: 0, masked: 0, observed: 0, covered: 0, restored: 0,
     values: 0, fingerprinted: 0, top: [], verdicts: {}, lost: 4, lost_to: [{ key: 'winner', count: 4 }],
   } }))
-  await page.route('**/api/v1/rule-costs', r => r.fulfill({ json: { rules: [] } }))
+  await page.route('**/api/rule-costs?*', r => r.fulfill({ json: { rules: [] } }))
 
   await page.goto('/#/rule-report')
   const section = (title: string) => page.locator('.report-section').filter({ has: page.getByRole('heading', { name: new RegExp(title) }) })

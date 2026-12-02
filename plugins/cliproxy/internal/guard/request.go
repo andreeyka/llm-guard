@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -106,7 +107,7 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	note := &exchangeNote{}
 	annotate := p.annotator(ExchangeInfo{Started: p.clock(), Method: http.MethodPost, Path: mdString(r.Metadata, mdRequestPath),
 		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream,
-		MaskStyle: cfg.maskStyle(), State: note.snapshot})
+		State: note.snapshot})
 	if annotate != nil {
 		ctx = annotate(ctx)
 	}
@@ -118,8 +119,10 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		EndpointID:  engine.DefaultEndpoint(wf.Engine, op, r.Stream),
 		Streaming:   r.Stream,
 	}
+	route := engine.RouteContext{EndpointID: beginReq.EndpointID, Provider: cmp.Or(r.SourceFormat, string(wf.Engine)),
+		Model: cmp.Or(r.RequestedModel, r.Model), Operation: string(op), Caller: key.scope}
 	slotOwned = false
-	ex, refusal := p.begin(ctx, rt, wf, beginReq)
+	ex, refusal := p.begin(ctx, rt, wf, route, beginReq)
 	if refusal != nil {
 		return *refusal, nil
 	}
@@ -132,6 +135,10 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID, e.annotate, e.note = strict, att.routeID, annotate, note
+	e.mode = engine.Mode(cfg.Bootstrap.Mode)
+	if m, ok := ex.(interface{ Mode() engine.Mode }); ok {
+		e.mode = m.Mode()
+	}
 	inserted := false
 	defer func() {
 		if !inserted {
@@ -188,11 +195,11 @@ type begun struct {
 // begin runs Begin under mask_timeout. The caller's slot moves to the
 // returned exchange; on any refusal the slot is released exactly once,
 // here or, after a deadline, by the worker when Begin finally returns.
-func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, req engine.BeginRequest) (Exchange, *pluginapi.RequestInterceptResponse) {
+func (p *Plugin) begin(ctx context.Context, rt *runtime, wf wireFormat, route engine.RouteContext, req engine.BeginRequest) (Exchange, *pluginapi.RequestInterceptResponse) {
 	res, outcome := bounded(ctx, rt.cfg.Limits.MaskTimeout, func(ctx context.Context) begun {
 		start := time.Now()
 		defer func() { p.table.timings.observe("begin", time.Since(start)) }()
-		ex, f := rt.eng.Begin(ctx, req)
+		ex, f := rt.eng.Begin(ctx, route, req)
 		return begun{ex, f}
 	}, func(b begun, _ bool) {
 		if b.ex != nil {
@@ -235,7 +242,7 @@ func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *plug
 	case outcome == boundedPanic:
 		e.note.refuse(codeInternal)
 		r = p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
-	case !forwardable(res, e.rt.cfg.Mode):
+	case !forwardable(res, e.mode):
 		code := engineCode(res.Fault, "mask_refused")
 		e.note.refuse(code)
 		r = p.refuse(render, engineRefusalStatus(res.Fault), code, "llm-guard could not protect the request")
@@ -252,9 +259,9 @@ func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *plug
 }
 
 // forwardable is the only request result that may leave the plugin. The
-// permitting action must match the pinned mode (review V9): ForwardObserved
-// only in an explicitly configured observe mode, ForwardProtected only in
-// mask/redact.
+// permitting action must match the mode of the policy the exchange pinned
+// (review V9): ForwardObserved only in observe mode, ForwardProtected only
+// in mask/redact.
 func forwardable(r engine.RequestResult, mode engine.Mode) bool {
 	if r.Fault != nil || !r.Coverage.Complete {
 		return false

@@ -31,13 +31,18 @@ var surface = map[string]any{
 	"Layout": rules.Layout{}, "LayoutPart": rules.LayoutPart{}, "FieldPolicy": rules.FieldPolicy{}, "KeepCapture": rules.KeepCapture{},
 	"Hide": rules.Hide{}, "Literal": rules.Literal(""), "Capture": rules.Capture(""), "LayerFile": rules.LayerFile{},
 	"ConfigError": rules.ConfigError{}, "ConfigErrorKind": rules.ConfigErrorKind(""), "LayerError": rules.LayerError{},
-	"Input": rules.Input{}, "Set": rules.Set{},
+	"Input": rules.Input{}, "Set": rules.Set{}, "PriorityTier": rules.PriorityTier(""), "MergePolicy": rules.MergePolicy(""),
 
 	// Constants.
 	"Disabled": constant{rules.Disabled}, "Enforce": constant{rules.Enforce}, "Observe": constant{rules.Observe},
 	"CategoryPII": constant{rules.CategoryPII}, "CategorySecrets": constant{rules.CategorySecrets},
 	"Version": constant{rules.Version}, "ConsoleFile": constant{rules.ConsoleFile},
-	"CaptureMatch": constant{rules.CaptureMatch}, "CaptureValue": constant{rules.CaptureValue},
+	"TierInferred": constant{rules.TierInferred}, "TierStructured": constant{rules.TierStructured}, "TierVendor": constant{rules.TierVendor},
+	"TierContextual": constant{rules.TierContextual}, "TierGeneric": constant{rules.TierGeneric},
+	"MergeDefault": constant{rules.MergeDefault}, "MergeAuto": constant{rules.MergeAuto}, "MergeNone": constant{rules.MergeNone},
+	"MinPriority": constant{rules.MinPriority}, "MaxPriority": constant{rules.MaxPriority},
+	"ConfigErrorUnknownWordlist": constant{rules.ConfigErrorUnknownWordlist},
+	"CaptureMatch":               constant{rules.CaptureMatch}, "CaptureValue": constant{rules.CaptureValue},
 	"RegexFlagIgnoreCase": constant{rules.RegexFlagIgnoreCase}, "RegexFlagMultiline": constant{rules.RegexFlagMultiline},
 	"BoundaryNone": constant{rules.BoundaryNone}, "BoundaryWord": constant{rules.BoundaryWord}, "BoundaryDigits": constant{rules.BoundaryDigits},
 	"BoundaryAlnum": constant{rules.BoundaryAlnum}, "BoundaryPhone": constant{rules.BoundaryPhone}, "BoundaryAddress": constant{rules.BoundaryAddress},
@@ -58,7 +63,7 @@ var surface = map[string]any{
 	"FS": variable{&rules.FS}, "Load": rules.Load, "LoadLayers": rules.LoadLayers, "ReadLayers": rules.ReadLayers,
 	"DecodeRule": rules.DecodeRule, "DecodeException": rules.DecodeException, "DecodeStrictDocument": rules.DecodeStrictDocument[T],
 	"Diff": rules.Diff, "RuleVersion": rules.RuleVersion, "PreserveMultilineText": rules.PreserveMultilineText,
-	"Validate": rules.Validate, "Compile": rules.Compile,
+	"Validate": rules.Validate, "Compile": rules.Compile, "ExpandWordlists": rules.ExpandWordlists,
 }
 
 type (

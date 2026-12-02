@@ -19,11 +19,10 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
-	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/inspector"
 	consolejournal "github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/portal"
-	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
@@ -166,46 +165,22 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPl
 	originals := cfg.Journal.HasOriginals()
 	bodies := cfg.Journal.HasBodies()
 	status := func() inspector.Status {
-		st := inspector.Status{StoreOriginals: originals, StoreBodies: bodies, BodyLimitBytes: int(cfg.Journal.MaxBodyBytes), RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
-		if c, ok := p.runtime().eng.(controlled); ok {
-			revision, _ := c.ControlStatus()
-			st.PolicyRevision = string(revision)
-		}
-		if real, ok := p.runtime().eng.(*realEngine); ok {
-			st.MaskStyle = real.maskStyle()
-		}
-		return st
+		return inspector.Status{StoreOriginals: originals, StoreBodies: bodies, BodyLimitBytes: int(cfg.Journal.MaxBodyBytes), RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
 	}
-	// No independent rule manager is created: it would report edits that the
-	// production engine never uses. Capabilities expose installed services only.
+	// The services run on the production engine's control plane: every
+	// edit is published to the engines that serve the traffic.
 	opts := []inspector.Option{inspector.WithAnalytics(store, originals, bodies), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000, RememberLogin: c.RememberLogin})}
-	var reader inspector.Reader = store
-	if rules := p.Rules(); rules != nil {
-		reader = inspector.WithCatalog(store, rules)
-		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
+	if ctl := p.Controller(); ctl != nil {
+		opts = append(opts, inspector.WithPolicy(ctl))
 	}
+	var reader inspector.Reader = store
 	if !originals {
 		reader = inspector.PrivateView{Reader: reader}
 	}
 	if !bodies {
 		reader = inspector.MetadataView{Reader: reader}
 	}
-	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
-	if real, ok := p.runtime().eng.(*realEngine); ok {
-		opts = append(opts, inspector.WithMaskStyleControl(func(ctx context.Context, expected, style string) error {
-			// Reconfiguration holds mu while draining portal requests.
-			// Queueing behind it would prevent this request from draining.
-			if !p.mu.TryLock() {
-				return console.Fail(console.ErrConflict, "plugin configuration is changing")
-			}
-			defer p.mu.Unlock()
-			if p.runtime().eng != real {
-				return console.Fail(console.ErrConflict, "plugin configuration has changed")
-			}
-			return real.setMaskStyle(ctx, expected, style)
-		}))
-		svc = inspector.NewServices(c.InstanceID, "cpa", reader, status, append(opts, inspector.WithRuleHistory(real.ruleHistory), inspector.WithRuleCosts(real.RuleCosts), inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
-	}
+	var svc console.UITransport = inspector.NewServices(c.InstanceID, policyctl.HostCLIProxy, reader, status, opts...)
 	if p.consoleServices != nil {
 		var err error
 		svc, err = p.consoleServices(cfg, p.runtime().eng, j)

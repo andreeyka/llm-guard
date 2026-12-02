@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"gopkg.in/yaml.v3"
 	"os"
 	"strings"
 	"sync"
@@ -49,7 +51,7 @@ type fakeEngine struct {
 	finResult  *engine.StreamResult      // overrides Stream.Finish results
 }
 
-func (f *fakeEngine) Begin(_ context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
+func (f *fakeEngine) Begin(_ context.Context, _ engine.RouteContext, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	f.begins.Add(1)
 	if f.onBegin != nil {
 		f.onBegin()
@@ -423,6 +425,9 @@ func (h *harness) register(yaml string) registration {
 		}
 	}
 	cfg := "data_dir: " + h.dataDir + "\n" + yaml
+	if !strings.Contains(yaml, "rulesets:") {
+		cfg += "\n" + referenceRuleSets(h.t)
+	}
 	var reg registration
 	h.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, &reg)
 	return reg
@@ -540,4 +545,35 @@ func (h *harness) idle() {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+}
+
+var (
+	referenceOnce sync.Once
+	referenceYAML string
+	referenceErr  error
+)
+
+// referenceRuleSets is the rulesets section of the test configurations:
+// the engine's reference catalog as local rule-sets, converted once per
+// test binary.
+func referenceRuleSets(t testing.TB) string {
+	t.Helper()
+	referenceOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "cliproxy-rulesets-")
+		if err != nil {
+			referenceErr = err
+			return
+		}
+		subs, err := policyctltest.WriteBuiltin(dir)
+		if err != nil {
+			referenceErr = err
+			return
+		}
+		out, err := yaml.Marshal(map[string]any{"rulesets": subs})
+		referenceYAML, referenceErr = string(out), err
+	})
+	if referenceErr != nil {
+		t.Fatal(referenceErr)
+	}
+	return referenceYAML
 }

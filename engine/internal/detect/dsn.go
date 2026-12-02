@@ -37,8 +37,14 @@ func mysqlFields(raw string) ([]fieldSpan, bool) {
 	f.pathQuery(raw, end+1, "dbname", false)
 	return f, true
 }
+
+// pgFields splits a libpq keyword/value connection string. A value may be
+// single- or double-quoted; the quotes stay public. One keyword alone, such as
+// port=8080 or password = "x", is an ordinary assignment rather than a
+// connection string: a DSN names at least two distinct keywords.
 func pgFields(raw string) ([]fieldSpan, bool) {
 	var f fields
+	roles := map[string]bool{}
 	for i := 0; i < len(raw); {
 		for i < len(raw) && strings.ContainsRune(" \t\n\r", rune(raw[i])) {
 			i++
@@ -55,8 +61,9 @@ func pgFields(raw string) ([]fieldSpan, bool) {
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
 			i++
 		}
-		quoted := i < len(raw) && raw[i] == '\''
-		if quoted {
+		var quote byte
+		if i < len(raw) && (raw[i] == '\'' || raw[i] == '"') {
+			quote = raw[i]
 			i++
 		}
 		start := i
@@ -68,18 +75,19 @@ func pgFields(raw string) ([]fieldSpan, bool) {
 				i += 2
 				continue
 			}
-			if quoted && raw[i] == '\'' || !quoted && strings.ContainsRune(" \t\n\r", rune(raw[i])) {
+			if quote != 0 && raw[i] == quote || quote == 0 && strings.ContainsRune(" \t\n\r", rune(raw[i])) {
 				break
 			}
 			i++
 		}
 		end := i
-		if quoted {
+		if quote != 0 {
 			if i >= len(raw) {
 				return nil, false
 			}
 			i++
 		}
+		roles[role] = true
 		if role == "host" || role == "port" {
 			base := start
 			for _, part := range strings.Split(raw[start:end], ",") {
@@ -93,5 +101,5 @@ func pgFields(raw string) ([]fieldSpan, bool) {
 			f.add(role, start, end)
 		}
 	}
-	return f, true
+	return f, len(roles) >= 2
 }

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
 )
 
@@ -302,7 +301,7 @@ func TestTunnelHostMustMatchAuthority(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

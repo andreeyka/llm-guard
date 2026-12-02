@@ -17,7 +17,7 @@ func TestPublicExampleBlocksProviderCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ProviderCredentials != "block" {
-		t.Fatalf("provider_credentials = %q, want block", cfg.ProviderCredentials)
+	if cfg.Bootstrap.ProviderCredentials != "block" || len(cfg.RuleSets) == 0 {
+		t.Fatalf("provider_credentials = %q, rulesets %d", cfg.Bootstrap.ProviderCredentials, len(cfg.RuleSets))
 	}
 }

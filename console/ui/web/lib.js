@@ -1,18 +1,8 @@
-// Shared helpers: routing, data loading and formatting.
-import { html, useEffect, useState } from './vendor/preact-htm.js'
+// Shared helpers: routing, data loading, formatting and small UI primitives.
+import { html, useEffect, useRef, useState } from './vendor/preact-htm.js'
 
-import { request, transport, HTTPError, LOCKED } from './transport.js'
-export { html, HTTPError, LOCKED }
-
-// The transport that serves the console publishes its public bootstrap in
-// <meta name="llm-guard-transport">: same-origin mount paths, never secrets.
-// API URLs are built from its base_path; the console hardcodes no prefix, so
-// the same files work under the proxy listener, CPA management or a scoped
-// listener.
-export function api(path) {
-  if (typeof transport?.base_path !== 'string' || !transport.base_path.endsWith('/')) throw new Error('Транспорт консоли не передал base_path.')
-  return transport.base_path + path
-}
+import { apiGet, apiMutate, setActorLabel, ApiError, HTTPError, LOCKED, can } from './transport.js'
+export { html, apiGet, apiMutate, ApiError, HTTPError, LOCKED, can }
 
 // Routes live in the hash: #/section/id/tab/detail?filters.
 export function parseRoute() {
@@ -41,23 +31,55 @@ export function useRoute() {
   return route
 }
 
-export async function getJSON(url, signal) { return request('GET', url, undefined, signal) }
-export async function sendJSON(method, url, body, signal) { return request(method, url, body, signal, getActor() || '') }
-
-// useFetch loads url (null skips) and reloads when url or tick changes.
-export function useFetch(url, tick = 0) {
+// useApi loads a read operation (null op skips) and reloads when the op,
+// its params or tick change.
+export function useApi(op, params = {}, tick = 0) {
   const [state, setState] = useState({ key: null })
-  const key = url + '#' + tick
+  const key = op ? op + '?' + JSON.stringify(params) + '#' + tick : null
   useEffect(() => {
-    if (!url) return
+    if (!op) return
     const ctl = new AbortController()
-    getJSON(url, ctl.signal).then(
+    apiGet(op, params, ctl.signal).then(
       data => ctl.signal.aborted || setState({ key, data }),
-      error => ctl.signal.aborted || setState({ key, error: error.message }))
+      error => ctl.signal.aborted || setState({ key, error: error.message, problem: error }))
     return () => ctl.abort()
   }, [key])
-  if (!url) return {}
+  if (!op) return {}
   return state.key === key ? state : { loading: true, data: state.data }
+}
+
+// useMutation wraps apiMutate with busy/error state for a form.
+export function useMutation() {
+  const [state, setState] = useState({ busy: false, error: null })
+  const run = async (op, body, query) => {
+    setState({ busy: true, error: null })
+    try {
+      const data = await apiMutate(op, body, query)
+      setState({ busy: false, error: null })
+      return data
+    } catch (e) {
+      setState({ busy: false, error: e })
+      throw e
+    }
+  }
+  return { ...state, run, clear: () => setState({ busy: false, error: null }) }
+}
+
+export function useDebounced(value, ms = 300) {
+  const [v, setV] = useState(value)
+  useEffect(() => { const t = setTimeout(() => setV(value), ms); return () => clearTimeout(t) }, [value, ms])
+  return v
+}
+
+// useNow ticks every period so countdowns stay live.
+export function useNow(period = 1000, active = true) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!active) return
+    const t = setInterval(() => setNow(Date.now()), period)
+    return () => clearInterval(t)
+  }, [period, active])
+  return now
 }
 
 export function stored(name, fallback) {
@@ -85,30 +107,9 @@ export function setActor(value) {
     unsavedActor = actor
   }
 }
-export function actorHeaders() {
-  const actor = cleanActor(getActor() || '')
-  if (!actor) return {}
-  // Fetch headers use ByteString. Encode non-ASCII names, distinguishing literal percent signs.
-  if (/[^\x20-\x7E]/.test(actor)) return { 'X-LLM-Guard-Actor': encodeURIComponent(actor), 'X-LLM-Guard-Actor-Encoding': 'percent' }
-  return { 'X-LLM-Guard-Actor': actor }
-}
+setActorLabel(() => cleanActor(getActor() || ''))
 
-export function ReasonField({ value, onChange, label = 'Причина' }) {
-  return html`<label class="field audit-field"><span class="field-label">${label}</span>
-    <input type="text" placeholder="Необязательно" value=${value} onInput=${e => {
-      const input = e.currentTarget
-      input.value = [...input.value].slice(0, 500).join('')
-      onChange(input.value)
-    }}/></label>`
-}
-
-const expiryFmt = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
-const clockFmt = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
-export function formatExpiry(iso, short = false) {
-  const d = new Date(iso)
-  if (!short) return expiryFmt.format(d)
-  return d.toDateString() === new Date().toDateString() ? clockFmt.format(d) : dateFmt.format(d)
-}
+// --- Formatting -----------------------------------------------------------------
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 })
 const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ']
@@ -138,11 +139,26 @@ export function elapsedMs(flow) {
 
 const timeFmt = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const dateFmt = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' })
+const stampFmt = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
 export function formatTime(iso) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return { time: '—', date: '' }
   const today = new Date().toDateString() === d.toDateString()
   return { time: timeFmt.format(d), date: today ? 'сегодня' : dateFmt.format(d) }
+}
+export function formatStamp(iso) {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) || d.getFullYear() < 2000 ? '—' : stampFmt.format(d)
+}
+// formatLeft renders the time until an RFC3339 instant: "14:59", "2 ч 05 мин".
+export function formatLeft(iso, now = Date.now()) {
+  const ms = Date.parse(iso) - now
+  if (!Number.isFinite(ms)) return ''
+  if (ms <= 0) return 'истекает'
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60)
+  if (h >= 24) return Math.floor(h / 24) + ' дн. ' + (h % 24) + ' ч'
+  if (h > 0) return h + ' ч ' + String(m).padStart(2, '0') + ' мин'
+  return m + ':' + String(s % 60).padStart(2, '0')
 }
 
 const statuses = {
@@ -156,22 +172,156 @@ export function Status({ status, partial }) {
   return html`<span class="badge ${statusTone(status)}">${statusLabel(status)}</span>${partial && html` <span class="badge warn" title="Поток получен не полностью">Частично</span>`}`
 }
 
+// --- Policy vocabulary ------------------------------------------------------------
+
+export const modes = {
+  mask: { label: 'Mask', tone: 'mask' },
+  redact: { label: 'Redact', tone: 'redact' },
+  observe: { label: 'Observe', tone: 'observe' },
+}
+export function modeLabel(mode, style) {
+  if (mode === 'mask') return style === 'aliases' ? 'Mask · Aliases' : 'Mask · Classic'
+  if (mode === 'redact') return 'Redact'
+  if (mode === 'observe') return 'Observe'
+  return mode || '—'
+}
+export const modeTone = (mode, style) => mode === 'mask' ? (style === 'aliases' ? 'mask-alias' : 'mask') : mode || 'muted'
+export const actionLabels = { enforce: 'Enforce', observe: 'Observe', disabled: 'Off' }
+export const actionTitles = { enforce: 'Маскирует', observe: 'Только наблюдение', disabled: 'Выключено' }
+export const ttlOptions = [[0, 'Постоянно'], [900, '15 мин'], [3600, '1 час'], [28800, '8 часов'], [86400, '24 часа']]
+export const categoryLabels = { SECRETS: 'Секреты', PII: 'PII', MIXED: 'Смешанная' }
+export const tierLabels = { structured: 'structured', vendor: 'vendor', contextual: 'contextual', generic: 'generic' }
+
+// opt normalizes registry entries that may be strings or objects.
+export function opt(e) {
+  if (e == null) return { id: '', label: '' }
+  if (typeof e !== 'object') return { id: String(e), label: String(e) }
+  const id = e.id ?? e.name ?? e.value ?? ''
+  return { ...e, id, label: e.title || e.label || e.name || id, hint: e.description || e.hint || '' }
+}
+export const opts = list => (list || []).map(opt)
+
+// --- UI primitives -----------------------------------------------------------------
+
+export function Notice({ children, tone = 'muted', role = 'status' }) {
+  return html`<p class="notice ${tone}" role=${role}>${children}</p>`
+}
+
+export function Loading() {
+  return html`<p class="notice muted loading" role="status" aria-live="polite">Загрузка…</p>`
+}
+
+// ErrorNotice renders an ApiError with its locators.
+export function ErrorNotice({ error }) {
+  if (!error) return null
+  const e = typeof error === 'string' ? { message: error } : error
+  return html`<div class="notice danger" role="alert"><strong>${e.message}</strong>
+    ${(e.field || e.rule || e.detail) && html`<span class="small block">${[e.field && 'Поле: ' + e.field, e.rule && 'Правило: ' + e.rule, e.detail].filter(Boolean).join(' · ')}</span>`}
+    ${e.conflict && html`<span class="small block">Кто-то изменил политику. Обновите данные и повторите.</span>`}</div>`
+}
+
+export function ReasonField({ value, onChange, label = 'Причина (в журнал аудита)', placeholder = 'Необязательно' }) {
+  return html`<label class="field"><span class="field-label">${label}</span>
+    <input type="text" placeholder=${placeholder} value=${value} maxLength="500" onInput=${e => onChange(e.currentTarget.value)}/></label>`
+}
+
+// Segmented is a single-choice button group.
+export function Segmented({ value, options, onChange, disabled, label, small }) {
+  return html`<div class=${'segmented' + (small ? ' small' : '')} role="radiogroup" aria-label=${label}>
+    ${options.map(([v, l, tone, title]) => html`<button type="button" role="radio" aria-checked=${v === value} title=${title}
+      class=${tone ? 'tone-' + tone : ''} disabled=${disabled} onClick=${() => v !== value && onChange(v)}>${l}</button>`)}
+  </div>`
+}
+
+export function Toggle({ checked, onChange, disabled, label, title }) {
+  return html`<button type="button" role="switch" aria-checked=${!!checked} aria-label=${label} title=${title || label}
+    class=${'switch' + (checked ? ' on' : '')} disabled=${disabled} onClick=${() => onChange(!checked)}><span class="knob"></span></button>`
+}
+
+// TriSwitch is the Enforce / Observe / Off action control.
+export function TriSwitch({ value, onChange, disabled, inherited }) {
+  return html`<div class=${'tri' + (inherited ? ' inherited' : '')} role="radiogroup" aria-label="Действие">
+    ${['enforce', 'observe', 'disabled'].map(a => html`<button type="button" role="radio" aria-checked=${value === a}
+      class=${'tri-' + a} title=${actionTitles[a]} disabled=${disabled} onClick=${() => onChange(a)}>${actionLabels[a]}</button>`)}
+  </div>`
+}
+
+// Chips edits a string list: Enter or comma adds, Backspace removes the last.
+export function Chips({ value = [], onChange, placeholder = 'Добавить…', suggestions, mono, disabled, id }) {
+  const [draft, setDraft] = useState('')
+  const listID = useRef('dl-' + Math.random().toString(36).slice(2)).current
+  const add = raw => {
+    const items = raw.split(/[,\n]/).map(s => s.trim()).filter(Boolean)
+    if (!items.length) return
+    onChange([...new Set([...value, ...items])])
+    setDraft('')
+  }
+  return html`<div class=${'chips-input' + (disabled ? ' disabled' : '')}>
+    ${value.map((v, i) => html`<span class=${'chip-item' + (mono ? ' mono' : '')} key=${v}>${v}
+      ${!disabled && html`<button type="button" aria-label=${'Убрать ' + v} onClick=${() => onChange(value.filter((_, j) => j !== i))}>×</button>`}</span>`)}
+    ${!disabled && html`<input id=${id} type="text" value=${draft} placeholder=${value.length ? '' : placeholder} list=${suggestions?.length ? listID : null}
+      onInput=${e => { const v = e.currentTarget.value; if (v.endsWith(',')) add(v); else setDraft(v) }}
+      onKeyDown=${e => {
+        if (e.key === 'Enter') { e.preventDefault(); add(draft) }
+        else if (e.key === 'Backspace' && !draft && value.length) onChange(value.slice(0, -1))
+      }}
+      onBlur=${() => draft && add(draft)}/>`}
+    ${suggestions?.length > 0 && html`<datalist id=${listID}>${suggestions.map(s => { const o = opt(s); return html`<option value=${o.id}>${o.label !== o.id ? o.label : ''}</option>` })}</datalist>`}
+  </div>`
+}
+
+export function Field({ label, hint, error, children, wide }) {
+  return html`<label class=${'field' + (wide ? ' wide' : '') + (error ? ' invalid' : '')}><span class="field-label">${label}</span>${children}
+    ${error ? html`<small class="danger-text">${error}</small>` : hint && html`<small class="muted">${hint}</small>`}</label>`
+}
+
+// Modal is a dialog over the page; Escape and the backdrop close it.
+export function Modal({ title, onClose, children, wide }) {
+  useEffect(() => {
+    const k = e => { if (e.key === 'Escape') onClose() }
+    addEventListener('keydown', k)
+    return () => removeEventListener('keydown', k)
+  }, [])
+  return html`<div class="modal-backdrop" onClick=${e => { if (e.target === e.currentTarget) onClose() }}>
+    <section class=${'modal' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label=${title}>
+      <header class="modal-head"><h2>${title}</h2><button type="button" class="icon" aria-label="Закрыть" onClick=${onClose}>×</button></header>
+      <div class="modal-body">${children}</div>
+    </section>
+  </div>`
+}
+
+export function Kpi({ label, value, note, tone }) {
+  return html`<div class=${'kpi' + (tone ? ' tone-' + tone : '')}><dt>${label}</dt><dd>${value}</dd>${note && html`<small class="muted">${note}</small>`}</div>`
+}
+
+// download saves text as a file without leaving the page.
+export function download(name, text, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type }))
+  const a = document.createElement('a')
+  a.href = url; a.download = name
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export const slug = s => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .replace(/[а-яё]/g, c => ({ а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' })[c] ?? '')
+  .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64)
+
+// --- Journal text marking -------------------------------------------------------------
+
 // Placeholders such as [dlp:email:AbC123] are the visible result of masking.
 const placeholder = '\\[dlp:[^\\]\\s]{1,80}\\]'
 
 // Replacements lists what masking put into a body, as the journal recorded
 // it: each replacement in what the proxy sent, and each alias it restored
-// from what the provider returned. An enhanced alias reads like ordinary
-// text, so only these records tell it apart.
+// from what the provider returned.
 export function replacements(flow, kind) {
   const direction = { sent_request: 'request', received_response: 'response' }[kind]
-  return direction ? flow.hits.filter(h => h.direction === direction && !h.observed && h.replacement) : []
+  return direction ? (flow.hits || []).filter(h => h.direction === direction && !h.observed && h.replacement) : []
 }
 
 const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
 
-// A JSON encoder may write non-ASCII as \uXXXX, and formatting a body
-// respells its numbers, so each replacement is also found in those spellings.
 function spellings(value) {
   const out = new Set([value, value.replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))])
   if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)) out.add(String(Number(value)))
@@ -179,7 +329,6 @@ function spellings(value) {
 }
 
 const matchers = new Map()
-// matcher finds placeholders and the given replacements as whole words.
 function matcher(hits) {
   const key = hits.map(h => h.replacement).join('\u0000')
   let m = matchers.get(key)
@@ -195,8 +344,6 @@ function matcher(hits) {
   return m
 }
 
-// Masked shows a text with every replacement marked: placeholders always, and
-// the recorded replacements of its flow, which include enhanced aliases.
 export function Masked({ text, hits = [] }) {
   if (!text) return null
   const { re, named } = matcher(hits)
@@ -213,10 +360,18 @@ export function Masked({ text, hits = [] }) {
   return out
 }
 
-export function Notice({ children, tone = 'muted', role = 'status' }) {
-  return html`<p class="notice ${tone}" role=${role}>${children}</p>`
-}
-
-export function Loading() {
-  return html`<p class="notice muted loading" role="status" aria-live="polite">Загрузка…</p>`
+// byteSlices cuts text at UTF-8 byte spans (Go offsets) into plain and marked
+// segments. Overlapping spans are skipped after the first.
+export function byteSlices(text, spans) {
+  const bytes = new TextEncoder().encode(text || ''), dec = new TextDecoder()
+  const out = []
+  let pos = 0
+  for (const s of [...spans].sort((a, b) => a.start - b.start)) {
+    if (!Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < pos || s.end <= s.start || s.end > bytes.length) continue
+    if (s.start > pos) out.push({ text: dec.decode(bytes.slice(pos, s.start)) })
+    out.push({ ...s, text: dec.decode(bytes.slice(s.start, s.end)), mark: true })
+    pos = s.end
+  }
+  if (pos < bytes.length) out.push({ text: dec.decode(bytes.slice(pos)) })
+  return out
 }

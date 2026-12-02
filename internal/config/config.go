@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/andreeyka/llm-guard/console/alerts"
-	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/policystore"
+	"github.com/andreeyka/llm-guard/console/ruleset"
 	"gopkg.in/yaml.v3"
 	"io"
 	"math"
@@ -39,6 +40,33 @@ type EgressConfig struct {
 	AllowCIDRs []string `yaml:"allow_cidrs"`
 }
 
+// Bootstrap seeds an empty policy.db on the first start. Afterwards the
+// console owns these settings (policy.db) and the file no longer changes
+// them: edit them in the console or with policy import.
+type Bootstrap struct {
+	Mode        string `yaml:"mode"`         // mask (default) | redact | observe
+	MaskStyle   string `yaml:"mask_style"`   // classic (default) | aliases
+	AliasDomain string `yaml:"alias_domain"` // DNS suffix of fictional domains
+	// OnUnsupported is block (default) or pass: whether a request that
+	// cannot be masked is refused or forwarded unmasked.
+	OnUnsupported string `yaml:"on_unsupported"`
+	// ProviderCredentials is allow (default) or block: whether a request may
+	// hand the provider a credential of its own to use, such as the token of
+	// an MCP server. Either way the credential never reaches the journal.
+	ProviderCredentials string `yaml:"provider_credentials"`
+	// FileOperations is block (default) or allow: whether an upload or a
+	// batch (support: files in the endpoint registry) may pass unmasked.
+	FileOperations string `yaml:"file_operations"`
+	ObserveStrict  bool   `yaml:"observe_strict"`
+	AuditRequired  bool   `yaml:"audit_required"`
+}
+
+// Security is the seeded security policy.
+func (b Bootstrap) Security() policystore.SecurityPolicy {
+	return policystore.SecurityPolicy{ProviderCredentials: b.ProviderCredentials, OnUnsupported: b.OnUnsupported, FileOperations: b.FileOperations,
+		ObserveStrict: b.ObserveStrict, AuditRequired: b.AuditRequired}
+}
+
 type Config struct {
 	Alerts       alerts.Config `yaml:"alerts"`
 	TLS          *TLSConfig    `yaml:"tls"`
@@ -48,36 +76,22 @@ type Config struct {
 	Journal      JournalConfig `yaml:"journal"`
 	Admin        AdminConfig   `yaml:"admin"`
 	Listen       string        `yaml:"listen"`
-	Mode         string        `yaml:"mode"`
-	MaskStyle    string        `yaml:"mask_style"`
-	MaskDomain   string        `yaml:"mask_domain"`
 	MaxBodyBytes int64         `yaml:"max_body_bytes"`
-	Unsupported  string        `yaml:"on_unsupported"`
-	// ProviderCredentials is allow (default) or block: whether a request may
-	// hand the provider a credential of its own to use, such as the token of
-	// an MCP server. Either way the credential never reaches the journal.
-	ProviderCredentials string `yaml:"provider_credentials"`
-	// FileOperations is block (default) or allow: whether an upload or a
-	// batch (support: files in the endpoint registry) may pass unmasked.
-	FileOperations string      `yaml:"file_operations"`
-	CADir          string      `yaml:"ca_dir"`
-	TrustedClient  string      `yaml:"trusted_client"`
-	State          StateConfig `yaml:"state"`
-	Endpoints      struct {
+	CADir        string        `yaml:"ca_dir"`
+	// DataDir holds the control plane: policy.db (the runtime policy and its
+	// revisions), the verified rule-set cache (rulesets/) and the generated
+	// marker key when LLM_GUARD_PROJECT_KEY is not set.
+	DataDir       string      `yaml:"data_dir"`
+	TrustedClient string      `yaml:"trusted_client"`
+	State         StateConfig `yaml:"state"`
+	Endpoints     struct {
 		ExtraDir *string `yaml:"extra_dir"`
 	} `yaml:"endpoints"`
-	Rules struct {
-		Packs    []rulebundle.Pack  `yaml:"packs"`
-		Remote   *rulebundle.Remote `yaml:"remote"`
-		ExtraDir *string            `yaml:"extra_dir"`
-		// Console is "read" (switches shown locked) or "write" (switches work).
-		Console string `yaml:"console"`
-		// Promote allows the write console to move changes into project files.
-		Promote bool `yaml:"promote"`
-		// Watch is how often the rule and endpoint files are checked for
-		// changes, which are then loaded without SIGHUP. 0 turns it off.
-		Watch Interval `yaml:"watch"`
-	} `yaml:"rules"`
+	// RuleSets are the rule-set subscriptions an empty policy.db starts
+	// with. Rules come only from rule-sets and console custom rules: without
+	// an enabled rule-set the proxy refuses to start (fail-closed).
+	RuleSets  []ruleset.Subscription `yaml:"rulesets"`
+	Bootstrap Bootstrap              `yaml:"bootstrap"`
 	Intercept struct {
 		Bypass []string `yaml:"bypass"`
 		Sniff  bool     `yaml:"sniff_body"`
@@ -90,25 +104,23 @@ const (
 	FileOperationsAllow = "allow"
 )
 
-// Values of mask_style. Classic replaces text with markers, enhanced with
+// Values of mask_style. Classic replaces text with markers, aliases with
 // fictional values of the same kind where a generator exists.
 const (
-	MaskStyleClassic  = "classic"
-	MaskStyleEnhanced = "enhanced"
+	MaskStyleClassic = policystore.StyleClassic
+	MaskStyleAliases = policystore.StyleAliases
 )
 
 var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func Read(r io.Reader) (Config, error) {
-	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", Mode: "mask", MaskStyle: MaskStyleClassic, MaskDomain: "example.invalid", MaxBodyBytes: 32 << 20, Unsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock, CADir: ".llm-guard-ca"}
+	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", MaxBodyBytes: 32 << 20, CADir: ".llm-guard-ca", DataDir: ".llm-guard",
+		Bootstrap: Bootstrap{Mode: "mask", MaskStyle: MaskStyleClassic, OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock}}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
 	c.State = StateConfig{TTL: 24 * time.Hour, Tenant: DefaultTenant, Store: StoreMemory}
 	c.Intercept.Sniff = true
-	c.Rules.Console = RulesConsoleRead
-	c.Rules.Promote = true
-	c.Rules.Watch = Interval(2 * time.Second)
 	source, err := io.ReadAll(r)
 	if err != nil {
 		return c, err
@@ -125,21 +137,22 @@ func Read(r io.Reader) (Config, error) {
 	if !errors.Is(d.Decode(&extra), io.EOF) {
 		return c, errors.New("expected one config document")
 	}
-	if err := c.validateRuleSources(); err != nil {
+	if err := ruleset.ValidateSubscriptions(c.RuleSets); err != nil {
 		return c, err
 	}
 	if err := c.Alerts.Validate(); err != nil {
 		return c, err
 	}
-	if c.MaskStyle != MaskStyleClassic && c.MaskStyle != MaskStyleEnhanced {
-		return c, errors.New("mask_style must be classic or enhanced")
+	b := &c.Bootstrap
+	if b.MaskStyle != MaskStyleClassic && b.MaskStyle != MaskStyleAliases {
+		return c, errors.New("bootstrap.mask_style must be classic or aliases")
 	}
-	if c.MaskStyle == MaskStyleEnhanced && c.Mode != "mask" {
-		return c, errors.New("enhanced mask_style requires mode: mask")
+	if b.MaskStyle == MaskStyleAliases && b.Mode != "mask" {
+		return c, errors.New("bootstrap.mask_style aliases requires bootstrap.mode: mask")
 	}
-	c.MaskDomain = strings.ToLower(c.MaskDomain)
-	if len(c.MaskDomain) > 200 || !maskDomainPattern.MatchString(c.MaskDomain) {
-		return c, errors.New("mask_domain must be a DNS suffix such as aliases.example.am")
+	b.AliasDomain = strings.ToLower(b.AliasDomain)
+	if b.AliasDomain != "" && (len(b.AliasDomain) > 200 || !maskDomainPattern.MatchString(b.AliasDomain)) {
+		return c, errors.New("bootstrap.alias_domain must be a DNS suffix such as aliases.example.am")
 	}
 	if err := c.Work.validate(); err != nil {
 		return c, err
@@ -156,21 +169,14 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.validateExposure(); err != nil {
 		return c, err
 	}
-	if c.Mode != "mask" && c.Mode != "redact" && c.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (c.Unsupported != UnsupportedPass && c.Unsupported != UnsupportedBlock) || c.CADir == "" {
-		return c, errors.New("invalid mode, size, ttl, ca_dir or unsupported policy")
+	if b.Mode != "mask" && b.Mode != "redact" && b.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
+		return c, errors.New("invalid bootstrap mode, size, ttl, ca_dir, data_dir or on_unsupported policy")
 	}
-	if c.ProviderCredentials != "allow" && c.ProviderCredentials != "block" {
-		return c, errors.New("provider_credentials must be allow or block")
+	if b.ProviderCredentials != "allow" && b.ProviderCredentials != "block" {
+		return c, errors.New("bootstrap.provider_credentials must be allow or block")
 	}
-	if c.FileOperations != FileOperationsAllow && c.FileOperations != FileOperationsBlock {
-		return c, errors.New("file_operations must be allow or block")
-	}
-	if c.Rules.Console != RulesConsoleRead && c.Rules.Console != RulesConsoleWrite {
-		return c, errors.New("rules.console must be read or write")
-	}
-	c.Rules.Promote = c.Rules.Promote && c.Rules.Console == RulesConsoleWrite
-	if w := time.Duration(c.Rules.Watch); w < 0 || w > 0 && w < 100*time.Millisecond {
-		return c, errors.New("rules.watch must be 0 (off) or at least 100ms")
+	if b.FileOperations != FileOperationsAllow && b.FileOperations != FileOperationsBlock {
+		return c, errors.New("bootstrap.file_operations must be allow or block")
 	}
 	for _, p := range c.Intercept.Bypass {
 		if _, err := path.Match(p, ""); err != nil {
@@ -179,12 +185,6 @@ func Read(r io.Reader) (Config, error) {
 	}
 	return c, nil
 }
-
-// Console modes for switching rules from the journal viewer.
-const (
-	RulesConsoleRead  = "read"
-	RulesConsoleWrite = "write"
-)
 
 // Public reports whether the listeners serve TLS with key authentication.
 func (c Config) Public() bool { return c.TLS != nil }
@@ -250,10 +250,11 @@ func (c Config) Bypassed(host string) bool {
 	return false
 }
 
-// ProjectKey decodes the marker key. Mask mode requires it; other modes
-// mint no markers and accept its absence (nil).
-func ProjectKey(mode, encoded string) ([]byte, error) {
-	if encoded == "" && mode != "mask" {
+// ProjectKey decodes the marker key, nil when it is not set: the proxy then
+// uses a key generated once under data_dir, so the mode can switch to mask at
+// runtime without a restart.
+func ProjectKey(encoded string) ([]byte, error) {
+	if encoded == "" {
 		return nil, nil
 	}
 	return SecretKey("LLM_GUARD_PROJECT_KEY", encoded)

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
 )
 
@@ -91,11 +90,11 @@ func TestUnregisteredOperationScope(t *testing.T) {
 	}
 	for _, policy := range []string{config.UnsupportedBlock, config.UnsupportedPass} {
 		t.Run(policy, func(t *testing.T) {
-			cfg, err := config.Read(strings.NewReader("on_unsupported: " + policy))
+			cfg, err := config.Read(strings.NewReader("bootstrap: {on_unsupported: " + policy + "}"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+			m, err := withEndpoints(t, dir)
 			if err != nil {
 				t.Fatal(err)
 			}

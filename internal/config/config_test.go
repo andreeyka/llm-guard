@@ -12,38 +12,42 @@ func TestConfig(t *testing.T) {
 	if e != nil || cfg.Listen != "127.0.0.1:8080" || cfg.State.TTL != 24*time.Hour || cfg.MaxBodyBytes != 33554432 {
 		t.Fatal(cfg, e)
 	}
-	for _, bad := range []string{"state: {session_ttl: 0s}", "mode: other", "max_body_bytes: 0", "bad: field", "listen: ':8080'"} {
+	if cfg.DataDir != ".llm-guard" || len(cfg.RuleSets) != 0 || cfg.Bootstrap.Mode != "mask" {
+		t.Fatal(cfg)
+	}
+	for _, bad := range []string{"state: {session_ttl: 0s}", "bootstrap: {mode: other}", "max_body_bytes: 0", "bad: field", "listen: ':8080'",
+		"mode: mask", "rules: {console: write}", "on_unsupported: block", "data_dir: ''"} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Fatal("accepted", bad)
 		}
 	}
-	if _, e := ProjectKey("mask", ""); e == nil {
-		t.Fatal("missing key")
+	if k, e := ProjectKey(""); e != nil || k != nil {
+		t.Fatal("an absent key is generated under data_dir", k, e)
 	}
-	if k, e := ProjectKey("observe", ""); e != nil || k != nil {
-		t.Fatal("observe needs no key", k, e)
+	if _, e := ProjectKey("short"); e == nil {
+		t.Fatal("invalid key accepted")
 	}
 }
 
 func TestUnsupportedPolicy(t *testing.T) {
-	if c, err := Read(strings.NewReader("{}")); err != nil || c.Unsupported != UnsupportedBlock {
-		t.Fatalf("default policy %q, err %v", c.Unsupported, err)
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.Bootstrap.OnUnsupported != UnsupportedBlock {
+		t.Fatalf("default policy %q, err %v", c.Bootstrap.OnUnsupported, err)
 	}
 	for _, p := range []string{"pass", "block", "other"} {
-		c, err := Read(strings.NewReader("on_unsupported: " + p))
-		if (err == nil) != (p != "other") || err == nil && c.Unsupported != p {
+		c, err := Read(strings.NewReader("bootstrap: {on_unsupported: " + p + "}"))
+		if (err == nil) != (p != "other") || err == nil && c.Bootstrap.OnUnsupported != p {
 			t.Errorf("policy %s, err %v", p, err)
 		}
 	}
 }
 
 func TestProviderCredentialsPolicy(t *testing.T) {
-	if c, err := Read(strings.NewReader("{}")); err != nil || c.ProviderCredentials != "allow" {
-		t.Fatalf("default policy %q, err %v", c.ProviderCredentials, err)
+	if c, err := Read(strings.NewReader("{}")); err != nil || c.Bootstrap.ProviderCredentials != "allow" {
+		t.Fatalf("default policy %q, err %v", c.Bootstrap.ProviderCredentials, err)
 	}
 	for _, p := range []string{"allow", "block", "mask"} {
-		c, err := Read(strings.NewReader("provider_credentials: " + p))
-		if (err == nil) != (p != "mask") || err == nil && c.ProviderCredentials != p {
+		c, err := Read(strings.NewReader("bootstrap: {provider_credentials: " + p + "}"))
+		if (err == nil) != (p != "mask") || err == nil && c.Bootstrap.ProviderCredentials != p {
 			t.Errorf("policy %s, err %v", p, err)
 		}
 	}
@@ -167,46 +171,21 @@ func TestACMEIPConfiguration(t *testing.T) {
 	}
 }
 
-func TestRulesConsoleMode(t *testing.T) {
-	for in, want := range map[string]string{"{}": "read", "rules: {console: read}": "read", "rules: {console: write}": "write"} {
-		c, err := Read(strings.NewReader(in))
-		if err != nil || c.Rules.Console != want {
-			t.Errorf("%s: %q %v", in, c.Rules.Console, err)
-		}
+func TestRuleSetSubscriptions(t *testing.T) {
+	c, err := Read(strings.NewReader(`rulesets:
+  - {id: core-secrets, type: remote, url: 'https://rules.example/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: local, type: local, path: ./local.lgr, insecure_unsigned: true, enabled: true}
+`))
+	if err != nil || len(c.RuleSets) != 2 || c.RuleSets[0].UpdateInterval != 6*time.Hour || c.RuleSets[0].TokenEnv != "RULES_TOKEN" {
+		t.Fatal(c.RuleSets, err)
 	}
-	for _, bad := range []string{"rules: {console: yes}", "rules: {console: ''}", "rules: {console: Write}"} {
-		if _, err := Read(strings.NewReader(bad)); err == nil {
-			t.Errorf("%s accepted", bad)
-		}
-	}
-}
-
-func TestRulesPromote(t *testing.T) {
-	for in, want := range map[string]bool{
-		"{}": false, "rules: {console: read, promote: true}": false,
-		"rules: {console: write}": true, "rules: {console: write, promote: false}": false,
-		"rules: {console: write, promote: true}": true,
+	for _, bad := range []string{
+		"rulesets: [{id: x, type: remote, url: 'https://r.example/x.lgr', enabled: true}]",
+		"rulesets: [{id: x, type: local, path: a.lgr, insecure_unsigned: true}, {id: x, type: local, path: b.lgr, insecure_unsigned: true}]",
+		"rulesets: [{id: x, type: local, path: a.lgr, insecure_unsigned: true, unknown: 1}]",
 	} {
-		c, err := Read(strings.NewReader(in))
-		if err != nil || c.Rules.Promote != want {
-			t.Errorf("%s: %v %v", in, c.Rules.Promote, err)
-		}
-	}
-	if _, err := Read(strings.NewReader("rules: {console: write, promote: invalid}")); err == nil {
-		t.Fatal("accepted invalid rules.promote")
-	}
-}
-
-func TestRulesWatch(t *testing.T) {
-	for in, want := range map[string]time.Duration{"{}": 2 * time.Second, "rules: {watch: 5s}": 5 * time.Second, "rules: {watch: 0s}": 0, "rules: {watch: 0}": 0, "rules: {watch: off}": 0} {
-		c, err := Read(strings.NewReader(in))
-		if err != nil || time.Duration(c.Rules.Watch) != want {
-			t.Errorf("%s: %v %v", in, c.Rules.Watch, err)
-		}
-	}
-	for _, bad := range []string{"rules: {watch: -1s}", "rules: {watch: 1ms}", "rules: {watch: soon}"} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
-			t.Errorf("%s accepted", bad)
+			t.Errorf("accepted %s", bad)
 		}
 	}
 }
@@ -214,14 +193,14 @@ func TestRulesWatch(t *testing.T) {
 func TestMaskStyle(t *testing.T) {
 	for _, tc := range []struct{ input, style string }{
 		{"{}", "classic"},
-		{"mode: mask\nmask_style: enhanced\nmask_domain: aliases.example.am", "enhanced"},
+		{"bootstrap: {mode: mask, mask_style: aliases, alias_domain: aliases.example.am}", "aliases"},
 	} {
 		cfg, err := Read(strings.NewReader(tc.input))
-		if err != nil || cfg.MaskStyle != tc.style {
-			t.Fatalf("%s: style=%s err=%v", tc.input, cfg.MaskStyle, err)
+		if err != nil || cfg.Bootstrap.MaskStyle != tc.style {
+			t.Fatalf("%s: style=%s err=%v", tc.input, cfg.Bootstrap.MaskStyle, err)
 		}
 	}
-	for _, in := range []string{"mask_style: other", "mask_style: enhanced\nmode: redact", "mask_domain: https://site.ru/path", "mask_domain: '*.am'"} {
+	for _, in := range []string{"bootstrap: {mask_style: other}", "bootstrap: {mask_style: aliases, mode: redact}", "bootstrap: {alias_domain: 'https://site.ru/path'}", "bootstrap: {alias_domain: '*.am'}", "bootstrap: {mask_style: enhanced}"} {
 		if _, err := Read(strings.NewReader(in)); err == nil {
 			t.Fatalf("accepted %q", in)
 		}

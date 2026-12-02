@@ -3,7 +3,6 @@ package alerts
 import (
 	"context"
 	"encoding/json"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +130,7 @@ func TestWebhook(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); d.Run(ctx, nil) }()
 			defer func() { cancel(); <-done }()
-			d.Reload(&rulesmgr.Problem{File: "project.yaml", Rule: "email", Field: "action", Detail: "secret value"})
+			d.Reload(&Problem{File: "project.yaml", Rule: "email", Field: "action"})
 			d.Reload(nil)
 			for i := 0; i < 2; i++ {
 				select {

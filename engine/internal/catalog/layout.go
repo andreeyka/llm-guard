@@ -19,36 +19,36 @@ const (
 
 // Layout chooses the value to validate and declares how to cover its bytes.
 type FieldPolicy struct {
-	Type  domain.EntityType `yaml:"type"`
-	Allow []string          `yaml:"allow,omitempty"`
+	Type  domain.EntityType `yaml:"type" json:"type"`
+	Allow []string          `yaml:"allow,omitempty" json:"allow,omitempty"`
 }
 type Layout struct {
-	Format         string                 `yaml:"format,omitempty"`
-	Fields         map[string]FieldPolicy `yaml:"fields,omitempty"`
-	FallbackType   domain.EntityType      `yaml:"fallback_type,omitempty"`
-	Value          Capture                `yaml:"value"`
-	FallbackValues []Capture              `yaml:"fallback_values,omitempty"`
-	Parts          []LayoutPart           `yaml:"parts"`
+	Format         string                 `yaml:"format,omitempty" json:"format,omitempty"`
+	Fields         map[string]FieldPolicy `yaml:"fields,omitempty" json:"fields,omitempty"`
+	FallbackType   domain.EntityType      `yaml:"fallback_type,omitempty" json:"fallback_type,omitempty"`
+	Value          Capture                `yaml:"value" json:"value"`
+	FallbackValues []Capture              `yaml:"fallback_values,omitempty" json:"fallback_values,omitempty"`
+	Parts          []LayoutPart           `yaml:"parts" json:"parts"`
 	// OpaqueTokens requires literal separators between targets, whose raw
 	// captures cannot consume any layout literal rune or '<' or '>'.
-	OpaqueTokens bool `yaml:"opaque_tokens,omitempty"`
+	OpaqueTokens bool `yaml:"opaque_tokens,omitempty" json:"opaque_tokens,omitempty"`
 }
 
 // LayoutPart declares exactly one hidden or literal part.
 type KeepCapture struct {
-	Capture Capture `yaml:"capture"`
-	Chars   string  `yaml:"chars"`
+	Capture Capture `yaml:"capture" json:"capture"`
+	Chars   string  `yaml:"chars" json:"chars"`
 }
 type LayoutPart struct {
-	Keep    *KeepCapture `yaml:"keep_capture,omitempty"`
-	Hide    *Hide        `yaml:"hide,omitempty"`
-	Literal *Literal     `yaml:"literal,omitempty"`
+	Keep    *KeepCapture `yaml:"keep_capture,omitempty" json:"keep_capture,omitempty"`
+	Hide    *Hide        `yaml:"hide,omitempty" json:"hide,omitempty"`
+	Literal *Literal     `yaml:"literal,omitempty" json:"literal,omitempty"`
 }
 
 // Hide assigns a semantic type to one protected range.
 type Hide struct {
-	Capture Capture           `yaml:"capture"`
-	Type    domain.EntityType `yaml:"type"`
+	Capture Capture           `yaml:"capture" json:"capture"`
+	Type    domain.EntityType `yaml:"type" json:"type"`
 }
 
 // Literal is an exact, non-empty sequence of public bytes.

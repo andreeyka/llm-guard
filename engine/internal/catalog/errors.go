@@ -21,6 +21,7 @@ const (
 	ConfigErrorDuplicateRule    ConfigErrorKind = "duplicate_rule"
 	ConfigErrorMissingRule      ConfigErrorKind = "missing_rule"
 	ConfigErrorExample          ConfigErrorKind = "example_failed"
+	ConfigErrorUnknownWordlist  ConfigErrorKind = "unknown_wordlist"
 )
 
 func (k ConfigErrorKind) Description() string {
@@ -49,6 +50,8 @@ func (k ConfigErrorKind) Description() string {
 		return "Override of a rule that is not in the catalog"
 	case ConfigErrorExample:
 		return "Rule example does not behave as declared"
+	case ConfigErrorUnknownWordlist:
+		return "Reference to a wordlist that is not defined"
 	default:
 		return "Invalid configuration"
 	}

@@ -187,6 +187,19 @@ func (p *Portal) authenticate(r *http.Request) (console.Principal, error) {
 	return console.Principal{}, console.ErrUnauthenticated
 }
 
+// originOK checks the browser origin of a request. A model L portal without
+// a broker is its own listener: same-origin is judged against the request's
+// Host (it may listen on every address), like the local session cookie.
+func (p *Portal) originOK(r *http.Request, required bool) bool {
+	if p.cfg.Transport.Model == console.ModelL && p.cfg.Broker == nil {
+		if required && r.Header.Get("Origin") == "" {
+			return false
+		}
+		return localauth.SameOrigin(r)
+	}
+	return originOK(r, p.origin, required)
+}
+
 func originOK(r *http.Request, origin string, required bool) bool {
 	value := r.Header.Get("Origin")
 	if value != "" && value != origin {
@@ -229,7 +242,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			// Credential failure and cross-origin refusal must have the same wire
 			// response; authentication still accounts for failed guesses first.
-			if err != nil || !originOK(r, p.origin, false) || (principal.Model == console.ModelL && !localauth.SameOrigin(r)) {
+			if err != nil || !p.originOK(r, false) || (principal.Model == console.ModelL && !localauth.SameOrigin(r)) {
 				p.fail(w, console.ErrForbidden)
 				return
 			}
@@ -256,7 +269,7 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !originOK(r, p.origin, route.Operation == console.OpTicketExchange) {
+	if !p.originOK(r, route.Operation == console.OpTicketExchange) {
 		p.fail(w, console.ErrForbidden)
 		return
 	}

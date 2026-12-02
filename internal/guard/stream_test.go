@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -168,7 +167,7 @@ func TestCustomStreamRequiresRegistryFlag(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "custom.yaml"), []byte(doc), 0600); err != nil {
 				t.Fatal(err)
 			}
-			m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+			m, err := withEndpoints(t, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +208,7 @@ func TestAutoEndpointInheritsCompatibleStream(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "corp.yaml"), []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +237,7 @@ func TestAutoEndpointInheritsCompatibleStream(t *testing.T) {
 func TestStreamLifecycle(t *testing.T) {
 	a, h := fixtureAddon(t)
 	f := startTurn(a, "/v1/responses", `{"input":"ada@lab.test","stream":true}`)
-	scope := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+	scope := a.scope(f.Request, engine.OpenAIResponses, a.catalog)
 	f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}}
 	a.Responseheaders(f)
 	f.Stream = true
@@ -325,7 +324,7 @@ func TestClaudeStreamExpiryAndEncoding(t *testing.T) {
 	hist := memoryStore(t, func() time.Time { return now })
 	a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: hist})
 	f := startTurn(a, "/v1/messages", `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
-	scope := a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
+	scope := a.scope(f.Request, engine.Claude, a.catalog)
 	token := markerIn(t, string(f.Request.Body), "domain")
 	finishJSON(t, a, f, `{"id":"A","stop_reason":"end_turn","content":[]}`)
 	now = now.Add(time.Hour - time.Second)

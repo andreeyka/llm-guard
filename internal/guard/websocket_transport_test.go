@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
 )
@@ -65,7 +64,7 @@ func websocketGuard(t *testing.T, source string, provider *echoProvider) (string
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +155,7 @@ func TestWebSocketTransport(t *testing.T) {
 				t.Fatalf("upgrade to another host: status %d, err %v", status, err)
 			}
 			echoOnce(t, c)
-			passAddr, passRoots := websocketGuard(t, "on_unsupported: pass", provider)
+			passAddr, passRoots := websocketGuard(t, "bootstrap: {on_unsupported: pass}", provider)
 			c, status, err = dialThroughProxy(t, passAddr, passRoots, scheme+"://"+host+"/v1/responses")
 			if err != nil || status != http.StatusSwitchingProtocols {
 				t.Fatalf("pass upgrade: status %d, err %v", status, err)

@@ -8,35 +8,94 @@ globalThis.location = { origin: 'https://cpa.test' }
 globalThis.window = globalThis
 globalThis.parent = globalThis
 globalThis.dispatchEvent = () => {}
-const { login, request, present, forget } = await import('./web/transport.js')
+const transportModule = await import('./web/transport.js')
+const { login, forget, apiGet, apiMutate, ApiError, routes, setReveal, currentPolicyRevision } = transportModule
 
-test('M key stays in header, exact query routes preserve strings and mutation preconditions', async () => {
+function fakeServer(handler) {
   const calls = []
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init })
-    const path = new URL(url).pathname.split('/').at(-1)
-    const data = path === 'capabilities' ? { scopes: ['read', 'reveal', 'edit'], operations: ['rules.save'] } : path === 'rule-source' ? { revision: 'r1', version: 'v1', yaml: 'pattern: <&>', model: {} } : { revision: 'r2', audit_id: 'audit' }
-    return { ok: true, status: 200, json: async () => data }
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url), path = u.pathname.slice(config.base_path.length)
+    calls.push({ url: String(url), path, init, query: Object.fromEntries(u.searchParams), body: init.body ? JSON.parse(init.body) : undefined })
+    const { status = 200, data } = handler(path, init, u) || {}
+    return { ok: status < 400, status, json: async () => data }
   }
+  return calls
+}
+const caps = { scopes: ['read', 'reveal', 'edit'], operations: ['policy.get', 'policy.mode_set', 'builder.preview'] }
+
+test('legacy translation shim is gone: only the direct v2 client is exported', () => {
+  assert.equal(transportModule.request, undefined)
+  assert.equal(transportModule.present, undefined)
+  for (const [op, r] of Object.entries(routes)) {
+    assert(!r.path.startsWith('/') && !r.path.includes('api/v1'), op)
+    assert(!['rule-source', 'rule-drafts', 'rule-promote', 'rule-packs/apply', 'mask-style', 'rule'].includes(r.path), op + ' is a legacy route')
+  }
+})
+
+test('M key stays in header; GET carries schema and instance_id; policy mutations carry CAS and note', async () => {
+  const calls = fakeServer(path => ({ data: path === 'capabilities' ? caps : path === 'policy' ? { revision: 42, policy: {} } : { revision: 43, policy: {} } }))
   await login('management-key')
-  const view = await request('GET', '/v0/management/llm-guard/rule-source?rule=mail')
-  assert.equal(view.source, 'pattern: <&>')
-  await request('PUT', '/v0/management/llm-guard/rule?rule=mail', { source: 'pattern: <&>', reason: 'why' }, undefined, 'actor')
-  const call = calls.at(-1), body = JSON.parse(call.init.body)
-  assert.equal(new URL(call.url).pathname, '/v0/management/llm-guard/rule')
-  assert.equal(body.expected_revision, 'r1'); assert.equal(body.expected_version, 'v1')
-  assert.deepEqual(body.note, { reason: 'why', label: 'actor' })
-  assert.equal(body.schema, 1); assert.equal(body.instance_id, 'one')
+  const policy = await apiGet('policy.get')
+  assert.equal(policy.revision, 42)
+  const get = calls.at(-1)
+  assert.equal(get.path, 'policy'); assert.equal(get.query.schema, '1'); assert.equal(get.query.instance_id, 'one'); assert.equal(get.init.method, 'GET')
+  assert.equal(currentPolicyRevision(), 42)
+  await apiMutate('policy.mode_set', { mode: 'mask', mask_style: 'aliases', ttl_seconds: 900, reason: '  rollout  ' })
+  const put = calls.at(-1)
+  assert.equal(put.path, 'policy/mode'); assert.equal(put.init.method, 'PUT')
+  assert.deepEqual(put.body, { mode: 'mask', mask_style: 'aliases', ttl_seconds: 900, expected_revision: 42, note: { label: '', reason: 'rollout' }, schema: 1, instance_id: 'one' })
+  assert.equal(currentPolicyRevision(), 43)
+  // Explicit expected_revision and query parameters pass through unchanged.
+  await apiMutate('exceptions.delete', { id: 'x1', expected_revision: 7 }, { id: 'x1' })
+  const del = calls.at(-1)
+  assert.equal(del.init.method, 'DELETE'); assert.equal(del.query.id, 'x1'); assert.equal(del.body.expected_revision, 7); assert.equal(del.body.id, 'x1')
   for (const c of calls) { assert.equal(c.init.headers.Authorization, 'Bearer management-key'); assert.equal(c.init.credentials, 'omit'); assert(!c.url.includes('management-key')); assert(!c.init.body?.includes('management-key')) }
   forget()
 })
 
-test('view adapter does not invent originals; byte spans render Cyrillic correctly', () => {
-  const flow = present('flow', { hits: [{ input: null, original: undefined }], captures: [{ kind: 'original_request', available: false, omission_reason: 'reveal_required' }] })
-  assert.equal(flow.bodies.original_request.available, false)
-  assert.equal(flow.hits[0].original, undefined)
-  const data = present('rule-drafts', { validation: { captures: [] }, candidate: { findings: [{ rule: 'x', span: { start: 2, end: 4 } }] } }, { sample: 'абв' })
-  assert.deepEqual(data.segments.map(s => s.text), ['а', 'б', 'в'])
+test('evaluations send only their payload; reveal is attached only where the manifest allows it', async () => {
+  const calls = fakeServer(path => ({ data: path === 'capabilities' ? caps : { valid: true, items: [] } }))
+  await login('k')
+  await apiMutate('builder.preview', { rule: { id: 'r' }, sample: 'абв', endpoint_id: '', path: '', key: '' })
+  const body = calls.at(-1).body
+  assert.equal(calls.at(-1).path, 'builder/preview'); assert.equal(calls.at(-1).init.method, 'POST')
+  assert.equal(body.expected_revision, undefined); assert.equal(body.note, undefined); assert.equal(body.schema, 1)
+  await apiGet('rules.health', { include_disabled: true, run_cost: undefined })
+  assert.equal(calls.at(-1).path, 'rules/health'); assert.equal(calls.at(-1).query.include_disabled, 'true'); assert(!('run_cost' in calls.at(-1).query))
+  assert(!('reveal' in calls.at(-1).query))
+  setReveal(true)
+  await apiGet('journal.flow', { flow: 'f1' })
+  assert.equal(calls.at(-1).query.reveal, 'true'); assert.equal(calls.at(-1).query.flow, 'f1')
+  await assert.rejects(() => apiGet('rule-drafts'), /Неизвестная операция/)
+  await assert.rejects(() => apiGet('policy.mode_set'), /не является чтением/)
+  forget()
+})
+
+test('errors are structured problems; 409 is a revision conflict', async () => {
+  fakeServer((path, init) => path === 'capabilities' ? { data: caps }
+    : path === 'policy/routes' ? { status: 409, data: { error: { code: 'conflict', message: 'policy revision conflict', retryable: false } } }
+    : { status: 400, data: { error: { code: 'invalid', message: 'bad recipe', field: 'recipe.pattern', rule: 'r1', detail: 'missing )' } } })
+  await login('k')
+  const bad = await apiMutate('builder.save', { rule: {} }).catch(e => e)
+  assert.equal(bad.constructor, ApiError); assert.equal(bad.status, 400)
+  assert.equal(bad.code, 'invalid'); assert.equal(bad.field, 'recipe.pattern'); assert.equal(bad.rule, 'r1'); assert.equal(bad.detail, 'missing )')
+  const conflict = await apiMutate('policy.routes_set', { routes: [] }).catch(e => e)
+  assert.equal(conflict.conflict, true); assert.equal(conflict.message, 'policy revision conflict')
+  forget()
+})
+
+test('status seeds the policy revision; byte spans render Cyrillic correctly', async () => {
+  fakeServer(path => ({ data: path === 'capabilities' ? caps : { revision: 'catalog-r', policy_revision: 9, mode: 'mask' } }))
+  await login('k')
+  await apiGet('health.status')
+  assert.equal(currentPolicyRevision(), 9)
+  const { byteSlices, formatLeft, slug, opt } = await import('./web/lib.js')
+  assert.deepEqual(byteSlices('абв', [{ start: 2, end: 4 }]).map(s => s.text), ['а', 'б', 'в'])
+  assert.deepEqual(byteSlices('abc', [{ start: 0, end: 2 }, { start: 1, end: 3 }]).map(s => s.text), ['ab', 'c'])
+  assert.equal(formatLeft(new Date(Date.parse('2026-01-01T00:15:00Z')).toISOString(), Date.parse('2026-01-01T00:00:00Z')), '15:00')
+  assert.equal(slug('Ключ API ACME'), 'klyuch_api_acme')
+  assert.deepEqual([opt('x').id, opt({ name: 'y' }).id, opt({ id: 'z', title: 'Z' }).label], ['x', 'y', 'Z'])
+  forget()
 })
 
 test('S checks source/origin/nonce, exchanges once, renews and never exposes proof in status', async () => {
@@ -56,17 +115,6 @@ test('S checks source/origin/nonce, exchanges once, renews and never exposes pro
   assert.equal(accepted, 2)
   for (const m of sent) { assert.equal(m.origin, config.mc_origins[0]); assert(!JSON.stringify(m.data).includes('t'.repeat(43))); assert(!JSON.stringify(m.data).includes('s'.repeat(43))) }
   stop()
-})
-
-test('catalog marks only effective action overrides', () => {
- const rows=present('rules',{rules:[{action:'enforce',configured:'enforce'},{action:'observe',configured:'enforce'}]})
- assert.equal(rows[0].configured,''); assert.equal(rows[1].configured,'enforce')
-})
-
-test('existing rule source retains the editor identity', () => {
- const info = present('rule-source', { rule: 'email', source: 'builtin', yaml: 'id: email', model: {id: 'email'} })
- assert.equal(info.id, 'email')
- assert.equal(info.builtin, true)
 })
 
 test('L logout sends the CSRF proof from login and cookie restore', async () => {
@@ -154,7 +202,7 @@ test('M remembers key in localStorage only on opt-in and clears it on logout or 
 
     // A 401 during active session wipes localStorage immediately.
     globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => null })
-    await assert.rejects(() => m2.request('GET', '/v0/management/llm-guard/status'))
+    await assert.rejects(() => m2.apiGet('health.status'))
     assert.equal(store.size, 0)
     assert.equal(m2.isAuthenticated(), false)
 

@@ -25,6 +25,13 @@ type Catalog struct {
 	// Expires holds temporary console actions, including orphaned overrides.
 	Expires map[domain.RuleID]time.Time
 	Orphans []domain.RuleID
+	// Wordlists are the lists rules refer to as "$name", merged over the
+	// layers: a later definition replaces an earlier one. Rules holds every
+	// rule with its references already expanded.
+	Wordlists map[string][]string
+	// unexpanded keeps the source of each rule that refers to a wordlist,
+	// so a later layer redefining the list expands it again.
+	unexpanded map[domain.RuleID]Rule
 }
 
 // Source is the provenance of one rule after layering.
@@ -61,27 +68,42 @@ func load(data fs.FS) (Catalog, error) {
 	}
 	seen := make(map[domain.RuleID]struct{})
 	catalog := Catalog{Sources: map[domain.RuleID]Source{}}
+	var raw []Rule
 	for _, name := range names {
-		raw, err := fs.ReadFile(data, name)
+		content, err := fs.ReadFile(data, name)
 		if err != nil {
 			return Catalog{}, err
 		}
-		rules, err := Decode(name, raw)
+		doc, err := decode(content)
 		if err != nil {
-			return Catalog{}, err
+			return Catalog{}, &LayerError{File: name, Err: err}
 		}
+		for list := range doc.Wordlists {
+			if _, exists := catalog.Wordlists[list]; exists {
+				return Catalog{}, &LayerError{File: name, Err: &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "wordlists." + list, Detail: "wordlist defined twice"}}
+			}
+		}
+		if len(doc.Wordlists) > 0 && catalog.Wordlists == nil {
+			catalog.Wordlists = map[string][]string{}
+		}
+		maps.Copy(catalog.Wordlists, doc.Wordlists)
 		set := strings.TrimSuffix(name, ".yaml")
-		for _, r := range rules {
+		for _, r := range doc.Rules {
 			if _, exists := seen[r.ID]; exists {
 				return Catalog{}, &LayerError{File: name, Err: &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: r.ID}}
 			}
 			seen[r.ID] = struct{}{}
 			catalog.Sources[r.ID] = Source{Builtin: true, Set: set}
 		}
-		catalog.Rules = append(catalog.Rules, rules...)
+		raw = append(raw, doc.Rules...)
 	}
-	if len(catalog.Rules) == 0 {
+	if len(raw) == 0 {
 		return Catalog{}, &ConfigError{Kind: ConfigErrorInvalidRule}
+	}
+	for _, r := range raw {
+		if _, err := catalog.setRule(-1, r); err != nil {
+			return Catalog{}, &LayerError{File: catalog.Sources[r.ID].Set + ".yaml", Err: err}
+		}
 	}
 	return catalog, nil
 }
@@ -93,6 +115,8 @@ func (c Catalog) Clone() Catalog {
 	c.Sources = maps.Clone(c.Sources)
 	c.Expires = maps.Clone(c.Expires)
 	c.Orphans = slices.Clone(c.Orphans)
+	c.Wordlists = maps.Clone(c.Wordlists)
+	c.unexpanded = maps.Clone(c.unexpanded)
 	return c
 }
 
@@ -162,8 +186,12 @@ func LoadLayerFiles(builtin fs.FS, files []LayerFile) (Catalog, error) {
 // to a Clone.
 func (c *Catalog) Apply(file LayerFile) error {
 	console := file.Name == ConsoleFile
-	entries, exceptions, err := decodeOverlay(file.Data, console)
+	layer, err := decodeOverlay(file.Data, console)
 	if err != nil {
+		return &LayerError{File: file.Name, Err: err}
+	}
+	entries, exceptions := layer.entries, layer.exceptions
+	if err := c.defineWordlists(layer.wordlists); err != nil {
 		return &LayerError{File: file.Name, Err: err}
 	}
 	if c.Sources == nil {
@@ -196,17 +224,15 @@ func (c *Catalog) Apply(file LayerFile) error {
 			return &LayerError{File: file.Name, Err: &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: e.ID,
 				Detail: "add override: true to change an existing rule"}}
 		case e.Override:
-			rule, err = Patch(c.Rules[at], e.Fields)
+			rule, err = Patch(c.source(at), e.Fields)
 		default:
 			rule, err = decodeRuleNode(e.Fields)
 		}
 		if err != nil {
 			return &LayerError{File: file.Name, Err: err}
 		}
-		if at >= 0 {
-			c.Rules[at] = rule
-		} else {
-			c.Rules = append(c.Rules, rule)
+		if _, err := c.setRule(at, rule); err != nil {
+			return &LayerError{File: file.Name, Err: err}
 		}
 		s := c.Sources[e.ID]
 		if file.Pack != "" {

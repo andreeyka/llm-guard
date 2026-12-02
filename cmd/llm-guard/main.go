@@ -7,8 +7,7 @@ import (
 	"fmt"
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulehistory"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
@@ -109,7 +108,7 @@ func runContext(signals context.Context, file string, listen func(string, string
 	if err != nil {
 		return err
 	}
-	key, err := config.ProjectKey(cfg.Mode, os.Getenv("LLM_GUARD_PROJECT_KEY"))
+	key, err := config.ProjectKey(os.Getenv("LLM_GUARD_PROJECT_KEY"))
 	if err != nil {
 		return err
 	}
@@ -121,37 +120,30 @@ func runContext(signals context.Context, file string, listen func(string, string
 	if err != nil {
 		return err
 	}
-	dir := "./rules.d"
-	optional := cfg.Rules.ExtraDir == nil
-	if !optional {
-		dir = *cfg.Rules.ExtraDir
+	catalog, err := loadEndpoints(cfg)
+	if err != nil {
+		return err
 	}
-	endpointDir := "./endpoints.d"
-	optionalEndpoints := cfg.Endpoints.ExtraDir == nil
-	if !optionalEndpoints {
-		endpointDir = *cfg.Endpoints.ExtraDir
+	if err = securefs.OwnerDir(cfg.DataDir); err != nil {
+		return err
+	}
+	marker, err := markerKey(key, cfg.DataDir)
+	if err != nil {
+		return err
 	}
 	var store *journal.Store
-	var ruleLog *rulehistory.Store
-	var listeners []func(rulesmgr.Change)
 	if cfg.Journal.Enabled {
 		store, err = openJournal(cfg)
 		if err != nil {
 			return fmt.Errorf("open journal: %w", err)
 		}
 		defer func() { result = errors.Join(result, store.Close()) }()
-		ruleLog, err = rulehistory.Open(filepath.Join(cfg.Journal.Dir, "rules-history.db"))
-		if err != nil {
-			return fmt.Errorf("open rule history: %w", err)
-		}
-		defer func() { result = errors.Join(result, ruleLog.Close()) }()
-		// Subscribe before loading so switches that expired while offline get their own events.
-		listeners = append(listeners, recordRuleChange(ruleLog))
 	}
-	rules, err := rulesmgr.NewWithSources(dir, optional, endpointDir, optionalEndpoints, cfg.Rules.Packs, cfg.Rules.Remote, listeners...)
+	ctl, err := openPolicy(signals, cfg, catalog)
 	if err != nil {
 		return err
 	}
+	defer func() { result = errors.Join(result, ctl.Close()) }()
 	if err = securefs.OwnerDir(cfg.CADir); err != nil {
 		return err
 	}
@@ -183,14 +175,22 @@ func runContext(signals context.Context, file string, listen func(string, string
 		services.Journal, services.Fingerprinter = journal.NewSink(writer), writer.Fingerprinter()
 		services.Capture = guard.JournalCapture(cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies)
 	}
-	addon, err := guard.New(cfg, rules, key, services)
+	addon, err := guard.New(cfg, ctl, catalog, marker, services)
 	if err != nil {
 		return fmt.Errorf("start masking engine: %w", err)
 	}
 	defer addon.Close()
 	p.AddAddon(addon)
 	detector := alerts.New(cfg.Alerts, time.Now)
-	rules.OnReloadProblem(detector.Reload)
+	ctl.SetPublisher(func(ctx context.Context, b *policyctl.CompiledBundle) error {
+		err := addon.Publish(ctx, b)
+		if err != nil {
+			detector.Reload(&alerts.Problem{})
+		} else {
+			detector.Reload(nil)
+		}
+		return err
+	})
 	var alertJournal alerts.Journal
 	var viewer *http.Server
 	var listener net.Listener
@@ -204,7 +204,10 @@ func runContext(signals context.Context, file string, listen func(string, string
 			return fmt.Errorf("listen for journal viewer: %w", err)
 		}
 		defer listener.Close()
-		handler := consolePortal(cfg, pub, adminKey, consoleParts{store: store, writer: writer, history: ruleLog, rules: rules, detector: detector, costs: addon.RuleCosts, policy: addon.PolicyRevision})
+		handler, err := consolePortal(cfg, pub, adminKey, consoleParts{store: store, writer: writer, policy: ctl, detector: detector})
+		if err != nil {
+			return fmt.Errorf("console: %w", err)
+		}
 		viewer = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
 		if pub != nil {
 			viewer.TLSConfig = pub.certs.Config()
@@ -224,14 +227,10 @@ func runContext(signals context.Context, file string, listen func(string, string
 	if alertJournal != nil || cfg.Alerts.Webhook.URL != "" {
 		spawn(func() { detector.Run(ctx, alertJournal) })
 	}
-	spawn(func() { rules.RunSources(ctx) })
+	spawn(func() { _ = ctl.Run(ctx) })
 	spawn(func() { history.run(ctx) })
-	spawn(func() { rules.RunExpiry(ctx.Done()) })
 	if pub != nil && pub.acme != nil {
 		spawn(func() { pub.acme.Run(ctx) })
-	}
-	if every := time.Duration(cfg.Rules.Watch); every > 0 {
-		spawn(func() { rules.Watch(ctx.Done(), every) })
 	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
@@ -242,8 +241,6 @@ func runContext(signals context.Context, file string, listen func(string, string
 			case <-ctx.Done():
 				return
 			case <-reload:
-				// The manager logs the outcome and the console shows it.
-				_ = rules.Reload()
 				if pub != nil {
 					if e := pub.certs.Reload(); e != nil {
 						fmt.Fprintln(os.Stderr, "reload certificate:", e)
@@ -303,25 +300,6 @@ func shutdownServers(viewer *http.Server, p *proxy.Proxy) {
 	wg.Wait()
 }
 
-func recordRuleChange(history *rulehistory.Store) func(rulesmgr.Change) {
-	return func(c rulesmgr.Change) {
-		state := make(map[string]string, len(c.Next.RuleYAML))
-		for id, y := range c.Next.RuleYAML {
-			state[string(id)] = y
-		}
-		deadlines := make(map[string]time.Time, len(c.Next.Expires))
-		for id, deadline := range c.Next.Expires {
-			deadlines[string(id)] = deadline
-		}
-		details := rulehistory.Attribution{Failed: c.Failure != nil, BundleBefore: c.BundleBefore, BundleAfter: c.BundleAfter, Actor: c.Actor, Principal: c.Principal, AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, Remote: c.Remote, Expires: deadlines, ExceptionsYAML: c.Next.ExceptionsYAML}
-		if n, err := history.Record(context.Background(), time.Now(), string(c.Trigger), state, details); err != nil {
-			slog.Warn("rule history not recorded", "error", err)
-		} else if n > 0 {
-			slog.Info("rule changes recorded", "trigger", c.Trigger, "rules", n)
-		}
-	}
-}
-
 // withCADownload serves the public MITM CA certificate at /ca.pem without a
 // key: proxy clients hold only the proxy key, and the certificate is public
 // by nature. Its private key is never served.
@@ -342,6 +320,9 @@ func withCADownload(next http.Handler, file string) http.Handler {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "rules" {
 		os.Exit(rulesCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "rulesets" {
+		os.Exit(rulesetsCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	file := flag.String("config", "config.yaml", "configuration file")
 	flag.Parse()
