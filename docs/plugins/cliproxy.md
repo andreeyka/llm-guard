@@ -10,10 +10,10 @@
 |---|---|
 | CPA | v8.1.8 (`dbe641f`), linux/amd64. Другие версии SDK меняются часто (02 §2.7) и не проверялись |
 | Сборка | Go 1.26.10+, cgo (gcc) |
-| Обязательная защита | CPA `dbe641f` с набором патчей `docs/research/engine-extraction/cpa-patches/0001–0009` (см. «Развёртывание с чистого checkout»). На стоковом CPA выгруженный или сломанный плагин пропускает трафик без маскирования |
-| Память | около 26 MB `.so` (25 882 736 байт на `d349dd4`) и около 50 MB в простое; маскирование 1.6 MB тела — сотни мегабайт пиковой памяти (раздел «Скорость» отчёта S12) |
+| Обязательная защита | CPA `dbe641f` с набором патчей `plugins/cliproxy/patches/cpa/0001–0009` (см. «Развёртывание с чистого checkout»). На стоковом CPA выгруженный или сломанный плагин пропускает трафик без маскирования |
+| Память | около 26 MB `.so` и около 50 MB в простое; маскирование 1.6 MB тела — сотни мегабайт пиковой памяти |
 
-Что даёт каждый патч (файлы `docs/research/engine-extraction/cpa-patches/`, применяются по порядку поверх `dbe641f`):
+Что даёт каждый патч (файлы `plugins/cliproxy/patches/cpa/`, применяются по порядку поверх `dbe641f`):
 
 | Файл | Патч | Что даёт плагину |
 |---|---|---|
@@ -41,7 +41,7 @@
 git clone https://github.com/router-for-me/CLIProxyAPI.git "$WORK/cpa"
 cd "$WORK/cpa"
 git checkout -b llmguard dbe641f              # v8.1.8, единственный проверенный хост
-git am "$LLMGUARD"/docs/research/engine-extraction/cpa-patches/00*.patch   # 0001…0009 по порядку
+git am "$LLMGUARD"/plugins/cliproxy/patches/cpa/00*.patch   # 0001…0009 по порядку
 git log --oneline dbe641f..HEAD | wc -l       # 9
 go build -o "$WORK/bin/cli-proxy-api" ./cmd/server
 ```
@@ -122,13 +122,13 @@ export GOCACHE="$WORK/gocache" GOTMPDIR="$WORK/gotmp"   # необязатель
 умолчанию все 14 сценариев; список — в шапке `e2e.sh`).
 
 **6. Management Center для модели S.** Мост билетов S — отдельный патч MC
-`docs/research/engine-extraction/mc-patches/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`
+`plugins/cliproxy/patches/mc/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`
 поверх Cli-Proxy-API-Management-Center `3866a16`:
 
 ```sh
 git clone https://github.com/router-for-me/Cli-Proxy-API-Management-Center.git "$WORK/mc"
 cd "$WORK/mc" && git checkout -b llmguard 3866a16
-git am "$LLMGUARD"/docs/research/engine-extraction/mc-patches/0001-*.patch
+git am "$LLMGUARD"/plugins/cliproxy/patches/mc/0001-*.patch
 npm install --package-lock=false && npm run test:portal-s && npm run build   # dist/index.html
 install -D -m 0644 dist/index.html /srv/cpa/static/management.html
 ```
@@ -173,7 +173,7 @@ response-хуки       → запасное восстановление, то�
 request.complete    → Exchange.Finish(outcome) после окончания потока, очистка
 ```
 
-Это консервативная схема из исследования ([06 §2](../research/engine-extraction/06-architect-design-v2.md), [07](../research/engine-extraction/07-review-developer.md), [09](../research/engine-extraction/09-stage0.md)). Маскирование в before-хуке закрывает обходы исполнителя: наш `Handled:false`, сбой роутера, победу чужого роутера. В этих случаях запрос уходит к провайдеру уже замаскированным.
+Это консервативная схема: маскирование в before-хуке закрывает обходы исполнителя (наш `Handled:false`, сбой роутера, победу чужого роутера). В этих случаях запрос уходит к провайдеру уже замаскированным.
 
 **Граница доверия.** Гарантия относится к телу на выходе нашего before-хука. Тело, которое приходит в наш исполнитель, дополнительно сверяется по sha256 и `Verify`. Но в запасном пути (исполнитель не вызван) и во вложенном вызове хуки других плагинов, идущие после нашего, всё ещё могут изменить тело, и плагин его больше не проверяет. Допущение консервативной схемы: доверенные плагины после маскирования не добавляют в тело новых чувствительных значений. Строгая гарантия даёт только аттестованный маршрут в наш исполнитель (`strict`) вместе с запретом изменяющих плагинов на хосте.
 
@@ -550,7 +550,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 ### Аудит v0.1.0
 
 - `plugins/cliproxy/scripts/build.sh ./out.so` теперь записывает результат относительно текущего каталога вызывающего, а не каталога `plugins/cliproxy`. Для прежнего расположения передайте `./plugins/cliproxy/out.so` из корня репозитория. Сборка поддерживает пути checkout с пробелами и запятыми.
-- PL-6: атомарный reconfigure; интеграторам нужно перейти на `guard.Engine.Prepare` и ленивую функцию `Resources.Fingerprinter` (см. [MIGRATION.md](../../MIGRATION.md#аудит-v010-pl-6-атомарный-reconfigure-плагина)). Публикацию политики теперь выполняет `policyctl.Controller` (`SetPublisher`, `PrepareSettings`).
+- PL-6: атомарный reconfigure через `guard.Engine.Prepare` и ленивую функцию `Resources.Fingerprinter`. Публикацию политики теперь выполняет `policyctl.Controller` (`SetPublisher`, `PrepareSettings`).
 - Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
 - Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации.
 - Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.

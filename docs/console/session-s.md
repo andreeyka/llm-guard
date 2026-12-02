@@ -3,8 +3,7 @@
 Актуальный профиль после рецензии S5: **первый ticket и renewal передаются
 только postMessage после проверки origin/source**. URL iframe не содержит ticket,
 включая fragment; первоначальная fragment-доставка отменена координатором.
-Контракт L/M: [contract.md](contract.md). Патч и проверки:
-[отчёт S5](../research/engine-extraction/impl/S5-mc-bridge.md).
+Контракт L/M: [contract.md](contract.md).
 
 ## Размещение и metadata
 

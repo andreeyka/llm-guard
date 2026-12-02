@@ -3,9 +3,7 @@
 Модуль `github.com/andreeyka/llm-guard/console`, Go 1.26.0. Документ описывает
 **текущий** контракт консоли — единый control plane (`policyctl`,
 `policystore`, `ruleset`), DTO, сервисы, Portal API v2, вход L/M/S и
-приватность — и то, как его собирают хосты. История контракта —
-[архив](../research/engine-extraction/impl/console-contract-history.md) и
-отчёты в `docs/research/engine-extraction/impl/`.
+приватность — и то, как его собирают хосты.
 
 Смежные документы: [session-s.md](session-s.md) (протокол билета S),
 [journal.md](journal.md) (журнал и шифрование), [state.md](state.md)
