@@ -1,7 +1,7 @@
 github.com/MoeForge/moego v0.1.0-alpha.5 h1:/pFyEhm0GYdOGfwawNjzLx+DoDQVoCI0dLsu8Sbpac8=
 github.com/MoeForge/moego v0.1.0-alpha.5/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
-github.com/andreeyka/llm-guard/console v0.2.0 h1:UWnRIRrCGyrpxncJlWM/jIHyeoJah+1r/2PbAJ9qVFE=
-github.com/andreeyka/llm-guard/console v0.2.0/go.mod h1:VUc3+9yBlQ1d+M3MpqDu6izp/4yVbYYucbUbYIsbs4Q=
+github.com/andreeyka/llm-guard/console v0.3.0 h1:kuvFFSSM/6odQhOCh3Jb9uPkPfLjBT8gl+x7jYx0huc=
+github.com/andreeyka/llm-guard/console v0.3.0/go.mod h1:VUc3+9yBlQ1d+M3MpqDu6izp/4yVbYYucbUbYIsbs4Q=
 github.com/andreeyka/llm-guard/engine v0.2.0 h1:zDSDfTbw/YKx3SPGqk7g/rnSaji6ZQG3H65sMPlxTvc=
 github.com/andreeyka/llm-guard/engine v0.2.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
 github.com/mattn/go-sqlite3 v1.14.32 h1:JD12Ag3oLy1zQA+BNn74xRgaBbdhbNIDYvQUEuuErjs=
