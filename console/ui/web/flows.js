@@ -1,18 +1,19 @@
 import { useEffect, useState, useRef } from './vendor/preact-htm.js'
-import { api, html, href, parseRoute, getJSON, useFetch, stored, store, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Notice, Loading } from './lib.js'
+import { html, href, parseRoute, apiGet, useApi, stored, store, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Notice, Loading } from './lib.js'
 
 export const pageSizes = [20, 50, 100]
 
-// useCursorList accumulates keyset pages: the first page loads when url
-// changes, and "more" appends the page after the last loaded row.
-export function useCursorList(url) {
+// useCursorList accumulates keyset pages of a read operation: the first page
+// loads when op or params change, and "more" appends the next page.
+export function useCursorList(op, params) {
+  const url = op + '?' + JSON.stringify(params)
   const [state, setState] = useState({ url: null, items: [], next: '', loading: false })
   const ctl = useRef(null)
   const load = (cursor) => {
     ctl.current?.abort()
     const c = ctl.current = new AbortController()
     setState(s => ({ ...s, url, loading: true, error: null, ...(cursor ? {} : { items: s.url === url ? s.items : [] }) }))
-    getJSON(url + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), c.signal).then(
+    apiGet(op, cursor ? { ...params, cursor } : params, c.signal).then(
       page => c.signal.aborted || setState(s => ({ url, items: cursor ? [...s.items, ...page.items] : page.items, next: page.next || '', loading: false })),
       err => c.signal.aborted || setState(s => ({ ...s, loading: false, error: err.message })))
   }
@@ -36,7 +37,7 @@ function setQuery(query, key, value) {
 }
 
 function Filters({ query, size, setSize, onRefresh, loading }) {
-  const facets = useFetch(api('facets'))
+  const facets = useApi('journal.facets')
   const f = facets.data || { endpoints: [], statuses: [] }
   return html`<div class="toolbar" role="search">
     <label><span>Статус</span>
@@ -62,9 +63,9 @@ function Filters({ query, size, setSize, onRefresh, loading }) {
 export function FlowList({ query, selected }) {
   const [size, setSizeState] = useState(() => pageSizes.includes(Number(stored('page-size'))) ? Number(stored('page-size')) : 20)
   const setSize = n => { store('page-size', n); setSizeState(n) }
-  const params = new URLSearchParams({ limit: size })
-  for (const k of ['status', 'endpoint', 'findings']) if (query.get(k)) params.set(k, query.get(k))
-  const list = useCursorList(api('flows?') + params)
+  const params = { limit: size }
+  for (const k of ['status', 'endpoint', 'findings']) if (query.get(k)) params[k] = query.get(k)
+  const list = useCursorList('journal.flows', params)
   const filtered = ['status', 'endpoint', 'findings'].some(k => query.get(k))
   return html`
     <${Filters} query=${query} size=${size} setSize=${setSize} onRefresh=${list.refresh} loading=${list.loading}/>
@@ -83,7 +84,7 @@ export function FlowList({ query, selected }) {
             <td><span class="endpoint">${row.endpoint || '—'}</span>${row.format && html`<span class="muted small block">${row.format}</span>`}</td>
             <td class="mono truncate" title=${row.path}>${row.method} ${row.path}</td>
             <td class="num">${formatBytes(row.request_body_bytes)}</td>
-            <td class="num">${formatDuration(row.request_processing_ns)}</td>
+            <td class="num">${formatDuration(row.timing?.processing_ns)}</td>
             <td class="num">${row.request_findings > 0 ? html`<span class="count">${formatCount(row.request_findings)}</span>` : formatCount(row.request_findings)}${row.observed_findings > 0 &&
               html`<span class="muted small block" title="Нашли правила в режиме наблюдения; не маскировалось">+${formatCount(row.observed_findings)} набл.</span>`}</td>
             <td><${Status} status=${row.status} partial=${row.partial}/></td>

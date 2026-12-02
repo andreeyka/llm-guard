@@ -1,0 +1,106 @@
+// Rule health: renders an engine AuditReport (dead and shadowed rules,
+// conflicts, example failures, metadata gaps, costs) and journal rule costs.
+import { useState } from './vendor/preact-htm.js'
+import { html, href, useApi, Kpi, Notice, Loading, ErrorNotice, formatCount, formatDuration } from './lib.js'
+
+const conflictKinds = { type_mismatch: 'Конфликт типа сущности', category_mismatch: 'Конфликт категории', partial_overlap: 'Частичное перекрытие', merged: 'Слияние', shadowed: 'Перекрытие' }
+export const ruleLink = id => html`<a class="mono" href=${href(['rules', id])}>${id}</a>`
+const playground = (sample, from) => href(['rules', 'builder'], { sample: sample || '', from: from || '' })
+
+function Table({ title, hint, rows, head, children, empty = 'Проблем нет.' }) {
+  return html`<section class="report-section"><h3>${title} <span class="count">${formatCount(rows)}</span></h3>
+    ${hint && html`<p class="muted small">${hint}</p>`}
+    ${rows ? html`<div class="table-scroll"><table class="grid compact static"><thead><tr>${head.map(h => html`<th>${h}</th>`)}</tr></thead><tbody>${children}</tbody></table></div>`
+      : html`<p class="muted small">${empty}</p>`}</section>`
+}
+
+// AuditKpis summarizes a report in one row of tiles.
+export function AuditKpis({ audit, costs }) {
+  const s = audit.summary || {}
+  return html`<dl class="kpis">
+    <${Kpi} label="Критичные" value=${formatCount(s.critical_count || 0)} tone=${s.critical_count ? 'danger' : 'ok'}/>
+    <${Kpi} label="Предупреждения" value=${formatCount(s.warning_count || 0)} tone=${s.warning_count ? 'warn' : ''}/>
+    <${Kpi} label="Мёртвые / затенённые" value=${`${formatCount((audit.dead_rules || []).length)} / ${formatCount((audit.shadowed || []).length)}`}/>
+    <${Kpi} label="Ошибки примеров" value=${formatCount((audit.example_failures || []).length)} tone=${(audit.example_failures || []).length ? 'danger' : ''}/>
+    <${Kpi} label="Проверено" value=${formatCount(audit.audited || 0)} note=${`правил из ${formatCount(audit.total_rules || 0)} · проб ${formatCount(audit.probes || 0)}`}/>
+    ${costs && html`<${Kpi} label="Дороже всех" value=${costs[0] ? html`<span class="mono small">${costs[0].rule_id || costs[0].rule}</span>` : '—'}/>`}
+  </dl>`
+}
+
+// AuditTables lists every finding of a report; `playable` adds Playground links.
+export function AuditTables({ audit, playable = true }) {
+  const conflicts = [...(audit.conflicts || [])].sort((a, b) => (b.critical ? 1 : 0) - (a.critical ? 1 : 0) || b.count - a.count)
+  return html`
+    <${Table} title="Конфликты и перекрытия" rows=${conflicts.length} head=${['', 'Вид', 'Правила', 'Пример', 'Детали', 'Раз', '']}
+      hint="Несколько правил находят один и тот же фрагмент по-разному. Критичные — разные типы или категории.">
+      ${conflicts.map((c, i) => html`<tr key=${i}>
+        <td>${c.critical ? html`<span class="badge danger">Критично</span>` : html`<span class="badge warn">Внимание</span>`}</td>
+        <td>${conflictKinds[c.kind] || c.kind}</td>
+        <td>${(c.rules || []).map((r, j) => html`${j ? html` <span class="muted">vs</span> ` : ''}${ruleLink(r)}`)}</td>
+        <td class="truncate"><code>${c.sample || '—'}</code></td>
+        <td class="small">${c.detail}</td><td class="num">${formatCount(c.count)}</td>
+        <td>${playable && c.sample && html`<a class="btn small" href=${playground(c.sample, c.rules?.[0])}>Открыть в Playground</a>`}</td>
+      </tr>`)}
+    <//>
+    <${Table} title="Затенённые правила" rows=${(audit.shadowed || []).length} head=${['Правило', 'Затенено правилом', 'Тип / категория', 'Пример', 'Раз', '']}
+      hint="Совпадения правила всегда забирает другое правило.">
+      ${(audit.shadowed || []).map((s, i) => html`<tr key=${i}>
+        <td>${ruleLink(s.rule_id)}${s.observe && html` <span class="badge info">observe</span>`}</td><td>Shadowed by ${ruleLink(s.shadowed_by)}</td>
+        <td>${s.same_type ? html`<span class="badge ok">тот же тип</span>` : html`<span class="badge warn">другой тип</span>`} ${!s.same_category && html`<span class="badge danger">другая категория</span>`}</td>
+        <td class="truncate"><code>${s.sample}</code></td><td class="num">${formatCount(s.count)}</td>
+        <td>${playable && s.sample && html`<a class="btn small" href=${playground(s.sample, s.rule_id)}>Playground</a>`}</td>
+      </tr>`)}
+    <//>
+    <${Table} title="Мёртвые правила" rows=${(audit.dead_rules || []).length} head=${['Правило', 'Причина', 'Перекрыто']}
+      hint="Правила, которые не находят ничего ни в своих примерах, ни в пробах.">
+      ${(audit.dead_rules || []).map(d => html`<tr key=${d.rule_id}><td>${ruleLink(d.rule_id)}</td><td class="small">${d.reason}</td>
+        <td>${(d.shadowed_by || []).map(ruleLink)}</td></tr>`)}
+    <//>
+    <${Table} title="Ошибки примеров" rows=${(audit.example_failures || []).length} head=${['Правило', 'Ожидалось', 'Пример', 'Сработали', '']}>
+      ${(audit.example_failures || []).map((f, i) => html`<tr key=${i}><td>${ruleLink(f.rule_id)}</td>
+        <td>${f.want_match ? html`<span class="badge ok">Match</span>` : html`<span class="badge muted">Skip</span>`}</td>
+        <td class="truncate"><code>${f.example}</code></td><td>${(f.got_rules || []).length ? f.got_rules.map(ruleLink) : html`<span class="muted">ничего</span>`}</td>
+        <td>${playable && html`<a class="btn small" href=${playground(f.example, f.rule_id)}>Playground</a>`}</td></tr>`)}
+    <//>
+    <${Table} title="Неполные метаданные" rows=${(audit.missing_metadata || []).length} head=${['Правило', 'Не хватает']}>
+      ${(audit.missing_metadata || []).map(m => html`<tr key=${m.rule_id}><td>${ruleLink(m.rule_id)}</td><td>${m.missing.map(x => html`<span class="tag">${x}</span>`)}</td></tr>`)}
+    <//>
+    ${(audit.costs || []).length > 0 && html`<${Table} title="Стоимость на пробах" rows=${audit.costs.length} head=${['Правило', 'Время', 'На КиБ', 'Кандидатов']}>
+      ${[...audit.costs].sort((a, b) => b.ns - a.ns).slice(0, 25).map(c => html`<tr key=${c.rule_id}><td>${ruleLink(c.rule_id)}</td>
+        <td class="num">${formatDuration(c.ns)}</td><td class="num">${formatDuration(c.ns_per_kib)}</td><td class="num">${formatCount(c.candidates)}</td></tr>`)}
+    <//>`}`
+}
+
+// JournalCosts shows sampled runtime costs from GET rule-costs.
+function JournalCosts({ costs }) {
+  const rows = [...(costs.rules || [])].sort((a, b) => b.ns - a.ns).slice(0, 25)
+  const total = rows.reduce((s, c) => s + c.ns, 0) || 1
+  return html`<${Table} title="Стоимость правил в трафике (CPU / сканирования / кандидаты)" rows=${rows.length} head=${['Правило', 'Режим', 'На поле', 'Доля', 'Сканирований', 'Кандидатов']}
+    hint=${`Замеряется один вызов из ${costs.sample_rate || 1}.`} empty="Нет замеров: каталог ещё не обрабатывал запросы.">
+    ${rows.map(c => html`<tr key=${c.rule + c.mode}><td>${ruleLink(c.rule)}</td><td>${c.mode}</td>
+      <td class="num">${formatDuration(c.scans ? c.ns / c.scans : NaN)}</td><td class="num">${Math.round(c.ns / total * 100)}%</td>
+      <td class="num">${formatCount(c.scans)}</td><td class="num">${formatCount(c.candidates)}</td></tr>`)}
+  <//>`
+}
+
+export function HealthTab() {
+  const [opts, setOpts] = useState({ include_disabled: false, run_cost: false })
+  const [tick, setTick] = useState(0)
+  const audit = useApi('rules.health', { include_disabled: opts.include_disabled || undefined, run_cost: opts.run_cost || undefined }, tick)
+  const costs = useApi('analytics.costs')
+  const top = [...(costs.data?.rules || [])].sort((a, b) => b.ns - a.ns)
+  return html`<div class="health">
+    <div class="toolbar flat">
+      <label class="check"><input type="checkbox" checked=${opts.include_disabled} onChange=${e => setOpts({ ...opts, include_disabled: e.currentTarget.checked })}/> Включая выключенные</label>
+      <label class="check"><input type="checkbox" checked=${opts.run_cost} onChange=${e => setOpts({ ...opts, run_cost: e.currentTarget.checked })}/> Замерить стоимость на пробах</label>
+      <span class="spacer"></span>
+      <button type="button" class="btn" disabled=${audit.loading} onClick=${() => setTick(t => t + 1)}>${audit.loading ? 'Проверка…' : 'Перепроверить'}</button>
+      <a class="btn" href=${href(['rule-report'])}>Анализ по журналу</a>
+    </div>
+    ${audit.error ? html`<${ErrorNotice} error=${audit.problem || audit.error}/>` : !audit.data ? html`<${Loading}/>` : html`
+      <${AuditKpis} audit=${audit.data} costs=${top.length ? top.map(c => ({ rule_id: c.rule })) : null}/>
+      ${!audit.data.summary?.critical_count && !audit.data.summary?.warning_count && html`<${Notice} tone="ok">Каталог чист: конфликтов и мёртвых правил нет.<//>`}
+      <${AuditTables} audit=${audit.data}/>`}
+    ${costs.data && html`<${JournalCosts} costs=${costs.data}/>`}
+  </div>`
+}
