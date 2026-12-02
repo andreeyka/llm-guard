@@ -27,6 +27,7 @@ const ConfigErrorInvalidYAML ConfigErrorKind = "invalid_yaml"
 const ConfigErrorMissingRule ConfigErrorKind = "missing_rule"
 const ConfigErrorUnknownFlag ConfigErrorKind = "unknown_regex_flag"
 const ConfigErrorUnknownValidator ConfigErrorKind = "unknown_validator"
+const ConfigErrorUnknownWordlist ConfigErrorKind = "unknown_wordlist"
 const ConsoleFile string = "console-rules.yaml"
 const Disabled RuleAction = "disabled"
 const Enforce RuleAction = "enforce"
@@ -36,46 +37,58 @@ const KeywordBoth KeywordBoundary = "both"
 const KeywordLeading KeywordBoundary = "leading"
 const KeywordNone KeywordBoundary = "none"
 const KeywordTrailing KeywordBoundary = "trailing"
+const MaxPriority int = 1000
+const MergeAuto MergePolicy = "auto"
+const MergeDefault MergePolicy = ""
+const MergeNone MergePolicy = "none"
+const MinPriority int = -1000
 const Observe RuleAction = "observe"
 const RegexFlagIgnoreCase RegexFlag = "IGNORECASE"
 const RegexFlagMultiline RegexFlag = "MULTILINE"
 const SpecificityDefault Specificity = ""
 const SpecificityExplicitContext Specificity = "explicit-context"
-const Version int = 2
-field AssignmentValue.MaxWidth int `yaml:"max_width"`
-field AssignmentValue.MinWidth int `yaml:"min_width"`
+const TierContextual PriorityTier = "contextual"
+const TierGeneric PriorityTier = "generic"
+const TierInferred PriorityTier = ""
+const TierStructured PriorityTier = "structured"
+const TierVendor PriorityTier = "vendor"
+const Version int = 3
+field AssignmentValue.MaxWidth int `yaml:"max_width" json:"max_width"`
+field AssignmentValue.MinWidth int `yaml:"min_width" json:"min_width"`
 field Catalog.Exceptions []Exception
 field Catalog.Expires map[RuleID]time.Time
 field Catalog.Orphans []RuleID
 field Catalog.Rules []Rule
 field Catalog.Sources map[RuleID]Source
-field Check.AssignmentValue *AssignmentValue
-field Check.ID CheckID
+field Catalog.Wordlists map[string][]string
+field Check.AssignmentValue *AssignmentValue `json:"assignment_value,omitempty"`
+field Check.ID CheckID `json:"id"`
 field ConfigError.Detail string
 field ConfigError.Field string
 field ConfigError.Kind ConfigErrorKind
 field ConfigError.RuleID RuleID
-field Document.Rules []Rule `yaml:"rules"`
-field Document.Version int `yaml:"version"`
-field Examples.Match []string `yaml:"match,omitempty"`
-field Examples.Skip []string `yaml:"skip,omitempty"`
+field Document.Rules []Rule `yaml:"rules" json:"rules"`
+field Document.Version int `yaml:"version" json:"version"`
+field Document.Wordlists map[string][]string `yaml:"wordlists,omitempty" json:"wordlists,omitempty"`
+field Examples.Match []string `yaml:"match,omitempty" json:"match,omitempty"`
+field Examples.Skip []string `yaml:"skip,omitempty" json:"skip,omitempty"`
 field Exception.Note string `yaml:"note,omitempty" json:"note,omitempty"`
 field Exception.Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 field Exception.Rules []RuleID `yaml:"rules,omitempty" json:"rules,omitempty"`
 field Exception.Types []EntityType `yaml:"types,omitempty" json:"types,omitempty"`
 field Exception.Value string `yaml:"value,omitempty" json:"value,omitempty"`
-field FieldPolicy.Allow []string `yaml:"allow,omitempty"`
-field FieldPolicy.Type EntityType `yaml:"type"`
+field FieldPolicy.Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
+field FieldPolicy.Type EntityType `yaml:"type" json:"type"`
 field FieldSelector.Keys []string `yaml:"keys,omitempty" json:"keys,omitempty"`
 field FieldSelector.Structure Structure `yaml:"structure,omitempty" json:"structure,omitempty"`
-field Hide.Capture Capture `yaml:"capture"`
-field Hide.Type EntityType `yaml:"type"`
+field Hide.Capture Capture `yaml:"capture" json:"capture"`
+field Hide.Type EntityType `yaml:"type" json:"type"`
 field Input.Bound []any
 field Input.Builtins fs.FS
 field Input.Console *LayerFile
 field Input.Layers []LayerFile
-field KeepCapture.Capture Capture `yaml:"capture"`
-field KeepCapture.Chars string `yaml:"chars"`
+field KeepCapture.Capture Capture `yaml:"capture" json:"capture"`
+field KeepCapture.Chars string `yaml:"chars" json:"chars"`
 field Keyword.Boundary KeywordBoundary `yaml:"boundary" json:"boundary"`
 field Keyword.Value string `yaml:"value" json:"value"`
 field LayerError.Err error
@@ -83,41 +96,45 @@ field LayerError.File string
 field LayerFile.Data []uint8
 field LayerFile.Name string
 field LayerFile.Pack string
-field Layout.FallbackType EntityType `yaml:"fallback_type,omitempty"`
-field Layout.FallbackValues []Capture `yaml:"fallback_values,omitempty"`
-field Layout.Fields map[string]FieldPolicy `yaml:"fields,omitempty"`
-field Layout.Format string `yaml:"format,omitempty"`
-field Layout.OpaqueTokens bool `yaml:"opaque_tokens,omitempty"`
-field Layout.Parts []LayoutPart `yaml:"parts"`
-field Layout.Value Capture `yaml:"value"`
-field LayoutPart.Hide *Hide `yaml:"hide,omitempty"`
-field LayoutPart.Keep *KeepCapture `yaml:"keep_capture,omitempty"`
-field LayoutPart.Literal *Literal `yaml:"literal,omitempty"`
-field Rule.Action RuleAction `yaml:"action"`
-field Rule.Allowlist []string `yaml:"allowlist,omitempty"`
-field Rule.Banlist []string `yaml:"banlist,omitempty"`
-field Rule.Boundary Boundary `yaml:"boundary,omitempty"`
-field Rule.Category Category `yaml:"category"`
-field Rule.Checks []Check `yaml:"checks,omitempty"`
-field Rule.Context Capture `yaml:"context,omitempty"`
-field Rule.ContextDampeners []string `yaml:"context_dampeners,omitempty"`
-field Rule.Description string `yaml:"description,omitempty"`
-field Rule.Examples *Examples `yaml:"examples,omitempty"`
-field Rule.Field *FieldSelector `yaml:"field,omitempty"`
-field Rule.Flags []RegexFlag `yaml:"flags,omitempty"`
-field Rule.ID RuleID `yaml:"id"`
-field Rule.Keywords []Keyword `yaml:"keywords,omitempty"`
-field Rule.Layout Layout `yaml:"layout"`
-field Rule.MaxInputRunes int `yaml:"max_input_runes,omitempty"`
-field Rule.MinEntropy float64 `yaml:"min_entropy,omitempty"`
-field Rule.MinLength int `yaml:"min_length,omitempty"`
-field Rule.NegativeKeywords []string `yaml:"negative_keywords,omitempty"`
-field Rule.Pattern string `yaml:"pattern"`
-field Rule.Scope Scope `yaml:"scope,omitempty"`
-field Rule.Specificity Specificity `yaml:"specificity,omitempty"`
-field Rule.Stopwords []string `yaml:"stopwords,omitempty"`
-field Rule.Tags []string `yaml:"tags,omitempty"`
-field Rule.Title string `yaml:"title,omitempty"`
+field Layout.FallbackType EntityType `yaml:"fallback_type,omitempty" json:"fallback_type,omitempty"`
+field Layout.FallbackValues []Capture `yaml:"fallback_values,omitempty" json:"fallback_values,omitempty"`
+field Layout.Fields map[string]FieldPolicy `yaml:"fields,omitempty" json:"fields,omitempty"`
+field Layout.Format string `yaml:"format,omitempty" json:"format,omitempty"`
+field Layout.OpaqueTokens bool `yaml:"opaque_tokens,omitempty" json:"opaque_tokens,omitempty"`
+field Layout.Parts []LayoutPart `yaml:"parts" json:"parts"`
+field Layout.Value Capture `yaml:"value" json:"value"`
+field LayoutPart.Hide *Hide `yaml:"hide,omitempty" json:"hide,omitempty"`
+field LayoutPart.Keep *KeepCapture `yaml:"keep_capture,omitempty" json:"keep_capture,omitempty"`
+field LayoutPart.Literal *Literal `yaml:"literal,omitempty" json:"literal,omitempty"`
+field Rule.Action RuleAction `yaml:"action" json:"action"`
+field Rule.Allowlist []string `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
+field Rule.Banlist []string `yaml:"banlist,omitempty" json:"banlist,omitempty"`
+field Rule.Boundary Boundary `yaml:"boundary,omitempty" json:"boundary,omitempty"`
+field Rule.Category Category `yaml:"category" json:"category"`
+field Rule.Checks []Check `yaml:"checks,omitempty" json:"checks,omitempty"`
+field Rule.Context Capture `yaml:"context,omitempty" json:"context,omitempty"`
+field Rule.ContextDampeners []string `yaml:"context_dampeners,omitempty" json:"context_dampeners,omitempty"`
+field Rule.Description string `yaml:"description,omitempty" json:"description,omitempty"`
+field Rule.Examples *Examples `yaml:"examples,omitempty" json:"examples,omitempty"`
+field Rule.Field *FieldSelector `yaml:"field,omitempty" json:"field,omitempty"`
+field Rule.Flags []RegexFlag `yaml:"flags,omitempty" json:"flags,omitempty"`
+field Rule.Group string `yaml:"group,omitempty" json:"group,omitempty"`
+field Rule.ID RuleID `yaml:"id" json:"id"`
+field Rule.Keywords []Keyword `yaml:"keywords,omitempty" json:"keywords,omitempty"`
+field Rule.Layout Layout `yaml:"layout" json:"layout"`
+field Rule.MaxInputRunes int `yaml:"max_input_runes,omitempty" json:"max_input_runes,omitempty"`
+field Rule.Merge MergePolicy `yaml:"merge,omitempty" json:"merge,omitempty"`
+field Rule.MinEntropy float64 `yaml:"min_entropy,omitempty" json:"min_entropy,omitempty"`
+field Rule.MinLength int `yaml:"min_length,omitempty" json:"min_length,omitempty"`
+field Rule.NegativeKeywords []string `yaml:"negative_keywords,omitempty" json:"negative_keywords,omitempty"`
+field Rule.Pattern string `yaml:"pattern" json:"pattern"`
+field Rule.Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
+field Rule.Scope Scope `yaml:"scope,omitempty" json:"scope,omitzero"`
+field Rule.Specificity Specificity `yaml:"specificity,omitempty" json:"specificity,omitempty"`
+field Rule.Stopwords []string `yaml:"stopwords,omitempty" json:"stopwords,omitempty"`
+field Rule.Tags []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+field Rule.Tier PriorityTier `yaml:"tier,omitempty" json:"tier,omitempty"`
+field Rule.Title string `yaml:"title,omitempty" json:"title,omitempty"`
 field Scope.Endpoints []string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 field Scope.ExcludePaths []string `yaml:"exclude_paths,omitempty" json:"exclude_paths,omitempty"`
 field Scope.Immutable *bool `yaml:"immutable,omitempty" json:"immutable,omitempty"`
@@ -142,6 +159,7 @@ func DecodeException([]uint8) (Exception, error)
 func DecodeRule([]uint8) (Rule, error)
 func DecodeStrictDocument([]uint8, *T) error
 func Diff(Rule, Rule) (*yaml.Node, error)
+func ExpandWordlists(Rule, map[string][]string) (Rule, error)
 func Load() (Catalog, error)
 func LoadLayers(fs.FS, fs.FS) (Catalog, error)
 func PreserveMultilineText(*yaml.Node)
@@ -171,8 +189,13 @@ method (Examples) MarshalYAML() (any, error)
 method (Exception) Compile(int) (*regexp.Regexp, error)
 method (Exception) MarshalYAML() (any, error)
 method (KeywordBoundary) Description() string
+method (MergePolicy) Description() string
+method (PriorityTier) Description() string
+method (PriorityTier) Rank() int
 method (RegexFlag) Description() string
+method (Rule) EffectiveTier() PriorityTier
 method (Rule) EntityTypes() []EntityType
+method (Rule) HasWordlistRefs() bool
 method (Rule) Validate() error
 method (RuleAction) Description() string
 method (RuleAction) Validate() error
@@ -182,6 +205,7 @@ method (Structure) Description() string
 type AssignmentValue struct
 type Boundary string
 type Capture string
+type Catalog has unexported fields
 type Catalog struct
 type Category string
 type Check struct
@@ -204,6 +228,8 @@ type LayerFile struct
 type Layout struct
 type LayoutPart struct
 type Literal string
+type MergePolicy string
+type PriorityTier string
 type RegexFlag string
 type Rule struct
 type RuleAction string

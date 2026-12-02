@@ -14,20 +14,36 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Document holds a versioned set of complete rule definitions.
+// Document holds a versioned set of complete rule definitions and the
+// wordlists they refer to.
 type Document struct {
-	Version int    `yaml:"version"`
-	Rules   []Rule `yaml:"rules"`
+	Version   int                 `yaml:"version" json:"version"`
+	Wordlists map[string][]string `yaml:"wordlists,omitempty" json:"wordlists,omitempty"`
+	Rules     []Rule              `yaml:"rules" json:"rules"`
 }
 
-const Version = 2
+// Version is the current schema version of a rule file. Version 2 files,
+// written before tiers, priorities and wordlists, load unchanged.
+const Version = 3
 
+// supportedVersion reports whether a rule file of this version loads.
+func supportedVersion(v int) bool { return v == 2 || v == Version }
+
+// Decode reads one document and returns its rules with their wordlist
+// references expanded from the document's own wordlists.
 func Decode(name string, data []byte) ([]Rule, error) {
-	rules, err := decode(data)
+	doc, err := decode(data)
+	if err == nil {
+		for i, r := range doc.Rules {
+			if doc.Rules[i], err = ExpandWordlists(r, doc.Wordlists); err != nil {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return nil, &LayerError{File: name, Err: err}
 	}
-	return rules, nil
+	return doc.Rules, nil
 }
 
 // DecodeStrictDocument reads one YAML document and preserves the distinction
@@ -47,28 +63,31 @@ func DecodeStrictDocument[T any](data []byte, out *T) error {
 	return nil
 }
 
-func decode(data []byte) ([]Rule, error) {
+func decode(data []byte) (Document, error) {
 	var catalog Document
 	if err := DecodeStrictDocument(data, &catalog); err != nil {
-		return nil, err
+		return Document{}, err
 	}
-	if catalog.Version != Version {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidVersion}
+	if !supportedVersion(catalog.Version) {
+		return Document{}, &ConfigError{Kind: ConfigErrorInvalidVersion}
 	}
 	if catalog.Rules == nil {
-		return nil, &ConfigError{Kind: ConfigErrorInvalidRule}
+		return Document{}, &ConfigError{Kind: ConfigErrorInvalidRule}
+	}
+	if err := validateWordlists(catalog.Wordlists); err != nil {
+		return Document{}, err
 	}
 	seen := make(map[domain.RuleID]struct{}, len(catalog.Rules))
 	for _, r := range catalog.Rules {
 		if err := r.Validate(); err != nil {
-			return nil, err
+			return Document{}, err
 		}
 		if _, exists := seen[r.ID]; exists {
-			return nil, &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: r.ID}
+			return Document{}, &ConfigError{Kind: ConfigErrorDuplicateRule, RuleID: r.ID}
 		}
 		seen[r.ID] = struct{}{}
 	}
-	return catalog.Rules, nil
+	return catalog, nil
 }
 
 // yaml.v3's typed decoder coerces some scalar kinds and drops null slice
@@ -171,49 +190,73 @@ type overlayEntry struct {
 	Fields *yaml.Node
 }
 
-func decodeOverlay(data []byte, console bool) ([]overlayEntry, []Exception, error) {
+// overlay is one decoded project layer.
+type overlay struct {
+	entries    []overlayEntry
+	exceptions []Exception
+	wordlists  map[string][]string
+}
+
+func decodeOverlay(data []byte, console bool) (overlay, error) {
+	entries, exceptions, wordlists, err := decodeOverlayParts(data, console)
+	return overlay{entries, exceptions, wordlists}, err
+}
+
+func decodeOverlayParts(data []byte, console bool) ([]overlayEntry, []Exception, map[string][]string, error) {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(&doc); err != nil {
 		if console && errors.Is(err, io.EOF) {
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
+		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
 	}
 	if len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
-		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
+		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" {
-		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a project layer mapping"}
+		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a project layer mapping"}
 	}
 	fields := map[string]*yaml.Node{}
 	for i := 0; i < len(root.Content); i += 2 {
 		k, v := root.Content[i], root.Content[i+1]
-		if k.ShortTag() != "!!str" || fields[k.Value] != nil || (k.Value != "version" && k.Value != "rules" && k.Value != "exceptions") {
-			return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: k.Value, Detail: "unknown or duplicate layer field"}
+		if k.ShortTag() != "!!str" || fields[k.Value] != nil || (k.Value != "version" && k.Value != "rules" && k.Value != "exceptions" && k.Value != "wordlists") {
+			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: k.Value, Detail: "unknown or duplicate layer field"}
 		}
 		fields[k.Value] = v
 	}
-	if v := fields["version"]; v == nil || v.ShortTag() != "!!int" || v.Value != "2" {
-		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
+	if v := fields["version"]; v == nil || v.ShortTag() != "!!int" || v.Value != "2" && v.Value != "3" {
+		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
 	}
 	var exceptions []Exception
 	var err error
 	if node := fields["exceptions"]; node != nil {
 		if exceptions, err = decodeExceptions(node); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+	}
+	var wordlists map[string][]string
+	if node := fields["wordlists"]; node != nil {
+		if path, ok := shapeMismatch(node, reflect.TypeFor[map[string][]string](), "wordlists"); !ok {
+			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: path, Detail: "expected lists of strings"}
+		}
+		if err := node.Decode(&wordlists); err != nil {
+			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "wordlists"}
+		}
+		if err := validateWordlists(wordlists); err != nil {
+			return nil, nil, nil, err
 		}
 	}
 	rules := fields["rules"]
-	if rules == nil && fields["exceptions"] != nil {
-		return nil, exceptions, nil
+	if rules == nil && (fields["exceptions"] != nil || fields["wordlists"] != nil) {
+		return nil, exceptions, wordlists, nil
 	}
 	if rules == nil || rules.Kind != yaml.SequenceNode || rules.ShortTag() != "!!seq" {
-		return nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
+		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
 	}
 	entries, err := decodeOverlayRules(rules, console)
-	return entries, exceptions, err
+	return entries, exceptions, wordlists, err
 }
 
 func decodeOverlayRules(rules *yaml.Node, console bool) ([]overlayEntry, error) {

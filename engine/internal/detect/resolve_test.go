@@ -19,6 +19,8 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}`))
 	}
 	specific := r
 	specific.ID, specific.Specificity = "specific", catalog.SpecificityExplicitContext
+	// Explicit context decides identical coverage between rules of one tier.
+	specific.Tier = catalog.TierVendor
 	specific.Pattern = "INV-42"
 	gated := r
 	gated.ID, gated.MinLength = "gated", 10

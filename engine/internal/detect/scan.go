@@ -54,6 +54,11 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 	if err != nil {
 		return nil, err
 	}
+	if r.slidePattern != nil {
+		if matches, err = r.slide(text, matches, budget); err != nil {
+			return nil, err
+		}
+	}
 	if err := budget.ChargeCandidates(len(matches)); err != nil {
 		return nil, err
 	}
@@ -116,7 +121,7 @@ func (r *compiledRule) addCandidates(text string, match []int, value domain.Span
 	}
 	var group *componentGroup
 	if len(r.layout.parts) > 1 {
-		group = &componentGroup{span: value, order: r.order}
+		group = &componentGroup{span: value, rank: r.rank, rule: r.rule.ID}
 	}
 	for _, part := range r.layout.parts {
 		if part.literal != "" || part.keep != "" {
@@ -127,7 +132,7 @@ func (r *compiledRule) addCandidates(text string, match []int, value domain.Span
 				RuleID: r.rule.ID, Category: r.rule.Category, Type: part.entity, Action: domain.Enforce,
 				Span: part.hiddenSpan(match, value),
 			},
-			group: group, order: r.order,
+			group: group, rank: r.rank,
 			specificity: r.rule.Specificity,
 		}, protected, budget)
 		if err != nil {

@@ -16,36 +16,60 @@ import (
 
 // Rule declares a protection policy over the original bytes of a regex match.
 type Rule struct {
-	ID domain.RuleID `yaml:"id"`
+	ID domain.RuleID `yaml:"id" json:"id"`
 	// Title, Description and Tags describe the rule for people. Detection ignores them.
-	Title       string            `yaml:"title,omitempty"`
-	Description string            `yaml:"description,omitempty"`
-	Tags        []string          `yaml:"tags,omitempty"`
-	Category    domain.Category   `yaml:"category"`
-	Action      domain.RuleAction `yaml:"action"`
-	Scope       Scope             `yaml:"scope,omitempty"`
+	Title       string   `yaml:"title,omitempty" json:"title,omitempty"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	// Group names the family the rule belongs to, such as cloud-ai-keys.
+	Group    string            `yaml:"group,omitempty" json:"group,omitempty"`
+	Category domain.Category   `yaml:"category" json:"category"`
+	Action   domain.RuleAction `yaml:"action" json:"action"`
+	// Tier, Priority and Merge decide overlaps with other rules: the higher
+	// tier wins, then the higher priority. Empty Tier is inferred
+	// (EffectiveTier).
+	Tier     PriorityTier `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Priority int          `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Merge    MergePolicy  `yaml:"merge,omitempty" json:"merge,omitempty"`
+	Scope    Scope        `yaml:"scope,omitempty" json:"scope,omitzero"`
 	// Field makes this a field rule: it checks one whole value, chosen by the
 	// JSON member that holds it or by its structure, instead of searching text.
-	Field            *FieldSelector `yaml:"field,omitempty"`
-	Pattern          string         `yaml:"pattern"`
-	Flags            []RegexFlag    `yaml:"flags,omitempty"`
-	Boundary         Boundary       `yaml:"boundary,omitempty"`
-	Layout           Layout         `yaml:"layout"`
-	Context          Capture        `yaml:"context,omitempty"`
-	Specificity      Specificity    `yaml:"specificity,omitempty"`
-	Keywords         []Keyword      `yaml:"keywords,omitempty"`
-	NegativeKeywords []string       `yaml:"negative_keywords,omitempty"`
-	MinLength        int            `yaml:"min_length,omitempty"`
-	MinEntropy       float64        `yaml:"min_entropy,omitempty"`
-	MaxInputRunes    int            `yaml:"max_input_runes,omitempty"`
-	Banlist          []string       `yaml:"banlist,omitempty"`
-	Stopwords        []string       `yaml:"stopwords,omitempty"`
-	Allowlist        []string       `yaml:"allowlist,omitempty"`
-	ContextDampeners []string       `yaml:"context_dampeners,omitempty"`
-	Checks           []Check        `yaml:"checks,omitempty"`
+	Field            *FieldSelector `yaml:"field,omitempty" json:"field,omitempty"`
+	Pattern          string         `yaml:"pattern" json:"pattern"`
+	Flags            []RegexFlag    `yaml:"flags,omitempty" json:"flags,omitempty"`
+	Boundary         Boundary       `yaml:"boundary,omitempty" json:"boundary,omitempty"`
+	Layout           Layout         `yaml:"layout" json:"layout"`
+	Context          Capture        `yaml:"context,omitempty" json:"context,omitempty"`
+	Specificity      Specificity    `yaml:"specificity,omitempty" json:"specificity,omitempty"`
+	Keywords         []Keyword      `yaml:"keywords,omitempty" json:"keywords,omitempty"`
+	NegativeKeywords []string       `yaml:"negative_keywords,omitempty" json:"negative_keywords,omitempty"`
+	MinLength        int            `yaml:"min_length,omitempty" json:"min_length,omitempty"`
+	MinEntropy       float64        `yaml:"min_entropy,omitempty" json:"min_entropy,omitempty"`
+	MaxInputRunes    int            `yaml:"max_input_runes,omitempty" json:"max_input_runes,omitempty"`
+	Banlist          []string       `yaml:"banlist,omitempty" json:"banlist,omitempty"`
+	Stopwords        []string       `yaml:"stopwords,omitempty" json:"stopwords,omitempty"`
+	Allowlist        []string       `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
+	ContextDampeners []string       `yaml:"context_dampeners,omitempty" json:"context_dampeners,omitempty"`
+	Checks           []Check        `yaml:"checks,omitempty" json:"checks,omitempty"`
 	// Examples are texts the rule must find or must leave alone. The catalog
 	// does not load while one of them fails.
-	Examples *Examples `yaml:"examples,omitempty"`
+	Examples *Examples `yaml:"examples,omitempty" json:"examples,omitempty"`
+}
+
+// EffectiveTier is the declared tier, or the tier the rule shape implies: a
+// structured grammar or a field selector is structured, keywords or explicit
+// context are contextual, any other pattern is vendor.
+func (r Rule) EffectiveTier() PriorityTier {
+	switch {
+	case r.Tier != TierInferred:
+		return r.Tier
+	case r.Layout.Format != "" || r.Field != nil:
+		return TierStructured
+	case r.Specificity == SpecificityExplicitContext || len(r.Keywords) > 0:
+		return TierContextual
+	default:
+		return TierVendor
+	}
 }
 
 // Scope limits a rule to selected request endpoints and field paths.
@@ -73,8 +97,8 @@ type FieldSelector struct {
 
 // Examples pin the behaviour of a rule on its own, without the rest of the catalog.
 type Examples struct {
-	Match []string `yaml:"match,omitempty"`
-	Skip  []string `yaml:"skip,omitempty"`
+	Match []string `yaml:"match,omitempty" json:"match,omitempty"`
+	Skip  []string `yaml:"skip,omitempty" json:"skip,omitempty"`
 }
 
 const (
@@ -98,6 +122,19 @@ func validTag(t string) bool {
 	return true
 }
 
+// validGroup accepts a short lowercase identifier: [a-z0-9_-]{1,64}.
+func validGroup(g string) bool {
+	if g == "" || len(g) > 64 {
+		return false
+	}
+	for _, c := range g {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate checks semantics that do not require compiling the regular expression.
 func (r Rule) Validate() error {
 	invalid := func(field string) error {
@@ -112,6 +149,14 @@ func (r Rule) Validate() error {
 		return invalid("description")
 	case len(r.Tags) > maxTags:
 		return invalid("tags")
+	case r.Group != "" && !validGroup(r.Group):
+		return invalid("group")
+	case r.Tier.Description() == "":
+		return invalid("tier")
+	case r.Priority < MinPriority || r.Priority > MaxPriority:
+		return invalid("priority")
+	case r.Merge.Description() == "":
+		return invalid("merge")
 	case r.Category != domain.CategoryPII && r.Category != domain.CategorySecrets:
 		return invalid("category")
 	case r.Action.Validate() != nil:
@@ -220,13 +265,15 @@ func (f *FieldSelector) problem() string {
 }
 
 type AssignmentValue struct {
-	MinWidth int `yaml:"min_width"`
-	MaxWidth int `yaml:"max_width"`
+	MinWidth int `yaml:"min_width" json:"min_width"`
+	MaxWidth int `yaml:"max_width" json:"max_width"`
 }
 
+// Check names a check. In YAML a check is its ID, or a mapping for the one
+// check with parameters; in JSON it is an object with the ID.
 type Check struct {
-	ID              CheckID
-	AssignmentValue *AssignmentValue
+	ID              CheckID          `json:"id"`
+	AssignmentValue *AssignmentValue `json:"assignment_value,omitempty"`
 }
 
 func (c Check) valid() bool {

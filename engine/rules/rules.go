@@ -84,10 +84,37 @@ type (
 	Literal         = catalog.Literal
 	Capture         = catalog.Capture
 	LayerFile       = catalog.LayerFile
+	PriorityTier    = catalog.PriorityTier
+	MergePolicy     = catalog.MergePolicy
 )
 
-// Version is the schema version of a rule file (Document.Version).
+// Version is the schema version of a rule file (Document.Version). Files of
+// version 2 load too.
 const Version = catalog.Version
+
+// Priority tiers decide overlaps first (Rule.Tier). The inferred tier is
+// structured for grammars and field rules, contextual for rules with
+// keywords or explicit context, vendor otherwise.
+const (
+	TierInferred   = catalog.TierInferred
+	TierStructured = catalog.TierStructured
+	TierVendor     = catalog.TierVendor
+	TierContextual = catalog.TierContextual
+	TierGeneric    = catalog.TierGeneric
+)
+
+// Merge policies (Rule.Merge).
+const (
+	MergeDefault = catalog.MergeDefault
+	MergeAuto    = catalog.MergeAuto
+	MergeNone    = catalog.MergeNone
+)
+
+// Bounds of Rule.Priority, the tie-breaker within a tier.
+const (
+	MinPriority = catalog.MinPriority
+	MaxPriority = catalog.MaxPriority
+)
 
 // Captures a layout can hide.
 const (
@@ -166,6 +193,7 @@ const (
 	ConfigErrorDuplicateRule    = catalog.ConfigErrorDuplicateRule
 	ConfigErrorMissingRule      = catalog.ConfigErrorMissingRule
 	ConfigErrorExample          = catalog.ConfigErrorExample
+	ConfigErrorUnknownWordlist  = catalog.ConfigErrorUnknownWordlist
 )
 
 // Load returns the built-in catalog.
@@ -179,6 +207,12 @@ func LoadLayers(builtin, extra fs.FS) (Catalog, error) { return catalog.LoadLaye
 // excluded names.
 func ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error) {
 	return catalog.ReadLayers(extra, excluded...)
+}
+
+// ExpandWordlists replaces the "$name" entries of a rule's lists with the
+// words of the named wordlists.
+func ExpandWordlists(r Rule, lists map[string][]string) (Rule, error) {
+	return catalog.ExpandWordlists(r, lists)
 }
 
 // DecodeRule decodes one rule definition strictly.

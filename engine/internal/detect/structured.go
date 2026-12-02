@@ -99,7 +99,7 @@ func (r *compiledRule) addStructured(text string, value domain.Span, all []candi
 	layout := r.layout.structured
 	raw := text[value.Start:value.End]
 	parts, ok := splitStructured(layout, raw)
-	prototype := candidate{order: r.order, specificity: r.rule.Specificity, finding: domain.Finding{RuleID: r.rule.ID, Action: domain.Enforce}}
+	prototype := candidate{rank: r.rank, specificity: r.rule.Specificity, finding: domain.Finding{RuleID: r.rule.ID, Action: domain.Enforce}}
 	if !ok {
 		if layout.FallbackType == "" {
 			return all, nil
@@ -112,7 +112,7 @@ func (r *compiledRule) addStructured(text string, value domain.Span, all []candi
 	if err := budget.ChargeCandidates(len(parts) + 1); err != nil {
 		return nil, err
 	}
-	group := &componentGroup{span: value, order: r.order}
+	group := &componentGroup{span: value, rank: r.rank, rule: r.rule.ID}
 	prototype.group = group
 	// Retain the geometry even when every field is already masked or allowed.
 	all = append(all, candidate{group: group})
