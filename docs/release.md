@@ -223,6 +223,27 @@ GOWORK=off go mod tidy && GOWORK=off go build ./... && GOWORK=off go test -p 1 .
   Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
 - Корень (прокси) не тегирован — решение владельца (шаг 4).
 
+## Выпуск v0.1.2 (2 декабря 2026)
+
+Выпуск улучшений журнала метаданных, статусов обменов и опционального сохранения входа в портале (PR #29, merge `443d594`). Модуль `engine` не менялся и остаётся на `engine/v0.1.1`.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.1.1` (без изменений) | `631af2a` | `h1:PnBYrQJS4o7pmSRzpIEpHXmsy3bLBWLftzog8t6wXYs=` |
+| `console` | `console/v0.1.2` | `443d594` (слияние #29) | `h1:yaG615KRLIqqSJwkjHIgSidylJhBnwR0k4lafApL2pY=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.1.2` | `dbef753` | `h1:hojG0B8dFkRSukGlbeoQNiFQvaCmPfNBM8DLtrzBKx0=` |
+
+- `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git; внешний
+  модуль собирает `console/...` от v0.1.2 без `replace`. `console` и
+  `plugins/cliproxy` с `GOWORK=off` от опубликованных версий: tidy, сборка и
+  `go test -p 1` зелёные.
+- Артефакт `llm-guard-v0.1.2.so` (GitHub Release `plugins/cliproxy/v0.1.2`):
+  SHA-256 `da9e68ff181b9c5585f73bef1a1a3659aad498211a735024d9759a19d29f8af4`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=dbef753…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- Корень (прокси) не тегирован — решение владельца (шаг 4).
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
