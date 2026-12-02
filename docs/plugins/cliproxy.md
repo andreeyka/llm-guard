@@ -1,6 +1,6 @@
 # Плагин llm-guard для CLIProxyAPI
 
-Модуль `github.com/andreeyka/llm-guard/plugins/cliproxy` — c-shared плагин для CLIProxyAPI (CPA) v8.1.8, linux/amd64. Он маскирует секреты и персональные данные в запросах к моделям через публичный API движка `engine/` ([контракт](../engine/contract.md)) и восстанавливает их в ответах, в том числе потоковых.
+Модуль `github.com/andreeyka/llm-guard/plugins/cliproxy` — c-shared плагин для CLIProxyAPI (CPA) v8.1.8 (`linux/amd64`, `darwin/arm64`, `darwin/amd64`). Он маскирует секреты и персональные данные в запросах к моделям через публичный API движка `engine/` ([контракт](../engine/contract.md)) и восстанавливает их в ответах, в том числе потоковых.
 
 Статус: плагин работает на настоящем движке (потоки S7 и S12). С конфигурацией по умолчанию он компилирует встроенный каталог правил с `engine.DefaultBudget()`. На стоковом и патченном CPA провайдер видит маркеры, клиент получает исходные значения во всех четырёх протоколах, буферно и в потоке.
 
@@ -139,12 +139,17 @@ CPA отдаёт `static/management.html` рядом с конфигом (или
 
 ```sh
 cd plugins/cliproxy
-scripts/build.sh llm-guard.so      # c-shared + linker version script exports.map
-install -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
+scripts/build.sh                   # linux -> llm-guard.so, macOS -> llm-guard.dylib
+# Linux:
+install -D -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
+# macOS (Apple Silicon / Intel):
+# install -D -m 0644 llm-guard.dylib /srv/cpa/plugins/darwin/$(go env GOARCH)/llm-guard.dylib
 install -d -m 0700 /srv/llm-guard            # data_dir: ключ маркеров, слои правил
 ```
 
-`scripts/build.sh` — единственная продовая сборка. Сборка воспроизводима: тот же коммит и та же версия Go дают побайтно одинаковый `.so` в любом каталоге (`-trimpath`, пустой Go build ID). Плагин статически включает SQLite (постоянная история S10). Version script `exports.map` оставляет экспортированным только `cliproxy_plugin_init`, а скрипт проверяет через `nm -D`, что не экспортируется ни один `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA.
+`scripts/build.sh` — единственная продовая сборка (на Linux использует version script `exports.map` и `nm -D`, на macOS — `-Wl,-S,-exported_symbol,_cliproxy_plugin_init` и `nm -gU`). Сборка воспроизводима (`-trimpath`, пустой Go build ID) и статически включает SQLite (постоянная история S10), не экспортируя ни одного символа `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA. При загрузке `.dylib` через браузер на macOS перед запуском снимите карантин: `xattr -d com.apple.quarantine llm-guard*.dylib`.
+
+На GitHub Actions workflow `.github/workflows/release-plugin.yml` при публикации тега `plugins/cliproxy/v*` (или ручном `workflow_dispatch`) автоматически собирает и прикладывает к GitHub Release артефакты для `linux/amd64`, `darwin/arm64` и `darwin/amd64` (прямые `.so`/`.dylib` + архивы `llm-guard_<ver>_<os>_<arch>.zip` и `checksums.txt` для CPA Plugin Store).
 
 Затем добавьте секцию `plugins.configs.llm-guard` (см. «Конфигурация») и перезапустите CPA или дождитесь перечитывания конфига. Модуль требует `github.com/router-for-me/CLIProxyAPI/v8 v8.1.8`; движок и консоль подключаются через `go.work` в корне репозитория при разработке и опубликованными версиями модулей в выпуске ([docs/release.md](../release.md)).
 
