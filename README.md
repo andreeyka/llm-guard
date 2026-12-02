@@ -121,8 +121,7 @@ llm-guard rules import-gitleaks -o gitleaks.yaml gitleaks.toml
 [docs/release.md](docs/release.md). Тесты запускаются в каждом
 модуле отдельно (`go test ./...` в `engine/`, `console/`, `plugins/cliproxy/` и
 в корне). Контракты: [движок](docs/engine/contract.md),
-[консоль](docs/console/contract.md). Ломающие изменения относительно прежней
-версии — в [MIGRATION.md](MIGRATION.md).
+[консоль](docs/console/contract.md).
 
 ## Плагин для CLIProxyAPI
 
@@ -212,7 +211,6 @@ NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
 | [Подключение клиентов](docs/clients.md) | Codex, Claude Code, постоянная настройка, проверка, частые ошибки |
 | [Сертификаты](docs/certificates.md) | MITM CA и сертификат сервера: что это, где берутся, как обновляются |
 | [Конфигурация](docs/configuration.md) | все параметры, `bootstrap`, rule-sets, политика `policy.db`, журнал |
-| [Миграция](MIGRATION.md) | ломающие изменения, конфигурация «было → стало», решения владельца |
 | [Движок](docs/engine/contract.md) | публичный API `engine` и `engine/rules`, схема правил v3, гарантии и коды отказа |
 | [Консоль](docs/console/contract.md) | Portal API v2, `policyctl`/`policystore`/`ruleset`, входы L/M/S, [постоянная история](docs/console/state.md) |
 | [Плагин CPA](docs/plugins/cliproxy.md) | развёртывание с чистого checkout, конфигурация, портал, стенд |
