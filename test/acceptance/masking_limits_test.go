@@ -22,8 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -64,8 +66,16 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 		paths += fmt.Sprintf("  - {id: %s, url: '%s%s', format: %s}\n", op[0], up.URL, op[1], op[2])
 	}
 	must(t, os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(paths), 0600))
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	catalog, err := endpoints.Load(endpoints.Builtin, os.DirFS(dir))
 	must(t, err)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	must(t, os.Mkdir(dataDir, 0o700))
+	sec := cfg.Bootstrap.Security()
+	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir, Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true},
+		Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t), Mode: cfg.Bootstrap.Mode, MaskStyle: cfg.Bootstrap.MaskStyle, Security: &sec},
+		Budget:    cfg.Budget(), Capture: guard.JournalCapture(originals, true)})
+	must(t, err)
+	t.Cleanup(func() { ctl.Close() })
 	s, err := journal.Open(filepath.Join(t.TempDir(), "db"), time.Hour, time.Now)
 	must(t, err)
 	t.Cleanup(func() {
@@ -81,7 +91,7 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 	})
 	history, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour})
 	must(t, err)
-	a, err := guard.New(cfg, m, make([]byte, 32), guard.Services{State: history, Journal: journal.NewSink(w), Fingerprinter: w.Fingerprinter(),
+	a, err := guard.New(cfg, ctl, catalog, make([]byte, 32), guard.Services{State: history, Journal: journal.NewSink(w), Fingerprinter: w.Fingerprinter(),
 		Capture: guard.JournalCapture(originals, true)})
 	must(t, err)
 	t.Cleanup(a.Close)
@@ -172,7 +182,7 @@ func TestMaskingLimitsTLS(t *testing.T) {
 		for _, originals := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/originals=%t", policy, originals), func(t *testing.T) {
 				var calls atomic.Int32
-				s := newLimitsTLS(t, "on_unsupported: "+policy+"\n"+strings.Replace(acceptanceWorkProfile, "max_occurrences: 65536", "max_occurrences: 2", 1), originals, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s := newLimitsTLS(t, "bootstrap: {on_unsupported: "+policy+"}\n"+strings.Replace(acceptanceWorkProfile, "max_occurrences: 65536", "max_occurrences: 2", 1), originals, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
 					in, err := io.ReadAll(r.Body)
 					if err != nil {
@@ -266,7 +276,7 @@ func TestMaskingLimitsTLSProviderPaths(t *testing.T) {
 		t.Run(fmt.Sprintf("originals=%t", originals), func(t *testing.T) {
 			var calls atomic.Int32
 			var remembered atomic.Value
-			s := newLimitsTLS(t, "trusted_client: synthetic\non_unsupported: block\n"+acceptanceWorkProfile, originals, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := newLimitsTLS(t, "trusted_client: synthetic\nbootstrap: {on_unsupported: block}\n"+acceptanceWorkProfile, originals, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				body, err := io.ReadAll(r.Body)
 				if err != nil {

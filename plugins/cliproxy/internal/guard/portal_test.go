@@ -73,7 +73,7 @@ func TestPortalRegistrationAndLifecycle(t *testing.T) {
 	if err != nil || response.StatusCode != 200 {
 		t.Fatal(response, err)
 	}
-	address := "http://" + m.listener.Addr().String() + "/api/v1/status?schema=1&instance_id=test"
+	address := "http://" + m.listener.Addr().String() + "/api/status?schema=1&instance_id=test"
 	resp, e := http.Get(address)
 	if e != nil {
 		t.Fatal(e)
@@ -259,46 +259,53 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	}
 	found := false
 	for _, op := range caps.Operations {
-		found = found || op == console.OpRulesActions
+		found = found || op == console.OpRulesAction
 	}
 	if !found {
 		t.Fatal("write service not installed")
 	}
-	beforeStyle := call("GET", "status", nil)
-	if !strings.Contains(string(beforeStyle.Body), `"mask_style":"classic"`) {
-		t.Fatal("missing initial mask style", string(beforeStyle.Body))
+	status := call("GET", "status", nil)
+	if !strings.Contains(string(status.Body), `"mask_style":"classic"`) || !strings.Contains(string(status.Body), `"host_kind":"cliproxy"`) ||
+		!strings.Contains(string(status.Body), `"supports_model_routes":true`) || !strings.Contains(string(status.Body), `"rule_control":true`) {
+		t.Fatal("status", string(status.Body))
 	}
-	style := mustJSON(console.MaskStyleRequest{Meta: console.Meta{Schema: 1, InstanceID: "test"}, ExpectedStyle: "classic", Style: "enhanced"})
-	call("PUT", "mask-style", style)
+	ctl := h.p.Controller()
+	mutation := func(rev int64, extra map[string]any) []byte {
+		body := map[string]any{"schema": 1, "instance_id": "test", "expected_revision": rev, "note": map[string]string{"reason": "portal integration"}}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return mustJSON(body)
+	}
+	call("PUT", "policy/mode", mutation(ctl.Current().Revision, map[string]any{"mode": "mask", "mask_style": "aliases"}))
 	before := h.p.Status().Revision
-	body := mustJSON(map[string]any{"schema": 1, "instance_id": "test", "expected_revision": h.p.Rules().Snapshot().Revision, "rules": []string{"github_token"}, "action": "disabled", "note": map[string]string{"reason": "portal integration"}})
-	call("PUT", "rule-actions", body)
+	call("PUT", "rules/action", mutation(ctl.Current().Revision, map[string]any{"rules": []string{"github_token"}, "action": "disabled"}))
 	if h.p.Status().Revision == before {
 		t.Fatal("engine did not publish portal edit")
 	}
-	afterStyle := call("GET", "status", nil)
-	if !strings.Contains(string(afterStyle.Body), `"mask_style":"enhanced"`) {
-		t.Fatal("rule edit reset the mask style", string(afterStyle.Body))
+	status = call("GET", "status", nil)
+	if !strings.Contains(string(status.Body), `"mask_style":"aliases"`) {
+		t.Fatal("rule edit reset the mask style", string(status.Body))
 	}
-	out = call("GET", "rule-history", nil)
-	if !strings.Contains(string(out.Body), `"subject":"cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {
+	out = call("GET", "policy/revisions", nil)
+	if !strings.Contains(string(out.Body), `"actor":"M:cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {
 		t.Fatal("missing verified audit", string(out.Body))
 	}
-	before = h.p.Rules().Snapshot().Revision
+	// A publication the engines refuse is not acknowledged and leaves the
+	// policy as it was.
+	rev := ctl.Current().Revision
 	re := h.p.runtime().eng.(*realEngine)
-	if err := re.e.Close(context.Background()); err != nil {
+	if err := re.engines.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	body = mustJSON(map[string]any{"schema": 1, "instance_id": "test", "expected_revision": before, "rules": []string{"github_token"}, "action": "enforce", "note": map[string]string{"reason": "rejected publication"}})
-	failed, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "PUT", Path: "/v0/management/llm-guard/rule-actions", Headers: http.Header{"Content-Type": {"application/json"}}, Body: body})
-	if !ok || failed.StatusCode < 400 || h.p.Rules().Snapshot().Revision != before {
+	failed, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "PUT", Path: "/v0/management/llm-guard/rules/action", Headers: http.Header{"Content-Type": {"application/json"}},
+		Body: mutation(rev, map[string]any{"rules": []string{"github_token"}, "action": "enforce"})})
+	if !ok || failed.StatusCode < 400 || ctl.Current().Revision != rev {
 		t.Fatal("failed publication acknowledged", failed)
 	}
-	out = call("GET", "rule-history", nil)
-	if !strings.Contains(string(out.Body), `"outcome":"failed"`) || !strings.Contains(string(out.Body), "rejected publication") {
-		t.Fatal("failure missing from audit", string(out.Body))
+	if r, _ := ctl.Current().CatalogMeta.Rule("github_token"); r.EffectiveAction != "disabled" {
+		t.Fatal("failed publication changed the catalog")
 	}
-
 }
 
 func (j portalJournal) EmitDurable(context.Context, engine.Event) error { return nil }
@@ -368,7 +375,7 @@ func TestPortalReplacementAfterDrainTimeout(t *testing.T) {
 	if next == nil || next == old || next.isDraining() {
 		t.Fatal("replacement stayed unavailable")
 	}
-	req, _ := http.NewRequest("GET", "http://"+next.listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+	req, _ := http.NewRequest("GET", "http://"+next.listener.Addr().String()+"/api/status?schema=1&instance_id=test", nil)
 	req.Header.Set("Authorization", "Bearer "+strings.Repeat("b", 32))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -487,7 +494,7 @@ func TestPortalStockSelfCheckCoversEveryRoute(t *testing.T) {
 			mount = m
 			switch kind {
 			case "management":
-				target = "/v0/management/llm-guard/rule-actions"
+				target = "/v0/management/llm-guard/rules/action"
 			case "ticket":
 				target = "/v0/management/llm-guard/ticket"
 			case "last_asset":

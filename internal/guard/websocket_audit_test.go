@@ -21,8 +21,8 @@ func TestWebSocketPassedUpgradeDelivery(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/pass=%v", path, pass), func(t *testing.T) {
 				a, rec := recordedAddon(t, func(c *config.Config) {
 					if pass {
-						c.Unsupported = "pass"
-						c.FileOperations = "allow"
+						c.Bootstrap.OnUnsupported = "pass"
+						c.Bootstrap.FileOperations = "allow"
 					}
 				})
 				f := flowFor(path, "")

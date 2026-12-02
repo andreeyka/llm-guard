@@ -27,10 +27,55 @@ tls:
   acme_ip:
     # Replace with the server's public IP; documentation-range addresses are rejected.
     ip: 203.0.113.10            # public IP for the certificate
-mode: mask
-mask_style: classic
-on_unsupported: block
-provider_credentials: block     # no credential the provider uses itself (MCP tokens) leaves in a body
+# Rule-sets: every rule comes from signed rule-sets (and rules made in the
+# console). They seed an empty policy.db; afterwards manage them in the console
+# (Rule-sets) or with `llm-guard rulesets`. Without an enabled rule-set that
+# loads and verifies the proxy refuses to start: there is no built-in fallback.
+# The repository is private: export a GitHub token with read access as
+# LLM_GUARD_RULES_TOKEN. Verified artifacts are cached under data_dir, so
+# restarts work offline.
+data_dir: /var/lib/llm-guard/data
+rulesets:
+  - id: core-secrets
+    type: remote
+    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-ru
+    type: remote
+    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-ru.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-global
+    type: remote
+    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-global.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-infra-geo
+    type: remote
+    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-infra-geo.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: saas-gitleaks
+    type: remote
+    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/saas-gitleaks.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: false
+bootstrap:                      # seeds an empty policy.db; the console owns these afterwards
+  mode: mask
+  mask_style: classic           # classic | aliases
+  on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
+  provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body
 ca_dir: /var/lib/llm-guard/ca
 # One owner per proxy: every request through it continues the history of
 # this client name. Run a proxy per person; never share one trusted_client.

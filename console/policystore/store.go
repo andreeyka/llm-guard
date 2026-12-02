@@ -79,8 +79,9 @@ type RevisionRecord struct {
 
 // Store keeps the runtime policy as immutable revisions in SQLite.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db   *sql.DB
+	now  func() time.Time
+	seed *RuntimePolicy
 }
 
 // Option configures Open.
@@ -88,6 +89,16 @@ type Option func(*Store)
 
 // WithClock replaces time.Now for revision timestamps.
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
+
+// WithSeedPolicy replaces DefaultPolicy as revision 1 of an empty database
+// (for example to subscribe the bootstrap rule-sets). It has no effect on a
+// database that already has revisions; the seed must pass Validate.
+func WithSeedPolicy(p RuntimePolicy) Option {
+	return func(s *Store) {
+		seed := p.Clone()
+		s.seed = &seed
+	}
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS policy_revisions (
@@ -158,7 +169,15 @@ func (s *Store) init(ctx context.Context) error {
 	if n > 0 {
 		return nil
 	}
-	if _, err := s.insert(ctx, tx, 0, ActorSeed, "initial policy", KindSeed, 0, DefaultPolicy()); err != nil {
+	seed := DefaultPolicy()
+	if s.seed != nil {
+		seed = s.seed.Clone()
+		normalize(&seed)
+		if err := Validate(seed); err != nil {
+			return err
+		}
+	}
+	if _, err := s.insert(ctx, tx, 0, ActorSeed, "initial policy", KindSeed, 0, seed); err != nil {
 		return err
 	}
 	return tx.Commit()

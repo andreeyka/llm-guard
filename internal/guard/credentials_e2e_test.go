@@ -66,9 +66,9 @@ func TestProviderCredentialsReachProviderNotJournal(t *testing.T) {
 			}
 			defer store.Close()
 			w := journal.NewWriter(store, true, true)
-			source := "provider_credentials: " + strings.TrimSuffix(policy, "_pass")
+			source := "bootstrap: {provider_credentials: " + strings.TrimSuffix(policy, "_pass") + "}"
 			if policy == "block_pass" {
-				source += "\non_unsupported: pass"
+				source = "bootstrap: {provider_credentials: block, on_unsupported: pass}"
 			}
 			provider := newRecordingProvider(t)
 			a := guardWithEndpoint(t, source, provider, w)

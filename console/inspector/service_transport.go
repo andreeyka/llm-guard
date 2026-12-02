@@ -38,22 +38,27 @@ func bind[Req, Resp any](f func(context.Context, Req) (Resp, error)) func(contex
 // ticket operations belong to identity adapters, not to these services.
 func (s *Services) operations() map[console.Operation]operation {
 	calls := map[console.Operation]func(context.Context, func(any) error) (any, error){
-		console.OpHealthStatus: bind(s.Status), console.OpHealthRuleStatus: bind(s.RuleStatus), console.OpAlertsList: bind(s.Alerts),
-		console.OpMaskStyleSet:    bind(s.SetMaskStyle),
-		console.OpCapabilitiesGet: bind(s.Capabilities),
-		console.OpJournalStats:    bind(s.RequestSizeStats), console.OpJournalFacets: bind(s.Facets), console.OpJournalFlows: bind(s.Flows),
+		console.OpHealthStatus: bind(s.Status), console.OpAlertsList: bind(s.Alerts), console.OpCapabilitiesGet: bind(s.Capabilities),
+		console.OpJournalStats: bind(s.RequestSizeStats), console.OpJournalFacets: bind(s.Facets), console.OpJournalFlows: bind(s.Flows),
 		console.OpJournalFlow: bind(s.Flow), console.OpJournalBody: bind(s.Body), console.OpJournalConversation: bind(s.Conversation),
 		console.OpJournalHits: bind(s.Hits), console.OpJournalRuleVersion: bind(s.RuleVersion), console.OpJournalSnippet: bind(s.HitSnippet),
-		console.OpRulesCatalog: bind(s.Catalog), console.OpRulesSchema: bind(s.Schema), console.OpRulesSource: bind(s.Source),
-		console.OpRulesDraft: bind(s.Draft), console.OpRulesValidate: bind(s.Validate), console.OpRulesExamples: bind(s.Examples),
-		console.OpRulesBacktest: bind(s.Backtest), console.OpRulesAction: bind(s.SetActions), console.OpRulesActions: bind(s.SetActions),
-		console.OpRulesSave: bind(s.Save), console.OpRulesDelete: bind(s.Delete), console.OpRulesReload: bind(s.Reload),
-		console.OpRulesExceptions: bind(s.Exceptions), console.OpRulesExceptionAdd: bind(s.AddException), console.OpRulesExceptionRemove: bind(s.RemoveException),
-		console.OpRulesPackPreview: bind(s.PackPreview), console.OpRulesPackApply: bind(s.PackApply), console.OpRulesPackRollback: bind(s.PackRollback),
-		console.OpRulesPromotePreview: bind(s.PromotePreview), console.OpRulesPromoteCommit: bind(s.PromoteCommit),
-		console.OpRulesHistory: bind(s.History), console.OpRulesAudit: bind(s.Audit),
 		console.OpAnalyticsRule: bind(s.RuleAnalytics), console.OpAnalyticsReport: bind(s.Report), console.OpAnalyticsCosts: bind(s.Costs),
 		console.OpVerdictsSet: bind(s.SetVerdict), console.OpVerdictsList: bind(s.MarkedValues),
+
+		console.OpPolicyGet: bind(s.Policy), console.OpPolicyModeSet: bind(s.SetMode), console.OpPolicySecuritySet: bind(s.SetSecurity),
+		console.OpPolicyProfileActivate: bind(s.ActivateProfile), console.OpPolicyProfileSave: bind(s.SaveProfile),
+		console.OpPolicyProfileDelete: bind(s.DeleteProfile), console.OpPolicyRoutesSet: bind(s.SetRoutes),
+		console.OpPolicyRevisions: bind(s.Revisions), console.OpPolicyRevisionDiff: bind(s.RevisionDiff), console.OpPolicyRollback: bind(s.Rollback),
+		console.OpPolicyExport: bind(s.Export), console.OpPolicyImport: bind(s.Import),
+		console.OpRuleSetsList: bind(s.RuleSets), console.OpRuleSetsUpsert: bind(s.UpsertRuleSet), console.OpRuleSetsDelete: bind(s.DeleteRuleSet),
+		console.OpRuleSetsCheck: bind(s.CheckRuleSets), console.OpRuleSetsPreview: bind(s.PreviewRuleSet), console.OpRuleSetsApply: bind(s.ApplyRuleSet),
+		console.OpRuleSetsRollback: bind(s.RollbackRuleSet), console.OpRuleSetsManifest: bind(s.RuleSetManifest),
+		console.OpRulesCatalog: bind(s.Catalog), console.OpRulesGroupAction: bind(s.SetGroupAction), console.OpRulesAction: bind(s.SetRuleAction),
+		console.OpRulesHealth: bind(s.RulesHealth),
+		console.OpBuilderMeta: bind(s.BuilderMeta), console.OpBuilderList: bind(s.CustomRules), console.OpBuilderGet: bind(s.CustomRule),
+		console.OpBuilderPreview: bind(s.PreviewCustomRule), console.OpBuilderBacktest: bind(s.BacktestCustomRule),
+		console.OpBuilderSave: bind(s.SaveCustomRule), console.OpBuilderDelete: bind(s.DeleteCustomRule),
+		console.OpExceptionsList: bind(s.Exceptions), console.OpExceptionsSave: bind(s.SaveException), console.OpExceptionsDelete: bind(s.DeleteException),
 	}
 	out := map[console.Operation]operation{}
 	for _, r := range console.Routes {
@@ -140,9 +145,8 @@ func decodeOperation(r console.Route, query map[string][]string, body json.RawMe
 	return nil
 }
 
-// pathAdapter maps a former path identifier whose DTO field is not a
-// top-level field of the same name: a single-rule action is a list of one,
-// a verdict names its rule inside the verdict. A body value that differs from
+// pathAdapter maps a query identifier whose DTO field is not a top-level
+// field of the same name: a verdict names its rule inside the verdict. A body value that differs from
 // the query is a conflict, never silently overridden.
 type pathAdapter struct {
 	param string
@@ -152,14 +156,6 @@ type pathAdapter struct {
 var errConflict = errors.New("given in query and body with different values")
 
 var pathAdapters = map[console.Operation]pathAdapter{
-	console.OpRulesAction: {param: "rule", set: func(into any, rule string) error {
-		req := into.(*console.ActionsRequest)
-		if len(req.Rules) > 0 && (len(req.Rules) != 1 || req.Rules[0] != rule) {
-			return errConflict
-		}
-		req.Rules = []string{rule}
-		return nil
-	}},
 	console.OpVerdictsSet: {param: "rule", set: func(into any, rule string) error {
 		req := into.(*console.VerdictRequest)
 		if req.Verdict.Rule != "" && req.Verdict.Rule != rule {

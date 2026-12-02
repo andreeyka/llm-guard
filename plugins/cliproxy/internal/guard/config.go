@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"github.com/andreeyka/llm-guard/console/policystore"
+	"github.com/andreeyka/llm-guard/console/ruleset"
 	"github.com/andreeyka/llm-guard/engine"
 	"gopkg.in/yaml.v3"
 )
@@ -36,42 +36,61 @@ type Config struct {
 	ID string `yaml:"id"`
 	// Tenant is the trusted history tenant of this CPA instance.
 	Tenant string `yaml:"tenant"`
-	// Mode is the engine processing mode: mask, redact or observe.
-	Mode engine.Mode `yaml:"mode"`
-	// DataDir holds plugin state (marker key, relative rule layers). Absolute only.
+	// DataDir holds plugin state: the marker key, the control plane
+	// (policy.db and the verified rule-set cache rulesets/). Absolute only.
 	DataDir string `yaml:"data_dir"`
+	// RuleSets are the rule-set subscriptions an empty policy.db starts with.
+	// Rules come only from rule-sets and console custom rules: without an
+	// enabled rule-set that verifies the plugin refuses all traffic.
+	RuleSets []ruleset.Subscription `yaml:"rulesets"`
+	// Bootstrap seeds an empty policy.db. Afterwards mode, style and the
+	// security switches are console settings (policy.db revisions):
+	// reconfiguration never overwrites them.
+	Bootstrap BootstrapConfig `yaml:"bootstrap"`
 	// Strict selects the use of host route attestation.
 	Strict StrictMode `yaml:"strict"`
 	// Fallback allows interceptor fallback restoration on the conservative path
 	// when the request did not reach the plugin executor (06 §2.2 pilot fallback).
 	Fallback *bool         `yaml:"fallback"`
-	Rules    RulesConfig   `yaml:"rules"`
-	Style    StyleConfig   `yaml:"style"`
-	Failure  FailureConfig `yaml:"failure"`
-	// ProviderCredentials is allow (default) or block: whether a request may
-	// hand the provider a credential of its own to use, such as the token
-	// of an MCP server. Either way it never reaches the journal.
-	ProviderCredentials engine.CredentialPolicy `yaml:"provider_credentials"`
-	Cache               CacheConfig             `yaml:"cache"`
-	History             HistoryConfig           `yaml:"history"`
-	Journal             JournalConfig           `yaml:"journal"`
-	Limits              Limits                  `yaml:"limits"`
-	Portal              PortalConfig            `yaml:"portal"`
+	Cache    CacheConfig   `yaml:"cache"`
+	History  HistoryConfig `yaml:"history"`
+	Journal  JournalConfig `yaml:"journal"`
+	Limits   Limits        `yaml:"limits"`
+	Portal   PortalConfig  `yaml:"portal"`
 
 	// Unknown lists keys the plugin does not know (status warning).
 	Unknown []string `yaml:"-"`
 }
 
-// FailureConfig maps to engine.FailurePolicy.
-type FailureConfig struct {
+// BootstrapConfig seeds an empty policy.db.
+type BootstrapConfig struct {
+	Mode        string `yaml:"mode"`         // mask (default) | redact | observe
+	MaskStyle   string `yaml:"mask_style"`   // classic (default) | aliases
+	AliasDomain string `yaml:"alias_domain"` // DNS suffix of fictional domains
+	// ProviderCredentials is allow (default) or block: whether a request may
+	// hand the provider a credential of its own to use, such as the token
+	// of an MCP server. Either way it never reaches the journal.
+	ProviderCredentials string `yaml:"provider_credentials"`
 	// ObserveStrict rejects a request whose observe-only rules fail. By
-	// default observe work is best-effort: the failure is recorded in
-	// Coverage and never undoes completed masking.
+	// default observe work is best-effort.
 	ObserveStrict bool `yaml:"observe_strict"`
+	// AuditRequired requires a durable synchronous journal write.
 	AuditRequired bool `yaml:"audit_required"`
-	// RemovedObserveBestEffort catches the pre-S9-review key, whose meaning
-	// and default are inverted by observe_strict: it is refused, not ignored.
-	RemovedObserveBestEffort *bool `yaml:"observe_best_effort"`
+}
+
+// Security is the seeded security policy: CLIProxyAPI always refuses what it
+// cannot mask and every file operation.
+func (b BootstrapConfig) Security() policystore.SecurityPolicy {
+	return policystore.SecurityPolicy{ProviderCredentials: b.ProviderCredentials, ObserveStrict: b.ObserveStrict, AuditRequired: b.AuditRequired,
+		OnUnsupported: policystore.Block, FileOperations: policystore.Block}
+}
+
+// removedKeys moved into the control plane; a configuration that still sets
+// them is refused rather than silently running another policy.
+var removedKeys = map[string]string{
+	"mode": "bootstrap.mode (seed) or the console", "style": "bootstrap.mask_style/alias_domain (seed) or the console",
+	"rules": "rulesets (subscriptions) and console custom rules", "failure": "bootstrap.observe_strict/audit_required (seed) or the console",
+	"provider_credentials": "bootstrap.provider_credentials (seed) or the console",
 }
 
 // CacheConfig maps to engine.CacheOptions; zero disables the cache.
@@ -179,31 +198,6 @@ func (c JournalConfig) HasBodies() bool {
 	return c.Capture != "metadata" && c.Capture != "" && c.MaxBodyBytes > 0
 }
 
-// RulesConfig lists ordered YAML overlays over the built-in catalog; later
-// layers override earlier ones. Builtin=false compiles the layers alone.
-type RulesConfig struct {
-	Builtin *bool         `yaml:"builtin"`
-	Layers  []LayerConfig `yaml:"layers"`
-	// Packs and Remote are rule pack sources of the rules manager (same
-	// format as the proxy rules.packs / rules.remote).
-	Packs  []rulebundle.Pack  `yaml:"packs"`
-	Remote *rulebundle.Remote `yaml:"remote"`
-}
-
-// LayerConfig is one overlay given either inline or as a file. Relative paths
-// resolve under data_dir and must stay inside it.
-type LayerConfig struct {
-	Name string `yaml:"name"`
-	Path string `yaml:"path"`
-	YAML string `yaml:"yaml"`
-}
-
-// StyleConfig maps to engine.Style.
-type StyleConfig struct {
-	Aliases     bool   `yaml:"aliases"`
-	AliasDomain string `yaml:"alias_domain"`
-}
-
 // Limits are plugin wall-clock deadlines, admission limits and the engine budget.
 type Limits struct {
 	MaxExchanges      int           `yaml:"max_exchanges"`
@@ -272,7 +266,25 @@ func ParseConfig(raw []byte) (Config, error) {
 	}
 	c.applyDefaults()
 	c.Unknown = unknownKeys(raw)
-	return c, c.validate()
+	var removed []error
+	var top map[string]any
+	if yaml.Unmarshal(raw, &top) == nil {
+		for _, k := range sortedKeys(removedKeys) {
+			if _, ok := top[k]; ok {
+				removed = append(removed, fmt.Errorf("config: %s was removed; use %s", k, removedKeys[k]))
+			}
+		}
+	}
+	return c, errors.Join(append(removed, c.validate())...)
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (c *Config) applyDefaults() {
@@ -282,19 +294,15 @@ func (c *Config) applyDefaults() {
 	if c.Tenant == "" {
 		c.Tenant = defaultTenant
 	}
-	if c.Mode == "" {
-		c.Mode = engine.MaskMode
-	}
+	setDefault(&c.Bootstrap.Mode, policystore.ModeMask)
+	setDefault(&c.Bootstrap.MaskStyle, policystore.StyleClassic)
+	setDefault(&c.Bootstrap.ProviderCredentials, policystore.Allow)
 	if c.Strict == "" {
 		c.Strict = StrictAuto
 	}
 	if c.Fallback == nil {
 		on := true
 		c.Fallback = &on
-	}
-	if c.Rules.Builtin == nil {
-		on := true
-		c.Rules.Builtin = &on
 	}
 	setDefault(&c.History.Store, historyMemory)
 	setDefault(&c.History.TTL, defaultHistoryTTL)
@@ -339,10 +347,20 @@ func setDefault[T comparable](v *T, def T) {
 
 func (c Config) validate() error {
 	var errs []error
-	switch c.Mode {
-	case engine.MaskMode, engine.RedactMode, engine.ObserveMode:
+	b := c.Bootstrap
+	switch b.Mode {
+	case policystore.ModeMask, policystore.ModeRedact, policystore.ModeObserve:
 	default:
-		errs = append(errs, fmt.Errorf("config: mode %q is not mask, redact or observe", c.Mode))
+		errs = append(errs, fmt.Errorf("config: bootstrap.mode %q is not mask, redact or observe", b.Mode))
+	}
+	if b.MaskStyle != policystore.StyleClassic && b.MaskStyle != policystore.StyleAliases {
+		errs = append(errs, fmt.Errorf("config: bootstrap.mask_style %q is not classic or aliases", b.MaskStyle))
+	}
+	if b.ProviderCredentials != policystore.Allow && b.ProviderCredentials != policystore.Block {
+		errs = append(errs, fmt.Errorf("config: bootstrap.provider_credentials %q is not allow or block", b.ProviderCredentials))
+	}
+	if err := ruleset.ValidateSubscriptions(c.RuleSets); err != nil {
+		errs = append(errs, fmt.Errorf("config: rulesets: %w", err))
 	}
 	switch c.Strict {
 	case StrictAuto, StrictOff, StrictRequired:
@@ -354,14 +372,11 @@ func (c Config) validate() error {
 	} else if !filepath.IsAbs(c.DataDir) || filepath.Clean(c.DataDir) != c.DataDir {
 		errs = append(errs, fmt.Errorf("config: data_dir %q must be a clean absolute path", c.DataDir))
 	}
-	if c.Failure.AuditRequired && c.Journal.Store == journalOff {
-		errs = append(errs, errors.New("config: failure.audit_required needs a durable journal (journal.store: console)"))
+	if b.AuditRequired && c.Journal.Store == journalOff {
+		errs = append(errs, errors.New("config: bootstrap.audit_required needs a durable journal (journal.store: console)"))
 	}
 	if c.Journal.AuditConcurrency < 0 || c.Journal.AuditTimeout < 0 {
 		errs = append(errs, errors.New("config: journal.audit_timeout and journal.audit_concurrency must be positive"))
-	}
-	if c.Failure.RemovedObserveBestEffort != nil {
-		errs = append(errs, errors.New("config: failure.observe_best_effort was removed; use failure.observe_strict (default false = best-effort)"))
 	}
 	if _, ok := captureModes[c.Journal.Capture]; !ok {
 		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
@@ -377,14 +392,6 @@ func (c Config) validate() error {
 	}
 	if cc := c.Cache; (cc.MaxBytes != 0 || cc.MaxEntries != 0 || cc.TTL != 0) && (cc.MaxBytes == 0 || cc.MaxEntries == 0 || cc.TTL <= 0) {
 		errs = append(errs, errors.New("config: cache requires positive max_bytes, max_entries and ttl"))
-	}
-	for i, l := range c.Rules.Layers {
-		if l.Path != "" && (!filepath.IsLocal(l.Path) || filepath.Clean(l.Path) == ".") {
-			errs = append(errs, fmt.Errorf("config: rules.layers[%d].path must be relative to data_dir", i))
-		}
-		if (l.Path == "") == (l.YAML == "") {
-			errs = append(errs, fmt.Errorf("config: rules.layers[%d] needs exactly one of path or yaml", i))
-		}
 	}
 	l := c.Limits
 	if l.MaxExchanges < 0 {
@@ -406,40 +413,6 @@ func (c Config) validate() error {
 // Strict-required deployments never use it.
 func (c Config) FallbackEnabled() bool {
 	return c.Fallback != nil && *c.Fallback && c.Strict != StrictRequired
-}
-
-// loadLayers resolves rule layers into engine layers.
-func (c Config) loadLayers() ([]engine.Layer, error) {
-	var root *os.Root
-	defer func() {
-		if root != nil {
-			_ = root.Close()
-		}
-	}()
-	out := make([]engine.Layer, 0, len(c.Rules.Layers))
-	for i, l := range c.Rules.Layers {
-		name := l.Name
-		if name == "" {
-			name = fmt.Sprintf("layer-%d", i)
-		}
-		if l.YAML != "" {
-			out = append(out, engine.Layer{Name: name, YAML: []byte(l.YAML)})
-			continue
-		}
-		if root == nil {
-			var err error
-			root, err = os.OpenRoot(c.DataDir)
-			if err != nil {
-				return nil, fmt.Errorf("rules.layers: %w", err)
-			}
-		}
-		body, err := root.ReadFile(filepath.Clean(l.Path))
-		if err != nil {
-			return nil, fmt.Errorf("rules.layers[%d]: read %s: %w", i, l.Path, err)
-		}
-		out = append(out, engine.Layer{Name: name, YAML: body})
-	}
-	return out, nil
 }
 
 // resolve maps a configured path: absolute paths are used as is, relative
@@ -492,16 +465,6 @@ func override(dst *uint64, v uint64) {
 	}
 }
 
-func (c Config) maskStyle() string {
-	if c.Mode != engine.MaskMode {
-		return ""
-	}
-	if c.Style.Aliases {
-		return "enhanced"
-	}
-	return "classic"
-}
-
 func (c Config) capture() engine.CapturePolicy {
 	switch c.Journal.Capture {
 	case "originals":
@@ -531,17 +494,3 @@ func (c Config) capture() engine.CapturePolicy {
 		}
 	}
 }
-
-// builtins returns the catalog source: nil means the engine's embedded
-// catalog; an empty filesystem disables it.
-func (c Config) builtins() fs.FS {
-	if c.Rules.Builtin != nil && !*c.Rules.Builtin {
-		return noCatalog{}
-	}
-	return nil
-}
-
-// noCatalog is an empty catalog source (fs.Glob finds no files in it).
-type noCatalog struct{}
-
-func (noCatalog) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }

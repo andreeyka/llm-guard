@@ -94,7 +94,7 @@ func (p *Plugin) prepareJournal(ctx context.Context, cfg Config) (*journalCandid
 	if c.fault != "" {
 		c.discard()
 		c.j = nil
-		if cfg.Failure.AuditRequired {
+		if p.auditRequired(cfg) {
 			return c, nil, &engine.Fault{Code: "journal_unavailable"}
 		}
 		return c, nil, nil
@@ -142,7 +142,16 @@ func (p *Plugin) hasJournal() bool {
 // applyAudit updates the event fan-out's synchronous audit settings for an
 // accepted configuration without closing the journal.
 func (p *Plugin) applyAudit(cfg Config) {
-	p.events.setAudit(cfg.Failure.AuditRequired, cfg.Journal.AuditTimeout, cfg.Journal.AuditConcurrency)
+	p.events.setAudit(p.auditRequired(cfg), cfg.Journal.AuditTimeout, cfg.Journal.AuditConcurrency)
+}
+
+// auditRequired is security.audit_required of the running policy, or the
+// bootstrap setting before a policy runs.
+func (p *Plugin) auditRequired(cfg Config) bool {
+	if c := p.Controller(); c != nil {
+		return c.Current().Security.AuditRequired
+	}
+	return cfg.Bootstrap.AuditRequired
 }
 
 // detachJournal detaches the journal from the plugin and event fan-out, lets

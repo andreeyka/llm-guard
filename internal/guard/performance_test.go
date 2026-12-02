@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 )
@@ -29,7 +28,7 @@ cache: {max_bytes: 67108864, max_entries: 16384, ttl: 1h}`))
 			if err != nil {
 				b.Fatal(err)
 			}
-			m, err := rulesmgr.NewWithEndpoints(b.TempDir(), false, b.TempDir(), false)
+			m, err := withEndpoints(b, b.TempDir())
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -84,11 +83,7 @@ func BenchmarkMaskingCorpus(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	m, err := rulesmgr.New(b.TempDir(), false)
-	if err != nil {
-		b.Fatal(err)
-	}
-	a := newAddon(b, cfg, m, Services{State: memoryStore(b, nil)})
+	a := newAddon(b, cfg, fixtureRules(b), Services{State: memoryStore(b, nil)})
 	u, err := url.Parse("https://api.anthropic.com/v1/messages")
 	if err != nil {
 		b.Fatal(err)

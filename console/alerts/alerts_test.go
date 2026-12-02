@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"testing"
 	"time"
 )
@@ -63,7 +62,7 @@ func TestReloadEdges(t *testing.T) {
 	cfg.Webhook.URL = "https://example.test"
 	now := time.Now()
 	d := New(cfg, func() time.Time { return now })
-	p := &rulesmgr.Problem{File: "rules.yaml", Rule: "a", Field: "action", Message: "sensitive detail"}
+	p := &Problem{File: "rules.yaml", Rule: "a", Field: "action"}
 	d.Reload(p)
 	d.Reload(p)
 	d.Reload(nil)
@@ -78,7 +77,7 @@ func TestHistoryLimitAndOverflow(t *testing.T) {
 	cfg.Webhook.URL = "https://example.test"
 	d := New(cfg, time.Now)
 	for i := 0; i < 110; i++ {
-		d.Reload(&rulesmgr.Problem{})
+		d.Reload(&Problem{})
 		d.Reload(nil)
 	}
 	s := d.Snapshot()

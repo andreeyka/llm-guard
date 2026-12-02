@@ -143,9 +143,9 @@ func TestQuotedAxisMembersRoundTrip(t *testing.T) {
 }
 
 func TestCoordinatesBothProfilesAndSSE(t *testing.T) {
-	for _, style := range []string{"classic", "enhanced"} {
+	for _, style := range []string{"classic", "aliases"} {
 		t.Run(style, func(t *testing.T) {
-			a, _ := fixtureAddon(t, func(c *config.Config) { c.MaskStyle = style })
+			a, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.MaskStyle = style })
 			const original = "N55°45.348′ E37°37.038′"
 			request, _ := json.Marshal(map[string]any{"stream": true, "messages": []map[string]string{{"role": "user", "content": original}}})
 			f := startTurn(a, "/v1/chat/completions", string(request))

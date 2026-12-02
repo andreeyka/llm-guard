@@ -115,7 +115,7 @@ func TestProductionProfileRequiresKeys(t *testing.T) {
 		t.Fatalf("the default store is %q", cfg.State.Store)
 	}
 	cfg := read("config.production.example.yaml")
-	if cfg.State.Store != config.StoreSQLite || cfg.TrustedClient == "" || cfg.ProviderCredentials != "block" {
+	if cfg.State.Store != config.StoreSQLite || cfg.TrustedClient == "" || cfg.Bootstrap.ProviderCredentials != "block" || len(cfg.RuleSets) == 0 {
 		t.Fatalf("production profile: %+v", cfg.State)
 	}
 	cfg.State.Path = filepath.Join(t.TempDir(), "history", "history.sqlite")

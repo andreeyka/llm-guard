@@ -8,13 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -234,7 +233,7 @@ func TestRealEngineInvalidLayerRefusesInClientFormat(t *testing.T) {
 	h := &harness{t: t, p: p, host: newFakeHost()}
 	p.SetHost(h.host)
 	t.Cleanup(func() { p.Shutdown() })
-	h.register("rules: {layers: [{name: broken, yaml: 'rules: [ {id: x'}]}\n")
+	h.register(brokenCandidate)
 	if p.Status().Ready {
 		t.Fatal("broken layer compiled")
 	}
@@ -424,7 +423,7 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 	previousMarker = markerRE.FindString(string(out.Body))
 	defer func() { previousMarker = "" }()
 	before := h.p.runtime().eng
-	h.register("history: {backend: acct-1}\nmode: mask\nstyle: {aliases: false}\n") // same resources, policy settings re-applied
+	h.register("history: {backend: acct-1}\nlimits: {mask_timeout: 31s}\n") // same resources, host settings re-applied
 	if h.p.runtime().eng != before || h.p.counters.get("engine_reloaded") == 0 {
 		t.Fatalf("engine rebuilt on reconfigure: %v", h.p.counters.snapshot())
 	}
@@ -435,11 +434,11 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 }
 
 func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
-	h := newRealHarness(t, "mode: mask\nstyle: {alias_domain: aliases.example.invalid}\n")
+	h := newRealHarness(t, "bootstrap: {alias_domain: aliases.example.invalid}\n")
 	r := h.p.runtime().eng.(*realEngine)
 	begin := func() realExchange {
 		t.Helper()
-		x, fault := r.Begin(t.Context(), engine.BeginRequest{
+		x, fault := r.Begin(t.Context(), engine.RouteContext{EndpointID: "openai-chat"}, engine.BeginRequest{
 			Scope:  engine.Scope{Tenant: "test", Client: "client"},
 			Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: "openai-chat",
 		})
@@ -449,11 +448,11 @@ func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
 		return x.(realExchange)
 	}
 	before := begin()
-	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err != nil {
+	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "mask", "aliases", "", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.setMaskStyle(t.Context(), "classic", "classic"); err == nil {
-		t.Fatal("accepted stale style")
+	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: 1}, "mask", "classic", "", 0); err == nil {
+		t.Fatal("accepted a stale revision")
 	}
 	after := begin()
 	doc := engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`{"messages":[{"role":"user","content":"https://private.example"}]}`)}
@@ -462,31 +461,31 @@ func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
 		style, token string
 	}{
 		{before, "classic", "[dlp:domain:"},
-		{after, "enhanced", ".aliases.example.invalid"},
+		{after, "aliases", ".aliases.example.invalid"},
 	} {
 		result := tc.x.Mask(t.Context(), doc)
-		if result.Fault != nil || tc.x.MaskStyle() != tc.style || !bytes.Contains(result.Body, []byte(tc.token)) {
+		if result.Fault != nil || tc.x.MaskStyle() != tc.style || tc.x.Mode() != engine.MaskMode || !bytes.Contains(result.Body, []byte(tc.token)) {
 			t.Fatalf("style %q: body %s, fault %v", tc.x.MaskStyle(), result.Body, result.Fault)
 		}
 		tc.x.Finish(t.Context(), engine.Delivery{Outcome: engine.DeliveryRejected})
 	}
-	if err := r.setMaskStyle(t.Context(), "enhanced", "classic"); err != nil {
-		t.Fatal(err)
-	}
 }
 
+// A runtime policy edit (here the mask style) lives in policy.db: it
+// survives a reconfigure and a restart; the bootstrap section never
+// overwrites it.
 func TestMaskStyleSurvivesRestart(t *testing.T) {
-	h := newRealHarness(t, "mode: mask\n")
+	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err != nil {
+	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "mask", "aliases", "", 0); err != nil {
 		t.Fatal(err)
 	}
-	h.register("mode: mask\n")
-	if got := r.maskStyle(); got != "enhanced" {
+	h.register(maskLike)
+	if got := r.ctl.Current().MaskStyle; got != "aliases" {
 		t.Errorf("style after reconfigure = %q", got)
 	}
 	h.p.Shutdown()
-	cfg, err := ParseConfig([]byte("data_dir: " + h.dataDir + "\nmode: mask\n"))
+	cfg, err := ParseConfig([]byte("data_dir: " + h.dataDir + "\nbootstrap: {mask_style: classic}\n" + referenceRuleSets(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,23 +494,7 @@ func TestMaskStyleSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = eng.Close(context.Background()) })
-	if got := eng.(*realEngine).maskStyle(); got != "enhanced" {
+	if got := eng.(*realEngine).ctl.Current().MaskStyle; got != "aliases" {
 		t.Errorf("style after restart = %q", got)
-	}
-}
-
-func TestMaskStyleSaveFailureKeepsPolicy(t *testing.T) {
-	h := newRealHarness(t, "mode: mask\n")
-	r := h.p.runtime().eng.(*realEngine)
-	if err := os.Mkdir(filepath.Join(h.dataDir, maskStyleFile), 0700); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := r.ControlStatus()
-	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err == nil {
-		t.Fatal("style switch succeeded without saving")
-	}
-	after, _ := r.ControlStatus()
-	if style := r.maskStyle(); before != after || style != "classic" {
-		t.Fatalf("published %s with style %q after failed save", after, style)
 	}
 }

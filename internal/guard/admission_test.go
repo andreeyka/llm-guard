@@ -3,7 +3,6 @@ package guard
 import (
 	"encoding/json"
 	"github.com/andreeyka/llm-guard/console/endpoints"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +19,7 @@ func TestEndpointAdmission(t *testing.T) {
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, d, false)
+	rules, err := withEndpoints(t, d)
 	if err != nil {
 		t.Fatal(err)
 	}
