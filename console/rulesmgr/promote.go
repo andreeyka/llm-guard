@@ -173,19 +173,26 @@ func installProjectFile(dir, target string, data []byte, mode os.FileMode, expec
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staged)
+	defer removeStaged(staged)
 	path := filepath.Join(dir, target)
 	if expected == "" {
 		// Link is a create-if-absent operation, even if an editor races this write.
 		if err = os.Link(staged, path); errors.Is(err, os.ErrExist) {
 			return changed
 		}
+		if err == nil {
+			syncInstalledDir(dir)
+		}
 		return err
 	}
 	if err = checkFileHash(path, expected, changed); err != nil {
 		return err
 	}
-	return os.Rename(staged, path)
+	if err := os.Rename(staged, path); err != nil {
+		return err
+	}
+	syncInstalledDir(dir)
+	return nil
 }
 
 // Check both files after staging the remaining console entries. In particular,
@@ -247,48 +254,53 @@ func (m *Manager) Promote(target string, ids []rules.RuleID, audit Audit, previe
 	if err != nil {
 		return err
 	}
-	if err = m.rememberPromotion(target, snap, p, audit); err != nil {
-		return err
-	}
-	if err = dir.Sync(); err == nil {
-		err = installProjectFile(m.ruleDir, target, p.after, mode, expected, changed)
-	}
-	if err != nil {
-		m.forgetPromotion()
-		return err
-	}
-	if err = dir.Sync(); err == nil {
-		err = m.finishPromotionFiles(p.next, target, digest(p.after))
-	}
-	if err != nil {
-		rollback := checkFileHash(path, digest(p.after), changed)
-		if rollback == nil {
-			if p.before == nil {
-				rollback = os.Remove(path)
-			} else {
-				rollback = replaceAtomic(m.ruleDir, target, p.before, mode)
+	targetWritten, consoleWritten, remembered := false, false, false
+	effects := diskEffects{
+		stage: func() error {
+			if err := m.rememberPromotion(target, snap, p, audit); err != nil {
+				return err
 			}
-		}
-		if rollback == nil && dir.Sync() == nil {
-			m.forgetPromotion()
-		}
-		return errors.Join(err, rollback)
+			remembered = true
+			if err := dir.Sync(); err != nil {
+				return err
+			}
+			if err := installProjectFile(m.ruleDir, target, p.after, mode, expected, changed); err != nil {
+				return err
+			}
+			targetWritten = true
+			if err := dir.Sync(); err != nil {
+				return err
+			}
+			if err := m.finishPromotionFiles(p.next, target, digest(p.after)); err != nil {
+				return err
+			}
+			consoleWritten = true
+			p.next.in.files[rulesPrefix+target] = digest(p.after)
+			return nil
+		},
+		rollback: func() error {
+			var rollback error
+			if consoleWritten {
+				rollback = m.restoreConsole(snap, p.next)
+			}
+			if targetWritten {
+				if e := checkFileHash(path, digest(p.after), changed); e != nil {
+					return errors.Join(rollback, e)
+				}
+				if p.before == nil {
+					rollback = errors.Join(rollback, os.Remove(path))
+				} else {
+					rollback = errors.Join(rollback, replaceAtomic(m.ruleDir, target, p.before, mode))
+				}
+			}
+			if remembered && rollback == nil && dir.Sync() == nil {
+				m.forgetPromotion()
+			}
+			return rollback
+		},
 	}
-	p.next.in.files[rulesPrefix+target] = digest(p.after)
-	if err = m.publish(Change{Trigger: TriggerPromote, Previous: snap, Next: p.next, Audit: audit}); err != nil {
-		rollback := m.restoreConsole(snap, p.next)
-		if e := checkFileHash(path, digest(p.after), changed); e != nil {
-			return errors.Join(err, rollback, e)
-		}
-		if p.before == nil {
-			rollback = errors.Join(rollback, os.Remove(path))
-		} else {
-			rollback = errors.Join(rollback, replaceAtomic(m.ruleDir, target, p.before, mode))
-		}
-		if rollback == nil && dir.Sync() == nil {
-			m.forgetPromotion()
-		}
-		return errors.Join(err, rollback)
+	if err = m.apply(Change{Trigger: TriggerPromote, Previous: snap, Next: p.next, Audit: audit}, effects); err != nil {
+		return err
 	}
 	logPromotion(target, p.ids, audit)
 	m.finishPromotion(dir)

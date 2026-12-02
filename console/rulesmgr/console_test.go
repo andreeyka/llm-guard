@@ -3,6 +3,9 @@ package rulesmgr
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/andreeyka/llm-guard/console/rulebundle"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -371,4 +374,61 @@ func TestEditorErrorsNameTheField(t *testing.T) {
 			t.Errorf("%s: %v, want field %s", source, err, field)
 		}
 	}
+}
+
+func TestInstallSyncsDirectory(t *testing.T) {
+	original := syncDir
+	defer func() { syncDir = original }()
+	calls := map[string]int{}
+	syncDir = func(dir string) error { calls[dir]++; return nil }
+	check := func(dir string, operation func() error) {
+		t.Helper()
+		before := calls[dir]
+		if err := operation(); err != nil {
+			t.Fatal(err)
+		}
+		if calls[dir] == before {
+			t.Errorf("directory %s was not synced", dir)
+		}
+	}
+	m := promotionManager(t, nil)
+	check(m.Dir(), func() error { _, err := m.SaveRule([]byte(inventory), ""); return err })
+	check(m.Dir(), func() error { return m.DeleteRule("inventory") })
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint("project-existing=", existing), func(t *testing.T) {
+			dir := t.TempDir()
+			expected := ""
+			if existing {
+				if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				expected = digest([]byte("old"))
+			}
+			check(dir, func() error {
+				return installProjectFile(dir, "team.yaml", []byte("new"), 0600, expected, ErrConsoleChanged)
+			})
+		})
+	}
+	check(m.Dir(), func() error { return replaceAtomic(m.Dir(), "atomic.yaml", []byte("new"), 0600) })
+	t.Run("pack", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(t.TempDir(), "pack.yaml")
+		packFile(t, path, "v1", "observe")
+		packs := []rulebundle.Pack{{Remote: rulebundle.Remote{Location: rulebundle.Source{Source: path, InsecureUnsigned: true}}, Update: "manual"}}
+		check(filepath.Join(dir, ".packs"), func() error { _, err := NewWithSources(dir, false, t.TempDir(), false, packs, nil); return err })
+	})
+	t.Run("committed-sync-error", func(t *testing.T) {
+		var log strings.Builder
+		logger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		defer slog.SetDefault(logger)
+		syncDir = func(dir string) error { calls[dir]++; return errors.New("injected directory sync failure") }
+		check(m.Dir(), func() error { _, err := m.SaveRule([]byte(inventory), ""); return err })
+		if _, ok := m.Snapshot().Sources["inventory"]; !ok {
+			t.Fatal("committed rule was not published")
+		}
+		if !strings.Contains(log.String(), "injected directory sync failure") {
+			t.Fatal("missing durability warning")
+		}
+	})
 }

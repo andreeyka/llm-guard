@@ -124,7 +124,7 @@ func (h handlers) ruleDraft(w http.ResponseWriter, r *http.Request) {
 		out.Segments = append(out.Segments[:0], segment{Text: req.Sample})
 		send(w, out, nil)
 	}
-	current, candidate, solo, err := h.draftPolicies(ctx, d)
+	current, candidate, solo, err := h.draftPolicies(ctx, d, true)
 	if err != nil {
 		fail(err)
 		return
@@ -201,7 +201,7 @@ func (h handlers) ruleBacktest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := backtestResponse{Rule: ruleDelta{Rule: string(d.Rule.ID)}, Others: []ruleDelta{}, Added: []example{}, Gone: []example{}}
-	current, candidate, _, err := h.draftPolicies(r.Context(), d)
+	current, candidate, _, err := h.draftPolicies(r.Context(), d, true)
 	if err != nil {
 		sendEvaluationError(w, err)
 		return

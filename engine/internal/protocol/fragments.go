@@ -5,10 +5,11 @@ import (
 	"errors"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"strconv"
+	"strings"
 )
 
 // RequestFragment is one independently redactable value of a validated request.
-// Index is negative for whole sections such as tools or instructions.
+// Index is -1 for whole sections and -2 for an array member name alone.
 type RequestFragment struct {
 	Field      string
 	Index      int
@@ -45,11 +46,13 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 	}
 	p.pos++
 	p.skipSpace()
-	var tools, system, items RequestFragment
+	var tools, system, items, itemsKey RequestFragment
+	var options [4]RequestFragment // max_tokens, model, store, stream (full-walk order)
 	var seen uint8
 	for body[p.pos] != '}' {
 		startKey := p.pos + 1
 		p.pos = fragmentStringEnd(body, p.pos)
+		keyEnd := p.pos
 		key := string(body[startKey : p.pos-1])
 		p.skipSpace()
 		p.pos++ // colon
@@ -57,8 +60,12 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 		start := p.pos
 		var bit uint8
 		var dst *RequestFragment
+		if _, listed := requestMembers[format][key]; !listed {
+			return false, nil
+		}
 		switch key {
 		case messages:
+			itemsKey = RequestFragment{Field: key, Index: -2, Start: startKey - 1, End: keyEnd}
 			bit, dst = 1, &items
 			if body[start] != '[' {
 				return false, nil
@@ -68,20 +75,20 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 		case "tools":
 			bit, dst = 4, &tools
 		case "model":
-			bit = 8
+			bit, dst = 8, &options[1]
 			if body[start] != '"' {
 				return false, nil
 			}
 		case "stream", "store":
-			bit = 16
+			bit, dst = 16, &options[3]
 			if key == "store" {
-				bit = 32
+				bit, dst = 32, &options[2]
 			}
 			if body[start] != 't' && body[start] != 'f' {
 				return false, nil
 			}
 		case "max_tokens":
-			bit = 64
+			bit, dst = 64, &options[0]
 			if body[start] != '-' && (body[start] < '0' || body[start] > '9') {
 				return false, nil
 			}
@@ -93,6 +100,9 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 		}
 		seen |= bit
 		p.pos = fragmentValueEnd(body, start)
+		if key == "model" && !identifierText(string(body[start+1:p.pos-1])) {
+			return false, nil
+		}
 		if dst != nil {
 			*dst = RequestFragment{Field: key, Index: -1, Start: start, End: p.pos}
 		}
@@ -123,7 +133,7 @@ func VisitRequestFragments(ctx context.Context, format domain.WireFormat, body [
 		}
 		return nil
 	}
-	for _, sec := range [...]RequestFragment{tools, system} {
+	for _, sec := range [...]RequestFragment{options[0], options[1], options[2], options[3], tools, system, itemsKey} {
 		if sec.Field != "" {
 			if err := next(sec); err != nil {
 				return true, err
@@ -214,18 +224,32 @@ func (f RequestFragment) walk(raw []byte, r *redaction) error {
 		return err
 	}
 	switch {
+	case f.Index == -2:
+		r.immutableText(f.Field, memberPath(""))
 	case f.Index >= 0:
 		item, ok := value.(*jsonObject)
 		if !ok {
 			return &domain.Error{Code: domain.ErrorCodeInvalidInput}
 		}
-		r.item(item.fields, "")
-	case f.Field == "tools":
-		r.descriptions(value, "")
+		r.item(item, "")
 	case f.Field == "instructions", f.Field == "system":
+		r.immutableText(f.Field, memberPath(""))
 		r.content(value, "")
 	default:
-		return &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		handler, ok := requestMembers[r.format][f.Field]
+		if !ok {
+			return &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+		r.immutableText(f.Field, memberPath(""))
+		saved := r.visit
+		if saved != nil {
+			r.visit = func(field Field) ([]domain.BodyEdit, error) {
+				field.Path = strings.TrimPrefix(field.Path, "/"+f.Field)
+				return saved(field)
+			}
+		}
+		handler(r, map[string]any{f.Field: value}, "")
+		r.visit = saved
 	}
 	return r.err
 }

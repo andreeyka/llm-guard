@@ -31,7 +31,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	revision string
-	policy   *engine.Policy
+	policies map[bool]*engine.Policy
 }
 
 // New returns a service. A nil evaluator makes every analysis report Unavailable.
@@ -55,19 +55,25 @@ func withBudget(spec engine.PolicySpec) engine.PolicySpec {
 	return spec
 }
 
-// Policy compiles spec once per revision. Only the latest revision is cached:
-// the console evaluates against the policy in service and fresh drafts.
+// Policy compiles spec once per snapshot revision and exception mode. The
+// revision identifies all snapshot inputs; IgnoreExceptions is a preview-only
+// override. Both modes of the latest revision are retained for scoped callers.
 func (s *Service) Policy(ctx context.Context, revision string, spec engine.PolicySpec) (*engine.Policy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.policy != nil && s.revision == revision {
-		return s.policy, nil
+	if s.revision == revision {
+		if p := s.policies[spec.IgnoreExceptions]; p != nil {
+			return p, nil
+		}
 	}
 	p, err := s.compile(ctx, withBudget(spec))
 	if err != nil {
 		return nil, err
 	}
-	s.revision, s.policy = revision, p
+	if s.revision != revision || s.policies == nil {
+		s.revision, s.policies = revision, make(map[bool]*engine.Policy, 2)
+	}
+	s.policies[spec.IgnoreExceptions] = p
 	return p, nil
 }
 

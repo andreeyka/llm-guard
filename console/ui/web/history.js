@@ -87,15 +87,10 @@ function Event({ e, control, active }) {
 
 export function RuleHistory({ query, control }) {
   const rule = query.get('rule') || ''
-  const [pages, setPages] = useState([0])
+  const [pages, setPages] = useState([{ before: 0, total: 0 }])
   const [filter, setFilter] = useState(rule)
   const active = useFetch(api('rules'))
   const ids = new Set((active.data || []).filter(r => r.active).map(r => r.id))
-  const list = pages.map(before => ({ before, page: useFetch(api(`rule-history?limit=50${rule ? '&rule=' + encodeURIComponent(rule) : ''}${before ? '&before=' + before : ''}`)) }))
-  const items = list.flatMap(p => p.page.data?.items || [])
-  const last = list[list.length - 1].page
-  const since = list[0].page.data?.since && formatTime(list[0].page.data.since)
-  const failed = list.find(p => p.page.error)
   return html`<section class="page history-page">
     <a class="back" href="#/rules">← Все правила</a>
     <div class="editor-head"><h1>${rule ? html`История правила <code>${rule}</code>` : 'История изменений правил'}</h1><span class="spacer"></span>
@@ -104,12 +99,23 @@ export function RuleHistory({ query, control }) {
         <button class="btn" type="submit">Показать</button>
         ${rule && html`<a class="btn" href="#/rule-history">Все правила</a>`}
       </form></div>
-    <p class="muted">Каждая смена каталога: правка в консоли, смена версии набора, обновление общего источника или загрузка файлов.
-      ${since && since.time !== '—' && ` История ведётся с ${since.time} ${since.date}.`}</p>
-    ${failed ? html`<${Notice} tone="danger">${failed.page.error}<//>` : !list[0].page.data ? html`<${Loading}/>` : !items.length
-      ? html`<${Notice}>Изменений пока не было.<//>`
-      : html`<ul class="history">${items.map(e => html`<${Event} key=${e.seq} e=${e} control=${control} active=${ids.has(e.rule)}/>`)}</ul>
-        ${last.data?.next ? html`<button type="button" class="btn" onClick=${() => setPages(p => [...p, last.data.next])}>Показать ещё</button>`
-          : last.loading ? html`<${Loading}/>` : html`<p class="list-end">Это все записи${items.length ? `: ${formatCount(items.length)}` : ''}.</p>`}`}
+    <p class="muted">Каждая смена каталога: правка в консоли, смена версии набора, обновление общего источника или загрузка файлов.</p>
+    ${pages.map(({ before, total }, i) => html`<${HistoryPage} key=${before} rule=${rule} before=${before}
+      control=${control} ids=${ids} total=${total} last=${i === pages.length - 1} onNext=${(next, count) => setPages(p => [...p, { before: next, total: total + count }])}/>`)}
   </section>`
+}
+
+function HistoryPage({ rule, before, onNext, last, control, ids, total }) {
+  const page = useFetch(api(`rule-history?limit=50${rule ? '&rule=' + encodeURIComponent(rule) : ''}${before ? '&before=' + before : ''}`))
+  const items = page.data?.items || []
+  const since = !before && page.data?.since && formatTime(page.data.since)
+  if (page.error) return html`<${Notice} tone="danger">${page.error}<//>`
+  if (!page.data) return html`<${Loading}/>`
+  return html`
+    ${since && since.time !== '—' && html`<p class="muted">История ведётся с ${since.time} ${since.date}.</p>`}
+    ${!before && !items.length ? html`<${Notice}>Изменений пока не было.<//>`
+      : html`<ul class="history">${items.map(e => html`<${Event} key=${e.seq} e=${e} control=${control} active=${ids.has(e.rule)}/>`)}</ul>
+        ${last && (page.data.next ? html`<button type="button" class="btn" onClick=${() => onNext(page.data.next, items.length)}>Показать ещё</button>`
+          : html`<p class="list-end">Это все записи${total + items.length ? `: ${formatCount(total + items.length)}` : ''}.</p>`)}`}
+  `
 }

@@ -115,18 +115,22 @@ func (r *requestSizeReader) Read(p []byte) (int, error) {
 }
 
 // JournalCapture is the capture policy of the journal settings: originals
-// keep every body and finding value within the journal limits; without
-// originals a body is kept only when no rule finds anything in it (the
-// engine's privateCopy check); without bodies only metadata is kept.
+// keep every body (when bodies is set) and finding value within the journal
+// limits; without originals a body is kept only when no rule finds anything
+// in it (the engine's privateCopy check); without bodies no body bytes are
+// copied, while finding values still follow originals.
 func JournalCapture(originals, bodies bool) engine.CapturePolicy {
-	p := engine.CapturePolicy{MaxBodyBytes: journal.BodyLimit, MaxFindings: journal.HitLimit}
+	p := engine.CapturePolicy{MaxFindings: journal.HitLimit}
+	if bodies {
+		p.MaxBodyBytes = journal.BodyLimit
+	}
 	switch {
-	case !bodies:
-		p.Mode = engine.CaptureMetadata
 	case originals:
 		p.Mode, p.IncludeFindingValues = engine.CaptureOriginals, true
-	default:
+	case bodies:
 		p.Mode = engine.CaptureRedacted
+	default:
+		p.Mode = engine.CaptureMetadata
 	}
 	return p
 }

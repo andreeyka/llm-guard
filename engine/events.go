@@ -250,6 +250,12 @@ func RedactProviderCredentials(format Format, body []byte) ([]byte, bool) {
 	return out, ok
 }
 
+// measure records withheld input without parsing or retaining its bytes.
+func (c *capturedStage) measure(n int) {
+	c.visited, c.withheld = true, true
+	c.total += uint64(n)
+}
+
 // addRequest captures a request body with every provider credential
 // replaced by its mark, and reports whether it may carry one: false only
 // for a body located free of credentials. A body whose credentials cannot
@@ -261,8 +267,7 @@ func (c *capturedStage) addRequest(format Format, b []byte) bool {
 	}
 	redacted, n, ok := protocol.RedactProviderCredentials(domain.WireFormat(format), b)
 	if !ok {
-		c.visited, c.withheld = true, true
-		c.total += uint64(len(b))
+		c.measure(len(b))
 		return true
 	}
 	total := c.total + uint64(len(b))
@@ -271,7 +276,9 @@ func (c *capturedStage) addRequest(format Format, b []byte) bool {
 	return n > 0
 }
 
-func (c *capturedStage) truncated() bool { return c.total > c.limit }
+func (c *capturedStage) truncated() bool {
+	return c.total > c.limit || uint64(len(c.body)) > c.limit
+}
 
 // redactedCheck runs the all-member private-copy scan on a whole captured
 // body; a truncated body, a failure or any finding withholds it.

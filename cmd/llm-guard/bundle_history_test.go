@@ -42,7 +42,11 @@ func TestSignedRemoteHistoryAndOfflineVerification(t *testing.T) {
 		Location: rulebundle.Source{Source: source, PublicKey: "ed25519:" + base64.StdEncoding.EncodeToString(pub)},
 		Interval: rulebundle.Interval(100 * time.Millisecond),
 	}
-	store, err := rulehistory.Open(filepath.Join(t.TempDir(), "history.db"))
+	historyDir := t.TempDir()
+	if err := os.Chmod(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := rulehistory.Open(filepath.Join(historyDir, "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +138,11 @@ func TestVersionOnlyPackChangesCarryAudit(t *testing.T) {
 		}
 	}
 	publish("v1")
-	store, err := rulehistory.Open(filepath.Join(t.TempDir(), "history.db"))
+	historyDir := t.TempDir()
+	if err := os.Chmod(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := rulehistory.Open(filepath.Join(historyDir, "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

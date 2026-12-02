@@ -3,12 +3,14 @@ package portal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"github.com/andreeyka/llm-guard/console/localauth"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/andreeyka/llm-guard/console"
 )
@@ -31,6 +33,7 @@ type Config struct {
 
 type Portal struct {
 	sessions *localauth.Sessions
+	failures localauth.Failures
 	cfg      Config
 	origin   string
 	routes   map[string]console.Route
@@ -69,8 +72,7 @@ func New(c Config) (*Portal, error) {
 		}
 	}
 	if c.ManagementOrigin != "" {
-		u, e := url.Parse(c.ManagementOrigin)
-		if e != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		if !console.ValidBrowserOrigin(c.ManagementOrigin, true) {
 			return nil, console.ErrInvalid
 		}
 		if c.Broker != nil && c.ManagementOrigin == origin {
@@ -79,7 +81,7 @@ func New(c Config) (*Portal, error) {
 	}
 	p := &Portal{cfg: c, origin: origin, routes: map[string]console.Route{}}
 	if key, ok := c.Local.Credential.(localauth.Key); ok {
-		p.sessions = localauth.New(key, nil, console.SessionPolicy{})
+		p.sessions = localauth.New(key, nil)
 	}
 	for _, r := range console.Routes {
 		if c.Operations != nil && r.Authentication == console.AuthSession && r.Operation != console.OpSessionLogout {
@@ -135,24 +137,53 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-func (p *Portal) authenticate(r *http.Request) (console.Principal, error) {
-	token := bearer(r)
-	if token == "" && p.sessions != nil && p.sessions.Authorized(r) {
-		if !p.sessions.CheckCSRF(r) {
-			return console.Principal{}, console.ErrForbidden
-		}
-		return console.Principal{Subject: p.cfg.Local.Subject, InstanceID: p.cfg.Local.InstanceID, Model: console.ModelL, Scopes: p.cfg.Local.Grants}, nil
+// Local and scoped credentials share one failure budget for this portal.
+func (p *Portal) authFailures() interface {
+	Blocked(*http.Request) (time.Duration, bool)
+	Fail(*http.Request, string)
+} {
+	if p.sessions != nil {
+		return p.sessions
 	}
-	if token == "" {
+	return &p.failures
+}
+
+func (p *Portal) rateLimited(w http.ResponseWriter, r *http.Request) bool {
+	if retry, blocked := p.authFailures().Blocked(r); blocked {
+		w.Header().Set("Retry-After", localauth.RetryAfter(retry))
+		p.fail(w, console.ErrRateLimited)
+		return true
+	}
+	return false
+}
+
+func (p *Portal) authenticate(r *http.Request) (console.Principal, error) {
+	if r.Header.Get("Authorization") == "" {
+		if p.sessions != nil && p.sessions.Authorized(r) {
+			if !p.sessions.CheckCSRF(r) {
+				return console.Principal{}, console.ErrForbidden
+			}
+			return console.Principal{Subject: p.cfg.Local.Subject, InstanceID: p.cfg.Local.InstanceID, Model: console.ModelL, Scopes: p.cfg.Local.Grants}, nil
+		}
 		return console.Principal{}, console.ErrUnauthenticated
 	}
-	local, err := p.cfg.Local.Authenticate(r.Context(), console.Credentials{Model: console.ModelL, Credential: token, InstanceID: p.cfg.Transport.InstanceID})
-	if err == nil {
-		return local, nil
+	if _, blocked := p.authFailures().Blocked(r); blocked {
+		return console.Principal{}, console.ErrRateLimited
 	}
-	if p.cfg.Broker != nil {
-		return p.cfg.Broker.Authenticate(r.Context(), console.Credentials{Model: console.ModelS, Session: token, InstanceID: p.cfg.Transport.InstanceID, Origin: r.Header.Get("Origin")})
+	token := bearer(r)
+	if token != "" {
+		local, err := p.cfg.Local.Authenticate(r.Context(), console.Credentials{Model: console.ModelL, Credential: token, InstanceID: p.cfg.Transport.InstanceID})
+		if err == nil {
+			return local, nil
+		}
+		if p.cfg.Broker != nil {
+			scoped, err := p.cfg.Broker.Authenticate(r.Context(), console.Credentials{Model: console.ModelS, Session: token, InstanceID: p.cfg.Transport.InstanceID, Origin: r.Header.Get("Origin")})
+			if err == nil {
+				return scoped, nil
+			}
+		}
 	}
+	p.authFailures().Fail(r, "console authentication failed")
 	return console.Principal{}, console.ErrUnauthenticated
 }
 
@@ -186,9 +217,31 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.headers(w)
-	if p.sessions != nil && r.URL.Path == p.cfg.Transport.BasePath+"session" && (r.Method != http.MethodDelete || r.Header.Get("Authorization") == "" || p.cfg.Local.Credential.Match(bearer(r))) {
-		p.sessions.ServeHTTP(w, r)
-		return
+	var logoutPrincipal *console.Principal
+	if r.URL.Path == p.cfg.Transport.BasePath+"session" {
+		if r.Method == http.MethodDelete && r.Header.Get("Authorization") != "" {
+			principal, err := p.authenticate(r)
+			if errors.Is(err, console.ErrRateLimited) {
+				if !p.rateLimited(w, r) {
+					p.fail(w, err)
+				}
+				return
+			}
+			// Credential failure and cross-origin refusal must have the same wire
+			// response; authentication still accounts for failed guesses first.
+			if err != nil || !originOK(r, p.origin, false) || (principal.Model == console.ModelL && !localauth.SameOrigin(r)) {
+				p.fail(w, console.ErrForbidden)
+				return
+			}
+			if p.sessions != nil && principal.Model == console.ModelL {
+				p.sessions.ServeHTTP(w, r)
+				return
+			}
+			logoutPrincipal = &principal
+		} else if p.sessions != nil {
+			p.sessions.ServeHTTP(w, r)
+			return
+		}
 	}
 	if p.serveAsset(w, r) {
 		return
@@ -216,6 +269,9 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if p.rateLimited(w, r) {
+			return
+		}
 		var wire console.TicketExchangeWire
 		if err := decode(w, r, &wire); err != nil {
 			p.fail(w, err)
@@ -223,14 +279,29 @@ func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s, err := p.cfg.Broker.Exchange(r.Context(), console.TicketExchangeRequest{Meta: wire.Meta, Ticket: wire.Ticket, Binding: wire.Binding})
 		if err != nil {
+			if errors.Is(err, console.ErrUnauthenticated) || errors.Is(err, console.ErrForbidden) {
+				p.authFailures().Fail(r, "console ticket exchange failed")
+			}
 			p.fail(w, err)
 			return
 		}
 		writeJSON(w, 200, console.SessionWire{Meta: s.Meta, Principal: s.Principal, Session: s.Bearer, ExpiresAt: s.ExpiresAt})
 		return
 	}
-	principal, err := p.authenticate(r)
+	var principal console.Principal
+	var err error
+	if logoutPrincipal != nil {
+		principal = *logoutPrincipal
+	} else {
+		principal, err = p.authenticate(r)
+	}
 	if err != nil {
+		if errors.Is(err, console.ErrRateLimited) {
+			if !p.rateLimited(w, r) {
+				p.fail(w, err)
+			}
+			return
+		}
 		p.fail(w, err)
 		return
 	}

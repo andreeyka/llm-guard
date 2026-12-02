@@ -82,7 +82,13 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	case codeOverloaded:
 		return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, codeOverloaded, "llm-guard is at its exchange limit"), nil
 	}
-	// From here this call owns the slot until it is handed to an entry.
+	// From here this call owns the slot until ownership transfers to begin.
+	slotOwned := true
+	defer func() {
+		if slotOwned {
+			rt.release()
+		}
+	}()
 	cfg := rt.cfg
 	strict := op == engine.Generate && (cfg.Strict == StrictRequired || cfg.Strict == StrictAuto && att.present)
 	if strict && !att.selects(cfg.ID) {
@@ -90,35 +96,46 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		if !att.present {
 			code = codeNotAttested
 		}
-		rt.release()
 		return p.refuse(wf.refusalBody, http.StatusForbidden, code, "the request is not routed through the llm-guard executor"), nil
 	}
 	if !strict && cfg.Strict == StrictRequired {
 		// count_tokens in strict-required mode: the host omits the body.
-		rt.release()
 		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeStrictCountToken, "count_tokens needs the conservative scheme"), nil
 	}
 
+	note := &exchangeNote{}
 	annotate := p.annotator(ExchangeInfo{Started: p.clock(), Method: http.MethodPost, Path: mdString(r.Metadata, mdRequestPath),
-		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream})
+		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream,
+		MaskStyle: cfg.maskStyle(), State: note.snapshot})
 	if annotate != nil {
 		ctx = annotate(ctx)
 	}
-	ex, refusal := p.begin(ctx, rt, wf, engine.BeginRequest{
+	beginReq := engine.BeginRequest{
 		Scope:       engine.Scope{Tenant: cfg.Tenant, Client: clientOf(key)},
 		Correlation: engine.Correlation{ExchangeID: newExchangeID(), HostRequestID: key.requestID, TraceID: r.TraceID, AttemptID: attemptOf(r.Metadata)},
 		Format:      wf.Engine,
 		Operation:   op,
 		EndpointID:  engine.DefaultEndpoint(wf.Engine, op, r.Stream),
 		Streaming:   r.Stream,
-	})
+	}
+	slotOwned = false
+	ex, refusal := p.begin(ctx, rt, wf, beginReq)
 	if refusal != nil {
 		return *refusal, nil
 	}
+	if src, ok := ex.(interface{ RuleSources() map[string]string }); ok {
+		note.setSources(src.RuleSources())
+	}
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
-	e.strict, e.routeID, e.annotate = strict, att.routeID, annotate
-	defer p.table.release(e)
+	e.strict, e.routeID, e.annotate, e.note = strict, att.routeID, annotate, note
+	inserted := false
+	defer func() {
+		if !inserted {
+			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
+		}
+		p.table.release(e)
+	}()
 	if cfg.History.Store != historyOff && key.scope == "" {
 		// No downstream API key: no trusted client scope. Continuity is
 		// off for such callers instead of a shared anonymous history: no
@@ -136,8 +153,9 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 			return e.ex.BindBackend(ctx, pendingBackend)
 		})
 		if !bound.Bound || bound.Fault != nil {
-			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
-			return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, engineCode(bound.Fault, "backend_unbound"), "llm-guard could not bind the history namespace"), nil
+			code := engineCode(bound.Fault, "backend_unbound")
+			e.note.refuse(code)
+			return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, code, "llm-guard could not bind the history namespace"), nil
 		}
 	}
 
@@ -145,16 +163,16 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	if !strict {
 		masked, refusal := p.mask(ctx, e, r.Body)
 		if refusal != nil {
-			p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
 			return *refusal, nil
 		}
 		e.digest = sha256.Sum256(masked)
 		out.Body = masked
 	}
 	if !p.table.insert(e) {
-		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryRejected})
+		e.note.refuse(codeDuplicate)
 		return p.refuse(wf.refusalBody, http.StatusConflict, codeDuplicate, "llm-guard already holds an exchange for this request"), nil
 	}
+	inserted = true
 	p.counters.inc(map[bool]string{true: "admitted_strict", false: "masked_before"}[strict])
 	return out, nil
 }
@@ -209,12 +227,17 @@ func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *plug
 	var r pluginapi.RequestInterceptResponse
 	switch {
 	case outcome == boundedTimeout:
+		e.note.refuse(codeMaskTimeout)
 		r = p.refuse(render, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard masking timed out")
 	case outcome == boundedPanic:
+		e.note.refuse(codeInternal)
 		r = p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
 	case !forwardable(res, e.rt.cfg.Mode):
-		r = p.refuse(render, engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "llm-guard could not protect the request")
+		code := engineCode(res.Fault, "mask_refused")
+		e.note.refuse(code)
+		r = p.refuse(render, engineRefusalStatus(res.Fault), code, "llm-guard could not protect the request")
 	case len(res.Body) == 0:
+		e.note.refuse(codeEmptyBody)
 		r = p.refuse(render, http.StatusUnprocessableEntity, codeEmptyBody, "llm-guard produced no protected body")
 	default:
 		if res.Action == engine.ForwardObserved {
@@ -260,10 +283,11 @@ func (p *Plugin) interceptAfter(ctx context.Context, r interceptRequest) (plugin
 	if r.RequestID != "" {
 		key.requestID = r.RequestID
 	}
-	e := p.table.get(key)
+	e := p.table.retain(key)
 	if e == nil {
 		return pluginapi.RequestInterceptResponse{}, nil
 	}
+	defer p.table.release(e)
 	if cred := credentialFromMetadata(r.Metadata); cred != nil {
 		if !p.serveCredential(e, cred) {
 			out := p.refuse(e.format.refusalBody, http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")

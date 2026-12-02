@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
 	log "github.com/sirupsen/logrus"
@@ -122,14 +123,10 @@ func (c *wrapServerConn) Close() error {
 		addon.ServerDisconnected(c.connCtx)
 	}
 
-	if !c.connCtx.ClientConn.Tls {
-		closeClientRead(c.connCtx.ClientConn.Conn.(*wrapClientConn).Conn)
-	} else {
-		// if keep-alive connection close
-		if !c.connCtx.closeAfterResponse {
-			c.connCtx.ClientConn.Conn.Close()
-		}
-	}
+	// The transport can close upstream before the handler delivers its response.
+	// Let the HTTP server close downstream after writing Connection: close (or
+	// on a client disconnect); closing or half-closing it here can truncate the
+	// response, especially when the entry itself is TLS.
 
 	return c.closeErr
 }
@@ -145,6 +142,7 @@ func newEntry(proxy *Proxy) *entry {
 		Addr:              proxy.Opts.Addr,
 		Handler:           e,
 		ReadHeaderTimeout: proxy.Opts.ReadHeaderTimeout,
+		IdleTimeout:       proxy.Opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, connContextKey, c.(*wrapClientConn).connCtx)
 		},
@@ -186,6 +184,7 @@ func (e *entry) shutdown(ctx context.Context) error {
 }
 
 func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	armBodyReadDeadline(res, req, e.proxy.Opts.IdleTimeout)
 	proxy := e.proxy
 
 	log := log.WithFields(log.Fields{
@@ -221,6 +220,10 @@ func (e *entry) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 				io.WriteString(res, "此为代理服务器，不能直接发起请求")
 			}
 		}
+		return
+	}
+
+	if !requestTarget(res, req) {
 		return
 	}
 
@@ -281,6 +284,8 @@ func (e *entry) establishConnection(res http.ResponseWriter, f *Flow) (net.Conn,
 		res.WriteHeader(502)
 		return nil, err
 	}
+	// Hijacker may return a connection with the request-body deadline still set.
+	cconn.SetReadDeadline(time.Time{})
 	_, err = io.WriteString(cconn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	if err != nil {
 		cconn.Close()
@@ -351,6 +356,7 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()
@@ -381,6 +387,7 @@ func (e *entry) httpsDialLazyAttack(res http.ResponseWriter, req *http.Request, 
 		return
 	}
 
+	cconn.SetReadDeadline(time.Now().Add(proxy.Opts.HandshakeTimeout))
 	peek, err := cconn.(*wrapClientConn).Peek(3)
 	if err != nil {
 		cconn.Close()

@@ -95,7 +95,7 @@ func TestPartiallyMaskedComponents(t *testing.T) {
 		{"[2001:db8::1]:" + port, []string{"ip_address=2001:db8::1"}},
 		{user + "@node:" + port + ":~/work$ ", []string{"domain_name=node", "path_segment=work"}},
 		{"ada@" + host + ":22:/srv# ", []string{"username=ada", "port=22", "path_segment=srv"}},
-		{"ada@node:~gP12345678~:~/work$ ", []string{"username=ada", "domain_name=node", "path_segment=work"}},
+		{"ada@node:[dlp:port:12345678]:~/work$ ", []string{"username=ada", "domain_name=node", "path_segment=work"}},
 		{"https://" + user + ":pass@" + host + ":8443/sales", []string{"secret=pass", "port=8443", "path_segment=sales"}},
 		{"https://ada:" + secret + "@[" + ip + "]:" + port + "/sales", []string{"username=ada", "path_segment=sales"}},
 		{"postgresql://" + user + ":" + secret + "@" + host + ":" + port + "/sales", []string{"asset_id=sales"}},

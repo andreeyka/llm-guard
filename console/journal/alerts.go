@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -26,7 +27,7 @@ func (s *Store) AlertStats(ctx context.Context, now time.Time) (AlertStats, erro
 	start := max(cutoff, now.Add(-25*time.Hour).UnixNano())
 	var out AlertStats
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}

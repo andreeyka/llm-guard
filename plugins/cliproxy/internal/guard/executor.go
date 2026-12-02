@@ -69,57 +69,67 @@ func (p *Plugin) claimExchange(ctx context.Context, r executorRequest) (*entry, 
 	case claimConflict:
 		return nil, nil, p.execRefusal(http.StatusConflict, codeDoubleExecution, "the exchange is already being executed")
 	}
+	keep := false
+	defer func() {
+		if !keep {
+			p.table.release(e)
+		}
+	}()
 	body, perr := p.authorize(ctx, e, r)
 	if perr != nil {
-		p.table.release(e)
 		return nil, nil, perr
 	}
+	keep = true
 	return e, body, nil
 }
 
 func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]byte, *pluginabi.Error) {
+	refuse := func(status int, code, message string) ([]byte, *pluginabi.Error) {
+		e.note.refuse(code)
+		return nil, p.execRefusal(status, code, message)
+	}
 	// Format must be the admitted client protocol on both sides: otherwise the
 	// host translated the payload and OriginalRequest is not what we masked.
 	if r.Format != e.format.SDK || r.SourceFormat != e.format.SDK {
-		return nil, p.execRefusal(http.StatusInternalServerError, codeFormatMismatch, "executor format differs from the admitted protocol")
+		return refuse(http.StatusInternalServerError, codeFormatMismatch, "executor format differs from the admitted protocol")
 	}
 	if e.op != engine.Generate {
-		return nil, p.execRefusal(http.StatusNotImplemented, codeCountTokens, "token counting is not executed by llm-guard")
+		return refuse(http.StatusNotImplemented, codeCountTokens, "token counting is not executed by llm-guard")
 	}
 	doc := engine.Document{Format: e.format.Engine, Operation: e.op, Body: r.Payload}
 	limit := e.rt.cfg.Limits.MaskTimeout
 	if e.strict {
 		att := attestationOf(r.Metadata)
 		if !att.selects(e.rt.cfg.ID) || att.routeID != e.routeID {
-			return nil, p.execRefusal(http.StatusForbidden, codeRouteMismatch, "executor route differs from the attested route")
+			return refuse(http.StatusForbidden, codeRouteMismatch, "executor route differs from the attested route")
 		}
 		res, outcome := entryOp(ctx, p.table, e, "mask_executor", limit, func(ctx context.Context) engine.RequestResult { return e.ex.Mask(ctx, doc) })
 		switch {
 		case outcome == boundedTimeout:
-			return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "masking timed out")
+			return refuse(http.StatusGatewayTimeout, codeMaskTimeout, "masking timed out")
 		case outcome == boundedPanic:
-			return nil, p.execRefusal(http.StatusInternalServerError, codeInternal, "masking failed")
+			return refuse(http.StatusInternalServerError, codeInternal, "masking failed")
 		case !forwardable(res, e.rt.cfg.Mode):
-			return nil, p.execRefusal(engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "the request could not be protected")
+			return refuse(engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "the request could not be protected")
 		case len(res.Body) == 0:
-			return nil, p.execRefusal(http.StatusUnprocessableEntity, codeEmptyBody, "no protected body")
+			return refuse(http.StatusUnprocessableEntity, codeEmptyBody, "no protected body")
 		}
 		p.counters.inc("masked_executor")
 		return res.Body, nil
 	}
 	sum := sha256.Sum256(r.Payload)
 	if subtle.ConstantTimeCompare(sum[:], e.digest[:]) != 1 {
-		return nil, p.execRefusal(http.StatusInternalServerError, codeDigestMismatch, "the payload differs from the protected body")
+		return refuse(http.StatusInternalServerError, codeDigestMismatch, "the payload differs from the protected body")
 	}
 	v, outcome := entryOp(ctx, p.table, e, "verify", limit, func(ctx context.Context) engine.VerificationResult { return e.ex.Verify(ctx, doc) })
 	switch {
 	case outcome == boundedTimeout:
-		return nil, p.execRefusal(http.StatusGatewayTimeout, codeMaskTimeout, "verification timed out")
+		return refuse(http.StatusGatewayTimeout, codeMaskTimeout, "verification timed out")
 	case outcome == boundedPanic:
-		return nil, p.execRefusal(http.StatusInternalServerError, codeInternal, "verification failed")
+		return refuse(http.StatusInternalServerError, codeInternal, "verification failed")
 	}
 	if !v.Verified || v.Fault != nil {
-		return nil, p.execRefusal(http.StatusInternalServerError, engineCode(v.Fault, codeDigestMismatch), "the engine did not verify the protected body")
+		return refuse(http.StatusInternalServerError, engineCode(v.Fault, codeDigestMismatch), "the engine did not verify the protected body")
 	}
 	p.counters.inc("reused_exchange")
 	return r.Payload, nil
@@ -161,6 +171,7 @@ func (p *Plugin) execute(ctx context.Context, r executorRequest) (executorRespon
 	if reply.Credential != nil && !p.serveCredential(e, reply.Credential) {
 		// The response came from another account than the stored parent:
 		// it is neither restored nor delivered (contract "Backend").
+		e.note.refuse(codeCredentialMismatch)
 		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
 		return executorResponse{}, p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")
 	}
@@ -194,6 +205,7 @@ func (p *Plugin) markPartial(e *entry) {
 	e.mu.Lock()
 	e.partial = true
 	e.mu.Unlock()
+	e.note.markPartial()
 	p.counters.inc("partial")
 }
 

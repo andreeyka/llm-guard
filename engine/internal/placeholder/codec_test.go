@@ -33,7 +33,7 @@ func TestProjectTokenVector(t *testing.T) {
 	}
 }
 func TestMarkerGrammar(t *testing.T) {
-	sample := "~gL7P-l_po_~"
+	sample := "[dlp:login:7P-l_po_]"
 	for i := 1; i < len(sample); i++ {
 		if n := IncompleteOwnSuffix("abc" + sample[:i]); n != 3 {
 			t.Errorf("prefix %d at %d", i, n)
@@ -44,12 +44,12 @@ func TestMarkerGrammar(t *testing.T) {
 			t.Fatal(s)
 		}
 	}
-	for _, s := range []string{sample, "~gZ12345678~", "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"} {
+	for _, s := range []string{sample, "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"} {
 		if _, ok := Parse(s); !ok {
 			t.Error(s)
 		}
 	}
-	if got := Scan(sample + sample); len(got) != 2 || got[1].Span.Start != 12 {
+	if got := Scan(sample + sample); len(got) != 2 || int(got[1].Span.Start) != len(sample) {
 		t.Fatal(got)
 	}
 }
@@ -98,7 +98,7 @@ func TestReadableEnvelopeTypesAndChunks(t *testing.T) {
 }
 
 func TestReadableScanKeepsTextAndLegacyBoundaries(t *testing.T) {
-	parts := []string{"[dlp:login:7P-l_po_]", "~gDO88xZYid~", "[dlp:domain:O88xZYid]", "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"}
+	parts := []string{"[dlp:login:7P-l_po_]", "[dlp:domain:O88xZYid]", "<GODLP_EMAIL_12345678>", "<GDLP_PII_ABCDEF012345>"}
 	prefix := "текст "
 	input := prefix + strings.Join(parts, "")
 	found := Scan(input)
@@ -224,5 +224,19 @@ func TestScanMeteredChargesEveryRead(t *testing.T) {
 	bounded, err2 := ScanBounded(sample, 64)
 	if err != nil || err2 != nil || !slices.Equal(metered, bounded) || len(bounded) == 0 {
 		t.Fatalf("metered %v %v, bounded %v %v", metered, err, bounded, err2)
+	}
+}
+
+func TestTildeIsNotAMarker(t *testing.T) {
+	for _, c := range "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" {
+		text := "~g" + string(c) + "AbCdEf12~"
+		if _, ok := Parse(text); ok || len(Scan(text)) != 0 {
+			t.Errorf("recognized %q", text)
+		}
+	}
+	for _, text := range []string{"path ~g", "path ~", "~gDabc12345~"} {
+		if got := IncompleteOwnSuffix(text); int(got) != len(text) {
+			t.Errorf("retained %q at %d", text, got)
+		}
 	}
 }

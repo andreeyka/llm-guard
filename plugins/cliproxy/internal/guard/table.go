@@ -39,6 +39,7 @@ type entry struct {
 	// annotate adds host fields to the context of every engine call of this
 	// exchange (nil: none).
 	annotate func(context.Context) context.Context
+	note     *exchangeNote
 
 	mu       sync.Mutex
 	owner    owner
@@ -74,10 +75,14 @@ func (e *entry) ctx(ctx context.Context) context.Context {
 	return e.annotate(ctx)
 }
 
-func (e *entry) hold() {
+func (e *entry) tryHold() bool {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.done {
+		return false
+	}
 	e.refs++
-	e.mu.Unlock()
+	return true
 }
 
 // setCancel installs the stream cancel function. If the host already
@@ -99,6 +104,7 @@ type table struct {
 	// cleanup bounds Exchange.Finish and fallback Stream.Finish during finalization.
 	cleanup func() (context.Context, context.CancelFunc)
 	timings *timings
+	onPanic func(string)
 }
 
 func newTable(cleanup func() (context.Context, context.CancelFunc)) *table {
@@ -134,10 +140,26 @@ func (t *table) insert(e *entry) bool {
 	return true
 }
 
+// get is only for table methods; RPC handlers use claim/retain.
 func (t *table) get(k exchangeKey) *entry {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.m[k]
+}
+
+// retain takes a reference to a live exchange without changing its owner.
+func (t *table) retain(k exchangeKey) *entry {
+	e := t.get(k)
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.done || e.delivery != nil {
+		return nil
+	}
+	e.refs++
+	return e
 }
 
 type claimError uint8
@@ -232,11 +254,20 @@ func (t *table) finalize(e *entry, d engine.Delivery) {
 		delete(t.m, e.key)
 	}
 	t.mu.Unlock()
-	go func() {
+	spawn(t.onPanic, "finalize", func() {
 		defer e.rt.release()
 		ctx, cancel := t.cleanup()
 		defer cancel()
-		ctx = e.ctx(ctx)
+		// Annotation is optional during cleanup: keep the original context if
+		// it panics so both stream and exchange finalization still run.
+		annotated := false
+		guarded(func() {
+			ctx = e.ctx(ctx)
+			annotated = true
+		})
+		if !annotated && t.onPanic != nil {
+			guarded(func() { t.onPanic("panic:finalize") })
+		}
 		// No other user exists any more: fbMu is uncontended.
 		if s := e.fb.stream; s != nil && e.fb.started {
 			e.fb.started = false
@@ -245,7 +276,7 @@ func (t *table) finalize(e *entry, d engine.Delivery) {
 			guarded(func() { s.Finish(ctx, engine.StreamEnd{Kind: engine.ClientCanceled}) })
 		}
 		guarded(func() { e.ex.Finish(ctx, d) })
-	}()
+	})
 }
 
 // sweep terminates entries that outlived ttl, e.g. requests whose lifecycle
@@ -280,6 +311,7 @@ func (t *table) snapshot() []*entry {
 }
 
 // guarded runs fn, swallowing a panic: cleanup must never take CPA down.
+// Never defer a call to guarded: recover only works directly in the deferred function.
 func guarded(fn func()) {
 	defer func() { _ = recover() }()
 	fn()

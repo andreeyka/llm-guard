@@ -99,7 +99,7 @@ func TestInclusiveLimitAndCompressedWire(t *testing.T) {
 		for _, delta := range []int{-1, 0, 1} {
 			b := []byte(body + strings.Repeat(" ", 40+delta))
 			a.cfg.MaxBodyBytes = int64(len(body) + 40)
-			wire, e := encode(b, enc)
+			wire, e := encode(b, []string{enc})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -113,7 +113,7 @@ func TestInclusiveLimitAndCompressedWire(t *testing.T) {
 				}
 				continue
 			}
-			masked, e := decode(f.Request.Body, enc, 1<<20)
+			masked, e := decode(f.Request.Body, []string{enc}, 1<<20)
 			if e != nil || !bytes.Contains(masked, []byte("[dlp:login:")) {
 				t.Fatal(enc, string(masked), e)
 			}
@@ -287,7 +287,7 @@ func TestUnsupportedDecision(t *testing.T) {
 func TestUnsupportedKeepsOriginalWire(t *testing.T) {
 	a, _ := fixtureAddon(t)
 	const plain = `{"input":"ada@lab.test"}`
-	zipped, e := encode([]byte(plain+strings.Repeat(" ", 300)), "gzip")
+	zipped, e := encode([]byte(plain+strings.Repeat(" ", 300)), []string{"gzip"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -342,7 +342,7 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 				c.Work.ScanBytes = config.ScalingLimit{Base: 3, HardCap: 3}
 			}), rules, Services{})
 			raw := []byte(`{"input":"ada@lab.test"}`)
-			wire, e := encode(raw, "gzip")
+			wire, e := encode(raw, []string{"gzip"})
 			if e != nil {
 				t.Fatal(e)
 			}

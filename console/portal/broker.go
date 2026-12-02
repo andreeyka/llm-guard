@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"net/url"
 	"sync"
 	"time"
 
@@ -63,8 +62,7 @@ func NewBroker(c BrokerConfig) (*Broker, error) {
 }
 
 func validOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.String() == origin
+	return console.ValidBrowserOrigin(origin, false)
 }
 
 func randomToken() string { return base64.RawURLEncoding.EncodeToString(randomBytes()) }

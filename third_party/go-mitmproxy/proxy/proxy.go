@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,21 +17,25 @@ import (
 )
 
 type Options struct {
-	DisableSSERecording bool
-	Debug               int
-	Addr                string
-	StreamLargeBodies   int64 // 当请求或响应体大于此字节时，转为 stream 模式
-	SslInsecure         bool
-	CaRootPath          string
-	NewCaFunc           func() (cert.CA, error) //创建 Ca 的函数
-	Upstream            string
-	LogFilePath         string // Path to write logs to file
+	// DenyRawTunnel closes a tunnel carrying neither TLS nor HTTP instead of copying it raw.
+	DenyRawTunnel     bool
+	Debug             int
+	Addr              string
+	StreamLargeBodies int64 // 当请求或响应体大于此字节时，转为 stream 模式
+	SslInsecure       bool
+	CaRootPath        string
+	NewCaFunc         func() (cert.CA, error) //创建 Ca 的函数
+	Upstream          string
 	// TLSConfig, when set, makes the entry listener accept TLS (an HTTPS proxy).
 	TLSConfig *tls.Config
 	// DialControl vets every upstream connection after name resolution.
 	DialControl func(network, address string, c syscall.RawConn) error
-	// ReadHeaderTimeout bounds the TLS handshake and request headers on the entry.
+	// ReadHeaderTimeout bounds entry TLS and headers on entry/intercepted HTTP connections.
 	ReadHeaderTimeout time.Duration
+	// IdleTimeout bounds idle keep-alive and individual request-body reads, never response duration.
+	IdleTimeout time.Duration
+	// HandshakeTimeout bounds CONNECT protocol detection and TLS handshakes.
+	HandshakeTimeout time.Duration
 }
 
 type Proxy struct {
@@ -54,6 +59,18 @@ var proxyReqCtxKey = new(struct{})
 var Version = "1.9.5"
 
 func NewProxy(opts *Options) (*Proxy, error) {
+	if opts.DialControl != nil && opts.Upstream != "" {
+		return nil, errors.New("proxy: Upstream cannot be combined with DialControl: the upstream proxy resolves and dials the destination")
+	}
+	if opts.ReadHeaderTimeout <= 0 {
+		opts.ReadHeaderTimeout = 30 * time.Second
+	}
+	if opts.IdleTimeout <= 0 {
+		opts.IdleTimeout = 2 * time.Minute
+	}
+	if opts.HandshakeTimeout <= 0 {
+		opts.HandshakeTimeout = 30 * time.Second
+	}
 	if opts.StreamLargeBodies <= 0 {
 		opts.StreamLargeBodies = 1024 * 1024 * 5 // default: 5mb
 	}
@@ -101,9 +118,9 @@ func (proxy *Proxy) Serve(ln net.Listener) error {
 	return proxy.entry.serve(ln)
 }
 
-// Close stops the entry and the attacker that serves intercepted
-// connections: no goroutine of the proxy outlives it.
+// Close stops the HTTP servers and forcibly closes intercepted HTTP/2 connections.
 func (proxy *Proxy) Close() error {
+	proxy.attacker.closeH2()
 	err := proxy.entry.close()
 	if e := proxy.attacker.server.Close(); err == nil {
 		err = e
@@ -111,10 +128,22 @@ func (proxy *Proxy) Close() error {
 	return err
 }
 
-// Shutdown stops the entry and the attacker gracefully.
+// Shutdown drains both HTTP servers and intercepted HTTP/2 connections.
+// On context expiry it closes remaining HTTP/2 connections; callers should
+// also call Close to force outstanding HTTP/1.1 requests to stop.
 func (proxy *Proxy) Shutdown(ctx context.Context) error {
-	err := proxy.entry.shutdown(ctx)
-	if e := proxy.attacker.server.Shutdown(ctx); err == nil {
+	proxy.attacker.stopH2Admission()
+	// Initiate both shutdowns together so GOAWAY does not wait for entry requests.
+	results := make(chan error, 2)
+	go func() { results <- proxy.entry.shutdown(ctx) }()
+	go func() { results <- proxy.attacker.server.Shutdown(ctx) }()
+	var err error
+	for range 2 {
+		if e := <-results; err == nil {
+			err = e
+		}
+	}
+	if e := proxy.attacker.shutdownH2(ctx); err == nil {
 		err = e
 	}
 	return err
@@ -132,6 +161,10 @@ func (proxy *Proxy) SetShouldInterceptRule(rule func(req *http.Request) bool) {
 	proxy.shouldIntercept = rule
 }
 
+// SetUpstreamProxy installs a trusted programmatic choice, not a callback for
+// untrusted input. It takes precedence over DialControl's direct-only policy:
+// the chosen proxy resolves and dials the final destination, which DialControl
+// cannot validate by checking the connection to that proxy.
 func (proxy *Proxy) SetUpstreamProxy(fn func(req *http.Request) (*url.URL, error)) {
 	proxy.upstreamProxy = fn
 }
@@ -146,6 +179,9 @@ func (proxy *Proxy) realUpstreamProxy() func(*http.Request) (*url.URL, error) {
 func (proxy *Proxy) getUpstreamProxyUrl(req *http.Request) (*url.URL, error) {
 	if proxy.upstreamProxy != nil {
 		return proxy.upstreamProxy(req)
+	}
+	if proxy.Opts.DialControl != nil {
+		return nil, nil
 	}
 	if len(proxy.Opts.Upstream) > 0 {
 		return url.Parse(proxy.Opts.Upstream)
@@ -162,7 +198,7 @@ func (proxy *Proxy) getUpstreamConn(ctx context.Context, req *http.Request) (net
 	var conn net.Conn
 	address := helper.CanonicalAddr(req.URL)
 	if proxyUrl != nil {
-		conn, err = helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
+		conn, err = helper.GetProxyConn(ctx, proxy.dialer(), proxyUrl, address, proxy.Opts.SslInsecure)
 	} else {
 		conn, err = proxy.dialer().DialContext(ctx, "tcp", address)
 	}

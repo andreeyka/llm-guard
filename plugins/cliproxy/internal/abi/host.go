@@ -31,5 +31,8 @@ func HostCall[Resp any](t Transport, method string, req any) (Resp, *pluginabi.E
 	if perr := decodeReply(out, &resp); perr != nil {
 		return zero, perr
 	}
+	if err != nil {
+		return zero, pluginabi.NewError("host_call", "host call "+method+" failed with non-zero status", 502)
+	}
 	return resp, nil
 }

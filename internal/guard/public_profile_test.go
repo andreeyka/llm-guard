@@ -11,6 +11,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
+	"llm-guard/internal/config/configtest"
 )
 
 // publicProfiles are the configurations public mode runs with: the example
@@ -19,7 +20,7 @@ import (
 func publicProfiles(t *testing.T) map[string]config.Config {
 	t.Helper()
 	read := func(name, source string) config.Config {
-		cfg, err := config.Read(strings.NewReader(source))
+		cfg, err := config.Read(strings.NewReader(configtest.WithPublicIP(source)))
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, source)
 		}

@@ -79,13 +79,13 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 			t.Error(err)
 		}
 	})
-	history, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour})
+	history, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour})
 	must(t, err)
 	a, err := guard.New(cfg, m, make([]byte, 32), guard.Services{State: history, Journal: journal.NewSink(w), Fingerprinter: w.Fingerprinter(),
 		Capture: guard.JournalCapture(originals, true)})
 	must(t, err)
 	t.Cleanup(a.Close)
-	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, DisableSSERecording: true, StreamLargeBodies: cfg.MaxBodyBytes + 1})
+	p, err := proxy.NewProxy(&proxy.Options{Addr: addr, CaRootPath: t.TempDir(), SslInsecure: true, StreamLargeBodies: cfg.MaxBodyBytes + 1})
 	must(t, err)
 	p.SetShouldInterceptRule(func(*http.Request) bool { return true })
 	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
@@ -345,17 +345,17 @@ func TestMaskingLimitsTLSProviderPaths(t *testing.T) {
 			if status != 422 || calls.Load() != int32(len(cases)) {
 				t.Fatalf("signed body: status=%d calls=%d", status, calls.Load())
 			}
-			var partial, signed bool
+			var hitsTruncated, signed bool
 			for _, rec := range s.flows(t, len(cases)+1) {
-				if rec.Partial && len(rec.Hits) == journal.HitLimit {
-					partial = true
+				if rec.HitsTruncated && !rec.Partial && len(rec.Hits) == journal.HitLimit {
+					hitsTruncated = true
 				}
 				if rec.Status == "blocked" && rec.Reason == "signed_body" {
 					signed = true
 				}
 			}
-			if !partial || !signed {
-				t.Fatalf("missing partial (%t) or signed-body (%t) journal record", partial, signed)
+			if !hitsTruncated || !signed {
+				t.Fatalf("missing hits_truncated (%t) or signed-body (%t) journal record", hitsTruncated, signed)
 			}
 		})
 	}

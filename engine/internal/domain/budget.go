@@ -55,6 +55,9 @@ func NewWorkBudget(l WorkLimits) (*WorkBudget, error) {
 }
 func (b *WorkBudget) Used() WorkLimits       { return b.used }
 func (b *WorkBudget) Failure() BudgetFailure { return b.failure }
+
+// ready retains zero-value defaults for tests. Production callers must create
+// budgets with NewWorkBudget and the limits of their policy.
 func (b *WorkBudget) ready() error {
 	if b == nil {
 		return &Error{Code: ErrorCodeInvalidInput}

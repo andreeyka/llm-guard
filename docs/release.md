@@ -225,6 +225,49 @@ git push origin v0.1.0 release/v0.1.0
   тега на локальном зеркале и после push на GitHub (`go mod tidy`, сборка,
   `engine@latest`, явные `@v0.1.0`).
 
+## Выпуск v0.1.1 (1 декабря 2026)
+
+Выпуск исправлений по итогам аудита v0.1.0 и независимого ревью (PR #27, merge `631af2a`).
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.1.1` | `631af2a` (слияние #27) | `h1:PnBYrQJS4o7pmSRzpIEpHXmsy3bLBWLftzog8t6wXYs=` |
+| `console` | `console/v0.1.1` | `efac01b` | `h1:2uFXYSmhCjMg+XOqc1XaL+9brRlrtoK8+J24YogVt04=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.1.1` | `5bbbc0b` | `h1:WrbHZReK5ttzubEE1OMKYwjnsdVNFwZjLq+m2W36UBQ=` |
+
+- `engine`, `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git;
+  внешний модуль собирает `console/...` от v0.1.1 без `replace`. `console` и
+  `plugins/cliproxy` с `GOWORK=off` от опубликованных версий: tidy, сборка и
+  `go test -p 1` зелёные.
+- Артефакт `llm-guard-v0.1.1.so` (GitHub Release `plugins/cliproxy/v0.1.1`):
+  SHA-256 `c73d5ea10bd4b593330d6adb8c834d3b0141d37cb667b22e50b54138626c994d`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=5bbbc0b…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- Корень (прокси) не тегирован — решение владельца (шаг 4).
+
+## Выпуск v0.1.2 (2 декабря 2026)
+
+Выпуск улучшений журнала метаданных, статусов обменов и опционального сохранения входа в портале (PR #29, merge `443d594`). Модуль `engine` не менялся и остаётся на `engine/v0.1.1`.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.1.1` (без изменений) | `631af2a` | `h1:PnBYrQJS4o7pmSRzpIEpHXmsy3bLBWLftzog8t6wXYs=` |
+| `console` | `console/v0.1.2` | `443d594` (слияние #29) | `h1:yaG615KRLIqqSJwkjHIgSidylJhBnwR0k4lafApL2pY=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.1.2` | `dbef753` | `h1:hojG0B8dFkRSukGlbeoQNiFQvaCmPfNBM8DLtrzBKx0=` |
+
+- `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git; внешний
+  модуль собирает `console/...` от v0.1.2 без `replace`. `console` и
+  `plugins/cliproxy` с `GOWORK=off` от опубликованных версий: tidy, сборка и
+  `go test -p 1` зелёные.
+- Артефакт `llm-guard-v0.1.2.so` (GitHub Release `plugins/cliproxy/v0.1.2`):
+  SHA-256 `da9e68ff181b9c5585f73bef1a1a3659aad498211a735024d9759a19d29f8af4`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=dbef753…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- Корень (прокси) не тегирован — решение владельца (шаг 4); зависимости корня
+  обновлены на `engine v0.1.1` и `console v0.1.2`.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в

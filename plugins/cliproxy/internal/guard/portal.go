@@ -7,15 +7,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -44,6 +41,7 @@ type PortalConfig struct {
 	MCOrigins        []string        `yaml:"mc_origins"`
 	Scoped           bool            `yaml:"scoped"`
 	Scopes           []console.Scope `yaml:"scopes"`
+	RememberLogin    bool            `yaml:"remember_login"`
 }
 
 type portalMount struct {
@@ -152,29 +150,11 @@ func (p *Plugin) drainPortal(ctx context.Context) error {
 	return nil
 }
 
-func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
-	c := cfg.Portal
-	if !c.Enabled {
-		if err := p.replacePortal(ctx); err != nil {
-			return err
-		}
-		return nil
+func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPlan) error {
+	if plan == nil {
+		return p.replacePortal(ctx)
 	}
-	if cfg.ID != "llm-guard" || c.InstanceID == "" || c.ManagementOrigin == "" {
-		return fmt.Errorf("portal requires llm-guard id, instance_id and management_origin")
-	}
-	if err := safeProbeOrigin(c.ManagementOrigin); err != nil {
-		return err
-	}
-	if c.Listen != "" && c.ListenerURL == "" {
-		return fmt.Errorf("listener_url is required with listen")
-	}
-	if c.ListenerURL == "" {
-		c.ListenerURL = c.ManagementOrigin + "/console/"
-	}
-	if len(c.Scopes) == 0 {
-		c.Scopes = []console.Scope{console.ScopeRead}
-	}
+	c := plan.cfg
 	p.journalMu.Lock()
 	j := p.journal
 	p.journalMu.Unlock()
@@ -183,8 +163,10 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("portal requires journal.store: console")
 	}
 	store := journal.Store()
+	originals := cfg.Journal.HasOriginals()
+	bodies := cfg.Journal.HasBodies()
 	status := func() inspector.Status {
-		st := inspector.Status{StoreOriginals: cfg.Journal.Capture == "originals", StoreBodies: cfg.Journal.Capture != "metadata", RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
+		st := inspector.Status{StoreOriginals: originals, StoreBodies: bodies, BodyLimitBytes: int(cfg.Journal.MaxBodyBytes), RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
 		if c, ok := p.runtime().eng.(controlled); ok {
 			revision, _ := c.ControlStatus()
 			st.PolicyRevision = string(revision)
@@ -193,11 +175,17 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 	}
 	// No independent rule manager is created: it would report edits that the
 	// production engine never uses. Capabilities expose installed services only.
-	opts := []inspector.Option{inspector.WithAnalytics(store, cfg.Journal.Capture == "originals", cfg.Journal.Capture != "metadata"), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000})}
+	opts := []inspector.Option{inspector.WithAnalytics(store, originals, bodies), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000, RememberLogin: c.RememberLogin})}
 	var reader inspector.Reader = store
 	if rules := p.Rules(); rules != nil {
 		reader = inspector.WithCatalog(store, rules)
 		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
+	}
+	if !originals {
+		reader = inspector.PrivateView{Reader: reader}
+	}
+	if !bodies {
+		reader = inspector.MetadataView{Reader: reader}
 	}
 	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
 	if real, ok := p.runtime().eng.(*realEngine); ok {
@@ -237,18 +225,7 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 		}
 	}
 
-	material := sha256.New()
-	material.Write([]byte(os.Getenv(c.KeyEnv)))
-	for _, path := range []string{c.TLSCert, c.TLSKey} {
-		if path != "" {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			material.Write(b)
-		}
-	}
-	digest := [32]byte(material.Sum(nil))
+	digest := plan.material
 	if old := p.currentPortal(); old != nil && !old.isDraining() && old.material == digest && reflect.DeepEqual(old.config, c) && old.schema == p.schema.Load() && reflect.DeepEqual(old.operations, caps.Operations) {
 		old.service.replace(svc, p.runtime())
 		return nil
@@ -259,20 +236,13 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 	closed := make(chan struct{})
 	close(closed)
 	m := &portalMount{config: c, material: digest, schema: p.schema.Load(), operations: caps.Operations, service: &portalService{service: svc, rt: p.runtime()}, idle: closed, instance: c.InstanceID, resourceBase: "/v0/resource/plugins/llm-guard/console/", checkOrigin: c.ManagementOrigin, probe: rand.Text(), checks: map[string]string{}, grants: grants}
-	if c.Scoped {
-		if c.Listen == "" {
-			return fmt.Errorf("scoped portal requires a listener")
-		}
-		u, err := url.Parse(c.ListenerURL)
-		if err != nil {
-			return err
-		}
-		m.broker, err = portal.NewBroker(portal.BrokerConfig{InstanceID: c.InstanceID, Origin: u.Scheme + "://" + u.Host, Grants: c.Scopes, Now: p.clock})
-		if err != nil {
-			return err
-		}
+	broker, err := portalBroker(plan, p.clock)
+	if err != nil {
+		return err
 	}
-	pc := portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: m.resourceBase, Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000}, Service: m.service, Broker: m.broker, ListenerURL: c.ListenerURL, MCOrigins: c.MCOrigins, ManagementOrigin: c.ManagementOrigin, Operations: caps.Operations}
+	m.broker = broker
+	pc := portalConfig(plan, m.service, caps.Operations)
+	pc.Broker = m.broker
 	mp, err := portal.New(pc)
 	if err != nil {
 		return err
@@ -287,34 +257,11 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config) error {
 		slog.Warn("console registration awaiting host confirmation or self-check", "instance", c.InstanceID, "code", "route_check_pending")
 	}
 	if c.Listen != "" {
-		raw := os.Getenv(c.KeyEnv)
-		if c.KeyEnv == "" || len(raw) < 32 {
-			return fmt.Errorf("portal key_env must name a dedicated key of at least 32 bytes")
-		}
-		pc.Local = console.LocalIdentity{Credential: portalKey(sha256.Sum256([]byte(raw))), Subject: "console-key", InstanceID: c.InstanceID, Grants: grants}
-		pc.Transport.BasePath = "/api/v1/"
-		pc.Transport.AssetBasePath = "/console/"
-		pc.Transport.Model = console.ModelL
-		if c.Scoped {
-			pc.Transport.Model = console.ModelS
-		}
-		lp, err := portal.New(pc)
+		lp, err := portal.New(localPortalConfig(plan, pc, grants))
 		if err != nil {
 			return err
 		}
-		var tc *tls.Config
-		if c.TLSCert != "" || c.TLSKey != "" {
-			cert, err := tls.LoadX509KeyPair(c.TLSCert, c.TLSKey)
-			if err != nil {
-				return err
-			}
-			tc = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
-		}
-		u, _ := url.Parse(c.ListenerURL)
-		if (u.Scheme == "https") != (tc != nil) {
-			return fmt.Errorf("listener_url TLS mismatch")
-		}
-		m.listener, err = portal.NewListener(portal.ListenerConfig{Address: c.Listen, Handler: m.guard(lp), TLS: tc, Broker: m.broker})
+		m.listener, err = portal.NewListener(portal.ListenerConfig{Address: c.Listen, Handler: m.guard(lp), TLS: plan.tls, Broker: m.broker})
 		if err != nil {
 			return err
 		}
@@ -359,27 +306,26 @@ func (m *portalMount) handle(ctx context.Context, r pluginapi.ManagementRequest)
 		return jsonResponse(503, map[string]string{"error": "portal draining"}), true
 	}
 	defer m.leave()
-	if !resource && r.Headers.Get("X-LLMGuard-Route-Probe") == m.probe {
+	isProbe := subtle.ConstantTimeCompare([]byte(r.Headers.Get("X-LLMGuard-Route-Probe")), []byte(m.probe)) == 1
+	if isProbe && !resource {
 		return pluginapi.ManagementResponse{StatusCode: 204, Headers: http.Header{"X-LLMGuard-Route-Probe": {m.probe}, "Cache-Control": {"no-store"}}}, true
 	}
-	confirmed := false
-	rejected := false
-	if r.Headers.Get("X-LLMGuard-Route-Probe") != m.probe {
+	// Resource probes must also bypass checkMu: checkRoutes holds it while probing.
+	if !isProbe {
 		m.checkMu.Lock()
-		confirmed = m.confirmed
-		if confirmed {
-			for _, v := range m.checks {
-				rejected = rejected || v != "accepted"
-			}
-		}
+		verdict := m.verdictLocked()
 		m.checkMu.Unlock()
-	}
-	if rejected {
-		return jsonResponse(503, map[string]string{"error": "portal route registration rejected"}), true
-	}
-	if !resource && !confirmed && r.Headers.Get("Authorization") != "" {
-		if err := m.checkRoutes(ctx, r.Headers.Get("Authorization")); err != nil {
-			return jsonResponse(503, map[string]string{"error": "portal route verification failed"}), true
+		if verdict == routesRejected {
+			return jsonResponse(503, map[string]string{"error": "portal route registration rejected"}), true
+		}
+		if verdict == routesPending && !resource {
+			cred, ok := probeCredentialFrom(r.Headers)
+			if !ok {
+				return jsonResponse(503, map[string]string{"error": "portal route verification pending"}), true
+			}
+			if err := m.checkRoutes(ctx, cred); err != nil {
+				return jsonResponse(503, map[string]string{"error": "portal route verification failed"}), true
+			}
 		}
 	}
 	u := &url.URL{Scheme: "https", Host: "cpa.invalid", Path: r.Path, RawQuery: r.Query.Encode()}
@@ -421,13 +367,8 @@ func (m *portalMount) registration() (routes []pluginapi.ManagementRoute, resour
 
 // Literal loopback only: a DNS name can resolve elsewhere after validation.
 func safeProbeOrigin(origin string) error {
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid management_origin")
-	}
-	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && (u.Scheme != "http" || ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("management_origin requires HTTPS or a literal loopback address")
+	if !console.ValidBrowserOrigin(origin, true) {
+		return fmt.Errorf("management_origin requires HTTPS or a literal loopback origin")
 	}
 	return nil
 }
@@ -457,20 +398,19 @@ func (s *portalService) replace(next console.UITransport, rt *runtime) {
 	s.rt = rt
 }
 func (p *Plugin) replacePortal(ctx context.Context) error {
+	var closeErr error
 	if old := p.currentPortal(); old != nil {
 		if err := old.drain(ctx); err != nil {
 			slog.Warn("console drain timed out; forcing listener close", "instance", old.instance, "error", err)
 			if old.listener != nil {
-				if err := old.listener.ForceClose(); err != nil {
-					return err
-				}
+				closeErr = old.listener.ForceClose()
 			}
 		}
 	}
 	p.portalMu.Lock()
 	p.portal = nil
 	p.portalMu.Unlock()
-	return nil
+	return closeErr
 }
 
 func (k portalKey) Derive(label string) []byte {

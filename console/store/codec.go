@@ -6,13 +6,18 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"database/sql"
 	"encoding/binary"
 	"sort"
 
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-const schemaVersion = 2
+const snapshotVersion = 3
+
+// sealBudget counts committed snapshot encryptions per immutable epoch ID.
+// Tests may lower it before opening stores; production never changes it.
+var sealBudget int64 = 1 << 30
 
 // StorageKey is a data-encryption key, never an engine marker/HMAC key.
 // IDs are immutable epochs; Bytes must be 32 bytes and must not be logged.
@@ -77,7 +82,7 @@ func (s *Store) encode(p engine.StateSnapshot) ([]byte, error) {
 		return nil, err
 	}
 	b := make([]byte, 0, size)
-	b = binary.BigEndian.AppendUint32(b, schemaVersion)
+	b = binary.BigEndian.AppendUint32(b, snapshotVersion)
 	b = binary.BigEndian.AppendUint32(b, uint32(len(p.Pairs)))
 	b = binary.BigEndian.AppendUint32(b, uint32(len(p.ChainID)))
 	b = append(b, p.ChainID...)
@@ -91,6 +96,10 @@ func (s *Store) encode(p engine.StateSnapshot) ([]byte, error) {
 }
 
 func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
+	return s.decodeVersion(data, snapshotVersion, 0)
+}
+
+func (s *Store) decodeVersion(data []byte, expected, extra int) (engine.StateSnapshot, error) {
 	if len(data) > s.opts.MaxSnapshotBytes || len(data) < 12 {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
@@ -99,10 +108,10 @@ func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
 	if chainSize == 0 || chainSize > 1024 || uint64(chainSize) > uint64(len(data)-12) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	if version != schemaVersion || uint64(n) > uint64(s.opts.MaxPairs) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
+	if version != uint32(expected) || extra > s.opts.MaxPairs || uint64(n) > uint64(s.opts.MaxPairs-extra) || uint64(n)*36 > uint64(len(data)-12-int(chainSize)) {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	p := engine.StateSnapshot{ChainID: string(data[12 : 12+int(chainSize)]), Pairs: make([]engine.ReplacementPair, int(n))}
+	p := engine.StateSnapshot{ChainID: string(data[12 : 12+int(chainSize)]), Pairs: make([]engine.ReplacementPair, int(n), int(n)+extra)}
 	offset := 12 + int(chainSize)
 	for i := range p.Pairs {
 		v := &p.Pairs[i]
@@ -134,7 +143,7 @@ func (s *Store) decode(data []byte) (engine.StateSnapshot, error) {
 func associated(scope string, chain, id, epoch string) []byte {
 	var b bytes.Buffer
 	b.WriteString("llm-guard/state/snapshot\x00")
-	binary.Write(&b, binary.BigEndian, uint32(schemaVersion))
+	binary.Write(&b, binary.BigEndian, uint32(2))
 	for _, v := range []string{scope, chain, id, epoch} {
 		putString(&b, v)
 	}
@@ -154,7 +163,7 @@ func aead(key StorageKey) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) (string, []byte, error) {
+func (s *Store) seal(ctx context.Context, tx *sql.Tx, scope engine.Scope, id string, p engine.StateSnapshot, base string, depth int) (string, []byte, error) {
 	data, err := s.encode(p)
 	if err != nil {
 		return "", nil, err
@@ -168,35 +177,73 @@ func (s *Store) seal(ctx context.Context, scope engine.Scope, id string, p engin
 	if err != nil {
 		return "", nil, err
 	}
+	// Usage and ciphertext commit together. Rolled-back ciphertext is never
+	// returned to callers; this counts persisted encryptions, not Seal calls.
+	var used int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO state_epoch_usage VALUES(?,1)
+ON CONFLICT(epoch) DO UPDATE SET seals=seals+1 RETURNING seals`, key.ID).Scan(&used)
+	if err != nil {
+		return "", nil, databaseError(ctx, err)
+	}
+	if used > sealBudget {
+		return "", nil, ErrRotationRequired
+	}
 	nonce := make([]byte, a.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
 		return "", nil, ErrStorage
 	}
-	return key.ID, a.Seal(nonce, nonce, data, associated(s.scopeKey(scope), s.chainKey(scope, p.ChainID), id, key.ID)), nil
+	return key.ID, a.Seal(nonce, nonce, data, nodeAssociated(s.scopeKey(scope), s.chainKey(scope, p.ChainID), id, key.ID, base, uint32(depth))), nil
 }
 
-func (s *Store) unseal(ctx context.Context, scope engine.Scope, id, chain, epoch string, version int, body []byte) (engine.StateSnapshot, error) {
-	if version != schemaVersion || len(body) > s.opts.MaxSnapshotBytes+28 {
+func nodeAssociated(scope, chain, id, epoch, base string, depth uint32) []byte {
+	var b bytes.Buffer
+	b.WriteString("llm-guard/state/node\x00")
+	binary.Write(&b, binary.BigEndian, uint32(3))
+	for _, v := range []string{scope, chain, id, epoch, base} {
+		putString(&b, v)
+	}
+	binary.Write(&b, binary.BigEndian, depth)
+	return b.Bytes()
+}
+
+func (s *Store) unsealNode(ctx context.Context, scope engine.Scope, n node, keys map[string]cipher.AEAD, extra int) (engine.StateSnapshot, error) {
+	if (n.version != 2 && n.version != snapshotVersion) || n.depth < 0 || n.depth > maxNodeDepth ||
+		(n.base.Valid && len(n.base.String) != 64) || (!n.base.Valid && n.depth != 0) ||
+		(n.base.Valid && n.depth == 0) || (n.version == 2 && (n.base.Valid || n.depth != 0)) ||
+		len(n.body) > s.opts.MaxSnapshotBytes+28 {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	key, err := s.opts.Keys.Lookup(ctx, scope, epoch)
-	if err != nil || key.ID != epoch {
-		return engine.StateSnapshot{}, ErrKeyUnavailable
+	a, ok := keys[n.epoch]
+	if !ok {
+		key, err := s.opts.Keys.Lookup(ctx, scope, n.epoch)
+		if err != nil || key.ID != n.epoch {
+			return engine.StateSnapshot{}, ErrKeyUnavailable
+		}
+		a, err = aead(key)
+		if err != nil {
+			return engine.StateSnapshot{}, err
+		}
+		if keys != nil {
+			keys[n.epoch] = a
+		}
 	}
-	a, err := aead(key)
-	if err != nil {
-		return engine.StateSnapshot{}, err
-	}
-	if len(body) < a.NonceSize()+a.Overhead() {
+	if len(n.body) < a.NonceSize()+a.Overhead() {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
-	data, err := a.Open(nil, body[:a.NonceSize()], body[a.NonceSize():], associated(s.scopeKey(scope), chain, id, epoch))
+	aad := nodeAssociated(s.scopeKey(scope), n.chain, n.id, n.epoch, n.base.String, uint32(n.depth))
+	if n.version == 2 {
+		aad = associated(s.scopeKey(scope), n.chain, n.id, n.epoch)
+	}
+	data, err := a.Open(nil, n.body[:a.NonceSize()], n.body[a.NonceSize():], aad)
 	if err != nil {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	defer clear(data)
-	p, err := s.decode(data)
-	if err == nil && s.chainKey(scope, p.ChainID) != chain {
+	if len(data) < 4 || binary.BigEndian.Uint32(data[:4]) != uint32(n.version) {
+		return engine.StateSnapshot{}, ErrCorrupt
+	}
+	p, err := s.decodeVersion(data, n.version, extra)
+	if err == nil && s.chainKey(scope, p.ChainID) != n.chain {
 		return engine.StateSnapshot{}, ErrCorrupt
 	}
 	return p, err

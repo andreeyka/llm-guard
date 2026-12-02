@@ -47,6 +47,11 @@ func NewListener(c ListenerConfig) (*Listener, error) {
 		return nil, console.ErrInvalid
 	}
 	if c.TLS != nil {
+		inner := c.Handler
+		c.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+			inner.ServeHTTP(w, r)
+		})
 		c.TLS = c.TLS.Clone()
 		if len(c.TLS.Certificates) == 0 && c.TLS.GetCertificate == nil && c.TLS.GetConfigForClient == nil {
 			return nil, console.ErrInvalid

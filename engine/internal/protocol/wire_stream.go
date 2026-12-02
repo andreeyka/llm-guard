@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -268,16 +267,19 @@ func (s *WireStream) close(err error) {
 	if s.failed {
 		return
 	}
+	if err != io.EOF {
+		s.fail(err)
+		s.emit(s.framer.takePending())
+		return
+	}
 	if !s.bare {
 		frames, e := s.framer.Finish(s.ctx, nil)
-		if e != nil || err != io.EOF {
-			s.fail(cmp.Or(e, err))
-			s.emit(s.framer.pending)
+		if e != nil {
+			s.fail(e)
+			s.emit(s.framer.takePending())
 			return
 		}
 		s.frames(frames)
-	} else if err != io.EOF {
-		s.fail(err)
 	}
 	if s.failed {
 		return
@@ -318,13 +320,13 @@ func (s *WireStream) consume(raw []byte) {
 	frames, e := s.framer.Feed(s.ctx, raw, nil)
 	if e != nil {
 		s.fail(e)
-		s.emit(bytes.Clone(s.framer.pending))
+		s.emit(s.framer.takePending())
 		s.emit(bytes.Clone(raw))
 		return
 	}
 	s.frames(frames)
 	if s.failed {
-		s.emit(bytes.Clone(s.framer.pending))
+		s.emit(s.framer.takePending())
 	}
 }
 
@@ -390,6 +392,7 @@ func (s *WireStream) fail(cause error) {
 		s.emit(f.raw)
 	}
 	s.queue = nil
+	s.size = 0
 	s.lanes = nil
 	s.groups = nil
 	s.failed = true
@@ -542,9 +545,20 @@ func (s *WireStream) restore(l *wireLane) error {
 		if e = r.argumentValues(object); e != nil {
 			return e
 		}
-		edits = r.edits
-		for _, h := range r.hits {
-			hits = append(hits, streamHit{hit: h})
+		// Keep edits and hits aligned in wire order: the piece loop below
+		// consumes edits in ascending Start order.
+		order := make([]int, len(r.edits))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			return r.edits[order[i]].Start < r.edits[order[j]].Start
+		})
+		edits = make([]domain.BodyEdit, len(order))
+		hits = make([]streamHit, len(order))
+		for i, source := range order {
+			edits[i] = r.edits[source]
+			hits[i] = streamHit{hit: r.hits[source]}
 		}
 	} else {
 		edits, err = payload.RestoreEditsWithAliases(s.ctx, s.resolver, text, l.before, s.aliases)

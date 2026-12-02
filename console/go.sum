@@ -1,5 +1,5 @@
-github.com/andreeyka/llm-guard/engine v0.1.0 h1:xiwZPG1Z7LxM/nV4ALs0HDTdCdmVal5PUb3Mpt43BWQ=
-github.com/andreeyka/llm-guard/engine v0.1.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
+github.com/andreeyka/llm-guard/engine v0.1.1 h1:PnBYrQJS4o7pmSRzpIEpHXmsy3bLBWLftzog8t6wXYs=
+github.com/andreeyka/llm-guard/engine v0.1.1/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
 github.com/mattn/go-sqlite3 v1.14.32 h1:JD12Ag3oLy1zQA+BNn74xRgaBbdhbNIDYvQUEuuErjs=
 github.com/mattn/go-sqlite3 v1.14.32/go.mod h1:Uh1q+B4BYcTPb+yiD3kU8Ct7aC0hY9fxUwlHK0RXw+Y=
 golang.org/x/net v0.62.0 h1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=

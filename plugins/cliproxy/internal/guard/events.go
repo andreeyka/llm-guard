@@ -161,12 +161,12 @@ func (h *eventHub) add(name string, sink engine.EventSink, queue int) {
 	h.mu.Lock()
 	h.sinks = append(h.sinks, s)
 	h.mu.Unlock()
-	go func() {
+	spawn(nil, "events", func() {
 		defer close(s.done)
 		for q := range s.queue {
 			_ = safeEmit(q.ctx, s, q.ev)
 		}
-	}()
+	})
 }
 
 // remove detaches a sink and waits until its queue is delivered.

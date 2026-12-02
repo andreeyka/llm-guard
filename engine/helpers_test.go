@@ -143,7 +143,7 @@ func withCache() option {
 func newWorld(t testing.TB, opts ...option) *world {
 	t.Helper()
 	w := &world{t: t, keys: &keys{}, sink: &sink{}, now: time.Unix(1_700_000_000, 0)}
-	mem, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: w.clock})
+	mem, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour, Clock: w.clock})
 	if err != nil {
 		t.Fatal(err)
 	}

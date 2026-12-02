@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -47,28 +48,68 @@ func (k FileKeys) create() (bool, error) {
 	if !epochPattern.MatchString(k.Epoch) {
 		return false, errors.New("invalid journal key epoch")
 	}
+
 	if err := os.MkdirAll(k.Dir, 0700); err != nil {
 		return false, err
 	}
-	st, err := os.Stat(k.Dir)
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return false, err
+	}
+	created, err := writeKeyFile(k.Dir, "journal-"+k.Epoch+".key", b)
 	if err != nil {
 		return false, err
 	}
-	if st.Mode().Perm()&0077 != 0 {
-		return false, errors.New("journal key directory requires owner-only permissions")
+	_, err = k.Current(context.Background())
+	return created, err
+}
+
+// FingerprintKey reads the stable HMAC key independently of encryption epochs.
+func (k FileKeys) FingerprintKey(_ context.Context) ([]byte, error) {
+	if err := checkKeyDirectory(k.Dir); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
 	}
-	path := filepath.Join(k.Dir, "journal-"+k.Epoch+".key")
-	if _, err := os.Lstat(path); err == nil {
-		_, err = k.Current(context.Background())
+	path := filepath.Join(k.Dir, "fingerprint.key")
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+		return nil, ErrKeyUnavailable
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) != 32 {
+		return nil, ErrKeyUnavailable
+	}
+	return b, nil
+}
+func (k FileKeys) createFingerprintKey(b []byte) error {
+	if len(b) != 32 {
+		return ErrKeyUnavailable
+	}
+	if _, err := writeKeyFile(k.Dir, "fingerprint.key", b); err != nil {
+		return fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
+	}
+	existing, err := k.FingerprintKey(context.Background())
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(existing, b) {
+		return fmt.Errorf("%w: fingerprint key in %s does not match", ErrKeyUnavailable, k.Dir)
+	}
+	return nil
+}
+
+// writeKeyFile atomically publishes a durable key without replacing existing files.
+func writeKeyFile(dir, name string, b []byte) (bool, error) {
+	if err := checkKeyDirectory(dir); err != nil {
 		return false, err
+	}
+	path := filepath.Join(dir, name)
+	if _, err := os.Lstat(path); err == nil {
+		// A previous process may have exited after Link but before directory Sync.
+		return false, syncKeyDirectory(dir)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	b := make([]byte, 32)
-	if _, err = rand.Read(b); err != nil {
-		return false, err
-	}
-	f, err := os.CreateTemp(k.Dir, ".journal-key-")
+	f, err := os.CreateTemp(dir, ".journal-key-")
 	if err != nil {
 		return false, err
 	}
@@ -87,16 +128,19 @@ func (k FileKeys) create() (bool, error) {
 		return false, err
 	}
 	created := err == nil
-	d, err := os.Open(k.Dir)
+	return created, syncKeyDirectory(dir)
+}
+
+func syncKeyDirectory(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer d.Close()
 	if err = d.Sync(); err != nil {
-		return false, fmt.Errorf("sync journal key: %w", err)
+		return fmt.Errorf("sync journal key: %w", err)
 	}
-	_, err = k.Current(context.Background())
-	return created, err
+	return nil
 }
 
 // DefaultKeyDir is a sibling, never a child, of the journal directory.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/andreeyka/llm-guard/engine"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -218,7 +219,7 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 		if err != nil {
 			return err
 		}
-		defer os.Remove(staged)
+		defer removeStaged(staged)
 	}
 	if err := checkFileHash(path, next.in.files[key], ErrConsoleChanged); err != nil {
 		return err
@@ -229,8 +230,12 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 		}
 	}
 	if staged == "" {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else {
+			syncInstalledDir(m.ruleDir)
 		}
 		delete(next.in.files, key)
 		return nil
@@ -238,6 +243,7 @@ func (m *Manager) installConsole(next *Snapshot, beforeRename func() error) erro
 	if err := os.Rename(staged, path); err != nil {
 		return err
 	}
+	syncInstalledDir(m.ruleDir)
 	next.in.files[key] = digest(next.in.console)
 	return nil
 }
@@ -263,17 +269,11 @@ func (m *Manager) commit(previous, next *Snapshot, audit ...Audit) error {
 			return err
 		}
 	}
-	if err := m.writeConsole(next); err != nil {
-		return err
-	}
 	change := Change{Trigger: TriggerConsole, Previous: previous, Next: next}
 	if len(audit) > 0 {
 		change.Audit = audit[0]
 	}
-	if err := m.publish(change); err != nil {
-		return errors.Join(err, m.restoreConsole(previous, next))
-	}
-	return nil
+	return m.apply(change, m.consoleEffects(previous, next))
 }
 
 // SetAction switches one rule at runtime and keeps the switch across restarts.
@@ -381,11 +381,16 @@ type Draft struct {
 }
 
 // Draft compiles source as a replacement for the rule replaces, or as a new
-// rule when replaces is empty. Nothing is written.
+// rule when replaces is empty. Nothing is written. On error the partial draft
+// still carries Current, so editor diagnostics use the same snapshot.
 func (m *Manager) Draft(source []byte, replaces rules.RuleID) (*Draft, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.draft(source, replaces, "")
+	snap := m.Snapshot()
+	d, err := m.draftFrom(snap, source, replaces, "")
+	if err != nil {
+		// Preserve the request's snapshot even when the draft is invalid.
+		return &Draft{Current: snap}, err
+	}
+	return d, nil
 }
 
 // SaveRule applies a draft and keeps it in the console rules file.
@@ -416,11 +421,24 @@ func (m *Manager) SaveRuleAtVersion(source []byte, replaces rules.RuleID, versio
 // console returns to that definition, a rule created in the console leaves
 // the catalog.
 func (m *Manager) DeleteRule(id rules.RuleID, audit ...Audit) error {
+	var detail Audit
+	if len(audit) > 0 {
+		detail = audit[0]
+	}
+	return m.DeleteRuleAtVersion(id, "", detail)
+}
+
+// DeleteRuleAtVersion checks the expected version and deletes under one lock.
+// An empty version preserves the unversioned DeleteRule API.
+func (m *Manager) DeleteRuleAtVersion(id rules.RuleID, version string, audit Audit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	snap := m.Snapshot()
 	if _, ok := snap.Sources[id]; !ok && !slices.Contains(snap.Orphans, id) {
 		return ErrUnknownRule
+	}
+	if version != "" && version != snap.Versions[id] {
+		return ErrRuleChanged
 	}
 	doc, err := m.consoleOf(snap)
 	if err != nil {
@@ -433,15 +451,18 @@ func (m *Manager) DeleteRule(id rules.RuleID, audit ...Audit) error {
 	if err != nil {
 		return err
 	}
-	return m.commit(snap, next, audit...)
+	return m.commit(snap, next, audit)
 }
 
 func (m *Manager) draft(source []byte, replaces rules.RuleID, version string) (*Draft, error) {
+	return m.draftFrom(m.Snapshot(), source, replaces, version)
+}
+
+func (m *Manager) draftFrom(snap *Snapshot, source []byte, replaces rules.RuleID, version string) (*Draft, error) {
 	rule, err := rules.DecodeRule(source)
 	if err != nil {
 		return nil, err
 	}
-	snap := m.Snapshot()
 	previous, exists := snap.Rule(rule.ID)
 	if version != "" && version != snap.Versions[replaces] {
 		return nil, ErrRuleChanged
@@ -486,6 +507,7 @@ func (m *Manager) draft(source []byte, replaces rules.RuleID, version string) (*
 	if err != nil {
 		return nil, err
 	}
+	alone.RevisionSalt = slices.Clone(snap.revisionSalt)
 	return &Draft{Rule: rule, Candidate: next, Current: snap, Alone: alone, previous: snap, next: next}, nil
 }
 
@@ -523,13 +545,39 @@ func writeAtomic(dir, name string, data []byte) error {
 	return replaceAtomic(dir, name, data, 0600)
 }
 
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// A committed change must still be published when durability cannot be confirmed.
+func syncInstalledDir(dir string) {
+	if err := syncDir(dir); err != nil {
+		slog.Warn("cannot sync rule directory", "directory", dir, "error", err)
+	}
+}
+
+func removeStaged(path string) {
+	if err := os.Remove(path); err == nil {
+		syncInstalledDir(filepath.Dir(path))
+	}
+}
+
 func replaceAtomic(dir, name string, data []byte, mode os.FileMode) error {
 	staged, err := stageFile(dir, data, mode)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(staged)
-	return os.Rename(staged, filepath.Join(dir, name))
+	defer removeStaged(staged)
+	if err := os.Rename(staged, filepath.Join(dir, name)); err != nil {
+		return err
+	}
+	syncInstalledDir(dir)
+	return nil
 }
 
 func stageFile(dir string, data []byte, mode os.FileMode) (string, error) {

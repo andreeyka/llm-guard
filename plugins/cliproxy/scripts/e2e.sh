@@ -131,16 +131,24 @@ EOF
 # stop terminates CPA and the fake upstream and waits until they are gone:
 # a lingering CPA keeps the auth bolt database locked for the next start.
 stop() {
+	[ -n "${STAND:-}" ] || return 0
 	local f pid
 	for f in "$RUN/cpa.pid" "$RUN/fakeup.pid"; do
 		[ -f "$f" ] || continue
-		pid=$(cat "$f")
-		kill "$pid" 2>/dev/null
-		for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
-		kill -9 "$pid" 2>/dev/null
+		pid=$(cat "$f" 2>/dev/null || true)
+		if [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$pid" =~ [1-9] ]]; then
+			kill "$pid" 2>/dev/null || true
+			for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+			kill -9 "$pid" 2>/dev/null || true
+		fi
 		rm -f "$f"
 	done
 }
+
+cleanup() { local rc=$?; stop; exit "$rc"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # restart_cpa CPA_BIN CONFIG — restart CPA only; the fake upstream, the plugin
 # data_dir and the auth dir (credential-identity.key) survive.
@@ -159,10 +167,17 @@ restart_cpa() {
 	sleep 1
 }
 
+# Prepare both plugin instances, including an existing stand from an older run.
+prepare_data_dirs() {
+	mkdir -p -m 700 "$RUN/data" "$RUN/data-two" "$RUN/data/journal" "$RUN/data-two/journal" &&
+		chmod 700 "$RUN/data" "$RUN/data-two" "$RUN/data/journal" "$RUN/data-two/journal"
+}
+
 # start CPA_BIN CONFIG [install-plugin]
 start() {
 	stop
-	rm -rf "$UPLOG" "$RUN/plugins" && mkdir -p "$UPLOG" "$RUN/plugins/linux/amd64" "$RUN/data" "$RUN/auths"
+	rm -rf "$UPLOG" "$RUN/plugins" && mkdir -p "$UPLOG" "$RUN/plugins/linux/amd64" "$RUN/auths"
+	prepare_data_dirs || { fail "cannot prepare private plugin directories"; return 1; }
 	[ "${3:-yes}" = yes ] && cp "$SO" "$RUN/plugins/linux/amd64/llm-guard.so"
 	[ -n "${OBSERVER:-}" ] && cp "$STAND/bin/observer.so" "$RUN/plugins/linux/amd64/observer.so"
 	"$STAND/bin/fakeup" "127.0.0.1:$UP_PORT" "$UPLOG" >"$RUN/fakeup.log" 2>&1 &
@@ -303,6 +318,22 @@ selftest() {
 	log "== validator selftest"
 	local t='to'"ken $SECRET ok"
 	check() { [ "$2" = "$3" ] && log "  ok   $1" || fail "selftest $1: [$2] != [$3]"; }
+	local work
+	work=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/e2e-selftest.XXXXXX") || { fail "cannot create selftest directory"; return 1; }
+	(
+		local RUN=$work/run dir
+		umask 002
+		prepare_data_dirs || exit 1
+		for dir in "$RUN/data" "$RUN/data-two" "$RUN/data/journal" "$RUN/data-two/journal"; do
+			[ "$(stat -c %a "$dir")" = 700 ] || exit 1
+			chmod 775 "$dir" || exit 1
+		done
+		prepare_data_dirs || exit 1
+		for dir in "$RUN/data" "$RUN/data-two" "$RUN/data/journal" "$RUN/data-two/journal"; do
+			[ "$(stat -c %a "$dir")" = 700 ] || exit 1
+		done
+	) || fail "plugin directories must be 0700 under umask 002, including existing directories"
+	rm -rf "$work"
 	check openai "$(printf '{"choices":[{"message":{"content":"%s"}}]}' "$t" | assemble openai)" "$t"
 	check openai-stream "$(printf 'data: {"choices":[{"delta":{"content":"to"}}]}\n\ndata: {"choices":[{"delta":{"content":"ken ghp_A1b2C3d4E5A1b2C3d4E5"}}]}\n\ndata: {"choices":[{"delta":{"content":"A1b2C3d4E5abcdef ok"}}]}\n\ndata: [DONE]\n\n' | assemble openai)" "$t"
 	check claude "$(printf '{"content":[{"type":"text","text":"%s"}]}' "$t" | assemble claude)" "$t"

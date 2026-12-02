@@ -75,15 +75,13 @@ func (p *Plugin) managementRegistered(_ context.Context, result registrationResu
 	if result.Error != "" {
 		m.checks["registration"] = "registration_failed"
 	}
-	failed := false
 	for route, outcome := range m.checks {
 		if outcome != "accepted" {
-			failed = true
 			slog.Error("console route rejected", "instance", m.instance, "route", route, "reason", strings.SplitN(outcome, ":", 2)[0])
 		}
 	}
 	if m.broker != nil {
-		m.broker.SetEnabled(!failed)
+		m.broker.SetEnabled(m.verdictLocked() == routesAccepted)
 	}
 	return struct{}{}, nil
 }

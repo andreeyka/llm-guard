@@ -15,19 +15,19 @@ type Analytics interface {
 	MarkedValues(context.Context, string) ([]journal.Verdict, error)
 }
 
-// analyticsView mirrors the journal views: paths only with originals,
-// example values only with originals and bodies. Fingerprints are keyed and
-// stay visible, like placeholders.
+// analyticsView mirrors the journal views: paths and example values only with
+// originals; context snippets also require stored bodies. Fingerprints are
+// keyed and stay visible, like placeholders.
 type analyticsView struct {
 	Analytics
-	paths, examples bool
+	paths, examples, bodies bool
 }
 
 // WithAnalytics serves per-rule analytics and the report over all rules.
 // originals and bodies are the journal settings, which decide what is shown.
 func WithAnalytics(a Analytics, originals, bodies bool) Option {
 	return func(h *handlers) {
-		h.analytics = analyticsView{a, originals, originals && bodies}
+		h.analytics = analyticsView{a, originals, originals, bodies}
 		h.hideReplay = !originals || !bodies
 	}
 }

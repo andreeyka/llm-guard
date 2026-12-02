@@ -93,9 +93,11 @@ type CacheConfig struct {
 // operator's attestation that all upstream credentials of this CPA share
 // one response-ID namespace.
 type HistoryConfig struct {
-	Store   string        `yaml:"store"`
-	TTL     time.Duration `yaml:"ttl"`
-	Backend string        `yaml:"backend"`
+	MaxBytes    int64 `yaml:"max_bytes"`
+	maxBytesSet bool
+	Store       string        `yaml:"store"`
+	TTL         time.Duration `yaml:"ttl"`
+	Backend     string        `yaml:"backend"`
 	// Durable store settings (history.store: sqlite). Path is absolute or
 	// relative to data_dir. Epoch names the current storage key epoch; keys
 	// live in data_dir/keys, never in YAML.
@@ -106,6 +108,18 @@ type HistoryConfig struct {
 	MaxSnapshotBytes   int    `yaml:"max_snapshot_bytes"`
 	MaxEntriesPerChain int    `yaml:"max_entries_per_chain"`
 	MaxEntriesPerScope int    `yaml:"max_entries_per_scope"`
+}
+
+// UnmarshalYAML distinguishes an omitted budget from an explicitly invalid zero.
+func (c *HistoryConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain HistoryConfig
+	decoded := plain{MaxBytes: engine.DefaultMemoryStoreMaxBytes}
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = HistoryConfig(decoded)
+	c.maxBytesSet = true
+	return nil
 }
 
 // JournalConfig maps to engine.CapturePolicy and the event fan-out.
@@ -119,13 +133,50 @@ type JournalConfig struct {
 	TTL                  time.Duration `yaml:"ttl"`
 	Capture              string        `yaml:"capture"` // metadata (default), redacted, originals
 	MaxBodyBytes         uint64        `yaml:"max_body_bytes"`
-	MaxFindings          uint64        `yaml:"max_findings"`
-	IncludeFindingValues bool          `yaml:"include_finding_values"`
-	Queue                int           `yaml:"queue"` // bounded event queue per sink
+	maxBodyBytesSet      bool
+	MaxFindings          uint64 `yaml:"max_findings"`
+	maxFindingsSet       bool
+	IncludeFindingValues bool `yaml:"include_finding_values"`
+	findingValuesSet     bool
+	Queue                int `yaml:"queue"` // bounded event queue per sink
 	// Audit (failure.audit_required): durable synchronous writes, at most
 	// AuditConcurrency at once, each within AuditTimeout; otherwise refused.
 	AuditTimeout     time.Duration `yaml:"audit_timeout"`
 	AuditConcurrency int           `yaml:"audit_concurrency"`
+}
+
+// UnmarshalYAML records which capture limits and value flags were set explicitly.
+func (c *JournalConfig) UnmarshalYAML(node *yaml.Node) error {
+	type plain JournalConfig
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	*c = JournalConfig(decoded)
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			switch node.Content[i].Value {
+			case "max_body_bytes":
+				c.maxBodyBytesSet = true
+			case "max_findings":
+				c.maxFindingsSet = true
+			case "include_finding_values":
+				c.findingValuesSet = true
+			}
+		}
+	}
+	return nil
+}
+
+// HasOriginals reports whether the journal retains encrypted originals
+// (bodies in originals mode, or finding values and paths in metadata mode).
+func (c JournalConfig) HasOriginals() bool {
+	return c.Capture == "originals" || (c.Capture == "metadata" && c.IncludeFindingValues)
+}
+
+// HasBodies reports whether the journal stores request and response bodies.
+func (c JournalConfig) HasBodies() bool {
+	return c.Capture != "metadata" && c.Capture != "" && c.MaxBodyBytes > 0
 }
 
 // RulesConfig lists ordered YAML overlays over the built-in catalog; later
@@ -192,20 +243,22 @@ type BudgetConfig struct {
 // Plugin-owned defaults. They bound plugin resources and wall time only; what
 // is sensitive is decided by the rule layers.
 const (
-	defaultID                = "llm-guard"
-	defaultTenant            = "cliproxy"
-	defaultMaxExchanges      = 1024
-	defaultMaskTimeout       = 30 * time.Second
-	defaultRestoreTimeout    = 30 * time.Second
-	defaultStreamIdleTimeout = 5 * time.Minute
-	defaultStreamTimeout     = 60 * time.Minute
-	defaultDrainTimeout      = 30 * time.Second
-	defaultExchangeTTL       = 2 * time.Hour
-	defaultCleanupTimeout    = 5 * time.Second
-	defaultHistoryTTL        = 24 * time.Hour // same as the proxy state.ttl
-	defaultEventQueue        = 1024
-	historyMemory            = "memory"
-	historyOff               = "off"
+	defaultID                 = "llm-guard"
+	defaultTenant             = "cliproxy"
+	defaultMaxExchanges       = 1024
+	defaultMaskTimeout        = 30 * time.Second
+	defaultRestoreTimeout     = 30 * time.Second
+	defaultStreamIdleTimeout  = 5 * time.Minute
+	defaultStreamTimeout      = 60 * time.Minute
+	defaultDrainTimeout       = 30 * time.Second
+	defaultExchangeTTL        = 2 * time.Hour
+	defaultCleanupTimeout     = 5 * time.Second
+	defaultHistoryTTL         = 24 * time.Hour // same as the proxy state.ttl
+	defaultEventQueue         = 1024
+	defaultJournalBodyLimit   = 128 << 10 // same as console/journal.BodyLimit
+	defaultJournalMaxFindings = 512       // same as console/journal.HitLimit
+	historyMemory             = "memory"
+	historyOff                = "off"
 )
 
 // ParseConfig decodes and validates the plugin YAML. Unknown keys are allowed
@@ -245,6 +298,9 @@ func (c *Config) applyDefaults() {
 	}
 	setDefault(&c.History.Store, historyMemory)
 	setDefault(&c.History.TTL, defaultHistoryTTL)
+	if !c.History.maxBytesSet {
+		setDefault(&c.History.MaxBytes, engine.DefaultMemoryStoreMaxBytes)
+	}
 	setDefault(&c.Journal.Capture, "metadata")
 	setDefault(&c.Journal.Store, journalOff)
 	setDefault(&c.Journal.Dir, "journal")
@@ -252,6 +308,17 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Journal.AuditTimeout, 5*time.Second)
 	setDefault(&c.Journal.AuditConcurrency, 4)
 	setDefault(&c.Journal.Queue, defaultEventQueue)
+	if c.Journal.Store != journalOff {
+		if !c.Journal.maxFindingsSet && c.Journal.MaxFindings == 0 {
+			c.Journal.MaxFindings = defaultJournalMaxFindings
+		}
+		if c.Journal.Capture != "metadata" && !c.Journal.maxBodyBytesSet && c.Journal.MaxBodyBytes == 0 {
+			c.Journal.MaxBodyBytes = defaultJournalBodyLimit
+		}
+		if !c.Journal.findingValuesSet && c.Journal.Capture != "redacted" {
+			c.Journal.IncludeFindingValues = true
+		}
+	}
 	l := &c.Limits
 	setDefault(&l.MaxExchanges, defaultMaxExchanges)
 	setDefault(&l.MaskTimeout, defaultMaskTimeout)
@@ -299,13 +366,22 @@ func (c Config) validate() error {
 	if _, ok := captureModes[c.Journal.Capture]; !ok {
 		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
 	}
-	if c.History.TTL < 0 || c.Journal.Queue < 0 {
-		errs = append(errs, errors.New("config: history.ttl and journal.queue must be positive"))
+	if c.History.Store == historyMemory && c.History.MaxBytes <= 0 {
+		errs = append(errs, errors.New("config: history.max_bytes must be positive for memory storage"))
+	}
+	if c.History.TTL < 0 || c.Journal.TTL < 0 || c.Journal.Queue < 0 {
+		errs = append(errs, errors.New("config: history.ttl, journal.ttl and journal.queue must be positive"))
+	}
+	if h := c.History; h.Readers < 0 || h.MaxPairs < 0 || h.MaxSnapshotBytes < 0 || h.MaxEntriesPerChain < 0 || h.MaxEntriesPerScope < 0 {
+		errs = append(errs, errors.New("config: history store limits must be non-negative"))
 	}
 	if cc := c.Cache; (cc.MaxBytes != 0 || cc.MaxEntries != 0 || cc.TTL != 0) && (cc.MaxBytes == 0 || cc.MaxEntries == 0 || cc.TTL <= 0) {
 		errs = append(errs, errors.New("config: cache requires positive max_bytes, max_entries and ttl"))
 	}
 	for i, l := range c.Rules.Layers {
+		if l.Path != "" && (!filepath.IsLocal(l.Path) || filepath.Clean(l.Path) == ".") {
+			errs = append(errs, fmt.Errorf("config: rules.layers[%d].path must be relative to data_dir", i))
+		}
 		if (l.Path == "") == (l.YAML == "") {
 			errs = append(errs, fmt.Errorf("config: rules.layers[%d] needs exactly one of path or yaml", i))
 		}
@@ -334,6 +410,12 @@ func (c Config) FallbackEnabled() bool {
 
 // loadLayers resolves rule layers into engine layers.
 func (c Config) loadLayers() ([]engine.Layer, error) {
+	var root *os.Root
+	defer func() {
+		if root != nil {
+			_ = root.Close()
+		}
+	}()
 	out := make([]engine.Layer, 0, len(c.Rules.Layers))
 	for i, l := range c.Rules.Layers {
 		name := l.Name
@@ -344,13 +426,16 @@ func (c Config) loadLayers() ([]engine.Layer, error) {
 			out = append(out, engine.Layer{Name: name, YAML: []byte(l.YAML)})
 			continue
 		}
-		path, err := c.resolve(l.Path)
-		if err != nil {
-			return nil, fmt.Errorf("rules.layers[%d]: %w", i, err)
+		if root == nil {
+			var err error
+			root, err = os.OpenRoot(c.DataDir)
+			if err != nil {
+				return nil, fmt.Errorf("rules.layers: %w", err)
+			}
 		}
-		body, err := os.ReadFile(path)
+		body, err := root.ReadFile(filepath.Clean(l.Path))
 		if err != nil {
-			return nil, fmt.Errorf("rules.layers[%d]: read %s: %w", i, path, err)
+			return nil, fmt.Errorf("rules.layers[%d]: read %s: %w", i, l.Path, err)
 		}
 		out = append(out, engine.Layer{Name: name, YAML: body})
 	}
@@ -407,12 +492,43 @@ func override(dst *uint64, v uint64) {
 	}
 }
 
+func (c Config) maskStyle() string {
+	if c.Mode != engine.MaskMode {
+		return ""
+	}
+	if c.Style.Aliases {
+		return "enhanced"
+	}
+	return "classic"
+}
+
 func (c Config) capture() engine.CapturePolicy {
-	return engine.CapturePolicy{
-		Mode:                 captureModes[c.Journal.Capture],
-		MaxBodyBytes:         c.Journal.MaxBodyBytes,
-		MaxFindings:          c.Journal.MaxFindings,
-		IncludeFindingValues: c.Journal.IncludeFindingValues,
+	switch c.Journal.Capture {
+	case "originals":
+		return engine.CapturePolicy{
+			Mode:                 engine.CaptureOriginals,
+			MaxBodyBytes:         c.Journal.MaxBodyBytes,
+			MaxFindings:          c.Journal.MaxFindings,
+			IncludeFindingValues: c.Journal.IncludeFindingValues,
+		}
+	case "redacted":
+		return engine.CapturePolicy{
+			Mode:         engine.CaptureRedacted,
+			MaxBodyBytes: c.Journal.MaxBodyBytes,
+			MaxFindings:  c.Journal.MaxFindings,
+		}
+	default:
+		if c.Journal.IncludeFindingValues {
+			return engine.CapturePolicy{
+				Mode:                 engine.CaptureOriginals,
+				MaxFindings:          c.Journal.MaxFindings,
+				IncludeFindingValues: true,
+			}
+		}
+		return engine.CapturePolicy{
+			Mode:        engine.CaptureMetadata,
+			MaxFindings: c.Journal.MaxFindings,
+		}
 	}
 }
 

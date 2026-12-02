@@ -17,6 +17,7 @@ type Stream struct {
 	x *Exchange
 	// mode is how input becomes output.
 	mode      streamMode
+	info      ResponseInfo
 	framing   Framing
 	ws        *protocol.WireStream
 	undecided []byte // Auto framing input before its first significant byte
@@ -43,7 +44,8 @@ type StreamStart struct {
 }
 
 // StartStream chooses the streaming response path after successful Mask. Non-2xx
-// and non-SSE/non-JSON media types start in PassUpstream mode; metadata validation
+// responses start in PassUpstream mode, as do non-SSE/non-JSON media types
+// when restoration is required; metadata validation
 // (including explicit framing and matching format) still precedes this decision.
 // A masked request whose streaming the request did not declare (Begin.Streaming
 // or "stream": true) was not checked for restorable streaming and refuses.
@@ -59,16 +61,18 @@ func (x *Exchange) StartStream(ctx context.Context, info ResponseInfo) StreamSta
 	if f := x.respond(ctx, info, StageStream); f != nil {
 		return StreamStart{Fault: f}
 	}
-	s := &Stream{x: x, framing: info.Framing, progress: x.e.deps.Clock()}
-	kind := mediaOf(info.MediaType)
+	s := &Stream{x: x, info: info, framing: info.Framing, progress: x.e.deps.Clock()}
+	shape := classifyResponse(info, nil, false)
 	switch {
-	case info.StatusCode < 200 || info.StatusCode > 299 || kind == mediaOther:
+	case info.StatusCode < 200 || info.StatusCode > 299:
 		s.mode = streamPass
 	case !x.restores():
 		s.mode = streamTransparent
-	case info.Framing == RawSSE:
+	case shape == passResponse:
+		s.mode = streamPass
+	case shape == sseResponse:
 		s.ws = x.wireStream(ctx, false)
-	case info.Framing == JSONDocument:
+	case shape == jsonResponse:
 		s.ws, s.bare = x.wireStream(ctx, true), true
 	}
 	x.stream = s
@@ -113,16 +117,18 @@ func (s *Stream) Push(ctx context.Context, chunk []byte) StreamResult {
 	if idle := x.p.budget.StreamIdleTimeout; idle > 0 && now.Sub(s.progress) > idle {
 		return s.abort(fault(CodeIdleTimeout, StageStream))
 	}
-	if s.lines.useful(chunk, s.framing == JSONDocument || s.bare) {
-		s.progress = now
-	}
 	x.capture[stageReceivedResponse].add(chunk)
+	progressChunk := chunk
 	if s.framing == Auto && s.mode == streamRestore && s.ws == nil {
-		if r, decided := s.decide(ctx, chunk); !decided {
+		if r, decided := s.decide(ctx, chunk, false); !decided {
 			return r
 		}
 		chunk = s.undecided
+		progressChunk = bytes.TrimPrefix(chunk, []byte("\xef\xbb\xbf"))
 		s.undecided = nil
+	}
+	if s.lines.useful(progressChunk, s.framing == JSONDocument || s.bare) {
+		s.progress = now
 	}
 	var out [][]byte
 	switch s.mode {
@@ -140,20 +146,18 @@ func (s *Stream) Push(ctx context.Context, chunk []byte) StreamResult {
 // decide resolves Auto framing from the first significant byte: '{' or '['
 // starts bare JSON events, an SSE field or comment starts raw SSE, anything
 // else passes upstream. Leading whitespace is held within pending limits.
-func (s *Stream) decide(ctx context.Context, chunk []byte) (StreamResult, bool) {
+func (s *Stream) decide(ctx context.Context, chunk []byte, eof bool) (StreamResult, bool) {
 	s.undecided = append(s.undecided, chunk...)
-	trimmed := bytes.TrimLeft(bytes.TrimPrefix(s.undecided, []byte("\xef\xbb\xbf")), " \t\r\n")
-	if len(trimmed) == 0 {
+	switch classifyResponse(s.info, s.undecided, eof) {
+	case pendingResponse:
 		if uint64(len(s.undecided)) > s.x.p.budget.MaxPendingStreamBytes {
 			s.mode = streamPass
 			return StreamResult{}, true
 		}
 		return StreamResult{Action: Hold, PendingBytes: uint64(len(s.undecided))}, false
-	}
-	switch c := trimmed[0]; {
-	case c == '{' || c == '[':
+	case jsonResponse:
 		s.ws, s.bare = s.x.wireStream(ctx, true), true
-	case c == ':' || c >= 'a' && c <= 'z':
+	case sseResponse:
 		s.ws = s.x.wireStream(ctx, false)
 	default:
 		s.mode = streamPass
@@ -161,7 +165,7 @@ func (s *Stream) decide(ctx context.Context, chunk []byte) (StreamResult, bool) 
 	return StreamResult{}, true
 }
 
-// lines follows SSE line state across pushes. Progress is any byte of a line
+// lines follows SSE line state across pushes. Progress is any non-space byte of a line
 // that is neither a comment (":") nor blank, wherever chunks split it; a
 // comment cut into "\: keep-" and "alive\n\n" stays a keep-alive. Bare JSON
 // documents have no comments: any non-space byte is progress.
@@ -178,8 +182,8 @@ func (l *lines) useful(chunk []byte, bare bool) bool {
 			l.mid, l.comment = false, false
 		case !l.mid:
 			l.mid, l.comment = true, b == ':'
-			useful = useful || !l.comment
-		case !l.comment:
+			useful = useful || !l.comment && b != ' ' && b != '\t'
+		case !l.comment && b != ' ' && b != '\t':
 			useful = true
 		}
 	}
@@ -279,9 +283,7 @@ func (s *Stream) Finish(ctx context.Context, end StreamEnd) StreamResult {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if s.finished {
-		r := s.final
-		r.Output, r.PendingBytes = nil, 0
-		return r
+		return s.final
 	}
 	switch {
 	case end.Kind == ClientCanceled:
@@ -296,6 +298,13 @@ func (s *Stream) Finish(ctx context.Context, end StreamEnd) StreamResult {
 		return s.abort(contextFault(StageStream, ctx.Err()))
 	}
 	var out [][]byte
+	if s.framing == Auto && s.mode == streamRestore && s.ws == nil && end.Kind == CleanEOF {
+		s.decide(ctx, nil, true)
+		if s.ws != nil {
+			s.ws.Feed(ctx, s.undecided)
+			s.undecided = nil
+		}
+	}
 	if len(s.undecided) > 0 {
 		out = [][]byte{s.undecided}
 		s.undecided = nil
@@ -331,5 +340,6 @@ func (s *Stream) Finish(ctx context.Context, end StreamEnd) StreamResult {
 		return s.abort(fault(CodeAuditFailed, StageStream))
 	}
 	s.final = r
+	s.final.Output, s.final.PendingBytes = nil, 0
 	return r
 }

@@ -3,6 +3,7 @@ package rulehistory
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 
 func TestHistoryRecordsChangesAfterBaseline(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "h", "rules-history.db")
+	path := filepath.Join(privateTempDir(t), "h", "rules-history.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,10 @@ func TestHistoryRecordsChangesAfterBaseline(t *testing.T) {
 
 func TestMigrateV1PreservesEventsAndBaseline(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "history.db")
+	path := filepath.Join(privateTempDir(t), "history.db")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +113,7 @@ PRAGMA user_version = 1;`)
 
 func TestSameModeDeadlineChanges(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(filepath.Join(t.TempDir(), "history.db"))
+	s, err := Open(filepath.Join(privateTempDir(t), "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +153,7 @@ func TestSameModeDeadlineChanges(t *testing.T) {
 
 func TestExceptionHistorySharesTransactionWithoutRuleCollision(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "history.db")
+	path := filepath.Join(privateTempDir(t), "history.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +196,7 @@ func TestExceptionHistorySharesTransactionWithoutRuleCollision(t *testing.T) {
 }
 
 func TestFailedPublicationDoesNotAdvanceBaseline(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "history.db"))
+	s, err := Open(filepath.Join(privateTempDir(t), "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

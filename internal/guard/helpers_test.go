@@ -51,7 +51,7 @@ func newAddon(t testing.TB, cfg config.Config, m *rulesmgr.Manager, s Services) 
 // memoryStore is a history store on the given clock (nil: time.Now).
 func memoryStore(t testing.TB, clock func() time.Time) *engine.MemoryStore {
 	t.Helper()
-	s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour, Clock: clock})
+	s, err := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour, Clock: clock})
 	if err != nil {
 		t.Fatal(err)
 	}

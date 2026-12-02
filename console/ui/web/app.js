@@ -12,7 +12,7 @@ import { RuleEditor } from './rule-editor.js'
 import { RuleHistory } from './history.js'
 import { RulePage, RuleReport } from './analytics.js'
 
-import { UNLOCKED, can, transport, scopes, reveal, setReveal, isAuthenticated } from './transport.js'
+import { UNLOCKED, can, transport, scopes, reveal, setReveal, isAuthenticated, isRestoring } from './transport.js'
 
 function days(seconds) {
   const d = seconds / 86400
@@ -75,6 +75,7 @@ function App() {
   const [section, id, tab, detail] = parts
   const [authTick, setAuthTick] = useState(0)
   const [locked, setLocked] = useState(() => !isAuthenticated())
+  const [restoring, setRestoring] = useState(isRestoring)
   const [tick, setTick] = useState(0)
   const status = useFetch(locked ? null : api('status'), section + ':' + authTick + ':' + tick)
   const alerts = useFetch(locked || !can('alerts.list') ? null : api('alerts'), section + tick)
@@ -84,23 +85,24 @@ function App() {
     return () => clearInterval(timer)
   }, [locked])
   useLayoutEffect(() => {
-    const lock = () => setLocked(true)
-    const unlock = () => { setLocked(false); setAuthTick(n => n + 1) }
+    const lock = () => { setLocked(true); setRestoring(isRestoring()) }
+    const unlock = () => { setLocked(false); setRestoring(false); setAuthTick(n => n + 1) }
     addEventListener(LOCKED, lock)
     addEventListener(UNLOCKED, unlock)
     // S5 keeps the iframe hidden until the exchange ACK. Deferred effects
     // may miss that ACK's login event; reconcile with the memory credential.
     setLocked(!isAuthenticated())
+    setRestoring(isRestoring())
     return () => { removeEventListener(LOCKED, lock); removeEventListener(UNLOCKED, unlock) }
   }, [])
-  if (locked) return html`<${Login}/>`
+  if (locked) return restoring ? html`<main class="login"><p class="muted" role="status">Проверка сессии…</p></main>` : html`<${Login}/>`
   let main
   if (section === 'flows' || !section) {
     const rule = query.get('rule')
     const list = rule ? html`<${RuleHits} rule=${rule} query=${query} selected=${id}/>` : html`<${FlowList} query=${query} selected=${id}/>`
     main = html`<div class=${'split' + (id ? ' has-detail' : '')}>
       <section class="pane list-pane">${list}</section>
-      ${id && html`<${FlowCard} key=${id} id=${id} tab=${tab || 'conversation'} detail=${detail} query=${query}/>`}
+      ${id && html`<${FlowCard} key=${id} id=${id} tab=${tab} detail=${detail} query=${query}/>`}
     </div>`
   } else if (section === 'rules') {
     main = !id ? html`<${RuleList} promote=${!!status.data?.rule_promote} query=${query} control=${!!status.data?.rule_control}/>`

@@ -160,7 +160,7 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	writer := journal.NewWriter(store, false, true)
 	audit := journaled(t, nil, writer, false, true, func(c *config.Config) { c.Unsupported = "pass" })
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
-	zipped, err := encode([]byte(body), "gzip")
+	zipped, err := encode([]byte(body), []string{"gzip"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +389,15 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 	if err = w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	hidden, err := store.Flow(journal.WithoutOriginals(context.Background()), f.Id.String())
+	if err != nil || len(hidden.Hits) == 0 {
+		t.Fatalf("hidden record %+v err=%v", hidden, err)
+	}
+	for _, h := range hidden.Hits {
+		if h.Original != "" || h.Path != "" || !strings.HasPrefix(h.Replacement, "[dlp:") {
+			t.Fatalf("undisclosed hit %+v", h)
+		}
+	}
 	rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
 	if err != nil || !rec.BodiesOmitted || rec.Status != "masked" || len(rec.Hits) == 0 || rec.RequestFindings == nil || *rec.RequestFindings == 0 ||
 		rec.OriginalRequest.Available || rec.SentRequest.Available || rec.ReceivedResponse.Available || rec.ClientResponse.Available {
@@ -397,10 +406,39 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 	if len(rec.Shadowed) != 1 || rec.Shadowed[0].Rule != "local_part" || rec.Shadowed[0].By != "email" || rec.Shadowed[0].Count != 1 {
 		t.Fatalf("metadata-only shadow counts: %+v", rec.Shadowed)
 	}
-	// Metadata capture carries no finding values, replacements included.
+	// With store_originals=true and store_bodies=false, bodies are omitted while
+	// encrypted finding originals and placeholders remain available on reveal.
 	for _, h := range rec.Hits {
-		if h.Original != "" || h.Replacement != "" || h.RuleID == "" || h.End <= h.Start {
+		if h.Original == "" || !strings.HasPrefix(h.Replacement, "[dlp:") || h.RuleID == "" || h.End <= h.Start {
 			t.Fatalf("hit %+v", h)
+		}
+	}
+
+	// With store_originals=false and store_bodies=false, finding values are omitted too.
+	storeNoOrig, err := journal.Open(filepath.Join(t.TempDir(), "journal-no-orig"), time.Hour, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeNoOrig.Close()
+	wNoOrig := journal.NewWriter(storeNoOrig, false, false)
+	auditNoOrig := journaled(t, rules, wNoOrig, false, false)
+	f2 := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
+	auditNoOrig.Requestheaders(f2)
+	auditNoOrig.Request(f2)
+	f2.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"status":"completed","id":"A","output":[]}`)}
+	auditNoOrig.Responseheaders(f2)
+	auditNoOrig.Response(f2)
+	auditNoOrig.FlowFinished(f2, int64(len(f2.Response.Body)), true)
+	if err = wNoOrig.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recNoOrig, err := storeNoOrig.Flow(journal.WithOriginals(context.Background()), f2.Id.String())
+	if err != nil || !recNoOrig.BodiesOmitted || !recNoOrig.OriginalsOmitted || len(recNoOrig.Hits) == 0 {
+		t.Fatalf("no-originals metadata record %+v err=%v", recNoOrig, err)
+	}
+	for _, h := range recNoOrig.Hits {
+		if h.Original != "" || h.Replacement != "" || h.RuleID == "" || h.End <= h.Start {
+			t.Fatalf("no-originals hit %+v", h)
 		}
 	}
 }

@@ -23,7 +23,9 @@ fail() {
 	exit 1
 }
 
+[[ $rev != -* ]] || fail "invalid git revision: $rev"
 root=$(git rev-parse --show-toplevel)
+rev=$(git -C "$root" rev-parse --verify --end-of-options "$rev^{commit}") || fail "unknown git revision"
 module=github.com/andreeyka/llm-guard/engine
 version=v0.0.0-check
 cache=$(go env GOMODCACHE)
@@ -180,7 +182,7 @@ package internalimport
 import _ "github.com/andreeyka/llm-guard/engine/internal/domain"
 GO
 
-export GOWORK=off GOFLAGS=-mod=mod GOSUMDB=off GOMODCACHE=$work/modcache
+export GOWORK=off GOFLAGS="${GOFLAGS:-} -mod=mod" GOSUMDB=off GOMODCACHE=$work/modcache
 export GOPROXY="file://$work/proxy,file://$cache/cache/download"
 (cd "$consumer" && go mod tidy -e >/dev/null 2>&1 || true)
 (cd "$consumer" && CGO_ENABLED=0 go build -o "$work/enginecheck" .) || fail "the external module does not build"

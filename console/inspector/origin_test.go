@@ -1,7 +1,6 @@
 package inspector
 
 import (
-	"github.com/andreeyka/llm-guard/console"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +21,7 @@ func TestOriginChecksSchemeAndBothHeaders(t *testing.T) {
 
 func TestCookieMutationRequiresBoundCSRFToken(t *testing.T) {
 	h := &Handler{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }), transport: DefaultTransport()}
-	auth := RequireKey(h, hexKey(consoleKey), time.Now, console.SessionPolicy{})
+	auth := RequireKey(h, hexKey(consoleKey), time.Now)
 	login := httptest.NewRequest("POST", "https://console.test/api/v1/session", strings.NewReader(`{"key":"`+consoleKey+`"}`))
 	login.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

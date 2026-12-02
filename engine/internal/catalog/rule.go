@@ -50,13 +50,15 @@ type Rule struct {
 
 // Scope limits a rule to selected request endpoints and field paths.
 type Scope struct {
+	// Immutable overrides the category default for values that cannot be rewritten.
+	Immutable    *bool    `yaml:"immutable,omitempty" json:"immutable,omitempty"`
 	Endpoints    []string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 	Paths        []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 	ExcludePaths []string `yaml:"exclude_paths,omitempty" json:"exclude_paths,omitempty"`
 }
 
 func (s Scope) IsZero() bool {
-	return len(s.Endpoints) == 0 && len(s.Paths) == 0 && len(s.ExcludePaths) == 0
+	return s.Immutable == nil && len(s.Endpoints) == 0 && len(s.Paths) == 0 && len(s.ExcludePaths) == 0
 }
 
 // FieldSelector chooses the values a field rule checks. Exactly one of Keys

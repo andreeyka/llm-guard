@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { api, html, href, useFetch, Notice, Loading } from './lib.js'
+import { api, html, href, useFetch, formatCount, Notice, Loading } from './lib.js'
 
 const context = 240
 
@@ -53,6 +53,13 @@ function Side({ flow, kind, label, hit, output }) {
   return html`<section class="side"><h3>${label}</h3>${content}${info?.truncated && html`<p class="muted small">Тело усечено.</p>`}</section>`
 }
 
+// FoundValue renders a disclosed original or explains why it is hidden.
+export function FoundValue({ hit, originalsOmitted = false }) {
+  if (hit.original) return html`<code>${hit.original}</code>`
+  if (originalsOmitted) return html`<span class="muted">Не сохранено</span>`
+  return html`<span class="muted" title="Включите «Раскрыть значения» в шапке">Скрыто</span>`
+}
+
 // Replacement says what happened to a value: its placeholder, or why it has none.
 export function Replacement({ hit }) {
   if (!hit.observed) return html`<span class="ph">${hit.replacement || '—'}</span>`
@@ -67,11 +74,13 @@ export function Findings({ flow, occurrence, query }) {
   if (occurrence && !hit) return html`<${Notice}>Срабатывание отсутствует.<//>`
   if (!hit) {
     if (!hits.length) return html`<${Notice}>Срабатываний нет.<//>`
-    return html`<div class="table-scroll"><table class="grid compact">
-      <thead><tr><th>Правило</th><th>Тип</th><th>Направление</th><th>Подмена</th><th>Поле</th></tr></thead>
+    return html`${flow.hits_truncated && html`<${Notice} tone="warn" role="note">Показаны первые ${formatCount(hits.length)} срабатываний: список усечён по лимиту журнала.<//>`}
+      <div class="table-scroll"><table class="grid compact">
+      <thead><tr><th>Правило</th><th>Тип</th><th>Направление</th><th>Найдено</th><th>Подмена</th><th>Поле</th></tr></thead>
       <tbody>${hits.map(h => html`<tr key=${h.id} onClick=${() => { location.hash = href(['flows', flow.id, 'findings', h.id], query) }}>
         <td><a href=${href(['flows', flow.id, 'findings', h.id], query)} onClick=${e => e.stopPropagation()}>${h.rule_id}</a></td>
         <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
+        <td class="truncate"><${FoundValue} hit=${h} originalsOmitted=${flow.originals_omitted}/></td>
         <td><${Replacement} hit=${h}/></td><td class="mono truncate">${h.path || '—'}</td>
       </tr>`)}</tbody></table></div>`
   }
@@ -83,7 +92,7 @@ export function Findings({ flow, occurrence, query }) {
     <h2>${hit.rule_id}</h2>
     <dl class="kv">
       <div><dt>Где</dt><dd>${response ? 'Ответ' : 'Запрос'} · ${hit.path || 'поле скрыто'} · ${hit.type}</dd></div>
-      <div><dt>Исходное значение</dt><dd><code>${hit.original || 'Скрыто'}</code></dd></div>
+      <div><dt>Исходное значение</dt><dd><${FoundValue} hit=${hit} originalsOmitted=${flow.originals_omitted}/></dd></div>
       <div><dt>Подмена</dt><dd><${Replacement} hit=${hit}/></dd></div>
       ${hit.frames?.length > 0 && html`<div><dt>Кадры</dt><dd>${hit.frames.join(', ')}</dd></div>`}
     </dl>
@@ -93,6 +102,6 @@ export function Findings({ flow, occurrence, query }) {
     </nav>
     ${hit.observed && html`<${Notice}>Правило работает в режиме наблюдения: значение записано в журнал, ${hit.covered_by
       ? html`а скрыто оно правилом <code>${hit.covered_by}</code>.` : 'но ушло провайдеру без изменений.'}<//>`}
-    <div class="sides">${(hit.observed ? sides.slice(0, 1) : sides).map(([kind, label], i) => html`<${Side} key=${kind} flow=${flow} kind=${kind} label=${label} hit=${hit} output=${i === 1}/>`)}</div>
+    ${!flow.bodies_omitted && html`<div class="sides">${(hit.observed ? sides.slice(0, 1) : sides).map(([kind, label], i) => html`<${Side} key=${kind} flow=${flow} kind=${kind} label=${label} hit=${hit} output=${i === 1}/>`)}</div>`}
   </section>`
 }

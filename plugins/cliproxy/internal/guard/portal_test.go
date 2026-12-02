@@ -2,14 +2,19 @@ package guard
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/portal"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,8 +41,9 @@ func TestPortalRegistrationAndLifecycle(t *testing.T) {
 	h := newHarness(t, cfg)
 	m := h.p.currentPortal()
 	if m == nil {
-		t.Fatal("portal not started", h.p.Status(), h.p.configurePortal(context.Background(), h.p.runtime().cfg))
+		t.Fatal("portal not started", h.p.Status())
 	}
+	acceptPortalRegistration(h.p, m)
 	originalAddr := m.listener.Addr().String()
 	h.register(cfg)
 	if h.p.currentPortal() != m || m.listener.Addr().String() != originalAddr {
@@ -201,12 +207,13 @@ func TestPortalStockSelfCheck(t *testing.T) {
 			if exchangeErr != nil {
 				t.Fatal(exchangeErr)
 			}
-			err := m.checkRoutes(context.Background(), "Bearer admin")
+			err := m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}})
 			if (err != nil) != conflict {
 				t.Fatal(err)
 			}
-			if requests != 2 {
-				t.Fatal("expected one probe per group", requests)
+			routes, resources := m.registration()
+			if requests != len(routes)+len(resources) {
+				t.Fatal("expected one probe per route", requests)
 			}
 			s := h.p.Status()
 			if conflict && s.PortalFault != "route_conflict" {
@@ -233,6 +240,7 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	if m == nil {
 		t.Fatal(h.p.Status())
 	}
+	acceptPortalRegistration(h.p, m)
 	call := func(method, path string, body []byte) pluginapi.ManagementResponse {
 		query := url.Values{}
 		if method == "GET" {
@@ -310,14 +318,14 @@ func TestPortalProbeTransientRetry(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := &portalMount{checkOrigin: srv.URL, probe: "proof", checks: map[string]string{}, management: []portal.Registration{{Method: "GET", Path: "/probe"}}}
-	if m.checkRoutes(context.Background(), "Bearer admin") == nil || m.checked {
+	if m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}) == nil || m.checked {
 		t.Fatal("transient became final")
 	}
-	if m.checkRoutes(context.Background(), "Bearer admin") == nil || n != 1 {
+	if m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}) == nil || n != 1 {
 		t.Fatal("backoff skipped")
 	}
 	m.retryAt = time.Time{}
-	if err := m.checkRoutes(context.Background(), "Bearer admin"); err != nil || !m.checked || n != 2 {
+	if err := m.checkRoutes(context.Background(), probeCredential{{"Authorization", "Bearer admin"}}); err != nil || !m.checked || n != 2 {
 		t.Fatal("retry failed", err, n)
 	}
 }
@@ -337,9 +345,13 @@ func TestPortalReplacementAfterDrainTimeout(t *testing.T) {
 	defer old.leave()
 	cfg := h.p.runtime().cfg
 	cfg.Portal.KeyEnv = "S13_KEY_B"
+	plan, err := planPortal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := h.p.configurePortal(ctx, cfg); err != nil {
+	if err := h.p.configurePortal(ctx, cfg, plan); err != nil {
 		t.Fatal(err)
 	}
 	next := h.p.currentPortal()
@@ -355,5 +367,297 @@ func TestPortalReplacementAfterDrainTimeout(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.StatusCode)
+	}
+}
+
+// stockPortal forwards probes through the same entry point as the CPA bridge.
+func stockPortal(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool) (*Plugin, *portalMount, *atomic.Int64) {
+	t.Helper()
+	_ = RegisterJournal("portal-regression", func(_ context.Context, s JournalSpec) (Journal, error) {
+		store, err := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+		return portalJournal{store}, err
+	})
+	t.Setenv("PL1_SCOPED_KEY", strings.Repeat("k", 32))
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := tlsServer.TLS.Certificates[0]
+	tlsServer.Close()
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, block := range map[string]*pem.Block{
+		certPath: {Type: "CERTIFICATE", Bytes: cert.Certificate[0]},
+		keyPath:  {Type: "PRIVATE KEY", Bytes: key},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := fmt.Sprintf("journal: {store: portal-regression}\nportal: {enabled: true, instance_id: test, management_origin: 'https://cpa.test', listen: '127.0.0.1:0', listener_url: 'https://listener.test/console/', mc_origins: ['https://mc.test'], key_env: PL1_SCOPED_KEY, scoped: true, scopes: [read], tls_cert: %q, tls_key: %q}\n", certPath, keyPath)
+	h := newRealHarness(t, cfg)
+	m := h.p.currentPortal()
+	if m == nil {
+		t.Fatal(h.p.Status())
+	}
+	if m.broker == nil {
+		t.Fatal("scoped broker not configured")
+	}
+	m.broker.SetEnabled(false)
+	count := &atomic.Int64{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		if intercept != nil && intercept(w, r) {
+			return
+		}
+		out, err := h.p.managementHandle(r.Context(), managementRequest{ManagementRequest: pluginapi.ManagementRequest{Method: r.Method, Path: r.URL.Path, Headers: r.Header, Query: r.URL.Query()}})
+		if err != nil {
+			http.Error(w, "bridge failure", 500)
+			return
+		}
+		for k, v := range out.Headers {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(out.StatusCode)
+		_, _ = w.Write(out.Body)
+	}))
+	t.Cleanup(srv.Close)
+	m.checkOrigin = srv.URL
+	return h.p, m, count
+}
+
+func portalRead(m *portalMount, path string, headers http.Header) pluginapi.ManagementResponse {
+	out, _ := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "GET", Path: path, Headers: headers, Query: url.Values{"schema": {"1"}, "instance_id": {"test"}}})
+	return out
+}
+
+func assertPortalConflict(t *testing.T, p *Plugin, m *portalMount) {
+	t.Helper()
+	if s := p.Status(); s.PortalFault != "route_conflict" {
+		t.Errorf("fault = %q", s.PortalFault)
+	}
+	for _, path := range []string{"/v0/management/llm-guard/capabilities", m.resourceBase + "index.html", "/v0/resource/plugins/llm-guard/portal-s"} {
+		if out := portalRead(m, path, http.Header{"X-Management-Key": {"admin"}}); out.StatusCode != 503 {
+			t.Errorf("%s: status %d, want 503", path, out.StatusCode)
+		}
+	}
+	ctx, _ := console.WithPrincipal(context.Background(), m.managementPrincipal())
+	_, err := m.broker.Issue(ctx, console.TicketIssueRequest{Meta: console.Meta{Schema: 1, InstanceID: "test"}, Binding: console.TicketBinding{Audience: console.TicketAudience, InstanceID: "test", Origin: "https://listener.test", Nonce: strings.Repeat("A", 43)}, Scopes: []console.Scope{console.ScopeRead}})
+	if err == nil {
+		t.Error("broker enabled after conflict")
+	}
+}
+
+func TestPortalStockSelfCheckCoversEveryRoute(t *testing.T) {
+	for _, kind := range []string{"management", "ticket", "last_asset", "portal_s"} {
+		t.Run(kind, func(t *testing.T) {
+			target := ""
+			var mount *portalMount
+			p, m, count := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != target {
+					return false
+				}
+				if kind == "management" || kind == "ticket" {
+					w.WriteHeader(409)
+				} else {
+					expected := httptest.NewRecorder()
+					if kind == "portal_s" {
+						expected.WriteString(scopedPortalHelp)
+					} else {
+						mount.adapter.Resource(expected, r)
+					}
+					body := expected.Body.Bytes()
+					body[0] ^= 1
+					w.WriteHeader(200)
+					_, _ = w.Write(body)
+				}
+				return true
+			})
+			mount = m
+			switch kind {
+			case "management":
+				target = "/v0/management/llm-guard/rule-actions"
+			case "ticket":
+				target = "/v0/management/llm-guard/ticket"
+			case "last_asset":
+				target = m.resources[len(m.resources)-1].Path
+			case "portal_s":
+				target = "/v0/resource/plugins/llm-guard/portal-s"
+			}
+			portalRead(m, "/v0/management/llm-guard/capabilities", http.Header{"Authorization": {"Bearer admin"}})
+			routes, resources := m.registration()
+			if got := count.Load(); got != int64(len(routes)+len(resources)) {
+				t.Errorf("probes = %d, want %d", got, len(routes)+len(resources))
+			}
+			assertPortalConflict(t, p, m)
+		})
+	}
+}
+
+func TestPortalStockSelfCheckWithManagementKeyHeader(t *testing.T) {
+	p, m, count := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/v0/management/") {
+			if r.Header.Get("X-Management-Key") != "admin" || r.Header.Get("Authorization") != "" {
+				t.Error("probe changed authentication header")
+			}
+			if r.URL.Path == "/v0/management/llm-guard/capabilities" {
+				w.WriteHeader(409)
+				return true
+			}
+		}
+		return false
+	})
+	portalRead(m, "/v0/management/llm-guard/capabilities", http.Header{"X-Management-Key": {"admin"}})
+	if count.Load() == 0 {
+		t.Error("no probes")
+	}
+	assertPortalConflict(t, p, m)
+}
+
+func TestPortalRouteConflictClosesResources(t *testing.T) {
+	p, m, _ := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/v0/management/llm-guard/capabilities" {
+			w.WriteHeader(409)
+			return true
+		}
+		return false
+	})
+	if out := portalRead(m, m.resourceBase+"index.html", nil); out.StatusCode != 200 {
+		t.Fatal("pending resource", out.StatusCode)
+	}
+	portalRead(m, "/v0/management/llm-guard/capabilities", http.Header{"Authorization": {"Bearer admin"}})
+	assertPortalConflict(t, p, m)
+}
+
+func TestPortalPendingWithoutCredentialRefused(t *testing.T) {
+	_, m, count := stockPortal(t, nil)
+	if out := portalRead(m, "/v0/management/llm-guard/capabilities", nil); out.StatusCode != 503 {
+		t.Errorf("pending management = %d", out.StatusCode)
+	}
+	if count.Load() != 0 {
+		t.Fatal("anonymous request triggered probes")
+	}
+}
+
+func TestPortalSelfCheckConcurrentRequests(t *testing.T) {
+	started := make(chan struct{})
+	var first atomic.Bool
+	p, m, count := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if first.CompareAndSwap(false, true) {
+			close(started)
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	})
+	t.Run("requests", func(t *testing.T) {
+		for i := 0; i < 12; i++ {
+			t.Run(fmt.Sprint(i), func(t *testing.T) {
+				t.Parallel()
+				path := "/v0/management/llm-guard/capabilities"
+				if i%2 == 1 {
+					select {
+					case <-started:
+					case <-time.After(3 * time.Second):
+						t.Fatal("self-check never started")
+					}
+					path = m.resourceBase + "index.html"
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				out, _ := m.handle(ctx, pluginapi.ManagementRequest{Method: "GET", Path: path, Headers: http.Header{"Authorization": {"Bearer admin"}}, Query: url.Values{"schema": {"1"}, "instance_id": {"test"}}})
+				if out.StatusCode != 200 {
+					t.Errorf("concurrent status %d", out.StatusCode)
+				}
+			})
+		}
+	})
+	routes, resources := m.registration()
+	if count.Load() != int64(len(routes)+len(resources)) || p.Status().PortalFault != "" {
+		t.Fatal("incomplete concurrent self-check", count.Load(), p.Status())
+	}
+}
+
+func acceptPortalRegistration(p *Plugin, m *portalMount) {
+	routes, resources := m.registration()
+	result := registrationResult{Generation: 1}
+	for _, r := range routes {
+		result.Routes = append(result.Routes, registrationRoute{Kind: "management", Method: r.Method, Path: r.Path, FullPath: "/v0/management" + r.Path, Accepted: true})
+	}
+	for _, r := range resources {
+		result.Routes = append(result.Routes, registrationRoute{Kind: "resource", Method: "GET", Path: r.Path, FullPath: r.Path, Accepted: true})
+	}
+	p.managementRegistered(context.Background(), result)
+}
+
+func TestPortalStockSelfCheckIncludesScopedRoutes(t *testing.T) {
+	_, m, _ := stockPortal(t, nil)
+	routes, _ := m.registration()
+	registered := map[string]bool{}
+	for _, route := range routes {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, route := range []string{"POST /llm-guard/ticket", "POST /llm-guard/ticket/revoke", "GET /llm-guard/portal-s"} {
+		if !registered[route] {
+			t.Errorf("missing scoped route %s", route)
+		}
+	}
+}
+
+func TestPortalStockSelfCheckForwardsBothAuthHeaders(t *testing.T) {
+	var managementProbes atomic.Int64
+	p, m, count := stockPortal(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasPrefix(r.URL.Path, "/v0/management/") {
+			managementProbes.Add(1)
+			if r.Header.Get("Authorization") != "Basic dXNlcjpwYXNz" || r.Header.Get("X-Management-Key") != "admin" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return true
+			}
+		}
+		return false
+	})
+	headers := http.Header{
+		"Authorization":    {"Basic dXNlcjpwYXNz"},
+		"X-Management-Key": {"admin"},
+	}
+	out := portalRead(m, "/v0/management/llm-guard/capabilities", headers)
+	if out.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200 (body=%s, portal=%+v)", out.StatusCode, out.Body, p.Status())
+	}
+	if managementProbes.Load() == 0 || count.Load() == 0 {
+		t.Fatalf("expected probes to run: management=%d total=%d", managementProbes.Load(), count.Load())
+	}
+	if s := p.Status(); s.PortalFault != "" || s.PortalRegistration != "self_checked" {
+		t.Fatalf("unexpected portal status after dual-header self-check: %+v", s)
+	}
+}
+
+func TestPortalRememberLoginBootstrapAndReconfigure(t *testing.T) {
+	_ = RegisterJournal("portal-remember", func(_ context.Context, s JournalSpec) (Journal, error) {
+		store, e := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+		return portalJournal{store}, e
+	})
+	base := "journal:\n  store: portal-remember\nportal:\n  enabled: true\n  instance_id: test\n  management_origin: https://cpa.test\n"
+	h := newHarness(t, base)
+	if len(h.p.Status().Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", h.p.Status().Warnings)
+	}
+	m := h.p.currentPortal()
+	acceptPortalRegistration(h.p, m)
+	indexResp, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "GET", Path: "/v0/resource/plugins/llm-guard/console/index.html"})
+	if !ok || indexResp.StatusCode != 200 || strings.Contains(string(indexResp.Body), "remember_login") {
+		t.Fatalf("default index should omit remember_login: ok=%v status=%d", ok, indexResp.StatusCode)
+	}
+
+	withRemember := base + "  remember_login: true\n"
+	h.register(withRemember)
+	if len(h.p.Status().Warnings) != 0 {
+		t.Fatalf("remember_login treated as unknown: %v", h.p.Status().Warnings)
+	}
+	m2 := h.p.currentPortal()
+	acceptPortalRegistration(h.p, m2)
+	indexResp, ok = m2.handle(context.Background(), pluginapi.ManagementRequest{Method: "GET", Path: "/v0/resource/plugins/llm-guard/console/index.html"})
+	if !ok || indexResp.StatusCode != 200 || !strings.Contains(string(indexResp.Body), `&#34;remember_login&#34;:true`) && !strings.Contains(string(indexResp.Body), `"remember_login":true`) {
+		t.Fatalf("expected remember_login:true in bootstrap HTML, got status=%d body=%s", indexResp.StatusCode, indexResp.Body)
 	}
 }

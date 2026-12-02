@@ -9,6 +9,31 @@ import (
 	"testing/fstest"
 )
 
+func TestCatalogStreamFlag(t *testing.T) {
+	c, err := Load(Builtin, fstest.MapFS{"stream.yaml": {Data: []byte(`endpoints:
+  - {id: custom-stream, url: 'https://custom.test/events', format: claude, stream: true}
+compatible:
+  - {id: custom-compatible-stream, path: '/events', format: claude, stream: true}
+`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range c.Entries() {
+		want := strings.Contains(e.URL, ":streamGenerateContent") || strings.Contains(e.URL, ":streamRawPredict") || e.ID == "custom-stream"
+		flag := e.Stream
+		if flag != want {
+			t.Errorf("%s stream flag: %v, want %v", e.ID, flag, want)
+		}
+	}
+	for _, path := range []string{"/events", "/v1/models/m:streamGenerateContent", "/v1beta/models/m:streamGenerateContent", "/v1/projects/p/locations/l/publishers/google/models/m:streamGenerateContent"} {
+		e, ok := c.Compatible(&url.URL{Scheme: "https", Host: "gateway.test", Path: path})
+		flag := e.Stream
+		if !ok || !flag {
+			t.Errorf("%s: %+v", path, e)
+		}
+	}
+}
+
 func TestEndpointPrecedence(t *testing.T) {
 	extra := fstest.MapFS{"routes.yaml": {Data: []byte(`endpoints:
   - {id: general, url: 'https://*.corp.example:8443/team/*', format: auto}
@@ -285,6 +310,8 @@ func TestWebSocketForwardable(t *testing.T) {
 	e, _ := c.Match(codex)
 	w, _ := c.WebSocket(e)
 	for msg, want := range map[string]bool{
+		`{"type":"response.interrupt"}}`:                                                 false,
+		`{"type":"response.interrupt"}]`:                                                 false,
 		`{"type":"response.interrupt"}`:                                                  true,
 		`{"type":"response.interrupt","response_id":"resp_1a2B","event_id":"ev-3"}`:      true,
 		` { "response_id" : "r1" , "type":"response.interrupt" } `:                       true,

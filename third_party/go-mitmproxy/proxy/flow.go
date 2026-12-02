@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	uuid "github.com/google/uuid"
@@ -111,7 +110,6 @@ type Flow struct {
 	Request     *Request
 	Response    *Response
 	WebSocket   *WebSocketData
-	SSE         *SSEData // Server-Sent Events data
 
 	// https://docs.mitmproxy.org/stable/overview-features/#streaming
 	// 如果为 true，则不缓冲 Request.Body 和 Response.Body，且不进入之后的 Addon.Request 和 Addon.Response
@@ -145,81 +143,7 @@ func (f *Flow) MarshalJSON() ([]byte, error) {
 	return json.Marshal(j)
 }
 
-type WebSocketMessage struct {
-	Type       int
-	Content    []byte
-	FromClient bool
-	Timestamp  time.Time
-}
+// WebSocketData marks an active WebSocket session without retaining its messages.
+type WebSocketData struct{}
 
-func (m *WebSocketMessage) MarshalJSON() ([]byte, error) {
-	typeAlias := struct {
-		Type       int    `json:"type"`
-		Content    string `json:"content"`    // base64 encoded
-		FromClient bool   `json:"fromClient"`
-		Timestamp  string `json:"timestamp"`
-	}{
-		Type:       m.Type,
-		Content:    string(m.Content), // []byte 会被编码为 base64
-		FromClient: m.FromClient,
-		Timestamp:  m.Timestamp.Format(time.RFC3339Nano),
-	}
-	return json.Marshal(typeAlias)
-}
-
-func newWebSocketMessage(msgType int, content []byte, fromClient bool) *WebSocketMessage {
-	return &WebSocketMessage{
-		Type:       msgType,
-		Content:    content,
-		FromClient: fromClient,
-		Timestamp:  time.Now(),
-	}
-}
-
-type WebSocketData struct {
-	Messages []*WebSocketMessage
-
-	mu sync.Mutex
-}
-
-func newWebSocketData() *WebSocketData {
-	return &WebSocketData{
-		Messages: make([]*WebSocketMessage, 0),
-	}
-}
-
-func (wsData *WebSocketData) addMessage(msgType int, content []byte, fromClient bool) {
-	msg := newWebSocketMessage(msgType, content, fromClient)
-	wsData.mu.Lock()
-	defer wsData.mu.Unlock()
-	wsData.Messages = append(wsData.Messages, msg)
-}
-
-// SSEEvent represents a single Server-Sent Event
-type SSEEvent struct {
-	ID      string    `json:"id,omitempty"`      // event id
-	Event   string    `json:"event,omitempty"`   // event type (default: "message")
-	Data    string    `json:"data"`              // event data
-	Retry   int       `json:"retry,omitempty"`   // retry interval in milliseconds
-	Raw     string    `json:"raw"`               // raw event text
-	Time    time.Time `json:"timestamp"`         // when this event was received
-}
-
-// SSEData holds all SSE events for a flow
-type SSEData struct {
-	Events []*SSEEvent
-
-	mu sync.Mutex
-}
-
-func newSSEData() *SSEData {
-	return &SSEData{
-		Events: make([]*SSEEvent, 0),
-	}
-}
-
-func (sseData *SSEData) addEvent(event *SSEEvent) {
-	sseData.mu.Lock()
-	defer sseData.mu.Unlock()
-	sseData.Events = append(sseData.Events, event)
-}
+func newWebSocketData() *WebSocketData { return &WebSocketData{} }

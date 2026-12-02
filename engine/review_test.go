@@ -172,7 +172,7 @@ func TestReviewRegressions(t *testing.T) {
 		fault(t, r.Fault, engine.CodeDeadline)
 	})
 	t.Run("M1_memory_store_rejects_empty_keys", func(t *testing.T) {
-		store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{TTL: time.Hour})
+		store, _ := engine.NewMemoryStore(engine.MemoryStoreOptions{MaxBytes: engine.DefaultMemoryStoreMaxBytes, TTL: time.Hour})
 		for _, s := range []engine.Scope{{Client: "c", Backend: "b"}, {Tenant: "t", Backend: "b"}, {Tenant: "t", Client: "c"}} {
 			if _, _, err := store.Load(bg, s, "r"); err == nil {
 				t.Fatalf("load with scope %+v", s)
