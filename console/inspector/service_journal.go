@@ -2,12 +2,14 @@ package inspector
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
+	"gopkg.in/yaml.v3"
 )
 
 // Capture stages of the proxy journal. The proxy records engine input and
@@ -362,12 +364,29 @@ func (s *Services) HitSnippet(ctx context.Context, req console.SnippetRequest) (
 	if _, err := s.authorize(ctx, req.Meta, console.OpJournalSnippet); err != nil {
 		return console.Snippet{}, err
 	}
-	if s.h.control == nil || s.h.analytics.Analytics == nil {
-		return console.Snippet{}, console.Fail(console.ErrNotFound, "snippets need rule control and analytics")
+	if s.h.policy == nil || s.h.analytics.Analytics == nil {
+		return console.Snippet{}, console.Fail(console.ErrNotFound, "snippets need the policy control plane and analytics")
 	}
 	res, problem := s.h.snippet(journal.WithOriginals(ctx), req.Flow, req.Hit)
 	if problem != nil {
 		return console.Snippet{}, problem.ServiceError
 	}
 	return console.Snippet{Meta: s.meta(), Text: res.Text, Rule: res.Rule, Fingerprint: res.Value}, nil
+}
+
+// modelJSON is the JSON model of a YAML rule source, nil when it does not
+// decode as a rule.
+func modelJSON(source string) json.RawMessage {
+	var m any
+	if err := yaml.Unmarshal([]byte(source), &m); err != nil {
+		return nil
+	}
+	if _, ok := m.(map[string]any); !ok {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return b
 }

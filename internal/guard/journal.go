@@ -36,16 +36,20 @@ func (h hostEvents) Emit(ctx context.Context, ev engine.Event) error {
 		if fl.status == statusObserved && ev.RequestFindings == 0 {
 			fl.status = statusClean
 		}
-		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord(fl.pinned)), ev)
+		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)
 	}
 	return nil
 }
 
 // journalRecord completes the host fields of the flow's journal record.
-func (fl *flow) journalRecord(gen *generation) *journal.Exchange {
+func (fl *flow) journalRecord() *journal.Exchange {
 	r := &fl.record
 	r.Format, r.Status, r.Reason, r.Partial = string(fl.format), fl.status, fl.reason, fl.partial
-	r.RuleSources = gen.sources
+	b := fl.bundle
+	if fl.adm.Bundle != nil {
+		b = fl.adm.Bundle
+	}
+	r.RuleSources = b.RuleSources()
 	return r
 }
 
@@ -56,7 +60,8 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 	if a.journal == nil {
 		return
 	}
-	ev := engine.Event{Schema: engine.EventSchema, Revision: fl.gen.policy.Revision(), Mode: engine.Mode(a.cfg.Mode),
+	p := fl.policy()
+	ev := engine.Event{Schema: engine.EventSchema, Revision: p.Revision(), Mode: p.Mode(),
 		At: time.Now(), Kind: engine.EventFinish, Stage: "admission", Reason: fl.reason, Partial: fl.partial, Delivery: d, Correlation: fl.corr}
 	ev.Timing.Processing = fl.processing
 	if fl.requestSize != nil {
@@ -68,7 +73,7 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 	}
 	c.BodiesOmitted = c.OriginalRequest.TotalBytes > 0 && !c.OriginalRequest.Available
 	ev.Capture = c
-	_ = a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord(fl.gen)), ev)
+	_ = a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)
 }
 
 // captured keeps a request body under the capture policy, as the engine keeps

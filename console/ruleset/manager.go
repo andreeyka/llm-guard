@@ -344,12 +344,16 @@ func (m *Manager) fetchArtifact(ctx context.Context, sub Subscription, etag stri
 	if err := m.checkTransport(sub); err != nil {
 		return nil, nil, "", false, err
 	}
-	data, newETag, notModified, err = m.get(ctx, sub.URL, etag, MaxArtifactBytes)
+	token, err := bearerToken(sub.TokenEnv)
+	if err != nil {
+		return nil, nil, "", false, err
+	}
+	data, newETag, notModified, err = m.getAuth(ctx, sub.URL, etag, MaxArtifactBytes, token)
 	if err != nil || notModified {
 		return nil, nil, newETag, notModified, err
 	}
 	if !sub.InsecureUnsigned {
-		sig, _, _, err = m.get(ctx, sub.signatureURL(), "", MaxSignatureBytes)
+		sig, _, _, err = m.getAuth(ctx, sub.signatureURL(), "", MaxSignatureBytes, token)
 		if err != nil {
 			return nil, nil, "", false, fmt.Errorf("%w: %v", ErrSignature, err)
 		}
@@ -359,11 +363,19 @@ func (m *Manager) fetchArtifact(ctx context.Context, sub Subscription, etag stri
 
 // get performs one GET with a body limit and optional If-None-Match.
 func (m *Manager) get(ctx context.Context, rawURL, etag string, limit int64) (body []byte, newETag string, notModified bool, err error) {
+	return m.getAuth(ctx, rawURL, etag, limit, "")
+}
+
+// getAuth is get with an optional bearer token.
+func (m *Manager) getAuth(ctx context.Context, rawURL, etag string, limit int64, token string) (body []byte, newETag string, notModified bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", false, err
 	}
 	req.Header.Set("User-Agent", m.opts.UserAgent)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
@@ -552,6 +564,18 @@ func (m *Manager) cached(sub Subscription, digest string) (LoadedRuleSet, error)
 		return LoadedRuleSet{}, err
 	}
 	return m.verify(sub, data, sig)
+}
+
+// Cached reads and re-verifies one cached digest (current, previous or
+// available) of a known subscription without changing its index.
+func (m *Manager) Cached(id, digest string) (LoadedRuleSet, error) {
+	sub, err := m.subscription(id)
+	if err != nil {
+		return LoadedRuleSet{}, err
+	}
+	unlock := m.lock(id)
+	defer unlock()
+	return m.cached(sub, digest)
 }
 
 // PreviewUpdate compares the available artifact with the current one.

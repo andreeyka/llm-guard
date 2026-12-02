@@ -153,8 +153,9 @@ func TestPublicStartupRetriesOccupiedPort(t *testing.T) {
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("HTTP request reached occupied port") }))
 	defer foreign.Close()
 	attempts := 0
+	sets := ruleSetsConfig(t, dir)
 	source := func(proxyAddr, adminAddr string) string {
-		return fmt.Sprintf("mode: observe\nlisten: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\nadmin: {listen: %s}\njournal: {dir: %s}\n", proxyAddr, filepath.Join(dir, "ca"), certFile, keyFile, adminAddr, filepath.Join(dir, "journal"))
+		return fmt.Sprintf("bootstrap: {mode: observe}\nlisten: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\nadmin: {listen: %s}\njournal: {dir: %s}\n", proxyAddr, filepath.Join(dir, "ca"), certFile, keyFile, adminAddr, filepath.Join(dir, "journal")) + sets
 	}
 	_, _, _ = startPublicProcess(t, cert, filepath.Join(dir, "config.yaml"), source, []string{"LLM_GUARD_PROXY_KEY=" + testProxyKey, "LLM_GUARD_ADMIN_KEY=" + testAdminKey}, func(attempt int) (string, string) {
 		attempts++
@@ -246,11 +247,11 @@ func TestPublicMode(t *testing.T) {
 	upURL, _ := url.Parse(upstream.URL)
 
 	caDir := filepath.Join(dir, "ca")
-	rulesDir := t.TempDir()
+	sets := ruleSetsConfig(t, dir)
 	file := filepath.Join(dir, "config.yaml")
 	source := func(proxyAddr, adminAddr string) string {
 		cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\negress: {ports: [%s], allow_cidrs: ['127.0.0.1/32']}\n", proxyAddr, caDir, certFile, keyFile, upURL.Port())
-		return cfg + fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: %s}\nrules: {extra_dir: %s}\n", filepath.Join(dir, "journal"), adminAddr, rulesDir)
+		return cfg + fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: %s}\n", filepath.Join(dir, "journal"), adminAddr) + sets
 	}
 	proxyAddr, adminAddr, proc := startPublicProcess(t, listener, file, source, []string{
 		"SSL_CERT_FILE=" + upstreamCA, "SSL_CERT_DIR=" + t.TempDir(),
@@ -359,22 +360,22 @@ func TestPublicMode(t *testing.T) {
 		if code, _ := get("/", ""); code != 200 {
 			t.Fatalf("static: %d", code)
 		}
-		if code, _ := get("/api/v1/status", ""); code != 401 {
+		if code, _ := get("/api/status", ""); code != 401 {
 			t.Fatalf("no key: %d", code)
 		}
-		if code, _ := get("/api/v1/status", testProxyKey); code != 401 {
+		if code, _ := get("/api/status", testProxyKey); code != 401 {
 			t.Fatalf("proxy key on the console: %d", code)
 		}
-		if code, body := get("/api/v1/status?schema=1&instance_id=local", testAdminKey); code != 200 || !strings.Contains(body, `"schema":1`) {
+		if code, body := get("/api/status?schema=1&instance_id=local", testAdminKey); code != 200 || !strings.Contains(body, `"schema":1`) {
 			t.Fatalf("admin key: %d %s", code, body)
 		}
-		res, err := c.Post("https://"+adminAddr+"/api/v1/session", "application/json", strings.NewReader(`{"key":"`+testAdminKey+`"}`))
+		res, err := c.Post("https://"+adminAddr+"/api/session", "application/json", strings.NewReader(`{"key":"`+testAdminKey+`"}`))
 		must(t, err)
 		res.Body.Close()
 		if res.StatusCode != 204 || len(res.Cookies()) != 1 {
 			t.Fatalf("sign-in: %d", res.StatusCode)
 		}
-		plain, err := http.Get("http://" + adminAddr + "/api/v1/status")
+		plain, err := http.Get("http://" + adminAddr + "/api/status")
 		if err == nil {
 			plain.Body.Close()
 			if plain.StatusCode == 200 {

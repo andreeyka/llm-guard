@@ -13,16 +13,16 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 )
 
-// Services implements the transport-neutral console contract (S3) over the
-// same wiring as the L HTTP transport: one set of Options configures both, so
-// the services and the legacy /api/v1 handlers share journal views, privacy
-// filtering, rule control and evaluation.
+// Services implements the transport-neutral console contract: the journal,
+// analytics, verdicts, health, alerts and, with WithPolicy, the Portal API
+// v2 policy control plane.
 //
 // Every call checks the request schema and instance, then the scopes of its
 // operation from console.Routes against the principal installed in the
 // context by trusted authentication middleware (console.WithPrincipal).
 // Reveal requests additionally need the reveal scope; without it results are
-// privacy-filtered. Mutations are compare-and-set on the catalog revision.
+// privacy-filtered. Policy mutations are compare-and-set on the PolicyStore
+// revision.
 type Services struct {
 	h        handlers
 	instance string
@@ -32,26 +32,22 @@ type Services struct {
 }
 
 var (
-	_ console.JournalReader    = (*Services)(nil)
-	_ console.RulesService     = (*Services)(nil)
-	_ console.Analytics        = (*Services)(nil)
-	_ console.Verdicts         = (*Services)(nil)
-	_ console.Health           = (*Services)(nil)
-	_ console.MaskStyleControl = (*Services)(nil)
-	_ console.Capabilities     = (*Services)(nil)
-	_ console.Alerts           = (*Services)(nil)
+	_ console.JournalReader = (*Services)(nil)
+	_ console.PolicyService = (*Services)(nil)
+	_ console.Analytics     = (*Services)(nil)
+	_ console.Verdicts      = (*Services)(nil)
+	_ console.Health        = (*Services)(nil)
+	_ console.Capabilities  = (*Services)(nil)
+	_ console.Alerts        = (*Services)(nil)
 )
 
 // NewServices builds the services of one console instance. host names the
-// host kind reported by Health ("proxy" or "cpa").
+// host kind reported by Health ("mitmproxy" or "cliproxy").
 func NewServices(instance, host string, reader Reader, status func() Status, opts ...Option) *Services {
-	h := handlers{reader: reader, info: status, promote: true, eval: nil, transport: DefaultTransport(), replaySlots: make(chan struct{}, maxReplays)}
+	h := handlers{reader: reader, info: status, transport: DefaultTransport()}
 	h.transport.InstanceID = instance
 	for _, o := range opts {
 		o(&h)
-	}
-	if h.eval == nil {
-		h.eval = newUnavailableEvaluation()
 	}
 	s := &Services{h: h, instance: instance, host: host, scopes: map[console.Operation][]console.Scope{}}
 	for _, r := range console.Routes {
@@ -166,8 +162,8 @@ func mapped(err error) error {
 	if journalMissing(err) {
 		return console.Fail(console.ErrNotFound, "record missing")
 	}
-	if p, ok := ruleError(err); ok {
-		return p
+	if errors.Is(err, journal.ErrCursor) {
+		return console.Fail(console.ErrInvalid, "invalid cursor")
 	}
 	if evaluationError(err) != nil {
 		return evaluationError(err)

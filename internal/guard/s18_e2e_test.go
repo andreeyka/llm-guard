@@ -12,7 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
 )
 
@@ -81,7 +80,7 @@ func s18Guard(t *testing.T, provider string) string {
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entries), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,11 +24,11 @@
 #   ACME_EMAIL    контакт для аккаунта ACME
 #   BYPASS        хосты через запятую, которые прокси пропускает без расшифровки,
 #                 например 'github.com,*.github.com,registry.npmjs.org'
-#   MASK_STYLE    classic (по умолчанию) или enhanced; выбор сохраняется при перезапуске
+#   MASK_STYLE    classic (по умолчанию) или aliases: начальный стиль новой политики
 #   MASK_DOMAIN   собственная DNS-зона для доменных псевдонимов (по умолчанию example.invalid)
-#   RULES_CONSOLE read — правила в консоли только для просмотра (по умолчанию);
-#                 write — их можно включать, выключать и редактировать в консоли.
-#                 Выбор запоминается: следующие start и restart без переменной его сохраняют.
+#   LLM_GUARD_RULES_TOKEN  токен чтения приватного репозитория наборов правил
+#                 (andreeyka/llm-guard-rules); режим, стиль и правила затем
+#                 меняются в консоли (policy.db в data_dir), а не здесь.
 #   TRUSTED_CLIENT  стабильное имя владельца прокси (по умолчанию owner): к нему привязана
 #                 история продолжений (previous_response_id, в том числе внутри
 #                 WebSocket-сессии). Один прокси — один владелец; имя сохраняется при перезапуске
@@ -186,22 +186,14 @@ prepare() {
         [[ -n $host ]] && bypass+="${bypass:+, }'$host'"
     done
 
-    # Режим правил в консоли запоминается в прежнем config.yaml.
-    local rules_console=${RULES_CONSOLE:-}
-    if [[ -z $rules_console && -f $run_dir/config.yaml ]]; then
-        rules_console=$(conf console)
-    fi
-    rules_console=${rules_console:-read}
-    [[ $rules_console == read || $rules_console == write ]] || fail "RULES_CONSOLE должен быть read или write, а не '$rules_console'."
-
     local mask_style=${MASK_STYLE:-} mask_domain=${MASK_DOMAIN:-}
     if [[ -f $run_dir/config.yaml ]]; then
         [[ -n $mask_style ]] || mask_style=$(conf mask_style)
-        [[ -n $mask_domain ]] || mask_domain=$(conf mask_domain)
+        [[ -n $mask_domain ]] || mask_domain=$(conf alias_domain)
     fi
     mask_style=${mask_style:-classic}
     mask_domain=${mask_domain:-example.invalid}
-    [[ $mask_style == classic || $mask_style == enhanced ]] || fail "MASK_STYLE должен быть classic или enhanced."
+    [[ $mask_style == classic || $mask_style == aliases ]] || fail "MASK_STYLE должен быть classic или aliases."
     valid_mask_domain "$mask_domain" || fail "Укажите DNS-зону в MASK_DOMAIN."
 
     # Один владелец на прокси со стабильным именем, как в профиле продакшна:
@@ -224,15 +216,21 @@ tls:
     directory: $directory
     email: '${ACME_EMAIL:-}'
 intercept: {bypass: [$bypass], sniff_body: true}
-mode: mask
-provider_credentials: block
-mask_style: $mask_style
-mask_domain: '$mask_domain'
+data_dir: .llm-guard
+rulesets:
+  - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-ru.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-global, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-global.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-infra-geo, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-infra-geo.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: saas-gitleaks, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/saas-gitleaks.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
+bootstrap:
+  mode: mask
+  provider_credentials: block
+  mask_style: $mask_style
+  alias_domain: '$mask_domain'
 ca_dir: .llm-guard-ca
 trusted_client: '$trusted_client'
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
-rules:
-  console: $rules_console
 EOF
 }
 
@@ -247,7 +245,7 @@ banner() {
     fi
     load_env
     [[ -f $run_dir/config.yaml ]] || fail "Нет $run_dir/config.yaml — сначала запустите: $self start"
-    local ip proxy_listen admin_listen directory proxy_port proxy_url ca_name cert_file cert_state until mode rules_console
+    local ip proxy_listen admin_listen directory proxy_port proxy_url ca_name cert_file cert_state until mode
     ip=$(url_host "$(conf ip)")
     proxy_listen=$(conf listen)
     admin_listen=$(sed -n "s/^admin: {listen: '\(.*\)'}$/\1/p" "$run_dir/config.yaml")
@@ -282,12 +280,7 @@ banner() {
     row "Слушает" "прокси $proxy_listen, консоль $admin_listen"
     row "Режим"   "$mode"
     row "Владелец" "$(conf trusted_client) ${D}(trusted_client: история продолжений; сменить — TRUSTED_CLIENT=… $self restart)${N}"
-    rules_console=$(conf console)
-    if [[ $rules_console == write ]]; then
-        row "Правила" "${G}write${N}: включение, выключение и редактор в консоли"
-    else
-        row "Правила" "read: только просмотр ${D}(включить правку: RULES_CONSOLE=write $self restart)${N}"
-    fi
+    row "Правила" "наборы правил и политика — в консоли ${D}(llm-guard rulesets list -config $run_dir/config.yaml)${N}"
     section "СЕРТИФИКАТ"
     row "IP"         "$ip"
     row "CA"         "$ca_name"
@@ -387,7 +380,7 @@ PY
 selftest() (
     local value work variable script
     B='' D='' C='' G='' Y='' R='' N=''
-    unset PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL BYPASS MASK_STYLE MASK_DOMAIN RULES_CONSOLE TRUSTED_CLIENT
+    unset PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL BYPASS MASK_STYLE MASK_DOMAIN TRUSTED_CLIENT
     work=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/public-selftest.XXXXXX")
     trap 'rm -rf "$work"' EXIT
     for value in 0.0.0.0 127.0.0.1 255.255.255.255 ::1 2001:db8::1 ::ffff:192.0.2.1; do
@@ -498,7 +491,7 @@ SH
     export TEST_PUBLIC_IP=2001:4860:4860::8888
     PROXY_LISTEN='[::]:8080' ADMIN_LISTEN='[::]:443' ACME_EMAIL=ops@example.com prepare >/dev/null
     grep -Fxq "    ip: '2001:4860:4860::8888'" "$run_dir/config.yaml" || fail "IPv6 is not quoted"
-    grep -Fxq 'provider_credentials: block' "$run_dir/config.yaml" || fail "missing public credential policy"
+    grep -Fxq '  provider_credentials: block' "$run_dir/config.yaml" || fail "missing public credential policy"
     [[ $(stat -c %a "$run_dir/env") == 600 ]] || fail "env permissions are not 600"
     if grep -q LLM_GUARD_ACCESS_ "$run_dir/env"; then fail "legacy secrets not removed"; fi
     cp "$run_dir/config.yaml" "$work/expected.yaml"

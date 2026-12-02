@@ -2,35 +2,71 @@ package inspector
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"github.com/andreeyka/llm-guard/console/evaluation"
-	"github.com/andreeyka/llm-guard/console/evaluation/evaluationtest"
-	"github.com/andreeyka/llm-guard/console/rulehistory"
-	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/rules"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"github.com/andreeyka/llm-guard/console/policystore"
+	"github.com/andreeyka/llm-guard/engine"
 )
 
-const instance = "proxy-test"
+const (
+	instance   = "proxy-test"
+	consoleKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+)
+
+// hexKey is the test credential: the host's access.Key compares the decoded
+// bytes by digest, which equal hex strings model exactly.
+type hexKey string
+
+func (k hexKey) Match(presented string) bool {
+	return subtle.ConstantTimeCompare([]byte(k), []byte(strings.ToLower(presented))) == 1
+}
+
+func (k hexKey) Derive(label string) []byte {
+	m := hmac.New(sha256.New, []byte(k))
+	m.Write([]byte(label))
+	return m.Sum(nil)
+}
 
 type serviceFixture struct {
-	t       *testing.T
-	svc     *Services
-	store   *journal.Store
-	manager *rulesmgr.Manager
+	t     *testing.T
+	svc   *Services
+	store *journal.Store
+	ctl   *policyctl.Controller
+}
+
+func (f *serviceFixture) revision() string { return string(f.ctl.Current().DefaultPolicy.Revision()) }
+
+func newController(t *testing.T) *policyctl.Controller {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir, Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t)},
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ctl.Close() })
+	return ctl
 }
 
 func newServiceFixture(t *testing.T) *serviceFixture {
@@ -40,11 +76,8 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	manager, err := rulesmgr.New(t.TempDir(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rev := manager.Snapshot().Revision
+	ctl := newController(t)
+	rev := string(ctl.Current().DefaultPolicy.Revision())
 	now := time.Now()
 	for _, r := range []journal.Record{
 		{ID: "masked", Status: "masked", Endpoint: "openai", Format: "openai-chat", Method: "POST", Path: "/v1/chat/completions", Revision: rev, Mode: "mask",
@@ -52,7 +85,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 			OriginalRequest: journal.Body{Text: `{"messages":[{"role":"user","content":"mail ada@lab.test"}]}`, Available: true},
 			SentRequest:     journal.Body{Text: `{"messages":[{"role":"user","content":"mail <EMAIL_1>"}]}`, Available: true},
 			Hits:            []journal.Hit{{ID: "h1", RuleID: "email", Revision: rev, Direction: "request", Type: "email", Original: "ada@lab.test", Replacement: "<EMAIL_1>", Path: "/messages/0/content", Start: 40, End: 52, OutputStart: 40, OutputEnd: 49, DecodedStart: 5, DecodedEnd: 17, Value: "0123456789abcdef"}},
-			RuleYAML:        map[string]string{"email": manager.Snapshot().RuleYAML["email"]}},
+			RuleYAML:        map[string]string{"email": ctl.Current().RuleSources()["email"]}},
 		{ID: "blocked", Status: "blocked", Endpoint: "openai", Format: "openai-chat", Started: now.Add(-time.Second), Finished: now.Add(-time.Second), Reason: "budget"},
 	} {
 		if err := store.Put(context.Background(), r); err != nil {
@@ -62,9 +95,8 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	status := func() Status {
 		return Status{StoreOriginals: true, StoreBodies: true, BodyLimitBytes: journal.BodyLimit, RetentionSeconds: 3600}
 	}
-	svc := NewServices(instance, "proxy", WithCatalog(store, manager), status, WithRuleControl(manager), WithRuleStatus(manager.Status),
-		WithAnalytics(store, true, true), WithRuleCosts(func() rulesmgr.Costs { return rulesmgr.CostsOf(engine.RuleCosts{SampleRate: 32}, time.Time{}) }), WithPackPreview(manager.PreviewPack), WithEvaluation(evaluationtest.Service(t)))
-	return &serviceFixture{t: t, svc: svc, store: store, manager: manager}
+	svc := NewServices(instance, "mitmproxy", store, status, WithPolicy(ctl), WithAnalytics(store, true, true))
+	return &serviceFixture{t: t, svc: svc, store: store, ctl: ctl}
 }
 
 func as(t *testing.T, scopes ...console.Scope) context.Context {
@@ -77,6 +109,10 @@ func as(t *testing.T, scopes ...console.Scope) context.Context {
 }
 
 var meta = console.Meta{Schema: console.SchemaV1, InstanceID: instance}
+
+func mutation(rev int64) console.PolicyMutation {
+	return console.PolicyMutation{Meta: meta, ExpectedRevision: rev, Note: console.ChangeNote{Reason: "test", Label: "ticket-1"}}
+}
 
 func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 	f := newServiceFixture(t)
@@ -97,25 +133,246 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal("snippet without reveal:", err)
 	}
 	h, err := f.svc.Status(read, console.Request{Meta: meta})
-	if err != nil || h.HostKind != "proxy" || !h.Capture.StoreOriginals || h.Revision == "" || h.Meta != meta {
+	if err != nil || h.HostKind != "mitmproxy" || !h.Capture.StoreOriginals || h.PolicyRevision != 1 || h.Mode != "mask" || h.MaskStyle != "classic" ||
+		h.RuleControl || !h.HostCapabilities.SupportsOnUnsupported || h.CompiledRevision != "" || h.Meta != meta {
 		t.Fatalf("%+v %v", h, err)
+	}
+	if h, _ := f.svc.Status(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.Request{Meta: meta}); !h.RuleControl || h.CompiledRevision == "" {
+		t.Fatalf("editor status %+v", h)
 	}
 	caps, err := f.svc.Capabilities(read, console.Request{Meta: meta})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, op := range caps.Operations {
-		if op == console.OpRulesSave || op == console.OpRulesBacktest {
+		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicyModeSet {
 			t.Fatalf("read principal offered %s", op)
 		}
 	}
-	if !caps.Replay {
-		t.Fatal("replay not offered with an evaluation engine and originals")
+	if !caps.Replay || !slices.Contains(caps.Operations, console.OpPolicyGet) {
+		t.Fatalf("capabilities %+v", caps)
 	}
-	bare := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
-	if caps, err := bare.Capabilities(read, console.Request{Meta: meta}); err != nil || caps.Replay {
-		t.Fatal("replay offered without an evaluation engine", err)
+	if _, err := f.svc.SetMode(read, console.ModeRequest{PolicyMutation: mutation(1), Mode: "observe"}); !errors.Is(err, console.ErrForbidden) {
+		t.Fatal("mutation as reader:", err)
 	}
+	bare := NewServices(instance, "mitmproxy", f.store, nil)
+	if caps, err := bare.Capabilities(read, console.Request{Meta: meta}); err != nil || caps.Replay || slices.Contains(caps.Operations, console.OpPolicyGet) {
+		t.Fatal("policy offered without a control plane", err)
+	}
+	if _, err := bare.Policy(read, console.Request{Meta: meta}); !errors.Is(err, console.ErrNotFound) {
+		t.Fatal("policy without control plane:", err)
+	}
+}
+
+func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
+	f := newServiceFixture(t)
+	edit := as(t, console.ScopeRead, console.ScopeEdit)
+	v, err := f.svc.Policy(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || v.Revision != 1 || v.Meta != meta || v.CompiledRuleCount < 300 || v.HostKind != "mitmproxy" {
+		t.Fatalf("policy %+v %v", v.Revision, err)
+	}
+	if _, err := f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(7), Mode: "observe"}); !errors.Is(err, console.ErrConflict) {
+		t.Fatal("stale revision:", err)
+	}
+	v, err = f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(1), Mode: "mask", MaskStyle: "aliases", TTLSeconds: 600})
+	if err != nil || v.Revision != 2 || v.Policy.GlobalMode.MaskStyle != "aliases" || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
+		t.Fatalf("set mode %+v %v", v, err)
+	}
+	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.ModeExpiresAt == "" || h.PolicyRevision != 2 {
+		t.Fatalf("status after temporary mode %+v", h)
+	}
+	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(2), Rules: []string{"email"}, Action: "observe"}); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := f.svc.Catalog(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(cat.Rules, func(r console.CatalogRule) bool { return r.ID == "email" })
+	if i < 0 || cat.Rules[i].EffectiveAction != "observe" || cat.Rules[i].Override == nil || cat.Rules[i].Hits != 1 || cat.Revision != 3 {
+		t.Fatalf("catalog email %+v", cat.Rules[i])
+	}
+	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(3), Rules: []string{"email"}, Action: "bogus"}); !errors.Is(err, console.ErrInvalid) {
+		t.Fatal("invalid action:", err)
+	}
+	page, err := f.svc.Revisions(as(t, console.ScopeRead), console.RevisionsRequest{Meta: meta})
+	if err != nil || page.Total != 3 || page.CurrentRevision != 3 || page.Items[0].Actor != "L:tester" {
+		t.Fatalf("revisions %+v %v", page, err)
+	}
+	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.GlobalMode.MaskStyle != "classic" {
+		t.Fatalf("rollback %+v %v", v, err)
+	}
+	health, err := f.svc.RulesHealth(as(t, console.ScopeRead), console.RulesHealthRequest{Meta: meta})
+	if err != nil || health.TotalRules < 300 || health.Meta != meta {
+		t.Fatalf("health %+v %v", health.TotalRules, err)
+	}
+	sets, err := f.svc.RuleSets(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || len(sets.Items) != 3 || !sets.Items[0].Status.Loaded {
+		t.Fatalf("rule-sets %+v %v", sets, err)
+	}
+}
+
+func TestServicesBuilderAndExceptions(t *testing.T) {
+	f := newServiceFixture(t)
+	edit := as(t, console.ScopeRead, console.ScopeEdit)
+	rule := policystore.CustomRule{ID: "inv_code", Category: "SECRETS", Action: "enforce",
+		Recipe: policystore.RuleRecipe{Kind: policystore.KindTokenPrefix, TokenPrefix: &policystore.TokenPrefixRecipe{Prefixes: []string{"INV-"}, Charset: policystore.CharsetDigits, MinLen: 6}}}
+	prev, err := f.svc.PreviewCustomRule(edit, console.BuilderPreviewRequest{PolicyMutation: mutation(1), Rule: rule, Sample: "pay INV-424242 now"})
+	if err != nil || !prev.Valid || len(prev.Playground.RuleFindings) != 1 || prev.Meta != meta {
+		t.Fatalf("preview %+v %v", prev, err)
+	}
+	if _, err := f.svc.SaveCustomRule(edit, console.CustomRuleSaveRequest{PolicyMutation: mutation(1), Rule: rule}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.svc.CustomRules(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || len(list.Items) != 1 || list.Revision != 2 {
+		t.Fatalf("custom rules %+v %v", list, err)
+	}
+	bt, err := f.svc.BacktestCustomRule(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.BuilderBacktestRequest{PolicyMutation: mutation(2), Rule: rule, Limit: 50})
+	if err != nil || bt.ScannedFlows != 1 || len(bt.Deltas) == 0 || bt.Deltas[0].RuleID != "inv_code" {
+		t.Fatalf("backtest %+v %v", bt, err)
+	}
+	if _, err := f.svc.BacktestCustomRule(edit, console.BuilderBacktestRequest{PolicyMutation: mutation(2), Rule: rule}); !errors.Is(err, console.ErrForbidden) {
+		t.Fatal("backtest without reveal:", err)
+	}
+	if _, err := f.svc.SaveException(edit, console.ExceptionSaveRequest{PolicyMutation: mutation(2), Exception: policystore.PolicyException{Value: "ada@lab.test", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := f.svc.Exceptions(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || len(ex.Items) == 0 || ex.Revision != 3 {
+		t.Fatalf("exceptions %+v %v", ex, err)
+	}
+	if _, err := f.svc.DeleteCustomRule(edit, console.IDRequest{PolicyMutation: mutation(3), ID: "inv_code"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := f.svc.BuilderMeta(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || len(m.RecipeKinds) != 6 || len(m.Checks) == 0 {
+		t.Fatalf("builder meta %+v %v", m, err)
+	}
+}
+
+func TestContractTransport(t *testing.T) {
+	f := newServiceFixture(t)
+	id := console.LocalIdentity{Credential: hexKey(consoleKey), Subject: "admin", InstanceID: instance, Grants: []console.Scope{console.ScopeRead}}
+	h, err := f.svc.ContractHandler("/console/", BearerL(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, target, body string, bearer bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		if method != http.MethodGet {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		if bearer {
+			r.Header.Set("Authorization", "Bearer "+consoleKey)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	q := url.Values{"schema": {"1"}, "instance_id": {instance}, "flow": {"masked"}}
+	if w := do("GET", "/console/flow?"+q.Encode(), "", false); w.Code != 401 || w.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+	w := do("GET", "/console/flow?"+q.Encode(), "", true)
+	var d console.FlowDetail
+	if err := json.Unmarshal(w.Body.Bytes(), &d); w.Code != 200 || err != nil || d.ID != "masked" || d.Meta != meta {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	q.Set("reveal", "true")
+	w = do("GET", "/console/flow?"+q.Encode(), "", true)
+	var problem console.ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &problem); w.Code != 403 || err != nil || problem.Error.Code != console.CodeForbidden || problem.Meta != meta {
+		t.Fatalf("reveal without scope: %d %s", w.Code, w.Body)
+	}
+	q.Del("reveal")
+	q.Set("debug", "1")
+	if w := do("GET", "/console/flow?"+q.Encode(), "", true); w.Code != 400 {
+		t.Fatalf("unknown query parameter: %d", w.Code)
+	}
+	q.Del("debug")
+	q.Set("schema", "2")
+	if w := do("GET", "/console/flow?"+q.Encode(), "", true); w.Code != 400 || !strings.Contains(w.Body.String(), console.CodeUnsupportedSchema) {
+		t.Fatalf("unknown schema: %d %s", w.Code, w.Body)
+	}
+	pq := url.Values{"schema": {"1"}, "instance_id": {instance}}
+	if w := do("GET", "/console/policy?"+pq.Encode(), "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"host_kind":"mitmproxy"`) {
+		t.Fatalf("policy: %d %s", w.Code, w.Body)
+	}
+	// A write route is mounted, but a read principal is refused on it.
+	body := `{"schema":1,"instance_id":"` + instance + `","expected_revision":1,"note":{"reason":""},"rules":["email"],"action":"observe"}`
+	if w := do("PUT", "/console/rules/action", body, true); w.Code != 403 {
+		t.Fatalf("write as reader: %d %s", w.Code, w.Body)
+	}
+	if w := do("GET", "/api/v1/status", "", true); w.Code != 404 {
+		t.Fatal("contract mounted outside its base path")
+	}
+	// The same operations in-process.
+	res, err := f.svc.Call(as(t, console.ScopeRead), console.OperationRequest{Operation: console.OpJournalFlows, Query: map[string][]string{"schema": {"1"}, "instance_id": {instance}, "limit": {"1"}}})
+	var page console.Page[console.FlowSummary]
+	if err != nil || res.Problem != nil || json.Unmarshal(res.Body, &page) != nil || len(page.Items) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	res, _ = f.svc.Call(as(t, console.ScopeRead), console.OperationRequest{Operation: console.OpJournalFlows, Query: map[string][]string{"schema": {"1"}, "instance_id": {instance}, "limit": {"1", "2"}}})
+	if res.Problem == nil || res.Problem.Code != console.CodeInvalid {
+		t.Fatalf("repeated scalar accepted: %+v", res)
+	}
+	edit := as(t, console.ScopeRead, console.ScopeEdit)
+	res, err = f.svc.Call(edit, console.OperationRequest{Operation: console.OpRulesAction, Body: json.RawMessage(body)})
+	var v console.PolicyView
+	if err != nil || res.Problem != nil || json.Unmarshal(res.Body, &v) != nil || v.Revision != 2 {
+		t.Fatalf("rules/action: %+v %v", res, err)
+	}
+	// Trailing bytes after the document are refused before anything runs.
+	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpRulesAction, Body: json.RawMessage(strings.Replace(body, `"expected_revision":1`, `"expected_revision":2`, 1) + "}")})
+	if res.Problem == nil || res.Problem.Code != console.CodeInvalid || f.ctl.Current().Revision != 2 {
+		t.Fatalf("trailing garbage accepted: %+v", res)
+	}
+	// DELETE takes its id from the query.
+	del := `{"schema":1,"instance_id":"` + instance + `","expected_revision":2,"note":{"reason":"r"}}`
+	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpExceptionsDelete, Query: map[string][]string{"id": {"missing"}}, Body: json.RawMessage(del)})
+	if res.Problem == nil || res.Problem.Code != console.CodeNotFound {
+		t.Fatalf("delete by query id: %+v", res)
+	}
+	// A verdict names its rule in the query; the revision may be a number.
+	verdict := `{"schema":1,"instance_id":"` + instance + `","expected_revision":2,"note":{"reason":"r"},"verdict":{"fingerprint":"0123456789abcdef","verdict":"confirmed","flow_id":"masked","hit_id":"h1"}}`
+	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpVerdictsSet, Query: map[string][]string{"rule": {"email"}}, Body: json.RawMessage(verdict)})
+	if res.Problem != nil {
+		t.Fatalf("rule-verdicts?rule=email: %+v", res.Problem)
+	}
+	var change console.ChangeResult
+	if json.Unmarshal(res.Body, &change) != nil || change.Revision != strconv.Itoa(2) {
+		t.Fatalf("verdict change %s", res.Body)
+	}
+	conflict := strings.Replace(verdict, `"verdict":{`, `"verdict":{"rule":"phone",`, 1)
+	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpVerdictsSet, Query: map[string][]string{"rule": {"email"}}, Body: json.RawMessage(conflict)})
+	if res.Problem == nil || res.Problem.Code != console.CodeInvalid {
+		t.Fatalf("verdict rule conflict accepted: %+v", res)
+	}
+}
+
+func TestTransportValidation(t *testing.T) {
+	for _, p := range []string{"", "api/", "/api", "//evil/", "/a/../b/", "/a/./", "/a?x/", "/a#/", "/a%2f/", "/a//b/"} {
+		c := DefaultTransport()
+		c.BasePath = p
+		if c.Validate() == nil {
+			t.Errorf("accepted base path %q", p)
+		}
+	}
+}
+
+func TestEveryRouteIsBound(t *testing.T) {
+	f := newServiceFixture(t)
+	ops := f.svc.operations()
+	for _, r := range console.Routes {
+		if r.Authentication != console.AuthSession || r.Operation == console.OpSessionLogout {
+			continue
+		}
+		if _, ok := ops[r.Operation]; !ok {
+			t.Errorf("%s has no service binding", r.Operation)
+		}
+	}
+	_ = engine.ObserveMode
 }
 
 func TestServicesJournalPrivacy(t *testing.T) {
@@ -190,167 +447,6 @@ func TestServicesCursorsAreBound(t *testing.T) {
 	}
 }
 
-func TestServicesMutationsAreCompareAndSet(t *testing.T) {
-	f := newServiceFixture(t)
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	rev := f.manager.Snapshot().Revision
-	change := func(expected string, ttl int64) error {
-		_, err := f.svc.SetActions(edit, console.ActionsRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: expected, Note: console.ChangeNote{Reason: "test"}},
-			Rules: []string{"email"}, Action: console.ActionObserve, TTLSeconds: ttl})
-		return err
-	}
-	if err := change("", 0); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal("missing expected revision:", err)
-	}
-	if err := change("stale", 0); !errors.Is(err, console.ErrConflict) {
-		t.Fatal("stale revision:", err)
-	}
-	for _, ttl := range []int64{-1, 59, console.MaxActionTTLSeconds + 1} {
-		if err := change(rev, ttl); !errors.Is(err, console.ErrInvalid) {
-			t.Fatalf("ttl %d: %v", ttl, err)
-		}
-	}
-	if f.manager.Snapshot().Revision != rev {
-		t.Fatal("refused change was applied")
-	}
-	res, err := f.svc.SetActions(edit, console.ActionsRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: rev}, Rules: []string{"email"}, Action: console.ActionObserve, TTLSeconds: 600})
-	if err != nil || res.Revision == rev || res.AuditID == "" {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if _, err := f.svc.SetActions(as(t, console.ScopeRead), console.ActionsRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: res.Revision}, Rules: []string{"email"}, Action: console.ActionEnforce}); !errors.Is(err, console.ErrForbidden) {
-		t.Fatal("read principal changed a rule:", err)
-	}
-	src, err := f.svc.Source(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.RuleRequest{Meta: meta, Rule: "email"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.svc.Save(edit, console.SaveRuleRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: res.Revision}, Rule: "email", Source: src.YAML}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal("save without expected version:", err)
-	}
-	if _, err := f.svc.Delete(edit, console.DeleteRuleRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: res.Revision}, Rule: "email", ExpectedVersion: "old"}); !errors.Is(err, console.ErrConflict) {
-		t.Fatal("delete at a stale version:", err)
-	}
-	if _, err := f.svc.Reload(edit, console.Mutation{Meta: meta, ExpectedRevision: rev}); !errors.Is(err, console.ErrConflict) {
-		t.Fatal("reload at a stale revision:", err)
-	}
-}
-
-func TestServicesReadViewOfSourcesHidesExamples(t *testing.T) {
-	f := newServiceFixture(t)
-	edit := as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal)
-	rule := `{"id":"inventory","category":"PII","action":"enforce","pattern":"INV-[0-9]{4,}","examples":{"match":["INV-4242"]},` +
-		`"layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`
-	if _, err := f.svc.Save(edit, console.SaveRuleRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: f.manager.Snapshot().Revision}, Rule: "inventory", Source: rule, Create: true}); err != nil {
-		t.Fatal(err)
-	}
-	full, err := f.svc.Source(edit, console.RuleRequest{Meta: meta, Rule: "inventory"})
-	if err != nil || !strings.Contains(full.YAML, "INV-4242") || !full.Editable {
-		t.Fatalf("%+v %v", full, err)
-	}
-	view, err := f.svc.Source(as(t, console.ScopeRead, console.ScopeEdit), console.RuleRequest{Meta: meta, Rule: "inventory"})
-	if err != nil || strings.Contains(view.YAML, "INV-4242") || strings.Contains(string(view.Model), "INV-4242") || view.Editable || !strings.Contains(view.YAML, "INV-[0-9]") {
-		t.Fatalf("read view %+v %v", view, err)
-	}
-	_, err = f.svc.Save(as(t, console.ScopeRead, console.ScopeEdit), console.SaveRuleRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: f.manager.Snapshot().Revision},
-		Rule: "inventory", Source: view.YAML, ExpectedVersion: full.Version})
-	if !errors.Is(err, console.ErrForbidden) {
-		t.Fatal("a read view overwrote hidden examples:", err)
-	}
-}
-
-func findingRules(e console.Evaluation) []string {
-	var out []string
-	for _, f := range e.Findings {
-		if !f.Observed {
-			out = append(out, f.Rule)
-		}
-	}
-	return out
-}
-
-// Draft, Validate and Examples run on the real engine: the three draft
-// evaluations, shadowed/lost findings and explicit field samples.
-func TestServicesEvaluateOnEngine(t *testing.T) {
-	f := newServiceFixture(t)
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	v, err := f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: inventoryRule})
-	if err != nil || !v.Valid || v.ExpandedPattern == "" {
-		t.Fatalf("validation: %+v %v", v, err)
-	}
-	v, err = f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: `{"id":"x"}`})
-	if err != nil || v.Valid || len(v.Problems) == 0 {
-		t.Fatalf("invalid rule: %+v %v", v, err)
-	}
-	const sample = "ticket INV-12345 for ada@lab.example.org"
-	d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: sample})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(findingRules(d.Candidate), "inventory") || !slices.Contains(findingRules(d.Alone), "inventory") || slices.Contains(findingRules(d.Current), "inventory") {
-		t.Fatalf("draft evaluations: candidate %v alone %v current %v", d.Candidate.Findings, d.Alone.Findings, d.Current.Findings)
-	}
-	if slices.Contains(findingRules(d.Alone), "email") || !slices.Contains(findingRules(d.Candidate), "email") {
-		t.Fatal("alone policy must hold only the draft", d.Alone.Findings)
-	}
-	for _, fd := range d.Candidate.Findings {
-		if fd.Rule == "inventory" && sample[fd.Span.Start:fd.Span.End] != "INV-12345" {
-			t.Fatalf("span %+v", fd.Span)
-		}
-	}
-	// Contextual samples apply the rule's endpoint scope literally.
-	scoped := strings.Replace(inventoryRule, `"layout":`, `"scope":{"endpoints":["team"]},"layout":`, 1)
-	for endpoint, want := range map[string]bool{"team": true, "other": false} {
-		d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: scoped, Sample: "INV-12345", Endpoint: endpoint, Path: "/messages/0/content"})
-		if err != nil || slices.Contains(findingRules(d.Candidate), "inventory") != want {
-			t.Fatalf("endpoint %s: %+v %v", endpoint, d.Candidate, err)
-		}
-	}
-	ex, err := f.svc.Examples(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.ExamplesRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule},
-		Examples: []console.Example{{Text: "INV-12345", Expected: true}, {Text: "INV-12", Expected: false}, {Text: "nothing", Expected: true}}})
-	if err != nil || len(ex.Results) != 3 || !ex.Results[0].Passed || !ex.Results[1].Passed || ex.Results[2].Passed {
-		t.Fatalf("examples %+v %v", ex, err)
-	}
-	if _, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "x", Document: &console.EvaluationDocument{Format: "openai-chat", Operation: "generate"}}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal("document and sample together:", err)
-	}
-	// A host without an evaluation engine answers not implemented, never an empty result.
-	bare := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
-	_, err = bare.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345"})
-	if p, status := console.ProblemFor(err); status != http.StatusNotImplemented || p.Code != console.CodeNotImplemented {
-		t.Fatalf("draft without engine: %d %+v", status, p)
-	}
-}
-
-// Backtest replays saved originals; a record the engine walker refuses (an
-// unknown content part type, accepted by older versions) is skipped with the
-// engine's reason instead of failing the whole run or counting as clean.
-func TestServicesBacktestSkipsUnknownParts(t *testing.T) {
-	f := newServiceFixture(t)
-	now := time.Now()
-	old := `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"INV-77777"},{"type":"future_part","text":"INV-88888"}]}]}`
-	if err := f.store.Put(context.Background(), journal.Record{ID: "legacy", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
-		OriginalRequest: journal.Body{Text: old, Available: true}}); err != nil {
-		t.Fatal(err)
-	}
-	all := as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal)
-	res, err := f.svc.Backtest(all, console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Available || res.Flows != 1 || res.SkipReasons["unsupported_input"] != 1 || res.SkipReasons["original_unavailable"] != 1 || res.Skipped != 2 {
-		t.Fatalf("backtest %+v", res)
-	}
-	for _, e := range res.Added {
-		if strings.Contains(e.Text, "INV-88888") || strings.Contains(e.Text, "INV-77777") {
-			t.Fatal("a refused record produced findings", e)
-		}
-	}
-	if _, err := f.svc.Backtest(as(t, console.ScopeRead, console.ScopeEdit), console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule}}); !errors.Is(err, console.ErrForbidden) {
-		t.Fatal("backtest without reveal:", err)
-	}
-}
-
-// Every persisted body requires reveal, including previously masked output.
 func TestServicesSentRequestNeedsReveal(t *testing.T) {
 	f := newServiceFixture(t)
 	now := time.Now()
@@ -369,12 +465,9 @@ func TestServicesSentRequestNeedsReveal(t *testing.T) {
 	}
 }
 
-// Observe rules leave their values in the forwarded request: a read view of a
-// "masked" request with an observed original, or with observe skipped, must not
-// show it without reveal (review B2), neither as body nor as conversation.
 func TestServicesObservedOriginalsNeedReveal(t *testing.T) {
 	f := newServiceFixture(t)
-	if err := f.manager.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, 0, rulesmgr.Audit{}); err != nil {
+	if _, err := f.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: f.ctl.Current().Revision}, []string{"email"}, "observe", 0); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -416,13 +509,11 @@ func TestServicesObservedOriginalsNeedReveal(t *testing.T) {
 	}
 }
 
-// A snippet through the service layer uses EvaluateExamples.Hit: the hit is
-// one hidden component (the local part), the snippet the whole match.
 func TestServicesSnippet(t *testing.T) {
 	f := newServiceFixture(t)
 	now := time.Now()
 	body := `{"messages":[{"role":"user","content":"mail ada@lab.test"}]}`
-	hit := journal.Hit{ID: "q1", RuleID: "email", Revision: f.manager.Snapshot().Revision, Direction: "request", Type: "email_local_part", Original: "ada",
+	hit := journal.Hit{ID: "q1", RuleID: "email", Revision: f.revision(), Direction: "request", Type: "email_local_part", Original: "ada",
 		Path: "/messages/0/content", Start: strings.Index(body, "ada"), End: strings.Index(body, "ada") + 3, DecodedStart: 5, DecodedEnd: 8, Value: "0123456789abcdef"}
 	if err := f.store.Put(context.Background(), journal.Record{ID: "snip", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
 		Revision: hit.Revision, OriginalRequest: journal.Body{Text: body, Available: true}, Hits: []journal.Hit{hit}}); err != nil {
@@ -434,230 +525,6 @@ func TestServicesSnippet(t *testing.T) {
 	}
 }
 
-func TestContractTransport(t *testing.T) {
-	f := newServiceFixture(t)
-	id := console.LocalIdentity{Credential: hexKey(consoleKey), Subject: "admin", InstanceID: instance, Grants: []console.Scope{console.ScopeRead}}
-	h, err := f.svc.ContractHandler("/console/v1/", BearerL(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	do := func(method, target, body string, bearer bool) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, target, strings.NewReader(body))
-		if method != http.MethodGet {
-			r.Header.Set("Content-Type", "application/json")
-		}
-		if bearer {
-			r.Header.Set("Authorization", "Bearer "+consoleKey)
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w
-	}
-	q := url.Values{"schema": {"1"}, "instance_id": {instance}, "flow": {"masked"}}
-	if w := do("GET", "/console/v1/flow?"+q.Encode(), "", false); w.Code != 401 || w.Header().Get("WWW-Authenticate") == "" {
-		t.Fatalf("anonymous: %d", w.Code)
-	}
-	w := do("GET", "/console/v1/flow?"+q.Encode(), "", true)
-	var d console.FlowDetail
-	if err := json.Unmarshal(w.Body.Bytes(), &d); w.Code != 200 || err != nil || d.ID != "masked" || d.Meta != meta {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	q.Set("reveal", "true")
-	w = do("GET", "/console/v1/flow?"+q.Encode(), "", true)
-	var problem console.ErrorResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &problem); w.Code != 403 || err != nil || problem.Error.Code != console.CodeForbidden || problem.Meta != meta {
-		t.Fatalf("reveal without scope: %d %s", w.Code, w.Body)
-	}
-	q.Del("reveal")
-	q.Set("debug", "1")
-	if w := do("GET", "/console/v1/flow?"+q.Encode(), "", true); w.Code != 400 {
-		t.Fatalf("unknown query parameter: %d", w.Code)
-	}
-	q.Del("debug")
-	q.Set("schema", "2")
-	if w := do("GET", "/console/v1/flow?"+q.Encode(), "", true); w.Code != 400 || !strings.Contains(w.Body.String(), console.CodeUnsupportedSchema) {
-		t.Fatalf("unknown schema: %d %s", w.Code, w.Body)
-	}
-	// A write route is mounted, but a read principal is refused on it.
-	body := `{"schema":1,"instance_id":"` + instance + `","expected_revision":"r","note":{"reason":""},"rules":["email"],"action":"observe","ttl_seconds":0}`
-	if w := do("PUT", "/console/v1/rule-actions", body, true); w.Code != 403 {
-		t.Fatalf("write as reader: %d %s", w.Code, w.Body)
-	}
-	if w := do("GET", "/api/v1/status", "", true); w.Code != 404 {
-		t.Fatal("contract mounted outside its base path")
-	}
-	// The same operation in-process.
-	res, err := f.svc.Call(as(t, console.ScopeRead), console.OperationRequest{Operation: console.OpJournalFlows, Query: map[string][]string{"schema": {"1"}, "instance_id": {instance}, "limit": {"1"}}})
-	var page console.Page[console.FlowSummary]
-	if err != nil || res.Problem != nil || json.Unmarshal(res.Body, &page) != nil || len(page.Items) != 1 {
-		t.Fatalf("%+v %v", res, err)
-	}
-	res, _ = f.svc.Call(as(t, console.ScopeRead), console.OperationRequest{Operation: console.OpJournalFlows, Query: map[string][]string{"schema": {"1"}, "instance_id": {instance}, "limit": {"1", "2"}}})
-	if res.Problem == nil || res.Problem.Code != console.CodeInvalid {
-		t.Fatalf("repeated scalar accepted: %+v", res)
-	}
-}
-
-// Every query parameter the manifest declares decodes into its operation's
-// request, for mutations too (review I2): a former path identifier is never
-// an "unknown query parameter".
-func TestManifestQueryDecodesForEveryOperation(t *testing.T) {
-	f := newServiceFixture(t)
-	for op, o := range f.svc.operations() {
-		query := map[string][]string{}
-		for _, q := range o.route.Query {
-			query[q] = []string{"1"}
-		}
-		var body json.RawMessage
-		if o.route.Method != http.MethodGet {
-			body = json.RawMessage(`{}`)
-		}
-		_, err := o.call(context.Background(), func(into any) error { return decodeOperation(o.route, query, body, into) })
-		var se *console.ServiceError
-		if errors.As(err, &se) && se.Field != "" && slices.Contains(o.route.Query, se.Field) {
-			t.Errorf("%s: query %s: %v", op, se.Field, err)
-		}
-	}
-}
-
-func TestPathAdaptersAndStrictBodies(t *testing.T) {
-	f := newServiceFixture(t)
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	rev := f.manager.Snapshot().Revision
-	call := func(op console.Operation, rule, body string) console.OperationResponse {
-		t.Helper()
-		res, err := f.svc.Call(edit, console.OperationRequest{Operation: op, Query: map[string][]string{"rule": {rule}}, Body: json.RawMessage(body)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	mut := `"schema":1,"instance_id":"` + instance + `","expected_revision":"` + rev + `","note":{"reason":"r"}`
-	// A single-rule action from the path is a list of one.
-	if res := call(console.OpRulesAction, "email", `{`+mut+`,"action":"observe","ttl_seconds":0}`); res.Problem != nil {
-		t.Fatalf("rule-action?rule=email: %+v", res.Problem)
-	}
-	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != rules.Observe {
-		t.Fatal("single action not applied", a.Action)
-	}
-	rev = f.manager.Snapshot().Revision
-	mut = `"schema":1,"instance_id":"` + instance + `","expected_revision":"` + rev + `","note":{"reason":"r"}`
-	if res := call(console.OpRulesAction, "email", `{`+mut+`,"rules":["phone"],"action":"enforce","ttl_seconds":0}`); res.Problem == nil || res.Problem.Code != console.CodeInvalid {
-		t.Fatalf("conflicting rule accepted: %+v", res)
-	}
-	// Trailing bytes after the document are refused before anything runs.
-	if res := call(console.OpRulesAction, "email", `{`+mut+`,"action":"enforce","ttl_seconds":0}}`); res.Problem == nil || res.Problem.Code != console.CodeInvalid {
-		t.Fatalf("trailing garbage accepted: %+v", res)
-	}
-	if a, _ := f.manager.Snapshot().Rule("email"); a.Action != rules.Observe {
-		t.Fatal("a refused request changed the rule")
-	}
-	verdict := `{` + mut + `,"verdict":{"fingerprint":"0123456789abcdef","verdict":"confirmed","flow_id":"masked","hit_id":"h1"}}`
-	if res := call(console.OpVerdictsSet, "email", verdict); res.Problem != nil {
-		t.Fatalf("rule-verdicts?rule=email: %+v", res.Problem)
-	}
-	conflict := strings.Replace(verdict, `"verdict":{`, `"verdict":{"rule":"phone",`, 1)
-	if res := call(console.OpVerdictsSet, "email", conflict); res.Problem == nil || res.Problem.Code != console.CodeInvalid {
-		t.Fatalf("verdict rule conflict accepted: %+v", res)
-	}
-}
-
-// historyFixture records catalog changes the way the proxy does.
-func historyFixture(t *testing.T, f *serviceFixture) *rulehistory.Store {
-	t.Helper()
-	historyDir := t.TempDir()
-	if err := os.Chmod(historyDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	h, err := rulehistory.Open(filepath.Join(historyDir, "rules-history.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { h.Close() })
-	record := func(c rulesmgr.Change) {
-		state := map[string]string{}
-		for id, y := range c.Next.RuleYAML {
-			state[string(id)] = y
-		}
-		if _, err := h.Record(context.Background(), time.Now(), string(c.Trigger), state, rulehistory.Attribution{Actor: c.Actor, Principal: c.Principal,
-			AuditID: c.ID, Operation: c.Operation, Reason: c.Reason, ExceptionsYAML: c.Next.ExceptionsYAML}); err != nil {
-			t.Error(err)
-		}
-	}
-	// The first record is the baseline; changes after it become events.
-	record(rulesmgr.Change{Trigger: rulesmgr.TriggerStartup, Next: f.manager.Snapshot()})
-	f.manager.OnChange(record)
-	f.svc.h.history = h
-	return h
-}
-
-// The audit trail names the verified principal; a caller label, even one
-// spelled like a principal, never becomes the subject (review I4). The audit
-// ID of a mutation is the stored record's ID and is found by operation (I5).
-func TestServicesAuditIdentity(t *testing.T) {
-	f := newServiceFixture(t)
-	historyFixture(t, f)
-	// A legacy client sends a forged actor header through the L console.
-	legacy := legacyHandler(WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager))
-	h := RequireKey(legacy, hexKey(consoleKey), time.Now)
-	r := httptest.NewRequest("PUT", "/api/v1/rules/email/action", strings.NewReader(`{"action":"observe","reason":"legacy"}`))
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Authorization", "Bearer "+consoleKey)
-	r.Header.Set("X-LLM-Guard-Actor", "L:forged-admin")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
-	}
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	res, err := f.svc.SetActions(edit, console.ActionsRequest{Mutation: console.Mutation{Meta: meta, ExpectedRevision: f.manager.Snapshot().Revision,
-		Note: console.ChangeNote{Reason: "service", Label: "L:also-forged"}}, Rules: []string{"email"}, Action: console.ActionEnforce})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Revision != f.manager.Snapshot().Revision {
-		t.Fatal("result revision is not the applied one")
-	}
-	page, err := f.svc.Audit(edit, console.AuditRequest{Meta: meta})
-	if err != nil || len(page.Items) < 2 {
-		t.Fatalf("%+v %v", page, err)
-	}
-	var viaKey, viaService *console.Audit
-	for i := range page.Items {
-		a := &page.Items[i]
-		if a.Subject == "forged-admin" || a.Subject == "also-forged" {
-			t.Fatalf("a label became the subject: %+v", a)
-		}
-		switch a.Note.Reason {
-		case "legacy":
-			viaKey = a
-		case "service":
-			viaService = a
-		}
-	}
-	if viaKey == nil || viaKey.Subject != KeySubject || viaKey.Provider != console.ModelL || viaKey.Note.Label != "L:forged-admin" {
-		t.Fatalf("legacy change: %+v", viaKey)
-	}
-	if viaService == nil || viaService.Subject != "tester" || viaService.ID != res.AuditID || viaService.Operation != console.OpRulesActions || viaService.Note.Label != "L:also-forged" {
-		t.Fatalf("service change: %+v (result %+v)", viaService, res)
-	}
-	byOp, err := f.svc.Audit(edit, console.AuditRequest{Meta: meta, Operation: console.OpRulesActions, Subject: "tester"})
-	if err != nil || len(byOp.Items) == 0 {
-		t.Fatalf("%+v %v", byOp, err)
-	}
-	for _, a := range byOp.Items {
-		if a.Operation != console.OpRulesActions || a.Subject != "tester" {
-			t.Fatalf("filter leaked %+v", a)
-		}
-	}
-	if forged, _ := f.svc.Audit(edit, console.AuditRequest{Meta: meta, Subject: "forged-admin"}); len(forged.Items) != 0 {
-		t.Fatal("subject filter matched a label")
-	}
-}
-
-// Engine data survives the journal: Event -> Sink -> store -> Services keeps
-// incomplete coverage incomplete, and carries correlation, timing phases,
-// stage totals, source revisions and truncation flags (review I6).
 func TestServicesKeepEngineEventData(t *testing.T) {
 	f := newServiceFixture(t)
 	w := journal.NewWriter(f.store, true, true)
@@ -715,215 +582,21 @@ func TestServicesKeepEngineEventData(t *testing.T) {
 	}
 }
 
-// The contract pack preview carries what the legacy one shows: changed
-// fields, exception changes and the journal replay (review I7).
-func TestServicesPackPreviewParity(t *testing.T) {
+func TestManifestQueryDecodesForEveryOperation(t *testing.T) {
 	f := newServiceFixture(t)
-	before := f.manager.Snapshot()
-	if err := f.manager.SetActionsFor([]rules.RuleID{"email"}, rules.Observe, 0, rulesmgr.Audit{}); err != nil {
-		t.Fatal(err)
-	}
-	after := f.manager.Snapshot()
-	svc := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithSnapshots(f.manager.Snapshot), WithEvaluation(evaluationtest.Service(t)),
-		WithAnalytics(f.store, true, true), WithPackPreview(func(string, bool) (*rulesmgr.Snapshot, *rulesmgr.Snapshot, string, error) {
-			return before, after, "digest", nil
-		}))
-	public, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
-	if err != nil || public.Replay.Available || public.Replay.Flows != 0 {
-		t.Fatalf("replay without reveal: %+v %v", public, err)
-	}
-	p, err := svc.PackPreview(as(t, console.ScopeRead, console.ScopeReveal), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Digest != "digest" || p.Revision != after.Revision || len(p.Changes) != 1 || p.Changes[0].Rule != "email" || !slices.Contains(p.Changes[0].Fields, "action") ||
-		p.Changes[0].Before != "enforce" || p.Changes[0].After != "observe" || p.Changes[0].JournalHits != 1 {
-		t.Fatalf("changes %+v", p)
-	}
-	if !p.Replay.Available || p.Replay.Flows != 1 || len(p.Replay.Rules) != 1 || p.Replay.Rules[0].Before == 0 || p.Replay.Rules[0].After != 0 || p.Replay.Rules[0].ObservedAfter != p.Replay.Rules[0].Before {
-		t.Fatalf("replay %+v", p.Replay)
-	}
-	if _, err := svc.PackPreview(as(t, console.ScopeRead), console.PackPreviewRequest{Meta: meta, Source: "pack", Flows: 501}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal(err)
-	}
-}
-
-// fakeEvaluator answers every evaluation with a fixed result.
-type fakeEvaluator struct {
-	result func(context.Context) engine.EvaluationResult
-}
-
-func (f fakeEvaluator) Evaluate(ctx context.Context, _ *engine.Policy, _ engine.EvaluationRequest) engine.EvaluationResult {
-	return f.result(ctx)
-}
-
-// A refused, failed or timed-out editor evaluation is an error, never a valid
-// rule, even when the catalog compile accepts the draft (review I8).
-func TestServicesValidateNeverHidesEngineRefusal(t *testing.T) {
-	f := newServiceFixture(t)
-	for name, result := range map[string]func(context.Context) engine.EvaluationResult{
-		"fault": func(context.Context) engine.EvaluationResult {
-			return engine.EvaluationResult{Fault: &engine.Fault{Code: "invalid_input"}}
-		},
-		"budget": func(context.Context) engine.EvaluationResult {
-			return engine.EvaluationResult{Fault: &engine.Fault{Code: "budget_exceeded"}}
-		},
-		"not-accept": func(context.Context) engine.EvaluationResult {
-			return engine.EvaluationResult{Kind: engine.EvaluateEditor, Editor: &engine.EditorResult{Valid: true}}
-		},
-		"deadline": func(ctx context.Context) engine.EvaluationResult {
-			<-ctx.Done()
-			return engine.EvaluationResult{Fault: &engine.Fault{Code: "canceled"}}
-		},
-	} {
-		svc := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithRuleControl(f.manager),
-			WithEvaluation(evaluation.New(fakeEvaluator{result}, engine.Compile)))
-		v, err := svc.Validate(as(t, console.ScopeRead, console.ScopeEdit), console.DraftRequest{Meta: meta, Source: inventoryRule, Limits: console.EvaluationLimits{TimeoutMS: 50}})
-		if err == nil || v.Valid {
-			t.Errorf("%s: validation %+v err=%v", name, v, err)
+	for op, o := range f.svc.operations() {
+		query := map[string][]string{}
+		for _, q := range o.route.Query {
+			query[q] = []string{"1"}
 		}
-	}
-}
-
-// Evaluation limits from the request lower the server's ceilings and are
-// applied, not only validated; replays are bounded in number (review I10).
-func TestServicesApplyEvaluationLimits(t *testing.T) {
-	f := newServiceFixture(t)
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	if _, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345 INV-67890", Limits: console.EvaluationLimits{MaxBytes: 8}}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal("sample above max_bytes:", err)
-	}
-	d, err := f.svc.Draft(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Sample: "INV-12345 INV-67890 INV-11111", Limits: console.EvaluationLimits{MaxFindings: 1}})
-	if err != nil || len(d.Candidate.Findings) != 1 || d.Candidate.Complete || d.Candidate.Reason != "max_findings" {
-		t.Fatalf("max_findings: %+v %v", d.Candidate, err)
-	}
-	if _, err := f.svc.Validate(edit, console.DraftRequest{Meta: meta, Source: inventoryRule, Limits: console.EvaluationLimits{TimeoutMS: -1}}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatal("negative limit:", err)
-	}
-	// All replay slots taken: a backtest waits until its deadline, then fails retryably.
-	for range cap(f.svc.h.replaySlots) {
-		f.svc.h.replaySlots <- struct{}{}
-	}
-	_, err = f.svc.Backtest(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.BacktestRequest{DraftRequest: console.DraftRequest{Meta: meta, Source: inventoryRule,
-		Limits: console.EvaluationLimits{TimeoutMS: 100}}})
-	if p, _ := console.ProblemFor(err); !errors.Is(err, console.ErrUnavailable) || !p.Retryable {
-		t.Fatalf("busy replay: %v", err)
-	}
-}
-
-// snippetFor stores one request hit and asks the service for its snippet.
-func snippetFor(t *testing.T, f *serviceFixture, content, rule, typ, original string, at int) (console.Snippet, error) {
-	t.Helper()
-	raw, _ := json.Marshal(content)
-	body := `{"messages":[{"role":"user","content":` + string(raw) + `}]}`
-	rev := f.manager.Snapshot().Revision
-	hit := journal.Hit{ID: "c1", RuleID: rule, Revision: rev, Direction: "request", Type: typ, Original: original, Path: "/messages/0/content",
-		DecodedStart: at, DecodedEnd: at + len(original), Value: "0123456789abcdef"}
-	now := time.Now()
-	if err := f.store.Put(context.Background(), journal.Record{ID: "compound", Status: "masked", Format: "openai-chat", Endpoint: "openai", Started: now, Finished: now,
-		Revision: rev, OriginalRequest: journal.Body{Text: body, Available: true}, Hits: []journal.Hit{hit}}); err != nil {
-		t.Fatal(err)
-	}
-	return f.svc.HitSnippet(as(t, console.ScopeRead, console.ScopeReveal), console.SnippetRequest{FlowRequest: console.FlowRequest{Meta: meta, Flow: "compound"}, Hit: "c1"})
-}
-
-// Former TestCompoundSnippet* (review I9), now on EvaluateExamples.Hit: a
-// rule that needs a keyword gets it as context, and an adjacent secret of
-// another value is never part of the example.
-func TestSnippetCompoundContextOnEngine(t *testing.T) {
-	f := newServiceFixture(t)
-	src, err := f.manager.Source("email")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyed := strings.TrimSpace(src.YAML) + "\nkeywords:\n  - value: mailbox\n    boundary: both\n"
-	if _, err := f.manager.SaveRule([]byte(keyed), "email"); err != nil {
-		t.Fatal(err)
-	}
-	const field = "token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA mailbox ada@lab.test"
-	s, err := snippetFor(t, f, field, "email", "email_local_part", "ada", strings.Index(field, "ada@"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(s.Text, "mailbox") || !strings.Contains(s.Text, "ada@lab.test") || strings.Contains(s.Text, "sk-ant") {
-		t.Fatalf("context lost or adjacent secret disclosed: %q", s.Text)
-	}
-}
-
-func TestSnippetCatalogMacroOnEngine(t *testing.T) {
-	f := newServiceFixture(t)
-	rule := `{"id":"city_route","category":"PII","action":"enforce","pattern":"(?P<from>{{known_city}})/(?P<to>{{known_city}})","flags":["IGNORECASE"],` +
-		`"layout":{"value":"$match","parts":[{"hide":{"capture":"from","type":"city"}},{"literal":"/"},{"hide":{"capture":"to","type":"city"}}]}}`
-	if _, err := f.manager.SaveRule([]byte(rule), ""); err != nil {
-		t.Fatal(err)
-	}
-	const field = "москва/Москва"
-	s, err := snippetFor(t, f, field, "city_route", "city", "Москва", len("москва/"))
-	if err != nil || s.Text != field {
-		t.Fatalf("got %q, %v; want %q", s.Text, err, field)
-	}
-}
-
-// A read-only console (no rule control) still reports the catalog revision.
-func TestServicesRevisionWithoutRuleControl(t *testing.T) {
-	f := newServiceFixture(t)
-	ro := NewServices(instance, "proxy", WithCatalog(f.store, f.manager), nil, WithSnapshots(f.manager.Snapshot))
-	c, err := ro.Catalog(as(t, console.ScopeRead), console.Request{Meta: meta})
-	if err != nil || c.Revision != f.manager.Snapshot().Revision {
-		t.Fatalf("%q %v", c.Revision, err)
-	}
-	h, err := ro.Status(as(t, console.ScopeRead), console.Request{Meta: meta})
-	if err != nil || h.Revision == "" {
-		t.Fatalf("%+v %v", h, err)
-	}
-}
-
-func TestMaskStyleControl(t *testing.T) {
-	style := "classic"
-	svc := NewServices(instance, "cpa", nil, func() Status {
-		return Status{MaskStyle: style}
-	}, WithMaskStyleControl(func(_ context.Context, expected, next string) error {
-		if expected != style {
-			return console.ErrConflict
+		var body json.RawMessage
+		if o.route.Method != http.MethodGet {
+			body = json.RawMessage(`{}`)
 		}
-		style = next
-		return nil
-	}))
-	read := as(t, console.ScopeRead)
-	edit := as(t, console.ScopeRead, console.ScopeEdit)
-	req := console.MaskStyleRequest{Meta: meta, Style: "enhanced", ExpectedStyle: "classic"}
-	if _, err := svc.SetMaskStyle(read, req); !errors.Is(err, console.ErrForbidden) {
-		t.Fatalf("read-only mutation: %v", err)
-	}
-	bad := req
-	bad.Style = "other"
-	if _, err := svc.SetMaskStyle(edit, bad); !errors.Is(err, console.ErrInvalid) {
-		t.Fatalf("invalid style: %v", err)
-	}
-	if result, err := svc.SetMaskStyle(edit, req); err != nil || result.Style != "enhanced" {
-		t.Fatalf("switch: %+v, %v", result, err)
-	}
-	if _, err := svc.SetMaskStyle(edit, req); !errors.Is(err, console.ErrConflict) {
-		t.Fatalf("stale style: %v", err)
-	}
-	view, err := svc.Status(read, console.Request{Meta: meta})
-	if err != nil || view.MaskStyle != "enhanced" {
-		t.Fatalf("status: %+v, %v", view, err)
-	}
-	for _, tc := range []struct {
-		ctx  context.Context
-		want bool
-	}{{read, false}, {edit, true}} {
-		caps, err := svc.Capabilities(tc.ctx, console.Request{Meta: meta})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var found bool
-		for _, op := range caps.Operations {
-			found = found || op == console.OpMaskStyleSet
-		}
-		if found != tc.want {
-			t.Fatalf("switch capability = %v, want %v", found, tc.want)
+		_, err := o.call(context.Background(), func(into any) error { return decodeOperation(o.route, query, body, into) })
+		var se *console.ServiceError
+		if errors.As(err, &se) && se.Field != "" && slices.Contains(o.route.Query, se.Field) {
+			t.Errorf("%s: query %s: %v", op, se.Field, err)
 		}
 	}
 }

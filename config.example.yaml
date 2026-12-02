@@ -3,14 +3,62 @@
 # HTTPS_PROXY=http://127.0.0.1:8080
 # Configure the client to trust the public .llm-guard-ca/mitmproxy-ca-cert.pem.
 listen: 127.0.0.1:8080
-mode: mask
-mask_style: classic  # classic | enhanced
-# mask_domain: aliases.example.am  # optional domain you control for enhanced aliases
 max_body_bytes: 33554432
-# block refuses (HTTP 422 with the reason) whatever cannot be masked: an
-# exhausted work budget, an unknown format, a WebSocket to an AI endpoint.
-# pass is unsafe: such requests reach the provider unmasked (logged, journaled).
-on_unsupported: block
+# Rule-sets: every rule comes from signed rule-sets (and rules made in the
+# console). They seed an empty policy.db; afterwards manage them in the console
+# (Rule-sets) or with `llm-guard rulesets`. Without an enabled rule-set that
+# loads and verifies the proxy refuses to start: there is no built-in fallback.
+# The repository is private: export a GitHub token with read access as
+# LLM_GUARD_RULES_TOKEN. Verified artifacts are cached under data_dir, so
+# restarts work offline.
+data_dir: .llm-guard
+rulesets:
+  - id: core-secrets
+    type: remote
+    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/core-secrets.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-ru
+    type: remote
+    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-ru.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-global
+    type: remote
+    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-global.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: pii-infra-geo
+    type: remote
+    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/pii-infra-geo.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: true
+  - id: saas-gitleaks
+    type: remote
+    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/dist/saas-gitleaks.lgr
+    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    token_env: LLM_GUARD_RULES_TOKEN
+    update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
+    enabled: false
+# Seeds of an empty policy.db. Afterwards mode, mask style, profiles, routes,
+# rule actions, custom rules, exceptions and security switches live in the
+# console (policy.db revisions with rollback); this file no longer changes them.
+bootstrap:
+  mode: mask              # mask | redact | observe (switch at runtime in the console)
+  mask_style: classic     # classic | aliases
+  # alias_domain: aliases.example.am  # optional domain you control for aliases
+  # block refuses (HTTP 422 with the reason) whatever cannot be masked: an
+  # exhausted work budget, an unknown format, a WebSocket to an AI endpoint.
+  # pass is unsafe: such requests reach the provider unmasked (logged, journaled).
+  on_unsupported: block
 # Optional work budget; the defaults mask histories of about 2 MiB of code or
 # logs. Scanned bytes and candidates scale with the decoded body:
 # limit = min(hard_cap, base + per_kib * ceil(bytes / 1024)). Override any
@@ -32,22 +80,10 @@ intercept:
   bypass: []
   sniff_body: true
 state: {session_ttl: 24h}
-# rules: {extra_dir: ./rules.d, console: read, watch: 2s}  # console: write lets the journal viewer switch and edit rules
-# Changed rule and endpoint files are applied within about two watch intervals (watch: off to rely on SIGHUP).
-# Check files before deploying: llm-guard rules check -config config.yaml
-# Example rules.d/local.yaml; an override lists only the fields it changes:
-# version: 2
-# rules:
-#   - {id: email, override: true, action: disabled}
-#   - id: inventory
-#     title: Inventory number
-#     tags: [assets]
-#     category: PII
-#     action: enforce
-#     pattern: 'INV-[0-9]+'
-#     layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+# Development: a local rule-set file (`llm-guard rulesets keygen|sign|verify`):
+#   - {id: team, type: local, path: ./team.lgr, public_key: 'ed25519:...', enabled: true}
 # endpoints: {extra_dir: ./endpoints.d}
-# Example endpoints.d/team.yaml (reload with SIGHUP):
+# Example endpoints.d/team.yaml (read at start):
 # endpoints:
 #   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 # alerts: {interval: 5m, cooldown: 6h, spike: {factor: 3, min_hits: 20}, false_share: 0.2}

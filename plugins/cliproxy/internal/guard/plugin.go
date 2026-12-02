@@ -15,6 +15,7 @@ package guard
 import (
 	"context"
 	"errors"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"log/slog"
 	"os"
 	"sync"
@@ -22,7 +23,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/andreeyka/llm-guard/plugins/cliproxy/internal/abi"
@@ -379,7 +379,7 @@ func (p *Plugin) prepareCandidate(ctx context.Context, cfg Config, prev *runtime
 			once.Do(func() { c.journal, fp, journalErr = p.prepareJournal(ctx, cfg) })
 			return fp, journalErr
 		}
-		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: lazy, Report: p.counters.inc})
+		eng, err = p.factory(ctx, cfg, Resources{Events: p.events, Fingerprinter: lazy, Report: p.counters.inc, Audit: p.events.setAuditOn})
 		// A factory may return the shared engine with an error. It remains
 		// owned by the running generation and must not be closed on abort.
 		if eng != prev.eng {
@@ -399,20 +399,26 @@ func (c *candidate) fail(err error) {
 	code := faultCode(err)
 	c.rt = newRuntime(c.rt.cfg, nil, code)
 	// Rule loading and compilation may carry rule values in nested diagnostics.
-	// Only known filesystem errors and the rule-history open failure are logged
-	// verbatim; all other failures retain their safe fault code.
+	// Only known filesystem errors and the fail-closed rule-set refusal are
+	// logged verbatim; all other failures retain their safe fault code.
 	reason := code
 	var pathErr *os.PathError
-	var historyErr *ruleHistoryError
-	if errors.As(err, &historyErr) {
-		reason = historyErr.Error()
-	} else if errors.As(err, &pathErr) {
+	var storageErr *policyctl.StorageError
+	switch {
+	case errors.Is(err, policyctl.ErrNoRuleSets):
+		reason = err.Error()
+	case errors.As(err, &storageErr):
+		reason = storageErr.Error()
+	case errors.As(err, &pathErr):
 		reason = pathErr.Error()
 	}
 	attrs := []any{"fault", code, "reason", reason}
 	var layerErr *rules.LayerError
+	var fault *engine.Fault
 	if errors.As(err, &layerErr) {
 		attrs = append(attrs, "layer", layerErr.File)
+	} else if errors.As(err, &fault) && len(fault.Diagnostics) > 0 && fault.Diagnostics[0].File != "" {
+		attrs = append(attrs, "layer", fault.Diagnostics[0].File)
 	}
 	slog.Error("engine unavailable", attrs...)
 }
@@ -467,13 +473,12 @@ func (c *candidate) close(p *Plugin) {
 	}
 }
 
-// Rules is the control handle for the portal (S13): rule edits, promote,
-// packs. Changes are published to the running engine with engine.Reload;
-// exchanges keep the policy revision they began with. Nil when the engine
-// has no rules manager (not ready).
-func (p *Plugin) Rules() *rulesmgr.Manager {
+// Controller is the policy control plane of the portal: every change is
+// published to the running engines; exchanges keep the policy they began
+// with. Nil when the engine is not ready.
+func (p *Plugin) Controller() *policyctl.Controller {
 	if c, ok := p.runtime().eng.(controlled); ok {
-		return c.Rules()
+		return c.Controller()
 	}
 	return nil
 }
@@ -489,11 +494,11 @@ func metadata() pluginapi.Metadata {
 }
 
 // configFields lists the initial settings exposed to Management Center.
-// Rule layers, limits and budgets are edited in YAML or the portal.
+// Rule-sets, limits and budgets are edited in YAML; the policy (mode, rules,
+// exceptions, routes) in the portal.
 func configFields() []pluginapi.ConfigField {
 	return []pluginapi.ConfigField{
-		{Name: "data_dir", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute directory for the marker key and relative rule layers. Required."},
-		{Name: "mode", Type: pluginapi.ConfigFieldTypeEnum, Default: string(engine.MaskMode), EnumValues: []string{"mask", "redact", "observe"}, Description: "Engine mode. observe inspects but does not protect."},
+		{Name: "data_dir", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute directory for the marker key, policy.db and the rule-set cache. Required."},
 		{Name: "strict", Type: pluginapi.ConfigFieldTypeEnum, Default: string(StrictAuto), EnumValues: []string{"auto", "off", "required"}, Description: "Use host route attestation: auto when present, off never, required refuses unattested requests (patched CPA only)."},
 		{Name: "fallback", Type: pluginapi.ConfigFieldTypeBoolean, Default: true, Description: "Restore responses in interceptors when a request bypassed the llm-guard executor (partial stream guarantee)."},
 		{Name: "tenant", Type: pluginapi.ConfigFieldTypeString, Default: defaultTenant, Description: "Trusted tenant name of this CPA instance."},

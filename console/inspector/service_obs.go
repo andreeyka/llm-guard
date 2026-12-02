@@ -4,79 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
-	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulehistory"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
-
-type historyItems struct {
-	items []rulehistory.Event
-	next  string
-}
-
-func (s *Services) historyPage(ctx context.Context, rule string, q console.PageQuery) (historyItems, time.Time, error) {
-	return s.historyFind(ctx, rulehistory.Filter{Rule: rule}, q)
-}
-
-func (s *Services) historyFind(ctx context.Context, f rulehistory.Filter, q console.PageQuery) (historyItems, time.Time, error) {
-	if s.h.history == nil {
-		return historyItems{}, time.Time{}, console.Fail(console.ErrNotFound, "rule history is not recorded")
-	}
-	limit, err := pageLimit(q, journal.MaxPage)
-	if err != nil {
-		return historyItems{}, time.Time{}, err
-	}
-	scope := "history\x00" + f.Rule + "\x00" + f.Principal + "\x00" + f.Operation
-	var before int64
-	if inner, err := s.uncursor(scope, q.Cursor); err != nil {
-		return historyItems{}, time.Time{}, err
-	} else if inner != "" {
-		if before, err = strconv.ParseInt(inner, 10, 64); err != nil || before <= 0 {
-			return historyItems{}, time.Time{}, console.Fail(console.ErrInvalid, "invalid cursor")
-		}
-	}
-	page, err := s.h.history.Find(ctx, f, limit, before)
-	if err != nil {
-		return historyItems{}, time.Time{}, mapped(err)
-	}
-	since, err := s.h.history.Since(ctx)
-	if err != nil {
-		return historyItems{}, time.Time{}, mapped(err)
-	}
-	return historyItems{items: page.Items, next: s.cursor(scope, historyCursor(page.Next))}, since.UTC(), nil
-}
-
-// auditOf reads an audit record from a history event. Provider and Subject
-// come only from the verified principal recorded with the change; a caller
-// label (the legacy actor header or ChangeNote.Label) stays a label, whatever
-// it looks like.
-func auditOf(e rulehistory.Event) console.Audit {
-	a := console.Audit{ID: e.AuditID, At: e.At.UTC(), Note: console.ChangeNote{Reason: e.Reason, Label: e.Actor},
-		Operation: console.Operation(e.Operation), Remote: e.Remote, Outcome: "applied"}
-	if e.Change == "failed" {
-		a.Outcome = "failed"
-	}
-	if a.ID == "" {
-		a.ID = "seq-" + strconv.FormatInt(e.Seq, 10)
-	}
-	if model, subject, ok := cutModel(e.Principal); ok {
-		a.Provider, a.Subject = model, subject
-	}
-	return a
-}
-
-func cutModel(principal string) (console.AccessModel, string, bool) {
-	for _, m := range []console.AccessModel{console.ModelL, console.ModelM, console.ModelS} {
-		if subject, ok := strings.CutPrefix(principal, string(m)+":"); ok && subject != "" {
-			return m, subject, true
-		}
-	}
-	return "", "", false
-}
 
 func (s *Services) analyticsOn() error {
 	if s.h.analytics.Analytics == nil {
@@ -163,38 +95,38 @@ func (s *Services) Report(ctx context.Context, req console.Request) (console.Ana
 	for _, r := range rows {
 		out.Rules = append(out.Rules, statsOf(r))
 	}
-	if s.h.costs != nil {
-		c := s.costs()
+	if s.h.policy != nil {
+		c := s.h.policy.Costs()
+		c.Meta = s.meta()
 		out.Costs = &c
 	}
 	return out, nil
-}
-
-func (s *Services) costs() console.Costs {
-	c := s.h.costs()
-	out := console.Costs{Meta: s.meta(), Since: c.Since.UTC(), SampleRate: c.SampleRate, Calls: c.Calls, ObserveCalls: c.ObserveCalls, Rules: []console.RuleCost{}}
-	for _, r := range c.Rules {
-		out.Rules = append(out.Rules, console.RuleCost{Rule: r.Rule, Mode: r.Mode, Scans: r.Scans, NS: r.NS, Candidates: r.Candidates})
-	}
-	return out
 }
 
 func (s *Services) Costs(ctx context.Context, req console.Request) (console.Costs, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpAnalyticsCosts); err != nil {
 		return console.Costs{}, err
 	}
-	if s.h.costs == nil {
+	if s.h.policy == nil {
 		return console.Costs{}, console.Fail(console.ErrNotFound, "rule costs are not available")
 	}
-	return s.costs(), nil
+	out := s.h.policy.Costs()
+	out.Meta = s.meta()
+	return out, nil
 }
 
-// SetVerdict marks a value fingerprint. It is a mutation: CAS on the catalog
-// revision, the verified subject is logged by the transport.
+// SetVerdict marks a value fingerprint. It annotates journal values, not
+// the policy: expected_revision is required but not compared.
 func (s *Services) SetVerdict(ctx context.Context, req console.VerdictRequest) (console.ChangeResult, error) {
-	_, id, err := s.mutation(ctx, req.Mutation, console.OpVerdictsSet)
+	p, err := s.authorize(ctx, req.Meta, console.OpVerdictsSet)
 	if err != nil {
 		return console.ChangeResult{}, err
+	}
+	if req.ExpectedRevision == "" {
+		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_revision", Message: "expected_revision is required"}
+	}
+	if utf8.RuneCountInString(req.Note.Reason) > 500 || utf8.RuneCountInString(req.Note.Label) > 64 {
+		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "note", Message: "note too long"}
 	}
 	if err := s.analyticsOn(); err != nil {
 		return console.ChangeResult{}, err
@@ -203,19 +135,23 @@ func (s *Services) SetVerdict(ctx context.Context, req console.VerdictRequest) (
 	if len(v.Fingerprint) != 16 || len(v.FlowID) > 64 || len(v.HitID) > 16 || v.Rule == "" {
 		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
 	}
-	// The verdict is written while no catalog change can be published, so the
-	// revision it was checked against is the one it applies to.
-	err = s.h.control.Guard(req.ExpectedRevision, func(revision string) error {
-		if err := s.h.analytics.SetVerdict(ctx, journal.Verdict{Rule: v.Rule, Value: v.Fingerprint, Verdict: string(v.Verdict), FlowID: v.FlowID, HitID: v.HitID}); err != nil {
-			return &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
-		}
-		id.revision = revision
-		return nil
-	})
-	if err != nil {
-		return console.ChangeResult{}, mapped(err)
+	if err := s.h.analytics.SetVerdict(ctx, journal.Verdict{Rule: v.Rule, Value: v.Fingerprint, Verdict: string(v.Verdict), FlowID: v.FlowID, HitID: v.HitID}); err != nil {
+		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "verdict", Message: "invalid verdict"}
 	}
-	return s.changed(id), nil
+	id := auditID()
+	slog.Info("verdict recorded", "principal", principalName(p), "rule", v.Rule, "verdict", v.Verdict, "audit_id", id)
+	return console.ChangeResult{Meta: s.meta(), Revision: s.revision(), AuditID: id}, nil
+}
+
+// principalName is how a verified identity is recorded: "model:subject".
+func principalName(p console.Principal) string { return string(p.Model) + ":" + p.Subject }
+
+// revision is the PolicyStore revision as a string, "" without a policy.
+func (s *Services) revision() string {
+	if s.h.policy == nil {
+		return ""
+	}
+	return strconv.FormatInt(s.h.policy.Current().Revision, 10)
 }
 
 func (s *Services) MarkedValues(ctx context.Context, req console.RulePageRequest) (console.Page[console.Verdict], error) {
@@ -253,13 +189,6 @@ func (s *Services) MarkedValues(ctx context.Context, req console.RulePageRequest
 	return out, nil
 }
 
-func ruleProblemOf(p *rulesmgr.Problem) *console.Problem {
-	if p == nil {
-		return nil
-	}
-	return &console.Problem{Code: cmpOr(p.Kind, console.CodeInvalid), Message: p.Message, File: p.File, Rule: p.Rule, Field: p.Field, Detail: p.Detail}
-}
-
 func (s *Services) status() Status {
 	var st Status
 	if s.h.info != nil {
@@ -274,70 +203,31 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 		return console.HealthStatus{}, err
 	}
 	st := s.status()
-	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), PolicyRevision: visiblePolicyRevision(st.PolicyRevision, has(p, console.ScopeReveal)), Healthy: true,
-		MaskStyle: st.MaskStyle,
+	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v2", Healthy: true,
 		Capture: console.CapturePolicy{StoreOriginals: st.StoreOriginals, StoreBodies: st.StoreBodies, BodyLimitBytes: int64(st.BodyLimitBytes),
 			HitLimit: journal.HitLimit, HitDetailLimitBytes: journal.BodyLimit, RetentionSeconds: st.RetentionSeconds},
 		Dropped: st.Dropped, DiskBytes: st.DiskBytes, Problems: []console.Problem{}}
+	if c := s.h.policy; c != nil {
+		ps := c.Status()
+		out.HostKind = ps.Host.HostKind
+		out.PolicyRevision = ps.Revision
+		out.CompiledRevision = visiblePolicyRevision(ps.CompiledRevision, has(p, console.ScopeReveal))
+		out.Mode, out.MaskStyle, out.AliasDomain, out.ModeExpiresAt = ps.Mode, ps.MaskStyle, ps.AliasDomain, ps.ModeExpiresAt
+		out.ActiveProfileID, out.ActiveProfileName = ps.ActiveProfileID, ps.ActiveProfileName
+		out.RuleSetsUpdatesAvailable = ps.UpdatesAvailable
+		out.HostCapabilities = ps.Host
+		out.RuleControl = has(p, console.ScopeEdit)
+		if ps.LastError != "" {
+			out.Healthy = false
+			out.Problems = append(out.Problems, console.Problem{Code: "policy_not_applied", Message: ps.LastError})
+		}
+	}
 	if st.JournalMaintenanceError != "" {
 		out.Healthy = false
 		out.Problems = append(out.Problems, console.Problem{Code: "journal_maintenance_error", Message: st.JournalMaintenanceError})
 	}
-	if s.h.ruleStatus != nil {
-		if p := ruleProblemOf(s.h.ruleStatus().Error); p != nil {
-			out.Healthy = false
-			out.Problems = append(out.Problems, *p)
-		}
-	}
 	out.TLS.Enabled = st.TLS != nil
 	out.TLS.Managed = st.TLS != nil
-	return out, nil
-}
-
-func (s *Services) SetMaskStyle(ctx context.Context, req console.MaskStyleRequest) (console.MaskStyleResult, error) {
-	p, err := s.authorize(ctx, req.Meta, console.OpMaskStyleSet)
-	if err != nil {
-		return console.MaskStyleResult{}, err
-	}
-	if s.h.setMaskStyle == nil {
-		return console.MaskStyleResult{}, console.ErrNotImplemented
-	}
-	valid := func(style string) bool { return style == "classic" || style == "enhanced" }
-	if !valid(req.Style) || !valid(req.ExpectedStyle) {
-		return console.MaskStyleResult{}, console.Fail(console.ErrInvalid, "style and expected_style must be classic or enhanced")
-	}
-	if err = s.h.setMaskStyle(ctx, req.ExpectedStyle, req.Style); err != nil {
-		return console.MaskStyleResult{}, mapped(err)
-	}
-	slog.Info("mask style updated", "principal", principalName(p), "previous", req.ExpectedStyle, "style", req.Style)
-	return console.MaskStyleResult{Meta: s.meta(), Style: req.Style}, nil
-}
-
-func (s *Services) RuleStatus(ctx context.Context, req console.Request) (console.RuleStatus, error) {
-	if _, err := s.authorize(ctx, req.Meta, console.OpHealthRuleStatus); err != nil {
-		return console.RuleStatus{}, err
-	}
-	if s.h.ruleStatus == nil {
-		return console.RuleStatus{}, console.Fail(console.ErrNotFound, "rule status is not available")
-	}
-	st := s.h.ruleStatus()
-	out := console.RuleStatus{Meta: s.meta(), Revision: st.Revision, LoadedAt: st.LoadedAt.UTC(), LoadedBy: string(st.LoadedBy), AttemptAt: st.AttemptAt.UTC(),
-		AttemptBy: string(st.AttemptBy), Error: ruleProblemOf(st.Error), Expiry: ruleProblemOf(st.Expiry), Changed: []console.FileChange{},
-		Files: []console.FileInfo{}, Orphans: nonNil(st.Orphans), Packs: []console.PackStatus{}, WatchSeconds: st.WatchSeconds}
-	for _, c := range st.Changed {
-		out.Changed = append(out.Changed, console.FileChange{File: c.File, Change: c.Change})
-	}
-	for _, f := range st.Files {
-		out.Files = append(out.Files, console.FileInfo{Name: f.Name, Kind: f.Kind, Rules: f.Rules})
-	}
-	packs := st.Packs
-	if st.Remote != nil {
-		packs = append(packs, *st.Remote)
-	}
-	for _, p := range packs {
-		out.Packs = append(out.Packs, console.PackStatus{ID: p.ID, Name: p.Name, Version: p.Version, Signed: p.Signed, Update: p.Update, Available: p.Available,
-			LastFetch: p.LastFetch, Source: p.Source, PreviousDigest: p.Previous, Problem: ruleProblemOf(p.Error)})
-	}
 	return out, nil
 }
 
@@ -349,7 +239,7 @@ func (s *Services) Capabilities(ctx context.Context, req console.Request) (conso
 		return console.CapabilitySet{}, err
 	}
 	out := console.CapabilitySet{Meta: s.meta(), Model: p.Model, Scopes: p.Scopes, Operations: []console.Operation{},
-		Replay: !s.h.hideReplay && s.h.eval.Available() && s.h.control != nil, Transport: s.h.transport}
+		Replay: !s.h.hideReplay && s.h.policy != nil, Transport: s.h.transport}
 	for _, r := range console.Routes {
 		if s.installed(r.Operation) && p.Allows(r.RequiredScopes...) == nil && hasSurface(r, console.SurfaceListener) && r.Authentication == console.AuthSession {
 			out.Operations = append(out.Operations, r.Operation)
@@ -371,33 +261,19 @@ func hasSurface(r console.Route, surface console.RouteSurface) bool {
 func (s *Services) installed(op console.Operation) bool {
 	h := s.h
 	switch op {
-	case console.OpMaskStyleSet:
-		return h.setMaskStyle != nil
 	case console.OpAlertsList:
 		return h.alerts != nil
-	case console.OpRulesExceptions:
-		return h.exceptions != nil
-	case console.OpHealthRuleStatus:
-		return h.ruleStatus != nil
-	case console.OpRulesPackPreview:
-		return h.previewPack != nil
-	case console.OpRulesHistory, console.OpRulesAudit:
-		return h.history != nil
-	case console.OpAnalyticsRule, console.OpAnalyticsReport, console.OpVerdictsList:
+	case console.OpAnalyticsRule, console.OpAnalyticsReport, console.OpVerdictsList, console.OpVerdictsSet:
 		return h.analytics.Analytics != nil
-	case console.OpVerdictsSet, console.OpJournalSnippet:
-		return h.analytics.Analytics != nil && h.control != nil
+	case console.OpJournalSnippet:
+		return h.analytics.Analytics != nil && h.policy != nil
 	case console.OpAnalyticsCosts:
-		return h.costs != nil
-	case console.OpRulesPromoteCommit:
-		return h.control != nil && h.promote
-	case console.OpRulesPackApply, console.OpRulesPackRollback, console.OpRulesExceptionAdd, console.OpRulesExceptionRemove,
-		console.OpRulesAction, console.OpRulesActions, console.OpRulesReload, console.OpRulesPromotePreview, console.OpRulesSchema,
-		console.OpRulesSource, console.OpRulesDraft, console.OpRulesBacktest, console.OpRulesSave, console.OpRulesDelete,
-		console.OpRulesValidate, console.OpRulesExamples:
-		return h.control != nil
+		return h.policy != nil
 	case console.OpSessionLogin, console.OpSessionLogout, console.OpTicketIssue, console.OpTicketExchange, console.OpTicketRevoke:
 		return false
+	}
+	if policyOperation(op) {
+		return h.policy != nil
 	}
 	return true
 }

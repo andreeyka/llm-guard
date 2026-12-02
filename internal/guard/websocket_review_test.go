@@ -346,7 +346,7 @@ func (s *notifySink) Emit(ctx context.Context, ev engine.Event) error {
 func TestWebSocketPassJournalsPassedTurns(t *testing.T) {
 	provider := newResponsesSocket(t, false)
 	store, s := openJournal(t)
-	addr, roots := socketGuardWith(t, "on_unsupported: pass", provider.Server, "", s)
+	addr, roots := socketGuardWith(t, "bootstrap: {on_unsupported: pass}", provider.Server, "", s)
 	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
 	turn := `{"type":"response.create","model":"m","input":[{"type":"mystery","text":"x"}]}`
 	for _, msg := range []string{`{"type":"conversation.item.create","item":"x"}`, turn} {

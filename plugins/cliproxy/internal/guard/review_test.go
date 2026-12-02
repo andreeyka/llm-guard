@@ -422,16 +422,16 @@ func TestForwardActionMustMatchMode(t *testing.T) {
 		}
 	})
 	t.Run("protected in observe mode", func(t *testing.T) {
-		h := newHarness(t, "mode: observe\n")
-		h.register("mode: observe\n")
+		h := newHarness(t, "bootstrap: {mode: observe}\n")
+		h.register("bootstrap: {mode: observe}\n")
 		h.eng.maskResult = protected
 		if out := h.before("r1", "openai", nil); !out.Terminate {
 			t.Fatal("ForwardProtected accepted in observe mode")
 		}
 	})
 	t.Run("observed in observe mode", func(t *testing.T) {
-		h := newHarness(t, "mode: observe\n")
-		h.register("mode: observe\n")
+		h := newHarness(t, "bootstrap: {mode: observe}\n")
+		h.register("bootstrap: {mode: observe}\n")
 		h.eng.maskResult = observed
 		if out := h.before("r1", "openai", nil); out.Terminate {
 			t.Fatalf("%s", out.ResponseBody)

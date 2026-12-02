@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -118,7 +117,7 @@ func guardWithEndpoint(t *testing.T, source string, provider *recordingProvider,
 	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entry), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +238,7 @@ func TestWebSocketPassIsJournaled(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := journal.NewWriter(store, true, true)
-	a := guardWithEndpoint(t, "on_unsupported: pass", provider, w)
+	a := guardWithEndpoint(t, "bootstrap: {on_unsupported: pass}", provider, w)
 	audit := a
 	u, _ := url.Parse(provider.URL + "/v1/responses")
 	f := &proxy.Flow{Id: uuid.New(), StartTime: time.Now(), Request: &proxy.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Connection": {"keep-alive, Upgrade"}, "Upgrade": {"websocket"}}}}

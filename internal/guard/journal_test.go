@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -128,14 +127,14 @@ func TestJournalSafeCapture(t *testing.T) {
 // proxy only observes.
 func TestJournalRecordsMaskStyle(t *testing.T) {
 	for _, tc := range []struct{ mode, style, want string }{
-		{"mask", "classic", "classic"}, {"mask", "enhanced", "enhanced"}, {"observe", "classic", ""},
+		{"mask", "classic", "classic"}, {"mask", "aliases", "aliases"}, {"observe", "classic", ""},
 	} {
 		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Mode, c.MaskStyle = tc.mode, tc.style })
+		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode, c.Bootstrap.MaskStyle = tc.mode, tc.style })
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		audit.Requestheaders(f)
 		audit.Request(f)
@@ -158,7 +157,7 @@ func TestJournalDecodedRequestSize(t *testing.T) {
 	}
 	defer store.Close()
 	writer := journal.NewWriter(store, false, true)
-	audit := journaled(t, nil, writer, false, true, func(c *config.Config) { c.Unsupported = "pass" })
+	audit := journaled(t, nil, writer, false, true, func(c *config.Config) { c.Bootstrap.OnUnsupported = "pass" })
 	body := `{"input":"` + strings.Repeat("ё", journal.BodyLimit/2) + `"}`
 	zipped, err := encode([]byte(body), []string{"gzip"})
 	if err != nil {
@@ -279,9 +278,9 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 		}
 		w := journal.NewWriter(store, true, true)
 		audit := journaled(t, nil, w, true, true, func(c *config.Config) {
-			c.Unsupported = "block"
+			c.Bootstrap.OnUnsupported = "block"
 			if mode == "observe" {
-				c.Mode = "observe"
+				c.Bootstrap.Mode = "observe"
 			}
 		})
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
@@ -445,7 +444,7 @@ layout: {value: $match, parts: [{hide: {capture: $value, type: email_local_part}
 
 // journaled is the factory proxy (on rules, or fresh ones) writing its
 // journal the way cmd/llm-guard does.
-func journaled(t *testing.T, rules *rulesmgr.Manager, w *journal.Writer, originals, bodies bool, edits ...func(*config.Config)) *Addon {
+func journaled(t *testing.T, rules *testRules, w *journal.Writer, originals, bodies bool, edits ...func(*config.Config)) *Addon {
 	t.Helper()
 	if rules == nil {
 		rules = fixtureRules(t)

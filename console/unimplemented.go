@@ -7,10 +7,6 @@ type UnimplementedServices struct{}
 
 var _ JournalReader = UnimplementedServices{}
 
-func (UnimplementedServices) SetMaskStyle(context.Context, MaskStyleRequest) (MaskStyleResult, error) {
-	return MaskStyleResult{}, ErrNotImplemented
-}
-
 func (UnimplementedServices) RequestSizeStats(context.Context, Request) (RequestSizeStats, error) {
 	return RequestSizeStats{}, ErrNotImplemented
 }
@@ -47,92 +43,6 @@ func (UnimplementedServices) HitSnippet(context.Context, SnippetRequest) (Snippe
 	return Snippet{}, ErrNotImplemented
 }
 
-var _ RulesService = UnimplementedServices{}
-
-func (UnimplementedServices) Catalog(context.Context, Request) (Catalog, error) {
-	return Catalog{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Schema(context.Context, Request) (RegistrySchema, error) {
-	return RegistrySchema{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Source(context.Context, RuleRequest) (RuleSource, error) {
-	return RuleSource{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Draft(context.Context, DraftRequest) (DraftResult, error) {
-	return DraftResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Validate(context.Context, DraftRequest) (Validation, error) {
-	return Validation{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Examples(context.Context, ExamplesRequest) (ExamplesResult, error) {
-	return ExamplesResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Backtest(context.Context, BacktestRequest) (BacktestResult, error) {
-	return BacktestResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) SetActions(context.Context, ActionsRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Save(context.Context, SaveRuleRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Delete(context.Context, DeleteRuleRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Reload(context.Context, Mutation) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Exceptions(context.Context, ListRequest) (Page[Exception], error) {
-	return Page[Exception]{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) AddException(context.Context, ExceptionRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) RemoveException(context.Context, ExceptionRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) PackPreview(context.Context, PackPreviewRequest) (PackPreview, error) {
-	return PackPreview{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) PackApply(context.Context, PackChangeRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) PackRollback(context.Context, PackChangeRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) PromotePreview(context.Context, PromotePreviewRequest) (PromotionPreview, error) {
-	return PromotionPreview{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) PromoteCommit(context.Context, PromoteRequest) (ChangeResult, error) {
-	return ChangeResult{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) History(context.Context, HistoryRequest) (HistoryPage, error) {
-	return HistoryPage{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Audit(context.Context, AuditRequest) (Page[Audit], error) {
-	return Page[Audit]{}, ErrNotImplemented
-}
-
 var _ Analytics = UnimplementedServices{}
 
 func (UnimplementedServices) RuleAnalytics(context.Context, AnalyticsRequest) (RuleAnalytics, error) {
@@ -163,10 +73,6 @@ func (UnimplementedServices) Status(context.Context, Request) (HealthStatus, err
 	return HealthStatus{}, ErrNotImplemented
 }
 
-func (UnimplementedServices) RuleStatus(context.Context, Request) (RuleStatus, error) {
-	return RuleStatus{}, ErrNotImplemented
-}
-
 var _ Capabilities = UnimplementedServices{}
 
 func (UnimplementedServices) Capabilities(context.Context, Request) (CapabilitySet, error) {
@@ -187,4 +93,142 @@ func (UnimplementedServices) Login(context.Context, LoginRequest) (Session, erro
 
 func (UnimplementedServices) Logout(context.Context, LogoutRequest) (SessionClosed, error) {
 	return SessionClosed{}, ErrNotImplemented
+}
+
+var _ PolicyService = UnimplementedServices{}
+
+func (UnimplementedServices) Policy(context.Context, Request) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetMode(context.Context, ModeRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetSecurity(context.Context, SecurityRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) ActivateProfile(context.Context, ProfileActivateRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SaveProfile(context.Context, ProfileSaveRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) DeleteProfile(context.Context, IDRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetRoutes(context.Context, RoutesRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Revisions(context.Context, RevisionsRequest) (RevisionsPage, error) {
+	return RevisionsPage{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RevisionDiff(context.Context, RevisionDiffRequest) (RevisionDiff, error) {
+	return RevisionDiff{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Rollback(context.Context, RollbackRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Export(context.Context, Request) (PolicyExport, error) {
+	return PolicyExport{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Import(context.Context, ImportRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RuleSets(context.Context, Request) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) UpsertRuleSet(context.Context, RuleSetUpsertRequest) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) DeleteRuleSet(context.Context, IDRequest) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) CheckRuleSets(context.Context, RuleSetCheckRequest) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) PreviewRuleSet(context.Context, RuleSetCheckRequest) (RuleSetPreview, error) {
+	return RuleSetPreview{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) ApplyRuleSet(context.Context, RuleSetApplyRequest) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RollbackRuleSet(context.Context, RuleSetCheckRequest) (RuleSetList, error) {
+	return RuleSetList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RuleSetManifest(context.Context, ManifestRequest) (RuleSetManifest, error) {
+	return RuleSetManifest{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Catalog(context.Context, Request) (RulesCatalog, error) {
+	return RulesCatalog{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetGroupAction(context.Context, GroupActionRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetRuleAction(context.Context, RuleActionRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RulesHealth(context.Context, RulesHealthRequest) (RulesHealth, error) {
+	return RulesHealth{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) BuilderMeta(context.Context, Request) (BuilderMeta, error) {
+	return BuilderMeta{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) CustomRules(context.Context, Request) (CustomRuleList, error) {
+	return CustomRuleList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) CustomRule(context.Context, CustomRuleRequest) (CustomRuleView, error) {
+	return CustomRuleView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) PreviewCustomRule(context.Context, BuilderPreviewRequest) (BuilderPreview, error) {
+	return BuilderPreview{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) BacktestCustomRule(context.Context, BuilderBacktestRequest) (BuilderBacktest, error) {
+	return BuilderBacktest{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SaveCustomRule(context.Context, CustomRuleSaveRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) DeleteCustomRule(context.Context, IDRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Exceptions(context.Context, Request) (ExceptionList, error) {
+	return ExceptionList{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SaveException(context.Context, ExceptionSaveRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) DeleteException(context.Context, IDRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
 }

@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/gorilla/websocket"
 	"llm-guard/internal/config"
@@ -147,7 +146,7 @@ func socketGuardConfig(t *testing.T, cfg config.Config, provider *httptest.Serve
 			t.Fatal(err)
 		}
 	}
-	m, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	m, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +380,7 @@ func TestWebSocketRefusesUnknownMessages(t *testing.T) {
 // as it is, and journaled as passed.
 func TestWebSocketPassForwardsUnknownMessages(t *testing.T) {
 	provider := newResponsesSocket(t, false)
-	addr, roots, _ := socketGuard(t, "on_unsupported: pass", provider.Server)
+	addr, roots, _ := socketGuard(t, "bootstrap: {on_unsupported: pass}", provider.Server)
 	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
 	msg := `{"type":"conversation.item.create","item":"x"}`
 	if err := c.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
@@ -548,7 +547,7 @@ func TestWebSocketCredentialsIsolateHistory(t *testing.T) {
 // masked as a fresh conversation.
 func TestWebSocketAppendAfterUnknownAnswerRefused(t *testing.T) {
 	provider := newResponsesSocket(t, false)
-	addr, roots, rec := socketGuard(t, "on_unsupported: pass\n", provider.Server)
+	addr, roots, rec := socketGuard(t, "bootstrap: {on_unsupported: pass}\n", provider.Server)
 	c, _ := dialSocket(t, addr, roots, socketURL(provider.Server))
 	// An unmaskable part: passed to the provider as it is.
 	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","input":[{"type":"mystery","text":"x"}]}`)); err != nil {
