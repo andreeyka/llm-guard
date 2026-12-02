@@ -500,3 +500,36 @@ func TestValidateAcceptsDefaultAndRuleSets(t *testing.T) {
 		t.Fatalf("duplicate rule-set accepted: %v", err)
 	}
 }
+
+func TestWithSeedPolicy(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := dir + "/policy.db"
+	seed := DefaultPolicy()
+	seed.GlobalMode = GlobalMode{Mode: ModeObserve}
+	s, err := Open(path, WithSeedPolicy(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := s.Current(context.Background())
+	if err != nil || head.Rev != 1 || head.Kind != KindSeed || head.Policy.GlobalMode.Mode != ModeObserve {
+		t.Fatalf("head = %+v, %v", head.RevisionSummary, err)
+	}
+	s.Close()
+	other := DefaultPolicy()
+	s, err = Open(path, WithSeedPolicy(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if head, _ := s.Current(context.Background()); head.Policy.GlobalMode.Mode != ModeObserve {
+		t.Fatal("seed replaced an existing database")
+	}
+	bad := DefaultPolicy()
+	bad.GlobalMode.Mode = "nope"
+	if _, err := Open(dir+"/p.db", WithSeedPolicy(bad)); err == nil {
+		t.Fatal("invalid seed accepted")
+	}
+}

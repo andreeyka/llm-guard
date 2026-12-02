@@ -1,6 +1,7 @@
 package inspector
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,13 +11,16 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	"github.com/andreeyka/llm-guard/console/evaluation"
+	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 const exampleByteLimit = 4096
+
+// snippetCapture lets the engine return the snippet text (reveal only).
+var snippetCapture = engine.CapturePolicy{Mode: engine.CaptureOriginals, MaxBodyBytes: journal.BodyLimit, MaxFindings: journal.HitLimit, IncludeFindingValues: true}
 
 type snippetResult struct {
 	Text  string `json:"text"`
@@ -66,14 +70,14 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 	if len(hit.Original) > exampleByteLimit {
 		return snippetResult{}, snippetFailure(console.ErrBudget, "example_limit", "Исходное значение длиннее 4096 байт. Для примера выберите более короткое срабатывание.")
 	}
-	snap := h.control.Snapshot()
-	rule, ok := snap.Rule(rules.RuleID(hit.RuleID))
-	if !ok {
+	bundle := h.policy.Current()
+	rule, err := rules.DecodeRule([]byte(bundle.RuleSources()[hit.RuleID]))
+	if err != nil {
 		return snippetResult{}, unavailable("Правила больше нет в каталоге.")
 	}
-	// Promotions describe what was found then, including after a rule
+	// Snippets describe what was found then, including after a rule
 	// changed from a compound layout to hiding the whole value.
-	historical := hit.Revision == snap.Revision
+	historical := hit.Revision == string(bundle.DefaultPolicy.Revision())
 	if hit.Revision != "" && !historical {
 		src, err := h.reader.RuleVersion(ctx, hit.RuleID, hit.Revision)
 		if err == nil {
@@ -89,8 +93,8 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 			return snippetResult{}, unavailable(noOriginal)
 		}
 		text, err = h.exampleAround(ctx, rec, hit, rule, historical)
-		if evaluation.NotImplemented(err) {
-			return snippetResult{}, snippetFailure(console.ErrNotImplemented, "evaluation_unavailable", "Фрагмент недоступен: движок пока не выполняет оценку правил.")
+		if err != nil {
+			return snippetResult{}, snippetFailure(console.ErrUnavailable, "evaluation_unavailable", "Фрагмент недоступен: движок не выполнил оценку правила.")
 		}
 	}
 	if text == "" || len(text) > exampleByteLimit || !utf8.ValidString(text) {
@@ -103,12 +107,10 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 // hit that the rule still finds, without bytes of other findings. The engine
 // walks the saved request itself; a historical rule is evaluated in isolation.
 func (h handlers) exampleAround(ctx context.Context, rec journal.Record, hit journal.Hit, rule rules.Rule, historical bool) (string, error) {
-	snap := h.control.Snapshot()
-	current, err := h.eval.Policy(ctx, snap.Revision, snap.Spec())
-	if err != nil {
-		return "", err
-	}
-	doc, endpoint := requestDocument(rec)
+	current := h.policy.Current().DefaultPolicy
+	doc := engine.Document{Format: engine.Format(rec.Format), Operation: engine.Generate, Body: []byte(rec.OriginalRequest.Text)}
+	endpoint := cmp.Or(rec.Endpoint, endpoints.CompatibleID)
+	var err error
 	req := &engine.HitExampleRequest{Document: doc, EndpointID: endpoint, Path: hit.Path, RuleID: hit.RuleID,
 		Hit: engine.Span{Start: hit.DecodedStart, End: hit.DecodedEnd}, ContextBytes: exampleByteLimit}
 	if historical {
@@ -116,7 +118,7 @@ func (h handlers) exampleAround(ctx context.Context, rec journal.Record, hit jou
 			return "", err
 		}
 	}
-	res, err := h.eval.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Capture: replayCapture,
+	res, err := h.policy.Evaluate(ctx, current, engine.EvaluationRequest{Kind: engine.EvaluateExamples, Capture: snippetCapture,
 		Examples: &engine.ExamplesRequest{RuleID: hit.RuleID, Hit: req}})
 	if err != nil {
 		return "", err

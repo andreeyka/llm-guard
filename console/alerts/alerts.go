@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 const historyLimit = 100
@@ -125,7 +124,7 @@ func (d *Detector) resolve(k key, now time.Time) {
 	delete(d.active, k)
 	a.At, a.Severity = now, "info"
 	if k.kind == "reload" {
-		a.Message = "Файлы правил снова применены"
+		a.Message = "Политика снова применена"
 		d.notify(a)
 	}
 	if len(d.resolved) == historyLimit {
@@ -135,9 +134,15 @@ func (d *Detector) resolve(k key, now time.Time) {
 	d.resolved = append(d.resolved, Entry{Alert: a, Resolved: true})
 }
 
-// Reload uses only the error location: parser diagnostics may contain input values.
+// Problem locates a policy that could not be applied. It carries locations
+// only: diagnostics may contain input values.
+type Problem struct {
+	File, Rule, Field string
+}
 
-func (d *Detector) Reload(p *rulesmgr.Problem) {
+// Reload reports whether the last policy publication failed (p != nil) or
+// succeeded (nil). It uses only the error location.
+func (d *Detector) Reload(p *Problem) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	k := key{kind: "reload"}
@@ -145,7 +150,7 @@ func (d *Detector) Reload(p *rulesmgr.Problem) {
 		d.resolve(k, d.now())
 		return
 	}
-	parts := []string{"Файлы правил не применены"}
+	parts := []string{"Политика не применена"}
 	for _, s := range []string{p.File, p.Rule, p.Field} {
 		if s != "" {
 			parts = append(parts, s)

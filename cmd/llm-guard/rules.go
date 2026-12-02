@@ -8,40 +8,32 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"testing/fstest"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulebundle"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/ruleset"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/andreeyka/llm-guard/engine/rules"
-	"llm-guard/internal/config"
 	"llm-guard/internal/gitleaks"
 )
 
-const rulesUsage = `usage: llm-guard rules check [-config config.yaml | -dir rules.d] [-endpoints endpoints.d]
-
-       llm-guard rules check [-public-key key.pub | -insecure-unsigned] bundle.yaml
-       llm-guard rules bundle -name name -version version -o bundle.yaml layer.yaml [...]
-       llm-guard rules keygen -o key
-       llm-guard rules sign -key key bundle.yaml
+const rulesUsage = `usage: llm-guard rules audit [-file rules.yaml|rules.lgr ...] [-dir dir] [-no-builtins] [-all-enabled] [-probe text ...] [-cost] [-json] [-strict]
        llm-guard rules import-gitleaks [-prefix gl_] [-action observe] [-existing skip|override|all] [-o file.yaml] gitleaks.toml
-       llm-guard rules audit [-dir rules.d] [-file rules.yaml|rules.lgr ...] [-no-builtins] [-all-enabled] [-probe text ...] [-cost] [-json] [-strict]
 
-Loads the built-in rules, the project rules files and the endpoint files the
-way the server does, runs the examples declared in the rules and reports the
-result. Nothing is written. The exit status is 1 when the server would refuse
-the files.
+Rule-set authoring tools. The proxy itself loads rules only from rule-set
+subscriptions (see llm-guard rulesets) and console custom rules.
 
-"rules audit" compiles the catalog and reports how its rules interact: dead
+"rules audit" compiles a catalog and reports how its rules interact: dead
 and shadowed rules, overlapping matches of different types or categories,
 duplicate patterns, examples that fail in the full catalog, missing metadata
 and, with -cost, what each rule costs. With -strict the exit status is 1 when
-the audit finds a critical problem.
+the audit finds a critical problem. A .lgr rule-set is read like the
+server reads it (its wordlists, rules and exceptions). The files are applied
+over the engine's reference catalog unless -no-builtins audits them alone.
+-dir adds every YAML layer of a directory before the files.
 `
 
 // rulesCommand runs "llm-guard rules ..." and returns the exit status.
@@ -50,98 +42,12 @@ func rulesCommand(args []string, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "import-gitleaks":
 			return importGitleaks(args[1:], stdout, stderr)
-		case "bundle":
-			return buildBundle(args[1:], stderr)
-		case "keygen":
-			return generateBundleKey(args[1:], stderr)
-		case "sign":
-			return signBundle(args[1:], stderr)
 		case "audit":
 			return auditRules(args[1:], stdout, stderr)
 		}
 	}
-	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprint(stderr, rulesUsage)
-		return 2
-	}
-	flags := flag.NewFlagSet("rules check", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	file := flags.String("config", "", "read the rules and endpoints directories from this configuration file")
-	dir := flags.String("dir", "", "project rules directory (default ./rules.d when present)")
-	endpointDir := flags.String("endpoints", "", "endpoints directory (default ./endpoints.d when present)")
-	key := flags.String("public-key", "", "файл открытого ключа или ed25519:BASE64")
-	unsigned := flags.Bool("insecure-unsigned", false, "разрешить локальный набор без подписи")
-	if flags.Parse(args[1:]) != nil {
-		return 2
-	}
-	if flags.NArg() == 1 && *file == "" && *dir == "" && *endpointDir == "" {
-		src := rulebundle.Source{Source: flags.Arg(0), PublicKey: *key, InsecureUnsigned: *unsigned}
-		return checkBundle(src, stdout, stderr)
-	}
-	if flags.NArg() != 0 || *key != "" || *unsigned {
-		fmt.Fprint(stderr, rulesUsage)
-		return 2
-	}
-	var sources config.Config
-	rulesDir, optional := "./rules.d", true
-	endpoints, optionalEndpoints := "./endpoints.d", true
-	if *file != "" {
-		f, err := os.Open(*file)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-		cfg, err := config.Read(f)
-		f.Close()
-		if err != nil {
-			fmt.Fprintln(stderr, "config:", err)
-			return 2
-		}
-		sources = cfg
-		if cfg.Rules.ExtraDir != nil {
-			rulesDir, optional = *cfg.Rules.ExtraDir, false
-		}
-		if cfg.Endpoints.ExtraDir != nil {
-			endpoints, optionalEndpoints = *cfg.Endpoints.ExtraDir, false
-		}
-	}
-	if *dir != "" {
-		rulesDir, optional = *dir, false
-	}
-	if *endpointDir != "" {
-		endpoints, optionalEndpoints = *endpointDir, false
-	}
-	// The report below says everything; the manager's own log would repeat it.
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	defer slog.SetDefault(previous)
-	status, err := rulesmgr.CheckSources(rulesDir, optional, endpoints, optionalEndpoints, sources.Rules.Packs, sources.Rules.Remote)
-	if err != nil {
-		p := rulesmgr.Describe(err)
-		fmt.Fprintf(stderr, "error: %s\n", p.Message)
-		for _, kv := range [][2]string{{"file", p.File}, {"rule", p.Rule}, {"field", p.Field}, {"detail", p.Detail}} {
-			if kv[1] != "" {
-				fmt.Fprintf(stderr, "  %-6s %s\n", kv[0], kv[1])
-			}
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			return 2
-		}
-		return 1
-	}
-	fmt.Fprintf(stdout, "rules directory: %s\n", rulesDir)
-	for _, f := range status.Files {
-		if f.Kind == "endpoints" {
-			fmt.Fprintf(stdout, "  %-10s %s\n", f.Kind, f.Name)
-		} else {
-			fmt.Fprintf(stdout, "  %-10s %-28s %d rules\n", f.Kind, f.Name, f.Rules)
-		}
-	}
-	for _, id := range status.Orphans {
-		fmt.Fprintf(stdout, "warning: %s overrides %s, which is not in the catalog; the override waits\n", rulesmgr.RulesFile, id)
-	}
-	fmt.Fprintf(stdout, "ok: revision %s\n", status.Revision[:12])
-	return 0
+	fmt.Fprint(stderr, rulesUsage)
+	return 2
 }
 
 func importGitleaks(args []string, stdout, stderr io.Writer) int {
@@ -224,7 +130,7 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 func auditRules(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("rules audit", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dir := flags.String("dir", "", "project rules directory (default ./rules.d when present)")
+	dir := flags.String("dir", "", "directory of YAML rule layers applied before the files")
 	var files, probes listFlag
 	flags.Var(&files, "file", "rules file to apply after the directory, .yaml or JSON .lgr (repeatable)")
 	flags.Var(&probes, "probe", "extra text to audit the rules on (repeatable)")
@@ -247,17 +153,12 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 	}
 	spec := engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: layers}
 	if *noBuiltins {
-		// The files are the whole catalog: each must be a complete rule
-		// document, read the way built-in files are.
+		// The files are the whole catalog, as rule-sets are on the server.
 		if len(layers) == 0 {
 			fmt.Fprintln(stderr, "error: -no-builtins needs -dir or -file")
 			return 2
 		}
-		own := fstest.MapFS{}
-		for i, l := range layers {
-			own[fmt.Sprintf("%03d-%s.yaml", i, strings.TrimSuffix(filepath.Base(l.Name), filepath.Ext(l.Name)))] = &fstest.MapFile{Data: l.YAML}
-		}
-		spec.Builtins, spec.Layers = own, nil
+		spec.Builtins = policyctl.EmptyBuiltins()
 	}
 	ctx := context.Background()
 	pol, err := engine.Compile(ctx, spec)
@@ -269,6 +170,9 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", describeFault(err))
 		return 1
+	}
+	if *noBuiltins {
+		policyctl.FilterAudit(&report)
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -286,15 +190,16 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// auditLayers reads the project directory and the extra files in the order
-// the server applies them: the directory first, then each file.
+// auditLayers reads the layers in the order given: the directory (only when
+// -dir names one), then each file. A .lgr file is a rule-set artifact and is
+// rendered the way the server loads it.
 func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 	var layers []engine.Layer
-	optional := dir == ""
-	if optional {
-		dir = "./rules.d"
-	}
-	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+	if dir != "" {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("rules directory %s: %w", dir, os.ErrNotExist)
+		}
 		read, err := rules.ReadLayers(os.DirFS(dir))
 		if err != nil {
 			return nil, err
@@ -302,22 +207,28 @@ func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 		for _, f := range read {
 			layers = append(layers, engine.Layer{Name: f.Name, YAML: f.Data})
 		}
-	} else if !optional {
-		return nil, fmt.Errorf("rules directory %s: %w", dir, os.ErrNotExist)
 	}
 	for _, path := range files {
-		switch ext := strings.ToLower(filepath.Ext(path)); ext {
-		case ".yaml", ".yml", ".lgr", ".json":
-		default:
-			return nil, fmt.Errorf("%s: expected a .yaml or .lgr rules file", path)
-		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
-		// A .lgr rule set is the JSON form of a rules document; JSON is
-		// YAML, so both load through the same strict decoder.
-		layers = append(layers, engine.Layer{Name: filepath.Base(path), YAML: data})
+		switch ext := strings.ToLower(filepath.Ext(path)); ext {
+		case ".yaml", ".yml":
+			layers = append(layers, engine.Layer{Name: filepath.Base(path), YAML: data})
+		case ".lgr":
+			a, err := ruleset.Decode(data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			y, err := ruleset.ToEngineLayerYAML(a)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			layers = append(layers, engine.Layer{Name: ruleset.LayerName(a), YAML: y})
+		default:
+			return nil, fmt.Errorf("%s: expected a .yaml or .lgr rules file", path)
+		}
 	}
 	if n := len(layers); n > 1 {
 		// The console layer must come last; a file named like it is applied

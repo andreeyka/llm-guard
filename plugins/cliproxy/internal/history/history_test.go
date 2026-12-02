@@ -73,7 +73,7 @@ func start(t *testing.T, dir string, host *provider) *guard.Plugin {
 	t.Helper()
 	p := guard.New(guard.Options{})
 	p.SetHost(host)
-	cfg := "data_dir: " + dir + "\nhistory: {store: sqlite, backend: acct-1}\n"
+	cfg := "data_dir: " + dir + "\n" + ruleSets(t) + "history: {store: sqlite, backend: acct-1}\n"
 	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	if st := p.Status(); !st.Ready || st.History.Store != Name {
 		t.Fatalf("not ready: %+v", st)
@@ -180,7 +180,7 @@ func TestEpochRotation(t *testing.T) {
 	p2 := guard.New(guard.Options{})
 	p2.SetHost(host)
 	defer p2.Shutdown()
-	cfg := "data_dir: " + dir + "\nhistory: {store: sqlite, backend: acct-1, epoch: \"2\"}\n"
+	cfg := "data_dir: " + dir + "\n" + ruleSets(t) + "history: {store: sqlite, backend: acct-1, epoch: \"2\"}\n"
 	call(t, p2, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	out, payload := turn(t, p2, "r2", map[string]any{"model": "echo", "input": "again", "previous_response_id": "resp_1"})
 	if out.Terminate || !bytes.Contains(payload, []byte(secret)) {
@@ -194,7 +194,7 @@ func TestEpochRotation(t *testing.T) {
 func TestInvalidHistoryConfigRefuses(t *testing.T) {
 	p := guard.New(guard.Options{})
 	defer p.Shutdown()
-	cfg := "data_dir: " + t.TempDir() + "\nhistory: {store: sqlite, epoch: \"../x\"}\n"
+	cfg := "data_dir: " + t.TempDir() + "\n" + ruleSets(t) + "history: {store: sqlite, epoch: \"../x\"}\n"
 	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	if p.Status().Ready {
 		t.Fatal("bad epoch accepted")

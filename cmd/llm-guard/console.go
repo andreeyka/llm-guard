@@ -1,43 +1,40 @@
 package main
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/alerts"
-	"github.com/andreeyka/llm-guard/console/evaluation"
 	"github.com/andreeyka/llm-guard/console/inspector"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulehistory"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/portal"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
 	"llm-guard/internal/securefs"
 )
 
-// consoleParts are what the proxy hands to the console module: the journal
-// and its writer, the rule history, rule control and the alert detector.
+// consoleParts are what the proxy hands to the console: the journal and its
+// writer, the policy control plane and the alert detector.
 type consoleParts struct {
 	store    *journal.Store
 	writer   *journal.Writer
-	history  *rulehistory.Store
-	rules    *rulesmgr.Manager
+	policy   *policyctl.Controller
 	detector *alerts.Detector
-	costs    func() rulesmgr.Costs
-	policy   func() string
 }
+
+// consoleInstance is the instance ID of the proxy's L console.
+const consoleInstance = "local"
 
 // consoleKey is the credential of the L console. Model L requires it in every
 // mode, loopback included: LLM_GUARD_ADMIN_KEY when set (public mode requires
@@ -81,9 +78,10 @@ func consoleKey(admin *access.Key, project []byte, keyPath string, stderr io.Wri
 }
 
 // consolePortal assembles the L portal of the proxy on admin.listen: the
-// legacy /api/v1 transport and the viewer, always behind the console key.
-func consolePortal(cfg config.Config, pub *public, key access.Key, c consoleParts) http.Handler {
-	reader := inspector.WithCatalog(c.store, c.rules)
+// same console/portal and services the CLIProxyAPI plugin serves (Portal
+// API v2 under /api/, the viewer under /), always behind the console key.
+func consolePortal(cfg config.Config, pub *public, key access.Key, c consoleParts) (http.Handler, error) {
+	var reader inspector.Reader = c.store
 	if !cfg.Journal.StoreOriginals {
 		reader = inspector.PrivateView{Reader: reader}
 	}
@@ -93,41 +91,34 @@ func consolePortal(cfg config.Config, pub *public, key access.Key, c consolePart
 	status := func() inspector.Status {
 		s := inspector.Status{StoreOriginals: cfg.Journal.StoreOriginals, StoreBodies: cfg.Journal.StoreBodies,
 			RetentionSeconds: int64(time.Duration(cfg.Journal.TTL).Seconds()), BodyLimitBytes: journal.BodyLimit,
-			Dropped: c.writer.Dropped(), DiskBytes: c.store.DiskBytes(), JournalMaintenanceError: c.store.MaintenanceError(), ConsoleAuth: true, PolicyRevision: c.policy()}
+			Dropped: c.writer.Dropped(), DiskBytes: c.store.DiskBytes(), JournalMaintenanceError: c.store.MaintenanceError(), ConsoleAuth: true}
 		if pub != nil && pub.acme != nil {
 			s.TLS = pub.acme.Status()
 		}
 		return s
 	}
-	opts := []inspector.Option{inspector.WithAlerts(c.detector.Snapshot), inspector.WithRuleStatus(c.rules.Status), inspector.WithPackPreview(c.rules.PreviewPack),
-		inspector.WithExceptions(c.rules.Exceptions), inspector.WithRuleHistory(c.history), inspector.WithRuleCosts(c.costs),
-		inspector.WithAnalytics(c.store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies), inspector.WithEvaluation(evaluationService()), inspector.WithSnapshots(c.rules.Snapshot)}
-	if cfg.Rules.Console == config.RulesConsoleWrite {
-		opts = append(opts, inspector.WithRuleControl(c.rules), inspector.WithRulePromotion(cfg.Rules.Promote && cfg.Rules.Remote == nil))
+	transport := console.UITransportConfig{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: consoleInstance}, BasePath: "/api/", AssetBasePath: "/",
+		Model: console.ModelL, Updates: console.UpdatePoll, PollIntervalMS: 5000}
+	svc := inspector.NewServices(consoleInstance, policyctl.HostMITMProxy, reader, status, inspector.WithAlerts(c.detector.Snapshot),
+		inspector.WithAnalytics(c.store, cfg.Journal.StoreOriginals, cfg.Journal.StoreBodies), inspector.WithPolicy(c.policy), inspector.WithTransport(transport))
+	scheme := "http"
+	if pub != nil {
+		scheme = "https"
 	}
-	portal := inspector.NewHandler(reader, status, opts...)
-	handler := inspector.RequireKey(portal, key, time.Now)
-	if pub == nil {
-		return handler
-	}
-	return withCADownload(handler, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem"))
-}
-
-// evaluationService gives the console an engine for its isolated analyses
-// (editor samples, examples, snippets, backtests). Evaluate takes the policy
-// per call, so this engine's own policy is only a placeholder; observe mode
-// needs no marker keys. If the engine cannot start, the analyses report not
-// implemented and the rest of the console keeps working.
-func evaluationService() *evaluation.Service {
-	ctx := context.Background()
-	policy, err := engine.Compile(ctx, engine.PolicySpec{Mode: engine.ObserveMode, Budget: engine.DefaultBudget()})
-	var e *engine.Engine
-	if err == nil {
-		e, err = engine.New(policy, engine.Options{}, engine.Dependencies{})
-	}
+	// The console key is one shared administrator credential: it vouches
+	// for "the holder of the console key", with every scope of the L console.
+	p, err := portal.New(portal.Config{Transport: transport, Service: svc, ListenerURL: scheme + "://" + cfg.Admin.Listen + "/",
+		Local: console.LocalIdentity{Credential: key, Subject: inspector.KeySubject, InstanceID: consoleInstance,
+			Grants: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit, console.ScopePromote}}})
 	if err != nil {
-		slog.Info("console rule evaluation unavailable", "reason", err)
-		return evaluation.New(nil, engine.Compile)
+		return nil, err
 	}
-	return evaluation.New(e, engine.Compile)
+	if pub == nil {
+		return p, nil
+	}
+	hsts := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		p.ServeHTTP(w, r)
+	})
+	return withCADownload(hsts, filepath.Join(cfg.CADir, "mitmproxy-ca-cert.pem")), nil
 }

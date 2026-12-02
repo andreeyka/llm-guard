@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"github.com/andreeyka/llm-guard/console/alerts"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"gopkg.in/yaml.v3"
 	"io"
 	"llm-guard/internal/access"
 	"llm-guard/internal/config"
@@ -24,8 +25,37 @@ import (
 	"time"
 )
 
-// Exercise the CLI's signal handler and an existing server-side conversation.
-func TestCLIReloadRetainsHistory(t *testing.T) {
+// ruleSetsConfig is the data_dir and rulesets section of a test
+// configuration: the reference catalog as local rule-sets.
+func ruleSetsConfig(t *testing.T, dir string) string {
+	t.Helper()
+	subs, err := policyctltest.WriteBuiltin(filepath.Join(dir, "rulesets-src"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := yaml.Marshal(map[string]any{"data_dir": filepath.Join(dir, "data"), "rulesets": subs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+		t.Skipf("loopback unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// A console edit (a custom rule saved through the L portal) reaches the
+// running proxy at once and keeps an existing server-side conversation.
+func TestCLIPolicyEditRetainsHistory(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("loopback unavailable: %v", err)
@@ -35,18 +65,17 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	}
 	addr := listener.Addr().String()
 	listener.Close()
+	admin := freeAddress(t)
 	dir := t.TempDir()
-	rules := filepath.Join(dir, "rules.d")
-	if err := os.Mkdir(rules, 0700); err != nil {
-		t.Fatal(err)
-	}
 	file := filepath.Join(dir, "config.yaml")
-	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\nrules: {extra_dir: %s}\n", addr, filepath.Join(dir, "ca"), rules)
-	cfg += fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: '127.0.0.1:0'}\n", filepath.Join(dir, "journal"))
+	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\n", addr, filepath.Join(dir, "ca"))
+	cfg += fmt.Sprintf("journal: {dir: %s}\nadmin: {listen: %q}\n", filepath.Join(dir, "journal"), admin)
+	cfg += ruleSetsConfig(t, dir)
 	if err := os.WriteFile(file, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LLM_GUARD_PROJECT_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("LLM_GUARD_ADMIN_KEY", testAdminKey)
 
 	received := make(chan string, 1)
 	var originalMarker atomic.Value
@@ -131,12 +160,22 @@ func TestCLIReloadRetainsHistory(t *testing.T) {
 	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "[dlp:login:") {
 		t.Fatal("email reached upstream", sent)
 	}
-	rule := "version: 2\nrules:\n  - {id: lab-ticket, category: PII, action: enforce, pattern: 'TICKET[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n"
-	if e := os.WriteFile(filepath.Join(rules, "local.yaml"), []byte(rule), 0600); e != nil {
+	rule := `{"schema":1,"instance_id":"local","expected_revision":1,"note":{"reason":"test"},"rule":{"id":"lab_ticket","category":"PII","action":"enforce",` +
+		`"recipe":{"kind":"token_prefix","entity_type":"asset_id","token_prefix":{"prefixes":["TICKET"],"charset":"digits","min_len":1}}}}`
+	edit, e := http.NewRequest(http.MethodPut, "http://"+admin+"/api/custom-rule", strings.NewReader(rule))
+	if e != nil {
 		t.Fatal(e)
 	}
-	if e := syscall.Kill(os.Getpid(), syscall.SIGHUP); e != nil {
+	edit.Header.Set("Content-Type", "application/json")
+	edit.Header.Set("Authorization", "Bearer "+testAdminKey)
+	res, e := http.DefaultClient.Do(edit)
+	if e != nil {
 		t.Fatal(e)
+	}
+	answer, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(answer), `"revision":2`) {
+		t.Fatalf("console edit: %d %s", res.StatusCode, answer)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
@@ -166,13 +205,10 @@ func TestCLIWithoutJournal(t *testing.T) {
 	}
 	addr, admin := free(), free()
 	dir := t.TempDir()
-	journalDir, rules := filepath.Join(dir, "journal"), filepath.Join(dir, "rules.d")
-	if err := os.Mkdir(rules, 0700); err != nil {
-		t.Fatal(err)
-	}
+	journalDir := filepath.Join(dir, "journal")
 	file := filepath.Join(dir, "config.yaml")
-	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\nrules: {extra_dir: %s}\njournal: {enabled: false, dir: %s}\nadmin: {listen: %q}\n",
-		addr, filepath.Join(dir, "ca"), rules, journalDir, admin)
+	cfg := fmt.Sprintf("listen: %s\nca_dir: %s\ntrusted_client: local\njournal: {enabled: false, dir: %s}\nadmin: {listen: %q}\n",
+		addr, filepath.Join(dir, "ca"), journalDir, admin) + ruleSetsConfig(t, dir)
 	if err := os.WriteFile(file, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +262,7 @@ func TestCADownload(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/status?schema=1&instance_id=local", nil))
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/status?schema=1&instance_id=local", nil))
 	if w.Code != 404 {
 		t.Fatal("other paths must reach the viewer", w.Code)
 	}
@@ -265,7 +301,8 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 		t.Fatal("LLM_GUARD_ADMIN_KEY is not used in local mode")
 	}
 
-	cfg, err := config.Read(strings.NewReader("rules: {console: write}\n"))
+	dir := t.TempDir()
+	cfg, err := config.Read(strings.NewReader(ruleSetsConfig(t, dir)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,13 +313,20 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	defer store.Close()
 	writer := journal.NewWriter(store, true, true)
 	defer writer.Close()
-	rules, err := rulesmgr.New(t.TempDir(), false)
+	catalog, err := loadEndpoints(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := consolePortal(cfg, nil, key, consoleParts{store: store, writer: writer, rules: rules, detector: alerts.New(alerts.DefaultConfig(), time.Now), costs: func() rulesmgr.Costs { return rulesmgr.Costs{} },
-		policy: func() string { return "policy-revision" }})
-	for _, path := range []string{"/api/v1/status", "/api/v1/flows", "/api/v1/rules"} {
+	ctl, err := openPolicy(t.Context(), cfg, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctl.Close()
+	h, err := consolePortal(cfg, nil, key, consoleParts{store: store, writer: writer, policy: ctl, detector: alerts.New(alerts.DefaultConfig(), time.Now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/status", "/api/flows", "/api/rules", "/api/policy"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)
 		r.RemoteAddr = "127.0.0.1:50000"
@@ -292,14 +336,24 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "/api/v1/status?schema=1&instance_id=local", nil)
+	r := httptest.NewRequest("GET", "/api/status?schema=1&instance_id=local", nil)
 	r.Header.Set("Authorization", "Bearer "+shown)
 	h.ServeHTTP(w, r)
-	// Status names both revisions: the rule source one mutations compare and
-	// the engine policy one journal flows record.
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":1`) || !strings.Contains(w.Body.String(), `"policy_revision":"policy-revision"`) ||
-		!strings.Contains(w.Body.String(), `"revision":"`+rules.Snapshot().Revision+`"`) {
+	// Status names both revisions: the policy store one mutations compare
+	// and the engine policy one journal flows record.
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":1`) || !strings.Contains(w.Body.String(), `"policy_revision":1`) ||
+		!strings.Contains(w.Body.String(), `"compiled_revision":"`+string(ctl.Current().DefaultPolicy.Revision())+`"`) ||
+		!strings.Contains(w.Body.String(), `"host_kind":"mitmproxy"`) || !strings.Contains(w.Body.String(), `"rule_control":true`) {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/v1/status", "/api/v1/flows"} {
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", "Bearer "+shown)
+		h.ServeHTTP(w, r)
+		if w.Code != 404 {
+			t.Fatalf("legacy %s answered %d", path, w.Code)
+		}
 	}
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))

@@ -6,91 +6,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
-const brokenCandidate = "rules: {layers: [{name: broken, yaml: 'rules: [ {id: x'}]}\n"
-const localRule = "version: 2\nrules:\n  - id: local-foo\n    category: PII\n    action: enforce\n    pattern: 'LOCALFOO[0-9]+'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: asset_id}}]}\n"
+// brokenCandidate is a configuration whose policy does not compile: a work
+// budget with a hard cap below its base.
+const brokenCandidate = "limits: {budget: {scan_bytes: {base: 4096, hard_cap: 16}}}\n"
 
-func addDiskRule(t *testing.T, h *harness) {
-	t.Helper()
-	dir := filepath.Join(h.dataDir, "rules")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "extra.yaml"), []byte(localRule), 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func historyCount(t *testing.T, r *realEngine) int {
-	t.Helper()
-	page, err := r.ruleHistory.List(context.Background(), "", 1000, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(page.Items)
-}
-
-func TestReconfigureRejectedLeavesNoRulesTrace(t *testing.T) {
-	for _, expired := range []bool{false, true} {
-		t.Run(map[bool]string{false: "disk", true: "expired"}[expired], func(t *testing.T) {
-			h := newRealHarness(t, "")
-			prev := h.p.runtime()
-			r := prev.eng.(*realEngine)
-			snap, st, rev := r.rules.Snapshot(), r.rules.Status(), r.Status().Revision
-			control, problem := r.ControlStatus()
-			count := historyCount(t, r)
-			addDiskRule(t, h)
-			path := filepath.Join(h.dataDir, "rules", rulesmgr.RulesFile)
-			var before []byte
-			if expired {
-				before = []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
-				if err := os.WriteFile(path, before, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			h.register(brokenCandidate)
-			if h.p.runtime() != prev {
-				t.Error("rejected candidate replaced runtime")
-			}
-			if r.rules.Snapshot() != snap {
-				t.Error("rejected candidate published rules")
-			}
-			after := r.rules.Status()
-			if st.Revision != after.Revision || st.LoadedAt != after.LoadedAt || st.AttemptAt != after.AttemptAt || !reflect.DeepEqual(st.Error, after.Error) {
-				t.Error("rejected candidate changed load status")
-			}
-			c, p := r.ControlStatus()
-			if c != control || p != problem || r.Status().Revision != rev {
-				t.Error("rejected candidate changed engine status")
-			}
-			if historyCount(t, r) != count {
-				t.Error("rejected candidate wrote history")
-			}
-			raw, _ := os.ReadFile(path)
-			if string(raw) != string(before) {
-				t.Error("rejected candidate wrote console rules")
-			}
-			if h.p.counters.get("reconfigure_rejected:invalid_policy") == 0 {
-				t.Error("missing rejection counter")
-			}
-			if h.p.counters.get("policy_not_applied:invalid_policy") != 0 {
-				t.Error("rejected candidate changed policy failure counter")
-			}
-		})
-	}
-}
+// Configuration-only changes that compile into another policy revision.
+const (
+	redactLike = "limits: {mask_timeout: 29s}\n"
+	maskLike   = "limits: {mask_timeout: 31s}\n"
+)
 
 func TestReconfigureRejectedLeavesNoJournal(t *testing.T) {
 	j := &countingJournal{}
@@ -121,155 +55,7 @@ func TestReconfigureRejectedLeavesNoJournal(t *testing.T) {
 	}
 }
 
-func TestReconfigureRejectedLeavesNoStartupHistory(t *testing.T) {
-	h := newRealHarness(t, "")
-	r := h.p.runtime().eng.(*realEngine)
-	count := historyCount(t, r)
-	addDiskRule(t, h)
-	before := ruleFiles(t, h.dataDir)
-	h.register("cache: {max_entries: 123, max_bytes: 1048576, ttl: 1m}\n" + brokenCandidate)
-	if historyCount(t, r) != count {
-		t.Error("rejected factory wrote startup history")
-	}
-	if !reflect.DeepEqual(before, ruleFiles(t, h.dataDir)) {
-		t.Error("rejected factory changed rule files")
-	}
-}
-
-func TestReconfigureCommitsAtomically(t *testing.T) {
-	h := newRealHarness(t, "")
-	r := h.p.runtime().eng.(*realEngine)
-	before := historyCount(t, r)
-	addDiskRule(t, h)
-	h.register("mode: redact\n")
-	rt := h.p.runtime()
-	if rt.eng != r || rt.cfg.Mode != engine.RedactMode {
-		t.Fatal("engine not reused with new config")
-	}
-	rev, problem := r.ControlStatus()
-	h.before("pl6", "openai", nil)
-	if problem != "" || rev != r.Status().Revision || rev != revisionOf(t, h, "pl6") {
-		t.Fatal("revisions differ")
-	}
-	if _, ok := r.rules.Snapshot().Rule("local-foo"); !ok {
-		t.Fatal("new disk rule missing")
-	}
-	page, err := r.ruleHistory.List(context.Background(), "", 1000, 0)
-	if err != nil || len(page.Items) != before+1 || page.Items[0].Trigger != "signal" || page.Items[0].Change != "added" {
-		t.Fatalf("history: %+v %v", page, err)
-	}
-	j := &countingJournal{}
-	_ = RegisterJournal("pl6-success", func(context.Context, JournalSpec) (Journal, error) { return j, nil })
-	h.register("mode: redact\njournal: {store: pl6-success}\n")
-	h.p.events.mu.RLock()
-	n := len(h.p.events.sinks)
-	h.p.events.mu.RUnlock()
-	if n != 1 || !h.p.journalStatus(h.p.runtime().cfg).Open {
-		t.Fatal("accepted journal missing or duplicated")
-	}
-}
-
-type observedGeneration struct {
-	mode            engine.Mode
-	control, policy engine.Revision
-	snapshot        string
-}
-
-func observeGeneration(p *Plugin) observedGeneration {
-	p.gate.Lock()
-	defer p.gate.Unlock()
-	rt := p.runtime()
-	r := rt.eng.(*realEngine)
-	rev, _ := r.ControlStatus()
-	return observedGeneration{rt.cfg.Mode, rev, r.Status().Revision, r.rules.Snapshot().Revision}
-}
-
-func TestReconfigureConcurrentObserversSeeOldOrNew(t *testing.T) {
-	h := newRealHarness(t, "")
-	addDiskRule(t, h)
-	h.register("mode: mask\n")
-	a := observeGeneration(h.p)
-	h.register("mode: redact\n")
-	b := observeGeneration(h.p)
-	stop := make(chan struct{})
-	errs := make(chan string, 4)
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				got := observeGeneration(h.p)
-				if got != a && got != b {
-					select {
-					case errs <- fmt.Sprintf("mixed generation: %+v", got):
-					default:
-					}
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
-		}()
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			rt, code := h.p.admit()
-			if code != "" {
-				continue
-			}
-			ex, f := rt.eng.Begin(context.Background(), engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
-			if f != nil {
-				rt.release()
-				select {
-				case errs <- fmt.Sprint(f):
-				default:
-				}
-				return
-			}
-			rev := ex.(realExchange).x.Revision()
-			ex.Finish(context.Background(), engine.Delivery{})
-			rt.release()
-			if rev != a.policy && rev != b.policy {
-				select {
-				case errs <- "exchange used rejected policy":
-				default:
-				}
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	for i := range 50 {
-		raw := localRule
-		if i%3 == 2 {
-			raw = strings.Replace(raw, "LOCALFOO", "REJECTEDFOO", 1)
-		}
-		if err := os.WriteFile(filepath.Join(h.dataDir, "rules", "extra.yaml"), []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-		h.register([]string{"mode: mask\n", "mode: redact\n", brokenCandidate}[i%3])
-	}
-	close(stop)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-}
-
-// A stage barrier models a real portal request waiting for the held rules lock.
+// A stage barrier models a portal request arriving during a reconfigure.
 type barrierEngine struct {
 	*realEngine
 	entered, release chan struct{}
@@ -310,7 +96,7 @@ func TestReconfigureDoesNotDeadlockWithPortal(t *testing.T) {
 	requestEntered, requestDone := make(chan struct{}), make(chan error, 1)
 	handler := mount.guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(requestEntered)
-		err := r.rules.SetAction("email", rules.Disabled)
+		_, err := r.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, []string{"email"}, "disabled", 0)
 		requestDone <- err
 	}))
 	go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
@@ -329,8 +115,7 @@ func TestReconfigureDoesNotDeadlockWithPortal(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("portal edit blocked")
 	}
-	rule, _ := r.rules.Snapshot().Rule("email")
-	if rule.Action != rules.Disabled {
+	if rule, _ := r.ctl.Current().CatalogMeta.Rule("email"); rule.EffectiveAction != "disabled" {
 		t.Fatal("portal edit lost")
 	}
 }
@@ -339,7 +124,7 @@ func TestFactorySuccessIsAccepted(t *testing.T) {
 	h := newHarness(t, "")
 	fresh := &fakeEngine{}
 	h.p.factory = func(context.Context, Config, Resources) (Engine, error) { return fresh, nil }
-	h.register("mode: redact\n")
+	h.register(redactLike)
 	if h.p.runtime().eng != fresh {
 		t.Fatal("ready factory candidate rejected")
 	}
@@ -377,7 +162,7 @@ func TestRealEngineLazyJournalFailurePolicy(t *testing.T) {
 			if err := os.Chmod(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\njournal: {store: pl6-direct}\nfailure: {audit_required: %t}\n", dir, required)))
+			cfg, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\njournal: {store: pl6-direct}\nbootstrap: {audit_required: %t}\n", dir, required) + referenceRuleSets(t)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -394,27 +179,6 @@ func TestRealEngineLazyJournalFailurePolicy(t *testing.T) {
 			}
 		})
 	}
-}
-
-func ruleFiles(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	entries, err := os.ReadDir(filepath.Join(dir, "rules"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		// Creating the instance salt is independent of accepting a candidate.
-		if entry.IsDir() || entry.Name() == ".revision-salt" {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, "rules", entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out[entry.Name()] = string(raw)
-	}
-	return out
 }
 
 type compilePanicContext struct{ context.Context }
@@ -466,7 +230,7 @@ func TestReconfigurePanicReleasesLocks(t *testing.T) {
 			prev := h.p.runtime()
 			r := prev.eng.(*realEngine)
 			prev.eng = &panicReconfigureEngine{realEngine: r, commit: commit}
-			h.register("mode: redact\n")
+			h.register(redactLike)
 			if h.p.runtime() != prev || h.p.counters.get("reconfigure_rejected:engine_panic") != 1 {
 				t.Error("panic did not reject the candidate cleanly")
 			}
@@ -486,13 +250,13 @@ func TestReconfigurePanicReleasesLocks(t *testing.T) {
 			// Restore the wrapper before the next call, after the observer exits.
 			prev.eng = r
 			done := make(chan struct{})
-			spawn(nil, "test_reconfigure", func() { h.register("mode: redact\n"); close(done) })
+			spawn(nil, "test_reconfigure", func() { h.register(redactLike); close(done) })
 			select {
 			case <-done:
 			case <-time.After(3 * time.Second):
 				t.Fatal("next reconfigure blocked after panic")
 			}
-			if h.p.runtime().cfg.Mode != engine.RedactMode {
+			if h.p.runtime().cfg.Limits.MaskTimeout != 29*time.Second {
 				t.Fatal("next reconfigure was not applied")
 			}
 		})
@@ -528,125 +292,13 @@ func finishesWithin(t *testing.T, what string, f func()) {
 	}
 }
 
-func TestReconfigureStagePanicKeepsPluginUsable(t *testing.T) {
-	h := newRealHarness(t, "")
-	prev := h.p.runtime()
-	r := prev.eng.(*realEngine)
-	dir := filepath.Join(h.dataDir, "rules")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	expired := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
-	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), expired, 0600); err != nil {
-		t.Fatal(err)
-	}
-	snap := r.rules.Snapshot()
-	prev.eng = &stagePanicEngine{r}
-	h.register("mode: redact\n")
-	prev.eng = r
-	if h.p.runtime() != prev || r.rules.Snapshot() != snap || h.p.counters.get("reconfigure_rejected:engine_panic") != 1 {
-		t.Fatal("stage panic did not reject the candidate cleanly")
-	}
-	if got, _ := os.ReadFile(filepath.Join(dir, rulesmgr.RulesFile)); string(got) != string(expired) {
-		t.Fatal("stage panic left the staged console write on disk")
-	}
-	finishesWithin(t, "rules reload", func() {
-		if err := r.rules.Reload(); err != nil {
-			t.Error(err)
-		}
-	})
-	if _, ok := r.rules.Snapshot().Expires["email"]; ok {
-		t.Error("expired switch survived the reload")
-	}
-	finishesWithin(t, "portal edit", func() {
-		if err := r.rules.SetAction("github_token", rules.Disabled); err != nil {
-			t.Error(err)
-		}
-	})
-	finishesWithin(t, "next reconfigure", func() { h.register("mode: redact\n") })
-	if h.p.runtime().cfg.Mode != engine.RedactMode {
-		t.Fatal("next reconfigure was not applied")
-	}
-	finishesWithin(t, "quiesce", func() {
-		if _, err := h.p.quiesce(context.Background(), struct{}{}); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
-func TestReconfigureStageFailureKeepsConfigAvailable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("requires unprivileged filesystem permissions")
-	}
-	h := newRealHarness(t, "")
-	r := h.p.runtime().eng.(*realEngine)
-	snapshot := r.rules.Snapshot()
-	count := historyCount(t, r)
-	addDiskRule(t, h)
-	dir := filepath.Join(h.dataDir, "rules")
-	raw := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
-	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
-	h.register("mode: redact\n")
-	if h.p.runtime().cfg.Mode != engine.RedactMode || h.p.runtime().eng != r {
-		t.Fatal("stage failure rejected the config-only reconfigure")
-	}
-	if r.rules.Snapshot() != snapshot || historyCount(t, r) != count {
-		t.Fatal("stage fallback published disk rules or history")
-	}
-	if h.p.counters.get("rules_reload_failed") != 1 || h.p.counters.get("reconfigure_rejected:engine_unavailable") != 0 {
-		t.Fatal("stage failure was not reported as a rules reload failure")
-	}
-	policy, _, err := compilePolicy(context.Background(), h.p.runtime().cfg, snapshot)
-	if err != nil || r.Status().Revision != policy.Revision() {
-		t.Fatal("fallback policy does not match running rules", err)
-	}
-	after, err := os.ReadFile(filepath.Join(dir, rulesmgr.RulesFile))
-	if err != nil || string(after) != string(raw) {
-		t.Fatal("stage changed the console file", err)
-	}
-}
-
-func TestReconfigureExpiryCountsOnePublication(t *testing.T) {
-	h := newRealHarness(t, "")
-	dir := filepath.Join(h.dataDir, "rules")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	raw := []byte("version: 2\nrules:\n  - id: email\n    override: true\n    action: disabled\n    expires: '2000-01-01T00:00:00Z'\n")
-	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	before := h.p.counters.get("policy_published")
-	h.register("mode: redact\n")
-	if got := h.p.counters.get("policy_published") - before; got != 1 {
-		t.Fatalf("one engine publication counted %d times", got)
-	}
-	// Ordinary rules publications use the two-phase publisher, not Prepared.
-	if err := os.WriteFile(filepath.Join(dir, rulesmgr.RulesFile), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	before = h.p.counters.get("policy_published")
-	if err := h.p.Rules().Reload(); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.p.counters.get("policy_published") - before; got != 1 {
-		t.Fatalf("ordinary reload counted %d publications", got)
-	}
-}
-
 func TestReconfigureFailedFactoryPreservesSharedEngine(t *testing.T) {
 	h := newHarness(t, "")
 	prev := h.p.runtime()
 	h.p.factory = func(context.Context, Config, Resources) (Engine, error) {
 		return prev.eng, fmt.Errorf("shared factory failed")
 	}
-	h.register("mode: redact\n")
+	h.register(redactLike)
 	if h.p.runtime() != prev || h.eng.closed.Load() {
 		t.Fatal("factory failure closed the running engine")
 	}
@@ -690,10 +342,10 @@ func TestShutdownAfterInPlaceReconfigureClosesSharedEngineOnce(t *testing.T) {
 		eng := &countingCloseEngine{reuse: true}
 		p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
 		dir := t.TempDir()
-		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: mask\n"), SchemaVersion: 11}); err != nil {
+		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\n" + maskLike), SchemaVersion: 11}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\n"), SchemaVersion: 11}); err != nil {
+		if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\n" + redactLike), SchemaVersion: 11}); err != nil {
 			t.Fatal(err)
 		}
 		if !p.Shutdown() {
@@ -708,7 +360,7 @@ func TestShutdownAfterInPlaceReconfigureClosesSharedEngineOnce(t *testing.T) {
 	eng := &countingCloseEngine{reuse: true}
 	p := New(Options{Factory: func(context.Context, Config, Resources) (Engine, error) { return eng, nil }})
 	dir := t.TempDir()
-	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: mask\nlimits: {drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {mask_timeout: 31s, drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
 	// Install a dummy portalMount that stays active across the in-place reconfigure so retire(prev) blocks on <-portalIdle.
@@ -717,7 +369,7 @@ func TestShutdownAfterInPlaceReconfigureClosesSharedEngineOnce(t *testing.T) {
 	p.portalMu.Lock()
 	p.portal = pm
 	p.portalMu.Unlock()
-	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {mask_timeout: 29s, drain_timeout: 20ms, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
 	shutdownDone := make(chan bool, 1)
@@ -764,7 +416,7 @@ func TestShutdownWaitsForRetiredEngineClose(t *testing.T) {
 	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {mask_timeout: 29s, cleanup_timeout: 2s}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -812,7 +464,7 @@ func TestShutdownReturnsFalseWhenRetireExceedsCleanupTimeout(t *testing.T) {
 	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {cleanup_timeout: 30ms}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nmode: redact\nlimits: {cleanup_timeout: 30ms}\n"), SchemaVersion: 11}); err != nil {
+	if _, err := p.register(context.Background(), lifecycleRequest{ConfigYAML: []byte("data_dir: " + dir + "\nlimits: {mask_timeout: 29s, cleanup_timeout: 30ms}\n"), SchemaVersion: 11}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -854,17 +506,8 @@ func TestReconfigureRecoversFailedJournalAndRejectsAuditRequiredWhenMissing(t *t
 		t.Fatalf("unexpected startup journal status: %+v", st)
 	}
 
-	// Same-key reconfigure enabling audit_required while journal is still broken must be rejected.
-	prev := h.p.runtime()
-	h.register("journal: {store: rm13-recoverable}\nfailure: {audit_required: true}\n")
-	if h.p.runtime() != prev {
-		t.Fatal("reconfigure accepted audit_required: true with nil journal")
-	}
-	if h.p.runtime().cfg.Failure.AuditRequired || h.p.events.sync.Load() {
-		t.Fatal("audit_required enabled despite unavailable journal")
-	}
-	if h.p.counters.get("reconfigure_rejected:journal_unavailable") != 1 {
-		t.Fatalf("expected reconfigure_rejected:journal_unavailable counter, got %d", h.p.counters.get("reconfigure_rejected:journal_unavailable"))
+	if h.p.events.sync.Load() {
+		t.Fatal("audit enabled without a policy requiring it")
 	}
 
 	// Fixing permissions and reconfiguring with the exact same config must recover the journal.
@@ -877,9 +520,211 @@ func TestReconfigureRecoversFailedJournalAndRejectsAuditRequiredWhenMissing(t *t
 		t.Fatal("recovered journal handle missing")
 	}
 
-	// Now that the journal is open, enabling audit_required succeeds.
-	h.register("journal: {store: rm13-recoverable}\nfailure: {audit_required: true}\n")
-	if !h.p.runtime().cfg.Failure.AuditRequired || !h.p.events.sync.Load() || !h.p.Status().Journal.Open {
+	// Now that the journal is open, the console enables audit_required: the
+	// durable synchronous event path follows the running policy.
+	ctl := h.p.Controller()
+	sec := ctl.Current().Security
+	sec.AuditRequired = true
+	if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); err != nil {
+		t.Fatal(err)
+	}
+	if !h.p.events.sync.Load() || !h.p.Status().Journal.Open {
 		t.Fatalf("audit_required did not activate after journal recovery: %+v", h.p.Status())
 	}
+	sec.AuditRequired = false
+	if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); err != nil {
+		t.Fatal(err)
+	}
+	if h.p.events.sync.Load() {
+		t.Fatal("audit stayed on after the policy dropped it")
+	}
+}
+
+// A rejected candidate (its policy does not compile with the new settings)
+// leaves the runtime, the published bundle, the engines and policy.db as
+// they were.
+func TestReconfigureRejectedLeavesPolicyUntouched(t *testing.T) {
+	h := newRealHarness(t, "")
+	prev := h.p.runtime()
+	r := prev.eng.(*realEngine)
+	bundle, rev := r.ctl.Current(), r.Status().Revision
+	head, err := r.ctl.Store().Current(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.register(brokenCandidate)
+	if h.p.runtime() != prev || r.ctl.Current() != bundle || r.Status().Revision != rev {
+		t.Fatal("rejected candidate changed the running policy")
+	}
+	after, err := r.ctl.Store().Current(context.Background())
+	if err != nil || after.Rev != head.Rev {
+		t.Fatalf("rejected candidate wrote a policy revision: %d -> %d %v", head.Rev, after.Rev, err)
+	}
+	if h.p.counters.get("reconfigure_rejected:invalid_policy") == 0 || h.p.counters.get("policy_not_applied:invalid_policy") != 0 {
+		t.Fatal("rejection counters")
+	}
+	// A rebuilt engine (new resources) with a broken policy is rejected too.
+	h.register("cache: {max_entries: 123, max_bytes: 1048576, ttl: 1m}\n" + brokenCandidate)
+	if h.p.runtime() != prev {
+		t.Fatal("rejected factory replaced the runtime")
+	}
+}
+
+// Configuration reloads change host settings only: the policy edited in the
+// console survives them, and the new settings publish one new bundle.
+func TestReconfigureKeepsConsolePolicy(t *testing.T) {
+	h := newRealHarness(t, "")
+	r := h.p.runtime().eng.(*realEngine)
+	if _, err := r.ctl.SetMode(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "redact", "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	edited := r.ctl.Current().Revision
+	before := h.p.counters.get("policy_published")
+	// The bootstrap section only seeds an empty policy.db.
+	h.register("bootstrap: {mode: observe}\n" + maskLike)
+	rt := h.p.runtime()
+	if rt.eng != r || rt.cfg.Limits.MaskTimeout != 31*time.Second {
+		t.Fatal("engine not reused with the new settings")
+	}
+	if b := r.ctl.Current(); b.Revision != edited || b.Mode != "redact" || h.p.Status().Mode != "redact" {
+		t.Fatalf("reconfigure changed the console policy: rev %d mode %s", b.Revision, b.Mode)
+	}
+	if got := h.p.counters.get("policy_published") - before; got != 1 {
+		t.Fatalf("one settings change published %d bundles", got)
+	}
+	control, problem := r.ControlStatus()
+	h.before("pl6", "openai", nil)
+	if problem != "" || control != r.Status().Revision || control != revisionOf(t, h, "pl6") {
+		t.Fatal("revisions differ")
+	}
+	j := &countingJournal{}
+	_ = RegisterJournal("pl6-success", func(context.Context, JournalSpec) (Journal, error) { return j, nil })
+	h.register(maskLike + "journal: {store: pl6-success}\n")
+	h.p.events.mu.RLock()
+	n := len(h.p.events.sinks)
+	h.p.events.mu.RUnlock()
+	if n != 1 || !h.p.journalStatus(h.p.runtime().cfg).Open {
+		t.Fatal("accepted journal missing or duplicated")
+	}
+}
+
+type observedGeneration struct {
+	timeout time.Duration
+	control engine.Revision
+	policy  engine.Revision
+}
+
+func observeGeneration(p *Plugin) observedGeneration {
+	p.gate.Lock()
+	defer p.gate.Unlock()
+	rt := p.runtime()
+	r := rt.eng.(*realEngine)
+	rev, _ := r.ControlStatus()
+	return observedGeneration{rt.cfg.Limits.MaskTimeout, rev, r.Status().Revision}
+}
+
+func TestReconfigureConcurrentObserversSeeOldOrNew(t *testing.T) {
+	h := newRealHarness(t, "")
+	h.register(maskLike)
+	a := observeGeneration(h.p)
+	h.register(redactLike)
+	b := observeGeneration(h.p)
+	if a.policy == b.policy {
+		t.Fatal("the settings did not change the policy revision")
+	}
+	stop := make(chan struct{})
+	errs := make(chan string, 4)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if got := observeGeneration(h.p); got != a && got != b {
+					select {
+					case errs <- fmt.Sprintf("mixed generation: %+v", got):
+					default:
+					}
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			rt, code := h.p.admit()
+			if code != "" {
+				continue
+			}
+			ex, f := rt.eng.Begin(context.Background(), engine.RouteContext{}, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
+			if f != nil {
+				rt.release()
+				select {
+				case errs <- fmt.Sprint(f):
+				default:
+				}
+				return
+			}
+			rev := ex.(realExchange).x.Revision()
+			ex.Finish(context.Background(), engine.Delivery{})
+			rt.release()
+			if rev != a.policy && rev != b.policy {
+				select {
+				case errs <- "exchange used rejected policy":
+				default:
+				}
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	for i := range 30 {
+		h.register([]string{maskLike, redactLike, brokenCandidate}[i%3])
+	}
+	close(stop)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+func TestReconfigureStagePanicKeepsPluginUsable(t *testing.T) {
+	h := newRealHarness(t, "")
+	prev := h.p.runtime()
+	r := prev.eng.(*realEngine)
+	bundle := r.ctl.Current()
+	prev.eng = &stagePanicEngine{r}
+	h.register(redactLike)
+	prev.eng = r
+	if h.p.runtime() != prev || r.ctl.Current() != bundle || h.p.counters.get("reconfigure_rejected:engine_panic") != 1 {
+		t.Fatal("stage panic did not reject the candidate cleanly")
+	}
+	finishesWithin(t, "portal edit", func() {
+		if _, err := r.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, []string{"github_token"}, "disabled", 0); err != nil {
+			t.Error(err)
+		}
+	})
+	finishesWithin(t, "next reconfigure", func() { h.register(redactLike) })
+	if h.p.runtime().cfg.Limits.MaskTimeout != 29*time.Second {
+		t.Fatal("next reconfigure was not applied")
+	}
+	finishesWithin(t, "quiesce", func() {
+		if _, err := h.p.quiesce(context.Background(), struct{}{}); err != nil {
+			t.Error(err)
+		}
+	})
 }

@@ -83,7 +83,7 @@ func TestUserinfoCredentialsIsolateHistory(t *testing.T) {
 // backend, so its continuation is refused.
 func TestCredentialSourcesBindTheScope(t *testing.T) {
 	a, h := fixtureAddon(t)
-	catalog := a.current().snap.Endpoints
+	catalog := a.catalog
 	scopeOf := func(mutate func(*proxy.Flow)) engine.Scope {
 		f := flowFor("/v1/responses", "{}")
 		f.Request.Header.Del("Authorization")
@@ -158,7 +158,7 @@ func TestJournalSentRequestIsWhatWasSent(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Unsupported = policy })
+		a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.OnUnsupported = policy })
 		const original = `{"input":"ada@lab.test"}`
 		f := flowFor("/v1/responses", original)
 		f.Request.Header.Set("Content-MD5", "signed")
@@ -239,7 +239,7 @@ func TestStreamResultsCheckedAtHostBoundary(t *testing.T) {
 // action that matches the configured mode.
 func TestMaskResultsCheckedAtHostBoundary(t *testing.T) {
 	mask, _ := fixtureAddon(t)
-	observe, _ := fixtureAddon(t, func(c *config.Config) { c.Mode = "observe" })
+	observe, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.Mode = "observe" })
 	complete := engine.Coverage{Complete: true}
 	for _, tc := range []struct {
 		name string
@@ -257,7 +257,7 @@ func TestMaskResultsCheckedAtHostBoundary(t *testing.T) {
 		{"reject", mask, engine.RequestResult{Action: engine.Reject, Coverage: complete}, false},
 		{"unknown", mask, engine.RequestResult{Action: engine.RequestAction(99), Coverage: complete}, false},
 	} {
-		if got := tc.a.forwardable(tc.r); got != tc.ok {
+		if got := forwardable(tc.a.bundle().DefaultPolicy.Mode(), tc.r); got != tc.ok {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
@@ -271,7 +271,7 @@ func TestObserveWithoutFindingsIsClean(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Mode = "observe" })
+	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode = "observe" })
 	clean := startTurn(a, "/v1/responses", `{"input":"hello"}`)
 	finishJSON(t, a, clean, `{"id":"A","status":"completed","output":[]}`)
 	found := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)

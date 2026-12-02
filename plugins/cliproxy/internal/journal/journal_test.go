@@ -76,9 +76,9 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 	}
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
-	cfg := "data_dir: " + dir + "\njournal: {store: console, capture: originals, include_finding_values: true, max_body_bytes: 131072, max_findings: 512}\n"
+	cfg := "data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console, capture: originals, include_finding_values: true, max_body_bytes: 131072, max_findings: 512}\n"
 	if audit {
-		cfg += "failure: {audit_required: true}\n"
+		cfg += "bootstrap: {audit_required: true}\n"
 	}
 	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	if st := p.Status(); !st.Ready || !st.Journal.Open {
@@ -148,13 +148,21 @@ func TestJournalUnavailableKeepsTrafficUnlessAudit(t *testing.T) {
 	}
 	p := guard.New(guard.Options{Annotate: Annotate})
 	defer p.Shutdown()
-	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console}\n"), "schema_version": 11}, nil)
+	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console}\n"), "schema_version": 11}, nil)
 	if st := p.Status(); !st.Ready || st.Journal.Open || st.Journal.Fault != "journal_unavailable" {
 		t.Fatalf("%+v", st.Journal)
 	}
+	// bootstrap.audit_required seeds a new policy.db only: a fresh data_dir.
+	fresh := t.TempDir()
+	if err := os.Chmod(fresh, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fresh, "journal"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	q := guard.New(guard.Options{Annotate: Annotate})
 	defer q.Shutdown()
-	call(t, q, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console}\nfailure: {audit_required: true}\n"), "schema_version": 11}, nil)
+	call(t, q, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + fresh + "\n" + ruleSets(t) + "journal: {store: console}\nbootstrap: {audit_required: true}\n"), "schema_version": 11}, nil)
 	if q.Status().Ready {
 		t.Fatal("audit_required without a journal must refuse traffic")
 	}
@@ -171,7 +179,7 @@ func TestAuditIsDurableOnReturn(t *testing.T) {
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
 	defer p.Shutdown()
-	cfg := "data_dir: " + dir + "\njournal: {store: console}\nfailure: {audit_required: true}\n"
+	cfg := "data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console}\nbootstrap: {audit_required: true}\n"
 	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(cfg), "schema_version": 11}, nil)
 	if st := p.Status(); !st.Ready || !st.Events.Audit {
 		t.Fatalf("%+v", st)
@@ -244,7 +252,7 @@ func TestDefaultMetadataJournalKeepsFindingsStatusesAndNoPlaintext(t *testing.T)
 	}
 	p := guard.New(guard.Options{Annotate: Annotate})
 	p.SetHost(echo{})
-	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console}\n"), "schema_version": 11}, nil)
+	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console}\n"), "schema_version": 11}, nil)
 
 	run := func(id, content string) pluginapi.RequestInterceptResponse {
 		md := map[string]any{"request_id": id, "caller_scope": "scope-1", "request_path": "/v1/chat/completions"}
@@ -278,13 +286,13 @@ func TestDefaultMetadataJournalKeepsFindingsStatusesAndNoPlaintext(t *testing.T)
 	}
 
 	// Reconfigure live to max_findings: 1 and verify HitsTruncated is separate from Partial.
-	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console, max_findings: 1}\n")}, nil)
+	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console, max_findings: 1}\n")}, nil)
 	if b := run("t1", "tokens "+secret+" and ada@example.org"); b.Terminate {
 		t.Fatalf("truncated-findings request terminated: %s", b.ResponseBody)
 	}
 
 	// Reconfigure live to include_finding_values: false and verify originals are omitted.
-	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console, include_finding_values: false}\n")}, nil)
+	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\n" + ruleSets(t) + "journal: {store: console, include_finding_values: false}\n")}, nil)
 	if b := run("n1", "token "+secret); b.Terminate {
 		t.Fatalf("no-values request terminated: %s", b.ResponseBody)
 	}

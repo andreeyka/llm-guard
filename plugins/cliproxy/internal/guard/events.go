@@ -99,6 +99,17 @@ func (h *eventHub) setAudit(on bool, timeout time.Duration, concurrency int) {
 	h.sync.Store(on)
 }
 
+// setAuditOn switches the synchronous audit path, keeping its limits: the
+// running policy decides it (security.audit_required).
+func (h *eventHub) setAuditOn(on bool) {
+	h.auditMu.Lock()
+	defer h.auditMu.Unlock()
+	if h.auditSlots == nil {
+		h.auditSlots = make(chan struct{}, 1)
+	}
+	h.sync.Store(on)
+}
+
 // audit delivers an event to every sink durably within the audit deadline.
 // Must be called with h.mu read-locked.
 func (h *eventHub) audit(ctx context.Context, ev engine.Event) error {

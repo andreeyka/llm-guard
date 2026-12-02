@@ -15,11 +15,12 @@ func TestGETQueryMatchesDTO(t *testing.T) {
 		c.OpHealthStatus: c.Request{}, c.OpAlertsList: c.Request{}, c.OpJournalStats: c.Request{},
 		c.OpJournalFacets: c.Request{}, c.OpJournalFlows: c.FlowQuery{}, c.OpJournalFlow: c.FlowRequest{},
 		c.OpJournalBody: c.BodyRequest{}, c.OpJournalConversation: c.ConversationRequest{},
-		c.OpRulesCatalog: c.Request{}, c.OpJournalHits: c.HitsRequest{}, c.OpJournalRuleVersion: c.RuleVersionRequest{},
-		c.OpRulesExceptions: c.ListRequest{}, c.OpHealthRuleStatus: c.Request{}, c.OpRulesHistory: c.HistoryRequest{},
+		c.OpJournalHits: c.HitsRequest{}, c.OpJournalRuleVersion: c.RuleVersionRequest{},
 		c.OpAnalyticsRule: c.AnalyticsRequest{}, c.OpAnalyticsReport: c.Request{}, c.OpVerdictsList: c.RulePageRequest{},
-		c.OpJournalSnippet: c.SnippetRequest{}, c.OpAnalyticsCosts: c.Request{}, c.OpRulesPromotePreview: c.PromotePreviewRequest{},
-		c.OpRulesSchema: c.Request{}, c.OpRulesSource: c.RuleRequest{}, c.OpCapabilitiesGet: c.Request{}, c.OpRulesAudit: c.AuditRequest{},
+		c.OpJournalSnippet: c.SnippetRequest{}, c.OpAnalyticsCosts: c.Request{}, c.OpCapabilitiesGet: c.Request{},
+		c.OpPolicyGet: c.Request{}, c.OpPolicyRevisions: c.RevisionsRequest{}, c.OpPolicyRevisionDiff: c.RevisionDiffRequest{},
+		c.OpPolicyExport: c.Request{}, c.OpRuleSetsList: c.Request{}, c.OpRulesCatalog: c.Request{}, c.OpRulesHealth: c.RulesHealthRequest{},
+		c.OpBuilderMeta: c.Request{}, c.OpBuilderList: c.Request{}, c.OpBuilderGet: c.CustomRuleRequest{}, c.OpExceptionsList: c.Request{},
 	}
 	var fields func(reflect.Type) []string
 	fields = func(typ reflect.Type) []string {

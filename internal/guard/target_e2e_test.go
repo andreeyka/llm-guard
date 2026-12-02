@@ -55,7 +55,7 @@ func targetProvider(t *testing.T) (*httptest.Server, *atomic.Int64, *atomic.Int6
 // eager handshake; it may send TLS records, but never a refused HTTP request.
 func targetGuard(t *testing.T, provider *httptest.Server, eager bool) (string, *x509.CertPool) {
 	t.Helper()
-	a := guardWithEndpoint(t, "on_unsupported: block", &recordingProvider{Server: provider})
+	a := guardWithEndpoint(t, "bootstrap: {on_unsupported: block}", &recordingProvider{Server: provider})
 	ca := t.TempDir()
 	p, err := proxy.NewProxy(&proxy.Options{CaRootPath: ca})
 	if err != nil {
@@ -264,7 +264,7 @@ func TestAbsoluteHTTPSDialControl(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				a := guardWithEndpoint(t, "on_unsupported: block", &recordingProvider{Server: upstream})
+				a := guardWithEndpoint(t, "bootstrap: {on_unsupported: block}", &recordingProvider{Server: upstream})
 				p.AddAddon(a)
 				addr := serveTestProxy(t, p)
 				send := func(body string) int {

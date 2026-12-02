@@ -97,6 +97,17 @@ func (m Manifest) Validate() error {
 // against its subscription's key when it is loaded). Relative entry URLs are
 // resolved against manifestURL.
 func (m *Manager) FetchManifest(ctx context.Context, manifestURL, pubKey string) (Manifest, error) {
+	return m.FetchManifestWithToken(ctx, manifestURL, pubKey, "")
+}
+
+// FetchManifestWithToken is FetchManifest for a private source: tokenEnv
+// names the environment variable of the bearer token (see
+// Subscription.TokenEnv). Entries of the returned manifest inherit it.
+func (m *Manager) FetchManifestWithToken(ctx context.Context, manifestURL, pubKey, tokenEnv string) (Manifest, error) {
+	token, err := bearerToken(tokenEnv)
+	if err != nil {
+		return Manifest{}, err
+	}
 	if err := validHTTPURL(manifestURL); err != nil {
 		return Manifest{}, fmt.Errorf("%w: url: %v", ErrInvalidManifest, err)
 	}
@@ -104,12 +115,12 @@ func (m *Manager) FetchManifest(ctx context.Context, manifestURL, pubKey string)
 	if base.Scheme == "http" && !m.opts.AllowPlainHTTP {
 		return Manifest{}, ErrInsecureTransport
 	}
-	data, _, _, err := m.get(ctx, manifestURL, "", MaxManifestBytes)
+	data, _, _, err := m.getAuth(ctx, manifestURL, "", MaxManifestBytes, token)
 	if err != nil {
 		return Manifest{}, err
 	}
 	if pubKey != "" {
-		sig, _, _, err := m.get(ctx, manifestURL+".sig", "", MaxSignatureBytes)
+		sig, _, _, err := m.getAuth(ctx, manifestURL+".sig", "", MaxSignatureBytes, token)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("%w: %v", ErrSignature, err)
 		}
