@@ -299,6 +299,32 @@ git push origin v0.1.0 release/v0.1.0
   совместимости с Go 1.26.0–1.26.8 при `GOWORK=off`) и удаление ссылки на
   удалённый `bench-masking.sh` из `scripts/run-public.sh selftest`.
 
+## Выпуск v0.3.0 (2 декабря 2026)
+
+Переход на YAML-only rule-sets без внешнего компилятора, `.lgr` и подписей Ed25519 (PR #35, merge `cef36c5`); внешний репозиторий `example/llm-rules` (`ba25b31`) хранит только YAML-файлы (`rules/*.yaml`, `manifest.yaml`), а валидация и компиляция в память выполняются внутри `llm-guard`. Модуль `engine` не менялся и остаётся на `engine/v0.2.0`.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.2.0` (без изменений) | `09dee1a` | `h1:zDSDfTbw/YKx3SPGqk7g/rnSaji6ZQG3H65sMPlxTvc=` |
+| `console` | `console/v0.3.0` | `cef36c5` (слияние #35) | `h1:kuvFFSSM/6odQhOCh3Jb9uPkPfLjBT8gl+x7jYx0huc=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.3.0` | `6b6dd9e` | `h1:PuvTPwk0kh8VPtIM5FvqC/Vw/k6GApIyw67XCzSBs6U=` |
+| корень `llm-guard` (прокси) | `v0.3.0` | `1f9f629` | — (приложение, зависимостью не подключается) |
+
+- `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git до и после
+  публикации корневого тега `v0.3.0`; внешний модуль собирает `console/...` от
+  v0.3.0 без `replace`. Все проверки `GOWORK=off` (tidy, сборка, `vet`,
+  `go test -p 1`, acceptance) зелёные.
+- Артефакт `llm-guard-v0.3.0.so` (GitHub Release `plugins/cliproxy/v0.3.0`):
+  SHA-256 `11a07a6cff4393c1f86384aa6b408e69d6b15e385ad30f76a89a39a364de10c1`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=6b6dd9e…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- Артефакт `llm-guard-v0.3.0-linux-amd64` (GitHub Release `v0.3.0`):
+  SHA-256 `167419e9f9dd47bdfd6be518e02dadf2b1c3a4a0ce55f5f24fe8a8e87d8a54fc`;
+  Go 1.26.10 linux/amd64, `GOWORK=off`, `-trimpath`; `mod llm-guard v0.3.0`,
+  `vcs.revision=1f9f629…`, `vcs.modified=false`; `engine v0.2.0`, `console v0.3.0`.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
