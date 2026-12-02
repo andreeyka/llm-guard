@@ -171,6 +171,9 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPl
 			revision, _ := c.ControlStatus()
 			st.PolicyRevision = string(revision)
 		}
+		if real, ok := p.runtime().eng.(*realEngine); ok {
+			st.MaskStyle = real.maskStyle()
+		}
 		return st
 	}
 	// No independent rule manager is created: it would report edits that the
@@ -189,6 +192,18 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPl
 	}
 	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
 	if real, ok := p.runtime().eng.(*realEngine); ok {
+		opts = append(opts, inspector.WithMaskStyleControl(func(ctx context.Context, expected, style string) error {
+			// Reconfiguration holds mu while draining portal requests.
+			// Queueing behind it would prevent this request from draining.
+			if !p.mu.TryLock() {
+				return console.Fail(console.ErrConflict, "plugin configuration is changing")
+			}
+			defer p.mu.Unlock()
+			if p.runtime().eng != real {
+				return console.Fail(console.ErrConflict, "plugin configuration has changed")
+			}
+			return real.setMaskStyle(ctx, expected, style)
+		}))
 		svc = inspector.NewServices(c.InstanceID, "cpa", reader, status, append(opts, inspector.WithRuleHistory(real.ruleHistory), inspector.WithRuleCosts(real.RuleCosts), inspector.WithEvaluation(evaluation.New(real.e, engine.Compile)))...)
 	}
 	if p.consoleServices != nil {

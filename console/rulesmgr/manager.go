@@ -192,6 +192,14 @@ func CheckLayers(layers []rules.LayerFile) error {
 
 func (m *Manager) Snapshot() *Snapshot { return m.current.Load() }
 
+// WithCurrent serializes a host policy change against rule publications.
+// The callback must not call methods that acquire the manager lock.
+func (m *Manager) WithCurrent(apply func(*Snapshot) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return apply(m.Snapshot())
+}
+
 // Dir is the project rules directory.
 func (m *Manager) Dir() string { return m.ruleDir }
 

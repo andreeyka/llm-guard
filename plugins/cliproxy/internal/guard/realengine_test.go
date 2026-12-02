@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -429,5 +431,87 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 	_, payload, perr := h.responsesTurn("r2", "again", "resp_1", "resp_2")
 	if perr != nil || !contains(payload, secret) {
 		t.Fatalf("continuation lost after reconfigure: %v %s", perr, payload)
+	}
+}
+
+func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
+	h := newRealHarness(t, "mode: mask\nstyle: {alias_domain: aliases.example.invalid}\n")
+	r := h.p.runtime().eng.(*realEngine)
+	begin := func() realExchange {
+		t.Helper()
+		x, fault := r.Begin(t.Context(), engine.BeginRequest{
+			Scope:  engine.Scope{Tenant: "test", Client: "client"},
+			Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: "openai-chat",
+		})
+		if fault != nil {
+			t.Fatal(fault)
+		}
+		return x.(realExchange)
+	}
+	before := begin()
+	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.setMaskStyle(t.Context(), "classic", "classic"); err == nil {
+		t.Fatal("accepted stale style")
+	}
+	after := begin()
+	doc := engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`{"messages":[{"role":"user","content":"https://private.example"}]}`)}
+	for _, tc := range []struct {
+		x            realExchange
+		style, token string
+	}{
+		{before, "classic", "[dlp:domain:"},
+		{after, "enhanced", ".aliases.example.invalid"},
+	} {
+		result := tc.x.Mask(t.Context(), doc)
+		if result.Fault != nil || tc.x.MaskStyle() != tc.style || !bytes.Contains(result.Body, []byte(tc.token)) {
+			t.Fatalf("style %q: body %s, fault %v", tc.x.MaskStyle(), result.Body, result.Fault)
+		}
+		tc.x.Finish(t.Context(), engine.Delivery{Outcome: engine.DeliveryRejected})
+	}
+	if err := r.setMaskStyle(t.Context(), "enhanced", "classic"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMaskStyleSurvivesRestart(t *testing.T) {
+	h := newRealHarness(t, "mode: mask\n")
+	r := h.p.runtime().eng.(*realEngine)
+	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err != nil {
+		t.Fatal(err)
+	}
+	h.register("mode: mask\n")
+	if got := r.maskStyle(); got != "enhanced" {
+		t.Errorf("style after reconfigure = %q", got)
+	}
+	h.p.Shutdown()
+	cfg, err := ParseConfig([]byte("data_dir: " + h.dataDir + "\nmode: mask\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := NewEngine(t.Context(), cfg, Resources{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	if got := eng.(*realEngine).maskStyle(); got != "enhanced" {
+		t.Errorf("style after restart = %q", got)
+	}
+}
+
+func TestMaskStyleSaveFailureKeepsPolicy(t *testing.T) {
+	h := newRealHarness(t, "mode: mask\n")
+	r := h.p.runtime().eng.(*realEngine)
+	if err := os.Mkdir(filepath.Join(h.dataDir, maskStyleFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := r.ControlStatus()
+	if err := r.setMaskStyle(t.Context(), "classic", "enhanced"); err == nil {
+		t.Fatal("style switch succeeded without saving")
+	}
+	after, _ := r.ControlStatus()
+	if style := r.maskStyle(); before != after || style != "classic" {
+		t.Fatalf("published %s with style %q after failed save", after, style)
 	}
 }

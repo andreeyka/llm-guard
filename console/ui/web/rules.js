@@ -4,6 +4,7 @@ import { useCursorList, MoreButton } from './flows.js'
 import { FoundValue, Replacement } from './findings.js'
 import { RemoteStatus } from './rule-packs.js'
 import { consoleFile, PromoteDialog } from './rule-promote.js'
+import { can } from './transport.js'
 
 export { consoleFile }
 
@@ -302,7 +303,44 @@ function BulkBar({ selected, rows, consoleIds, onSelect, onApply, onPromote, bus
   </div>`
 }
 
-export function RuleList({ query = new URLSearchParams(), control = false, promote = false }) {
+function MaskStyle({ style, refreshStatus }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [applied, setApplied] = useState(null)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => { setApplied(null) }, [style])
+  if (!style) return null
+  if (!can('mask_style.set')) return html`<span class="chip">Стиль маскирования: ${style}</span>`
+  const current = applied || style
+  const change = async e => {
+    const next = e.currentTarget.value
+    e.currentTarget.value = current
+    setPending(true)
+    setError('')
+    setSaved(false)
+    try {
+      const result = await sendJSON('PUT', api('mask-style'), { style: next, expected_style: current })
+      setApplied(result.style)
+      setSaved(true)
+    } catch (err) {
+      setError(err.status === 409 ? 'Настройки изменились или обновляются. Повторите выбор.' : 'Не удалось сохранить стиль маскирования.')
+    } finally {
+      refreshStatus()
+      setPending(false)
+    }
+  }
+  return html`<label class="field" title="Для новых обменов. Выбор сохраняется после перезапуска.">
+    <span>Стиль маскирования</span>
+    <select value=${current} onChange=${change} disabled=${pending}>
+      <option value="classic">Classic · маркеры</option>
+      <option value="enhanced">Enhanced · вымышленные значения</option>
+    </select>
+    ${error && html`<span class="warn" role="alert">${error}</span>`}
+    <span class="small muted" role="status">${pending ? 'Применяю…' : saved ? 'Применено для новых обменов.' : ''}</span>
+  </label>`
+}
+
+export function RuleList({ query = new URLSearchParams(), control = false, promote = false, maskStyle, refreshStatus }) {
   const [tick, setTick] = useState(0)
   const rules = useFetch(api('rules'), tick)
   const [busy, setBusy] = useState({})
@@ -383,6 +421,7 @@ export function RuleList({ query = new URLSearchParams(), control = false, promo
       <h1 class="toolbar-title">Правила</h1>
       ${rules.data && html`<${Summary} rules=${all}/>`}
       <span class="spacer"></span>
+      <${MaskStyle} style=${maskStyle} refreshStatus=${refreshStatus}/>
       ${rules.data && html`<span class=${'chip mode' + (control ? ' write' : '')} title=${control ? 'rules.console: write — правила можно включать и выключать прямо здесь' : lockedTitle}>
         ${control ? 'Переключение разрешено' : 'Только просмотр'}</span>`}
       <button type="button" class="btn" onClick=${() => setTick(t => t + 1)} disabled=${rules.loading} title="Загрузить свежие счётчики">Обновить</button>

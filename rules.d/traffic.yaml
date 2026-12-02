@@ -1,0 +1,40 @@
+version: 2
+rules:
+  - id: bare_domain
+    override: true
+    action: enforce
+    # Cover .ru and related zones, including the ASCII forms of .рф and .рус.
+    pattern: '(?:[\p{L}0-9][\p{L}0-9-]*\.)+(?:ru|su|рф|рус|xn--p1ai|xn--p1acf)'
+    examples:
+      match: ['jira.dummy.ru', 'JIRASM.DUMMY.RU.', 'служба.рф', 'сайт.рус', 'mirror.su', 'portal.xn--p1ai', 'portal.xn--p1acf']
+      skip: ['claude.ai', 'CLAUDE.md', 'json.py', 'review.findings.map', 'UBF8T346G9.Office', 'jira.dummy.ru.example', 'foo.dummy.ru_2']
+
+  - id: shell_user_dns
+    override: true
+    # A digit-only host in an unqualified user@host is typically a package version.
+    allowlist: ['@[0-9]+$']
+    examples:
+      match: ['ada@node', 'ada@node2:22']
+      skip: ['react@18', 'react@18.3.1']
+
+  - id: username_handle
+    override: true
+    # These spellings occur as template placeholders, a CSS at-rule or a package scope.
+    allowlist: ['^(?:user|media|name|human|reviewer|types)$']
+    examples:
+      match: ['ping @ada']
+      skip: ['@user', '@media', '@name', '@human', '@reviewer', '@types/node']
+
+exceptions:
+  - pattern: '(?i)^https?://(?:[^/?#]+@)?claude\.ai\.?(?::[0-9]{1,5})?(?:[/?#]|$)'
+    rules: [uri_components]
+    types: [domain_name]
+    note: 'Публичный хост Claude в HTTP(S) URL'
+  - pattern: '(?i)^claude\.ai\.?:[0-9]{1,5}$'
+    rules: [explicit_host_port]
+    types: [domain_name]
+    note: 'Публичный хост Claude в паре хост:порт'
+  - pattern: '(?i)@claude\.ai$'
+    rules: [email]
+    types: [domain_name]
+    note: 'Публичный домен Claude после @, включая URL с учётными данными'

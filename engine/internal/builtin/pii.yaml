@@ -1290,6 +1290,11 @@ rules:
       flags: [IGNORECASE]
       boundary: dns
       checks: [public_dns_name]
+      allowlist:
+        # Markdown, plain text and lightweight markup.
+        - '(?i)\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|tex|log)$'
+        # Word processor documents, PDF, e-books and plain-text tables.
+        - '(?i)\.(?:doc|docx|docm|odt|rtf|pdf|epub|csv|tsv)$'
       layout: {value: $match, parts: [{hide: {capture: $value, type: domain_name}}]}
     - id: username_handle
       category: PII

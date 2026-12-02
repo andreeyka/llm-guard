@@ -161,7 +161,7 @@ export async function request(method, address, input, signal, label = '') {
   if (path === 'rule-promote' && query.id) { query.rules = query.id; delete query.id }
   const b = { ...(input || {}) }, rule = query.rule
   if (method !== 'GET') {
-    const mutation = !['rule-drafts', 'rule-drafts/backtest', 'rule-validate', 'rule-examples', 'rule-packs/preview'].includes(path)
+    const mutation = !['rule-drafts', 'rule-drafts/backtest', 'rule-validate', 'rule-examples', 'rule-packs/preview', 'mask-style'].includes(path)
     if (mutation) { b.expected_revision = input?.expected_revision || sources.get(rule)?.revision || revisions.get(({ 'rule-actions': 'rules', 'rule-reload': 'rule-status', 'rule-packs/apply': 'rule-packs/preview', 'rule-packs/rollback': 'rule-packs/preview' })[path] || path) || revision; b.note = { reason: b.reason || '', label }; delete b.reason }
     if (path === 'rule') { b.expected_version = b.version || (b.create ? '' : sources.get(rule)?.version || ''); delete b.version }
     if (path === 'rule-actions') { b.rules = b.ids; delete b.ids }

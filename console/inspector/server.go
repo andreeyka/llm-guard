@@ -45,6 +45,7 @@ type Status struct {
 	// PolicyRevision is the engine policy revision new exchanges use, set by
 	// the host from the same publication as the rule snapshot.
 	PolicyRevision string `json:"policy_revision,omitempty"`
+	MaskStyle      string `json:"mask_style,omitempty"`
 	// RuleControl enables the editor, switches, and patch export.
 	RuleControl bool `json:"rule_control"`
 	// RulePromote tells the viewer it may write a patch into a project file.
@@ -85,6 +86,11 @@ type RuleHistory interface {
 }
 
 type Option func(*handlers)
+
+// WithMaskStyleControl enables the host's runtime replacement style switch.
+func WithMaskStyleControl(set func(context.Context, string, string) error) Option {
+	return func(h *handlers) { h.setMaskStyle = set }
+}
 
 func WithAlerts(f func() alerts.Status) Option { return func(h *handlers) { h.alerts = f } }
 
