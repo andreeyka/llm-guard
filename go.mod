@@ -15,8 +15,8 @@ require (
 require golang.org/x/crypto v0.59.0
 
 require (
-	github.com/andreeyka/llm-guard/console v0.1.2
-	github.com/andreeyka/llm-guard/engine v0.1.1
+	github.com/andreeyka/llm-guard/console v0.2.0
+	github.com/andreeyka/llm-guard/engine v0.2.0
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da // indirect
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
