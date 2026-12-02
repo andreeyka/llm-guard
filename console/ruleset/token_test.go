@@ -9,9 +9,8 @@ import (
 )
 
 func TestTokenEnvSendsBearerAndFailsClosedWhenEmpty(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
-	r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	r.publish(t, testArtifact("1.0.0", "acme_token"))
 	seen := map[string]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Header.Get("Authorization") != "Bearer s3cret" {
@@ -22,7 +21,7 @@ func TestTokenEnvSendsBearerAndFailsClosedWhenEmpty(t *testing.T) {
 		r.ServeHTTP(w, req)
 	}))
 	defer srv.Close()
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 	sub.TokenEnv = "LLM_GUARD_TEST_RULES_TOKEN"
 	if err := sub.Validate(); err != nil {
 		t.Fatal(err)
@@ -37,11 +36,11 @@ func TestTokenEnvSendsBearerAndFailsClosedWhenEmpty(t *testing.T) {
 	if _, err := newManager(t, t.TempDir()).Load(context.Background(), []Subscription{sub}); err != nil {
 		t.Fatal(err)
 	}
-	if seen["/acme.lgr"] == "" || seen["/acme.lgr.sig"] == "" {
-		t.Fatalf("token not sent on artifact and signature: %v", seen)
+	if seen["/acme.yaml"] == "" {
+		t.Fatalf("token not sent on YAML artifact: %v", seen)
 	}
 
-	local := Subscription{ID: "x", Type: SourceLocal, Path: "x.lgr", InsecureUnsigned: true, TokenEnv: "T"}
+	local := Subscription{ID: "x", Type: SourceLocal, Path: "x.yaml", TokenEnv: "T"}
 	if local.Validate() == nil {
 		t.Fatal("a local subscription accepted token_env")
 	}

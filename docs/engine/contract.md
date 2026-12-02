@@ -137,7 +137,7 @@ Observe-правила по умолчанию best-effort: сбой observe-п�
 ## Схема правил v3
 
 Файл правил (`rules.Document`) — `version`, необязательные `wordlists` и
-`rules`. Слой rule-set (`.lgr`, рендер `console/ruleset.ToEngineLayerYAML`) и
+`rules`. Слой rule-set (YAML-набор, рендер `console/ruleset.ToEngineLayerYAML`) и
 слой консоли (`console-custom.yaml`) — такие же документы `version: 3`.
 
 ```yaml

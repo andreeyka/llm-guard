@@ -173,16 +173,16 @@ func TestACMEIPConfiguration(t *testing.T) {
 
 func TestRuleSetSubscriptions(t *testing.T) {
 	c, err := Read(strings.NewReader(`rulesets:
-  - {id: core-secrets, type: remote, url: 'https://rules.example/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: local, type: local, path: ./local.lgr, insecure_unsigned: true, enabled: true}
+  - {id: core-secrets, type: remote, url: 'https://rules.example/core-secrets.yaml', token_env: RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: local, type: local, path: ./local.yaml, enabled: true}
 `))
 	if err != nil || len(c.RuleSets) != 2 || c.RuleSets[0].UpdateInterval != 6*time.Hour || c.RuleSets[0].TokenEnv != "RULES_TOKEN" {
 		t.Fatal(c.RuleSets, err)
 	}
 	for _, bad := range []string{
-		"rulesets: [{id: x, type: remote, url: 'https://r.example/x.lgr', enabled: true}]",
-		"rulesets: [{id: x, type: local, path: a.lgr, insecure_unsigned: true}, {id: x, type: local, path: b.lgr, insecure_unsigned: true}]",
-		"rulesets: [{id: x, type: local, path: a.lgr, insecure_unsigned: true, unknown: 1}]",
+		"rulesets: [{id: x, type: remote, url: 'file:///etc/passwd', enabled: true}]",
+		"rulesets: [{id: x, type: local, path: a.yaml}, {id: x, type: local, path: b.yaml}]",
+		"rulesets: [{id: x, type: local, path: a.yaml, unknown: 1}]",
 	} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %s", bad)

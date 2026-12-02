@@ -173,7 +173,6 @@ type RuleMeta struct {
 type RuleSetMeta struct {
 	ID, Name, Version, Digest string
 	RuleCount, GroupCount     int
-	Signed                    bool
 }
 
 // Rule returns the metadata of a rule.
@@ -534,7 +533,7 @@ func catalogMeta(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 	for _, l := range loaded {
 		a := l.Artifact
 		m.RuleSets = append(m.RuleSets, RuleSetMeta{ID: a.ID, Name: a.Name, Version: a.Version, Digest: l.Digest,
-			RuleCount: len(a.Rules), GroupCount: len(a.Groups), Signed: !l.Subscription.InsecureUnsigned})
+			RuleCount: len(a.Rules), GroupCount: len(a.Groups)})
 		for _, g := range a.Groups {
 			if !groups[g.ID] {
 				groups[g.ID] = true

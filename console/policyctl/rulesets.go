@@ -20,7 +20,7 @@ func (c *Controller) RuleSetList() console.RuleSetList {
 		metas[m.ID] = m
 	}
 	for _, sub := range b.Policy.RuleSets {
-		st := console.RuleSetStatus{ID: sub.ID, Signed: !sub.InsecureUnsigned}
+		st := console.RuleSetStatus{ID: sub.ID}
 		if idx, err := c.sets.Status(sub.ID); err == nil {
 			st.Version, st.CurrentDigest, st.PreviousDigest = idx.Version, idx.CurrentDigest, idx.PreviousDigest
 			st.AvailableDigest, st.AvailableVersion, st.ETag, st.LastError = idx.AvailableDigest, idx.AvailableVersion, idx.ETag, idx.LastError
@@ -193,8 +193,8 @@ func (c *Controller) swapRuleSet(ctx context.Context, reason string, swap func()
 }
 
 // RuleSetManifest fetches a manifest so the UI can browse and subscribe.
-func (c *Controller) RuleSetManifest(ctx context.Context, url, publicKey, tokenEnv string) (console.RuleSetManifest, error) {
-	m, err := c.sets.FetchManifestWithToken(ctx, url, publicKey, tokenEnv)
+func (c *Controller) RuleSetManifest(ctx context.Context, url, tokenEnv string) (console.RuleSetManifest, error) {
+	m, err := c.sets.FetchManifest(ctx, url, tokenEnv)
 	if err != nil {
 		return console.RuleSetManifest{}, mapError(err)
 	}

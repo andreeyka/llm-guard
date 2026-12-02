@@ -21,7 +21,7 @@
   (`console.MinCPAPluginSchema`, см. «Транспорт»). Это третья, независимая версия.
 - **Документ политики** — `policystore.SchemaVersion = 1` (`schema_version` в
   `policy.db` и в экспорте `llm-guard-policy`).
-- **Формат rule-set** — `ruleset.FormatVersion = 1` (`.lgr` и `manifest.json`);
+- **Формат rule-set** — `ruleset.FormatVersion = 1` (YAML-наборы и `manifest.yaml`);
   правила внутри — схема движка `version: 3`.
 - **Схема SQLite журнала** — 5 ([journal.md](journal.md)); старая схема не
   сбрасывается, запуск останавливается.
@@ -33,7 +33,7 @@
 | `console` (корень) | DTO, сервисные интерфейсы, manifest операций `Routes`, вход (`IdentityProvider`, `Principal`, `LocalIdentity`, `TicketBroker`), ошибки |
 | `console/policyctl` | **единый control plane** каждого хоста (прокси, плагин CPA): владеет `policy.db` и кешем rule-sets, компилирует их в `CompiledBundle` (политика по умолчанию, по одной политике на маршрут, `engine.PolicyRouter`), публикует через `Publisher` хоста; `Engines` держит по движку на политику бандла |
 | `console/policystore` | документ политики времени работы `RuntimePolicy` в SQLite `policy.db`: неизменяемые ревизии, CAS, откат, экспорт/импорт, TTL-откат; профили, маршруты, рецепты конструктора (`CompileRecipe`), исключения |
-| `console/ruleset` | внешние rule-sets в стиле sing-box: артефакт `.lgr`, подпись Ed25519, `manifest.json`, кеш по содержимому с ETag, `current`/`available`/`previous`, планировщик обновлений |
+| `console/ruleset` | внешние YAML rule-sets (HTTPS с `token_env` или локальный файл/директория), `manifest.yaml`, кеш по содержимому с ETag, `current`/`available`/`previous`, планировщик обновлений |
 | `console/inspector` | `Services` — реализация всех сервисов и `UITransport.Call` поверх журнала и `policyctl`; `BearerL` (вход L) |
 | `console/portal` | адаптеры доставки: `Portal` (HTTP listener L/S и M), `CPA` (маршруты management и resource), `Listener` (TLS, drain, rebind), `Broker` (билеты и сессии S) |
 | `console/localauth` | сессия L: cookie, CSRF, same-origin |
@@ -115,16 +115,17 @@
 
 ## Rule-sets: `ruleset`
 
-`.lgr` — канонический JSON `{format: 1, id, name, version, description,
-min_engine_version, wordlists, groups[], rules[], exceptions[]}` до 16 MiB,
-подпись — соседний `.sig` (Ed25519, сырые 64 байта или base64). Подписка
-`Subscription{id, type: remote|local, url, sig_url, path, public_key,
-token_env, insecure_unsigned, update_interval, auto_apply, enabled}`;
-`public_key` обязателен, если не задан `insecure_unsigned`.
+Rule-set — YAML-документ `{format: 1, id, name, version, description,
+min_engine_version, wordlists, groups[], rules[], exceptions[]}` до 16 MiB (для
+локальных источников также принимается обычный `version: 2|3` YAML или
+директория YAML-файлов). Подписка `Subscription{id, type: remote|local, url,
+path, token_env, update_interval, auto_apply, enabled}`. Доступ к приватным
+репозиториям контролируется учётными данными Git через `token_env`
+(`Authorization: Bearer`).
 
-- **Кеш** `rulesets/<id>/<sha256>.lgr|.sig|index.json`: `current`, `previous`,
+- **Кеш** `rulesets/<id>/<sha256>.yaml|index.json`: `current`, `previous`,
   `available`, ETag, время и ошибка последней проверки. Перезапуск читает
-  проверенный кеш и работает без сети; источник запрашивается синхронно только
+  кеш и работает без сети; источник запрашивается синхронно только
   на холодном старте.
 - **`token_env`** — имя переменной окружения с bearer-токеном для всех
   запросов подписки (приватные репозитории, например
@@ -137,9 +138,9 @@ token_env, insecure_unsigned, update_interval, auto_apply, enabled}`;
   `available` (с `auto_apply` и не понижением версии — сразу в `current`).
   `PreviewUpdate` — diff правил, `ApplyUpdate(id, expected_digest)` — только
   просмотренный digest, `Rollback` меняет местами `current` и `previous`.
-- **Manifest.** `manifest.json` (`format`, `updated_at`, `public_key`,
-  `rulesets[]{id, name, version, url, sig_url, sha256, rule_count,
-  default_enabled}`) — каталог репозитория для подписки из UI.
+- **Manifest.** `manifest.yaml` (или JSON) (`format`, `updated_at`,
+  `rulesets[]{id, name, version, url, sha256, rule_count, default_enabled}`) —
+  каталог репозитория для подписки из UI.
 
 ## Общие правила wire
 
@@ -221,8 +222,8 @@ SQLite и атомарной публикацией бандла. Останов
 применения. `rulesets.apply` требует `expected_digest` просмотренного
 артефакта; `rulesets.apply` и `rulesets.rollback` меняют артефакт, а не
 документ политики, и если новый бандл не компилируется или не публикуется,
-возвращают прежний артефакт. `rulesets.manifest` читает `manifest.json`
-(с `public_key` и `token_env`) для подписки из UI.
+возвращают прежний артефакт. `rulesets.manifest` читает `manifest.yaml`
+(с `token_env`) для подписки из UI.
 
 **Каталог и здоровье.** `rules.catalog` отдаёт группы
 (`CatalogGroup{id, title, category, ruleset_id, default_action,

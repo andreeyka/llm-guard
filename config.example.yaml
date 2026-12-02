@@ -4,47 +4,43 @@
 # Configure the client to trust the public .llm-guard-ca/mitmproxy-ca-cert.pem.
 listen: 127.0.0.1:8080
 max_body_bytes: 33554432
-# Rule-sets: every rule comes from signed rule-sets (and rules made in the
-# console). They seed an empty policy.db; afterwards manage them in the console
-# (Rule-sets) or with `llm-guard rulesets`. Without an enabled rule-set that
-# loads and verifies the proxy refuses to start: there is no built-in fallback.
+# Rule-sets: every rule comes from external YAML rule-sets (and custom rules
+# made in the console). They seed an empty policy.db; afterwards manage them
+# in the console (Источники) or with `llm-guard rulesets`. Without an enabled
+# rule-set that loads and compiles the proxy refuses to start: there is no
+# built-in fallback.
 # The repository is private: export a GitHub token with read access as
-# LLM_GUARD_RULES_TOKEN. Verified artifacts are cached under data_dir, so
+# LLM_GUARD_RULES_TOKEN. Loaded YAML files are cached under data_dir, so
 # restarts work offline.
 data_dir: .llm-guard
 rulesets:
   - id: core-secrets
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/core-secrets.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-ru
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-ru.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/pii-ru.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-global
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-global.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/pii-global.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-infra-geo
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-infra-geo.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/pii-infra-geo.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: saas-gitleaks
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/saas-gitleaks.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/saas-gitleaks.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false
@@ -80,8 +76,9 @@ intercept:
   bypass: []
   sniff_body: true
 state: {session_ttl: 24h}
-# Development: a local rule-set file (`llm-guard rulesets keygen|sign|verify`):
-#   - {id: team, type: local, path: ./team.lgr, public_key: 'ed25519:...', enabled: true}
+# Development: a local YAML rule-set file or directory (`llm-guard rulesets verify`):
+#   - {id: team, type: local, path: ./rules/team.yaml, enabled: true}
+#   - {id: team-dir, type: local, path: ./rules.d, enabled: true}
 # endpoints: {extra_dir: ./endpoints.d}
 # Example endpoints.d/team.yaml (read at start):
 # endpoints:
