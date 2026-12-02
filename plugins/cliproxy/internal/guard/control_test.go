@@ -5,9 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
-	"github.com/andreeyka/llm-guard/engine/rules"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -21,18 +20,18 @@ func revisionOf(t *testing.T, h *harness, id string) engine.Revision {
 	return e.ex.(realExchange).x.Revision()
 }
 
-// The control loop: a rule edit through the rules manager (what the portal
-// does) is published to the running engine with Reload; an exchange begun
-// before keeps its revision, new exchanges get the new one.
+// The control loop: a rule edit through the control plane (what the portal
+// does) is published to the running engines; an exchange begun before keeps
+// its revision, new exchanges get the new one.
 func TestControlLoopPublishesRuleEdits(t *testing.T) {
 	h := newRealHarness(t, "")
-	manager := h.p.Rules()
-	if manager == nil {
-		t.Fatal("no rules manager")
+	ctl := h.p.Controller()
+	if ctl == nil {
+		t.Fatal("no control plane")
 	}
 	h.before("old", "openai", nil)
 	oldRev := revisionOf(t, h, "old")
-	if err := manager.SetActionsFor([]rules.RuleID{"github_token"}, rules.Disabled, 0, rulesmgr.Audit{Actor: "test"}); err != nil {
+	if _, err := ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, []string{"github_token"}, "disabled", 0); err != nil {
 		t.Fatal(err)
 	}
 	h.before("new", "openai", nil)
@@ -43,7 +42,7 @@ func TestControlLoopPublishesRuleEdits(t *testing.T) {
 	if st := h.p.Status(); st.Revision != string(newRev) || h.p.counters.get("policy_published") == 0 {
 		t.Fatalf("status: %+v", st)
 	}
-	// The edit lives in data_dir/rules and survives a reconfigure.
+	// The edit lives in data_dir/policy.db and survives a reconfigure.
 	h.register("")
 	h.before("after", "openai", nil)
 	if revisionOf(t, h, "after") != newRev {
@@ -51,9 +50,9 @@ func TestControlLoopPublishesRuleEdits(t *testing.T) {
 	}
 }
 
-// failure.audit_required needs a durable journal; it is refused otherwise.
+// bootstrap.audit_required needs a durable journal; it is refused otherwise.
 func TestAuditRequiresJournal(t *testing.T) {
-	if _, err := ParseConfig([]byte("data_dir: " + t.TempDir() + "\nfailure: {audit_required: true}\n")); err == nil {
+	if _, err := ParseConfig([]byte("data_dir: " + t.TempDir() + "\nbootstrap: {audit_required: true}\n")); err == nil {
 		t.Fatal("audit without a journal accepted")
 	}
 }
@@ -92,7 +91,7 @@ func TestAuditDeadlineRefuses(t *testing.T) {
 	if err := RegisterJournal("slow-test", func(context.Context, JournalSpec) (Journal, error) { return j, nil }); err != nil {
 		t.Fatal(err)
 	}
-	h := newRealHarness(t, "failure: {audit_required: true}\njournal: {store: slow-test, audit_timeout: 50ms, audit_concurrency: 1}\n")
+	h := newRealHarness(t, "bootstrap: {audit_required: true}\njournal: {store: slow-test, audit_timeout: 50ms, audit_concurrency: 1}\n")
 	if !h.p.Status().Events.Audit {
 		t.Fatal("audit not active")
 	}
@@ -117,7 +116,7 @@ func TestAuditDeadlineRefuses(t *testing.T) {
 // running runtime (review: the flag was set for the candidate).
 func TestRejectedReconfigureKeepsAuditMode(t *testing.T) {
 	h := newHarness(t, "")
-	h.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: relative\nfailure: {audit_required: true}\n"), "schema_version": 11}, nil)
+	h.call(pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: relative\nbootstrap: {audit_required: true}\n"), "schema_version": 11}, nil)
 	if h.p.events.sync.Load() {
 		t.Fatal("rejected config switched audit on")
 	}

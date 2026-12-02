@@ -597,20 +597,27 @@ func TestConfig(t *testing.T) {
 	if err != nil || c.Limits.MaskTimeout != 2*time.Second || c.Strict != StrictAuto || !c.FallbackEnabled() || c.budget().MaskTimeout != 2*time.Second {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "a.yaml"), []byte("rules: []"), 0o600); err != nil {
-		t.Fatal(err)
+	if c.Bootstrap.Mode != "mask" || c.Bootstrap.MaskStyle != "classic" || c.Bootstrap.ProviderCredentials != "allow" {
+		t.Fatalf("bootstrap defaults %+v", c.Bootstrap)
 	}
-	c.Rules.Layers = []LayerConfig{{Path: "a.yaml"}, {Name: "inline", YAML: "x: 1"}}
-	layers, err := c.loadLayers()
-	if err != nil || len(layers) != 2 || string(layers[0].YAML) != "rules: []" {
-		t.Fatalf("%+v %v", layers, err)
+	if sec := c.Bootstrap.Security(); sec.OnUnsupported != "block" || sec.FileOperations != "block" {
+		t.Fatalf("cliproxy security seed %+v", sec)
 	}
-	c.Rules.Layers = []LayerConfig{{Path: "../escape.yaml"}}
-	if _, err := c.loadLayers(); err == nil {
-		t.Fatal("layer escaping data_dir accepted")
+	// Settings that moved into the control plane are refused, not ignored.
+	for _, removed := range []string{"mode: observe", "rules: {layers: []}", "style: {aliases: true}", "failure: {observe_strict: true}", "provider_credentials: block"} {
+		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + removed + "\n")); err == nil || !strings.Contains(err.Error(), "removed") {
+			t.Fatalf("%s: %v", removed, err)
+		}
 	}
-	if _, err := ParseConfig([]byte("data_dir: " + dir + "\nrules: {layers: [{name: x}]}")); err == nil {
-		t.Fatal("layer without source accepted")
+	for _, bad := range []string{"bootstrap: {mode: other}", "bootstrap: {mask_style: enhanced}", "bootstrap: {provider_credentials: mask}",
+		"rulesets: [{id: x, type: remote, url: 'https://r.example/x.lgr', enabled: true}]"} {
+		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + bad + "\n")); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	c, err = ParseConfig([]byte("data_dir: " + dir + "\nrulesets: [{id: core, type: remote, url: 'https://r.example/core.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: RULES_TOKEN, enabled: true}]\nbootstrap: {mode: redact}\n"))
+	if err != nil || len(c.RuleSets) != 1 || c.Bootstrap.Mode != "redact" || len(c.Unknown) != 0 {
+		t.Fatalf("%+v %v", c, err)
 	}
 }
 
@@ -639,20 +646,17 @@ func TestMarkerKeyFile(t *testing.T) {
 func TestObserveStrictConfig(t *testing.T) {
 	dir := t.TempDir()
 	c, err := ParseConfig([]byte("data_dir: " + dir))
-	if err != nil || c.Failure.ObserveStrict {
-		t.Fatalf("default must be best-effort: %+v %v", c.Failure, err)
+	if err != nil || c.Bootstrap.ObserveStrict {
+		t.Fatalf("default must be best-effort: %+v %v", c.Bootstrap, err)
 	}
-	if c, err := ParseConfig([]byte("data_dir: " + dir + "\nfailure: {observe_strict: true}\n")); err != nil || !c.Failure.ObserveStrict {
-		t.Fatalf("%+v %v", c.Failure, err)
-	}
-	if _, err := ParseConfig([]byte("data_dir: " + dir + "\nfailure: {observe_best_effort: false}\n")); err == nil {
-		t.Fatal("removed observe_best_effort accepted silently")
+	if c, err := ParseConfig([]byte("data_dir: " + dir + "\nbootstrap: {observe_strict: true}\n")); err != nil || !c.Bootstrap.ObserveStrict || !c.Bootstrap.Security().ObserveStrict {
+		t.Fatalf("%+v %v", c.Bootstrap, err)
 	}
 }
 
 func TestUnknownKeysAndPluginIDWarnings(t *testing.T) {
-	got := unknownKeys([]byte("data_dir: /x\nenabled: true\npriority: 1\nfailure: {audit_requird: true}\nmodee: mask\nhistory: {backend: a}\n"))
-	if strings.Join(got, ",") != "failure.audit_requird,modee" {
+	got := unknownKeys([]byte("data_dir: /x\nenabled: true\npriority: 1\nbootstrap: {audit_requird: true}\nmodee: mask\nhistory: {backend: a}\n"))
+	if strings.Join(got, ",") != "bootstrap.audit_requird,modee" {
 		t.Fatalf("%v", got)
 	}
 	h := newHarness(t, "modee: mask\n")

@@ -147,7 +147,7 @@ func TestPortalTLSKeyReadOnceAndPermissions(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.StatusCode)
 	}
-	req, _ := http.NewRequest("GET", "https://"+h.p.currentPortal().listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+	req, _ := http.NewRequest("GET", "https://"+h.p.currentPortal().listener.Addr().String()+"/api/status?schema=1&instance_id=test", nil)
 	req.Header.Set("Authorization", "Bearer "+strings.Repeat("k", 32))
 	resp, err = client.Do(req)
 	if err != nil {
@@ -174,49 +174,6 @@ func TestParseConfigRejectsNegativeDurationsAndLimits(t *testing.T) {
 	}
 }
 
-func TestRulesLayerPathStaysInDataDir(t *testing.T) {
-	dir, outside := t.TempDir(), t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{filepath.Join(outside, "x.yaml"), "../x.yaml", ".", ".."} {
-		if _, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\nrules: {layers: [{path: %q}]}", dir, path))); err == nil {
-			t.Errorf("accepted %s", path)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(outside, "x.yaml"), []byte("version: 2\nrules: []\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(dir, "linked-dir")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(outside, "x.yaml"), filepath.Join(dir, "linked.yaml")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "ok.yaml"), []byte("version: 2\nrules: []\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"linked-dir/x.yaml", "linked.yaml", "ok.yaml"} {
-		c := Config{DataDir: dir, Rules: RulesConfig{Layers: []LayerConfig{{Path: path}}}}
-		_, err := c.loadLayers()
-		if (err == nil) != (path == "ok.yaml") {
-			t.Errorf("%s: %v", path, err)
-		}
-		p := New(Options{})
-		cfg, err := ParseConfig([]byte(fmt.Sprintf("data_dir: %s\nrules: {layers: [{path: %q}]}", dir, path)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		cand := p.prepareCandidate(context.Background(), cfg, p.runtime())
-		rt := cand.rt
-		if rt.ready() != (path == "ok.yaml") {
-			t.Errorf("runtime for %s: ready=%t fault=%s", path, rt.ready(), rt.fault)
-		}
-		cand.close(p)
-		p.Shutdown()
-	}
-}
-
 func pl3Config(t *testing.T) string {
 	t.Helper()
 	_ = RegisterJournal("pl3-test", func(context.Context, JournalSpec) (Journal, error) {
@@ -235,7 +192,7 @@ func TestReconfigureWithBrokenPortalKeepsRunningPortal(t *testing.T) {
 		t.Fatal(h.p.Status())
 	}
 	acceptPortalRegistration(h.p, old)
-	h.register(strings.Replace(cfg, "https://cpa.test", "http://example.com", 1) + "mode: redact\n")
+	h.register(strings.Replace(cfg, "https://cpa.test", "http://example.com", 1) + redactLike)
 	if h.p.currentPortal() != old || h.p.runtime() != rt || h.p.journal != j || h.p.Status().Revision != rev || h.p.Status().PortalFault != "" {
 		t.Errorf("rejected candidate changed running state: %+v", h.p.Status())
 	}
@@ -304,7 +261,7 @@ func testPL3Drain(t *testing.T, timeout time.Duration, force, canceledParent boo
 	m.service.replace(s, h.p.runtime())
 	result := make(chan error, 1)
 	spawn(h.p.counters.inc, "pl3-client", func() {
-		req, _ := http.NewRequest("GET", "http://"+m.listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+		req, _ := http.NewRequest("GET", "http://"+m.listener.Addr().String()+"/api/status?schema=1&instance_id=test", nil)
 		req.Header.Set("Authorization", "Bearer "+strings.Repeat("k", 32))
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
@@ -439,7 +396,7 @@ func TestPortalJournalRemainsOpenUntilInFlightHandlerFinishes(t *testing.T) {
 			reqDone := make(chan struct{})
 			spawn(h.p.counters.inc, "rh8-client", func() {
 				defer close(reqDone)
-				req, _ := http.NewRequest("GET", "http://"+m.listener.Addr().String()+"/api/v1/status?schema=1&instance_id=test", nil)
+				req, _ := http.NewRequest("GET", "http://"+m.listener.Addr().String()+"/api/status?schema=1&instance_id=test", nil)
 				req.Header.Set("Authorization", "Bearer "+strings.Repeat("k", 32))
 				resp, err := http.DefaultClient.Do(req)
 				if err == nil {

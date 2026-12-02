@@ -4,6 +4,7 @@
 package console
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -18,6 +19,9 @@ type Meta struct {
 	Schema     uint32 `json:"schema"`
 	InstanceID string `json:"instance_id"`
 }
+
+// SetMeta replaces the envelope; services stamp their responses with it.
+func (m *Meta) SetMeta(v Meta) { *m = v }
 
 type Request struct{ Meta }
 type ListRequest struct {
@@ -74,8 +78,28 @@ type ChangeNote struct {
 // expected revision is invalid, including deletes, action changes and reloads.
 type Mutation struct {
 	Meta
-	ExpectedRevision string     `json:"expected_revision"`
-	Note             ChangeNote `json:"note"`
+	ExpectedRevision RevisionRef `json:"expected_revision"`
+	Note             ChangeNote  `json:"note"`
+}
+
+// RevisionRef is a revision given as a JSON string or integer.
+type RevisionRef string
+
+func (r *RevisionRef) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		*r = RevisionRef(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	if _, err := n.Int64(); err != nil {
+		return err
+	}
+	*r = RevisionRef(n.String())
+	return nil
 }
 
 type ChangeResult struct {

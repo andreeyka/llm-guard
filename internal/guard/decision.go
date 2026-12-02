@@ -54,7 +54,7 @@ func (a *Addon) refuse(fl *flow, reason string) bool {
 	// of their own, not requests the proxy cannot mask: on_unsupported: pass
 	// does not forward them.
 	policy := reason == engine.CodeProviderCredential || reason == reasonFileOperation
-	if a.cfg.Unsupported == config.UnsupportedPass && !policy {
+	if fl.bundle.Security.OnUnsupported == config.UnsupportedPass && !policy {
 		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
 		return true
@@ -67,7 +67,7 @@ func (a *Addon) refuse(fl *flow, reason string) bool {
 // the proxy cannot read the files it carries or refers to. allow forwards it
 // unmasked and journals it as passed; block refuses it.
 func (a *Addon) fileOperation(f *proxy.Flow, fl *flow) {
-	if a.cfg.FileOperations != config.FileOperationsAllow {
+	if fl.bundle.Security.FileOperations != config.FileOperationsAllow {
 		a.unsupported(f, reasonFileOperation)
 		return
 	}

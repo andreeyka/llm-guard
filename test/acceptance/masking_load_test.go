@@ -152,7 +152,7 @@ func TestMaskingLoadTLS(t *testing.T) {
 		emit("response.output_text.done", obj{"output_index": 0, "item_id": "msg", "content_index": 0, "text": token})
 		emit("response.completed", obj{"response": responseObject("reply", "completed", []obj{})})
 	})
-	yaml := "on_unsupported: block\n" + profile
+	yaml := "bootstrap: {on_unsupported: block}\n" + profile
 	if strings.HasPrefix(rev, "published") {
 		cfg, e := os.ReadFile("../../config.example.yaml")
 		must(t, e)

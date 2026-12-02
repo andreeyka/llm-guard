@@ -15,6 +15,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"gopkg.in/yaml.v3"
 	"io"
 	"math/big"
 	"net"
@@ -171,7 +173,11 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	routes := dir(t, filepath.Join(tmp, "endpoints"))
 	config := filepath.Join(tmp, "config.yaml")
 	write(t, filepath.Join(routes, "synthetic.yaml"), "endpoints:\n  - id: test-codex\n    url: https://"+logicalHost+"/v1/responses\n    format: openai-responses\n", 0600)
-	write(t, config, fmt.Sprintf("listen: %q\nadmin: {listen: %q}\nca_dir: %q\njournal: {dir: %q, store_originals: true}\nendpoints: {extra_dir: %q}\non_unsupported: block\ntrusted_client: synthetic\n", addr, admin, ca, filepath.Join(tmp, "journal"), routes), 0600)
+	subs, e := policyctltest.WriteBuiltin(filepath.Join(tmp, "rulesets"))
+	must(t, e)
+	sets, e := yaml.Marshal(map[string]any{"data_dir": filepath.Join(tmp, "data"), "rulesets": subs})
+	must(t, e)
+	write(t, config, fmt.Sprintf("listen: %q\nadmin: {listen: %q}\nca_dir: %q\njournal: {dir: %q, store_originals: true}\nendpoints: {extra_dir: %q}\nbootstrap: {on_unsupported: block}\ntrusted_client: synthetic\n", addr, admin, ca, filepath.Join(tmp, "journal"), routes)+string(sets), 0600)
 	var key [32]byte
 	for i := range key {
 		key[i] = byte(i)
@@ -230,7 +236,7 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	eventually("guard startup timeout", func() bool { var status obj; return get("/api/v1/status", &status) })
+	eventually("guard startup timeout", func() bool { var status obj; return get("/api/status", &status) })
 	mitmCA := filepath.Join(ca, "mitmproxy-ca-cert.pem")
 	_, e = os.Stat(mitmCA)
 	must(t, e)
@@ -265,15 +271,15 @@ func TestCodexLocalExecSynthetic(t *testing.T) {
 	var flows struct {
 		Items []struct{ ID, Endpoint string }
 	}
-	eventually("two AI flows were not recorded", func() bool { return get("/api/v1/flows", &flows) && len(flows.Items) == 2 })
+	eventually("two AI flows were not recorded", func() bool { return get("/api/flows", &flows) && len(flows.Items) == 2 })
 	var toolCall, toolResult bool
 	for _, flow := range flows.Items {
 		var detail struct{ Hits []struct{ Direction string } }
 		var sent, received, client struct{ Body struct{ Text string } }
 		path := "flow=" + url.QueryEscape(flow.ID) + "&reveal=true"
-		if flow.Endpoint != "test-codex" || !get("/api/v1/flow?"+path, &detail) ||
-			!get("/api/v1/flow-body?"+path+"&kind=sent_request", &sent) || !get("/api/v1/flow-body?"+path+"&kind=received_response", &received) ||
-			!get("/api/v1/flow-body?"+path+"&kind=client_response", &client) {
+		if flow.Endpoint != "test-codex" || !get("/api/flow?"+path, &detail) ||
+			!get("/api/flow-body?"+path+"&kind=sent_request", &sent) || !get("/api/flow-body?"+path+"&kind=received_response", &received) ||
+			!get("/api/flow-body?"+path+"&kind=client_response", &client) {
 			t.Fatal("wrong journal flow", flow)
 		}
 		if strings.Contains(sent.Body.Text, reviewer) || strings.Contains(sent.Body.Text, userAddress) {

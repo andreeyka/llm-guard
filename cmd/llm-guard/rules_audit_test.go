@@ -35,7 +35,7 @@ func TestRulesAudit(t *testing.T) {
 	}
 
 	// A JSON rule set (.lgr) applied over the built-ins, reported as JSON.
-	lgr := write("extra.lgr", `{"version": 3, "rules": [
+	lgr := write("extra.lgr", `{"format": 1, "id": "tickets", "name": "Tickets", "version": "1.0.0", "rules": [
 	  {"id": "ticket_ref", "title": "Ticket reference", "group": "tickets", "category": "PII", "action": "enforce",
 	   "pattern": "TCK-[0-9]{6}", "layout": {"value": "$match", "parts": [{"hide": {"capture": "$value", "type": "asset_id"}}]},
 	   "examples": {"match": ["see TCK-123456"]}},

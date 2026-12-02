@@ -1,13 +1,10 @@
 package guard
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
 )
 
@@ -41,18 +38,9 @@ func TestFragmentSignedRequestDiscards(t *testing.T) {
 }
 
 func TestCacheCatalogReload(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "custom.yaml")
-	write := func(s string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rule := "version: 2\nrules:\n  - id: inventory\n    category: PII\n    action: enforce\n    pattern: 'INV-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
-	write(rule)
-	m, err := rulesmgr.New(dir, false)
-	if err != nil {
+	rule := `{"id":"inventory","category":"PII","action":"enforce","pattern":"INV-[0-9]+","layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"asset_id"}}]}}`
+	m := fixtureRules(t)
+	if _, err := m.SaveRule([]byte(rule), ""); err != nil {
 		t.Fatal(err)
 	}
 	a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
@@ -68,8 +56,7 @@ func TestCacheCatalogReload(t *testing.T) {
 	if first == body {
 		t.Fatal("custom rule missed")
 	}
-	write("broken: true")
-	if err = m.Reload(); err == nil || send() != first {
+	if _, err := m.SaveRule([]byte(`{"id":"inventory","override":true,"pattern":"(unclosed"}`), ""); err == nil || send() != first {
 		t.Fatal("unsuccessful reload changed the decision")
 	}
 	// The exchange pins the policy when it begins, as the body is read: a
@@ -77,8 +64,7 @@ func TestCacheCatalogReload(t *testing.T) {
 	// of the previous revision.
 	f := flowFor("/v1/responses", body)
 	a.Requestheaders(f)
-	write(strings.Replace(rule, "INV-", "NEW-", 1))
-	if err = m.Reload(); err != nil {
+	if _, err := m.SaveRule([]byte(`{"id":"inventory","override":true,"pattern":"NEW-[0-9]+"}`), ""); err != nil {
 		t.Fatal(err)
 	}
 	a.Request(f)

@@ -32,9 +32,10 @@ type entry struct {
 	ex      Exchange
 	format  wireFormat
 	op      engine.Operation
-	strict  bool     // mask happens in the executor (host-attested route)
-	routeID string   // host route attestation, checked by the executor
-	digest  [32]byte // SHA-256 of the body released by intercept_before
+	mode    engine.Mode // the mode of the policy the exchange pinned
+	strict  bool        // mask happens in the executor (host-attested route)
+	routeID string      // host route attestation, checked by the executor
+	digest  [32]byte    // SHA-256 of the body released by intercept_before
 	created time.Time
 	// annotate adds host fields to the context of every engine call of this
 	// exchange (nil: none).
