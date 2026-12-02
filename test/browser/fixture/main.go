@@ -27,6 +27,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
 	"github.com/andreeyka/llm-guard/console/portal"
+	"github.com/andreeyka/llm-guard/console/ruleset"
 	"llm-guard/internal/access"
 )
 
@@ -155,6 +156,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// A grouped rule-set: its group mixes actions (one rule observes) and
+	// mask capabilities (two rules have an alias source, one does not).
+	people, err := policyctltest.ArtifactFromYAML("people", "People", "1.0.0", []byte(peopleRules))
+	if err != nil {
+		return err
+	}
+	people.Groups = []ruleset.GroupMeta{{ID: "people", Title: "People & Logins", Category: ruleset.CategoryPII}}
+	more, err := policyctltest.WriteRuleSets(filepath.Join(dir, "rulesets-src"), people)
+	if err != nil {
+		return err
+	}
+	subs = append(subs, more...)
 	ctl, err := policyctl.Open(ctx, policyctl.Config{DataDir: filepath.Join(dir, "policy"), Bootstrap: policyctl.Bootstrap{RuleSets: subs},
 		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
 	if err != nil {
@@ -208,6 +221,41 @@ func run() error {
 	}
 	return err
 }
+
+// peopleRules is the fixture's grouped rule-set.
+const peopleRules = `version: 4
+rules:
+  - id: person_login
+    group: people
+    title: Person login
+    category: PII
+    action: enforce
+    tags: [username, shell]
+    mask: {generator: username}
+    pattern: 'login=(?P<v>[a-z]{4,20})'
+    layout: {value: v, parts: [{hide: {capture: $value, type: username}}]}
+    examples: {match: ['login=adalovelace'], skip: ['login=ab']}
+  - id: person_mail
+    group: people
+    title: Person mail
+    category: PII
+    action: enforce
+    mask: {types: {email_local_part: {generator: username}, domain_name: {generator: domain}}}
+    pattern: '(?P<local>[a-z]{3,20})@(?P<domain>people\.test)'
+    layout:
+      value: $match
+      parts:
+        - hide: {capture: local, type: email_local_part}
+        - literal: '@'
+        - hide: {capture: domain, type: domain_name}
+  - id: person_badge
+    group: people
+    title: Person badge
+    category: PII
+    action: observe
+    pattern: 'BADGE-[0-9]{6}'
+    layout: {value: $match, parts: [{hide: {capture: $value, type: national_id}}]}
+`
 
 // putDialog stores a long masked conversation and older filler exchanges that
 // exercise message batches and keyset paging of the exchange list.

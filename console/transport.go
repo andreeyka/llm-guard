@@ -186,7 +186,7 @@ func routeTable() []Route {
 		mut("PUT", OpRulesAction, "rules/action", "PolicyService.SetRuleAction", nil, edit),
 		mut("PUT", OpRulesGroupMask, "rules/group-mask", "PolicyService.SetGroupMask", nil, edit),
 		mut("PUT", OpRulesMask, "rules/mask", "PolicyService.SetRuleMask", nil, edit),
-		get(OpRulesDetail, "rule", "PolicyService.RuleDetail", q("rule"), read),
+		get(OpRulesDetail, "rule-detail", "PolicyService.RuleDetail", q("rule"), read),
 		mut("POST", OpRulesPlayground, "playground", "PolicyService.Playground", nil, read),
 		get(OpRulesHealth, "rules/health", "PolicyService.RulesHealth", q("include_disabled", "run_cost"), read),
 

@@ -11,7 +11,8 @@ import { Policy } from './policy.js'
 import { Exceptions } from './exceptions.js'
 import { Alerts } from './alerts.js'
 import { Stats } from './stats.js'
-import { GlobalModeBar } from './modebar.js'
+import { PolicyChips } from './modebar.js'
+import { Playground } from './playground.js'
 
 import { UNLOCKED, REVISION, can, transport, scopes, reveal, setReveal, isAuthenticated, isRestoring } from './transport.js'
 
@@ -47,7 +48,7 @@ function ActorSignature() {
 
 const nav = [['flows', 'Обмены'], ['policy', 'Политика и режимы'], ['rules', 'Правила'], ['rulesets', 'Источники'], ['exceptions', 'Исключения'], ['stats', 'Статистика']]
 
-function Header({ section, status, alerts, onChanged }) {
+function Header({ section, status, alerts }) {
   const s = status.data
   const c = s?.capture || {}
   return html`<header class="top">
@@ -56,7 +57,7 @@ function Header({ section, status, alerts, onChanged }) {
       ${nav.map(([id, label]) => html`<a href=${'#/' + id} aria-current=${section === id ? 'page' : null}>${label}
         ${id === 'rulesets' && s?.rulesets_updates_available > 0 && html`<span class="update-dot" title="Есть обновления"></span>`}</a>`)}
     </nav>
-    <${GlobalModeBar} status=${s} onChanged=${onChanged}/>
+    <${PolicyChips} status=${s}/>
     ${s && html`<div class="chips" aria-label="Состояние журнала">
       <span class="chip" title="Срок хранения записей">${days(c.retention_seconds)}</span>
       <span class="chip" title="Размер базы журнала на диске">${formatBytes(s.disk_bytes)}</span>
@@ -117,6 +118,8 @@ function App() {
     main = html`<${RuleSets} onChanged=${refresh}/>`
   } else if (section === 'exceptions') {
     main = html`<${Exceptions}/>`
+  } else if (section === 'playground') {
+    main = html`<${Playground} key=${query.toString()} query=${query}/>`
   } else if (section === 'rule-report') {
     main = html`<${RuleReport}/>`
   } else if (section === 'alerts') {
@@ -126,7 +129,7 @@ function App() {
   } else {
     main = html`<p class="notice" role="status">Раздел не найден. <a href=${href(['flows'])}>К обменам</a></p>`
   }
-  return html`<${Header} section=${section === 'rule-report' ? 'rules' : section || 'flows'} status=${status} alerts=${alerts} onChanged=${refresh}/><main key=${authTick}>${main}</main>`
+  return html`<${Header} section=${section === 'rule-report' || section === 'playground' ? 'rules' : section || 'flows'} status=${status} alerts=${alerts}/><main key=${authTick}>${main}</main>`
 }
 
 render(html`<${App}/>`, document.getElementById('root'))

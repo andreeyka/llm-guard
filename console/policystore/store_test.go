@@ -134,10 +134,12 @@ func TestUpdateCASAndValidation(t *testing.T) {
 
 	// Invalid policies are rejected and create nothing.
 	invalid := map[string]func(p *RuntimePolicy){
-		"mode":             func(p *RuntimePolicy) { p.GlobalMode.Mode = "yolo" },
-		"rule mask mode":   func(p *RuntimePolicy) { p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: "fancy"}} },
-		"group mask key":   func(p *RuntimePolicy) { p.GroupMasks = map[string]MaskOverride{"a b": {MaskMode: MaskAlias}} },
-		"mask restore":     func(p *RuntimePolicy) { p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: MaskAlias, RestoreMaskMode: MaskToken}} },
+		"mode":           func(p *RuntimePolicy) { p.GlobalMode.Mode = "yolo" },
+		"rule mask mode": func(p *RuntimePolicy) { p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: "fancy"}} },
+		"group mask key": func(p *RuntimePolicy) { p.GroupMasks = map[string]MaskOverride{"a b": {MaskMode: MaskAlias}} },
+		"mask restore": func(p *RuntimePolicy) {
+			p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: MaskAlias, RestoreMaskMode: MaskToken}}
+		},
 		"profile masks":    func(p *RuntimePolicy) { p.Profiles[0].GroupMasks = map[string]string{"*": "classic"} },
 		"ttl without mode": func(p *RuntimePolicy) { p.GlobalMode.ExpiresAt = ptr(time.Now()) },
 		"security":         func(p *RuntimePolicy) { p.Security.ProviderCredentials = "maybe" },

@@ -248,8 +248,7 @@ plugins:
           enabled: true
       bootstrap:                # засевает пустой policy.db; дальше этим владеет портал
         mode: mask              # mask | redact | observe
-        mask_style: classic     # classic | aliases
-        alias_domain: ""        # DNS-суффикс вымышленных доменов (aliases)
+        # group_masks: {'*': alias}  # режим маскирования групп: token | alias | redact
         provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
         observe_strict: false   # false (по умолчанию): сбой observe-правил записывается, маскирование остаётся; true — отказ
         audit_required: false   # true: каждое событие долговечно записано в журнал до продолжения обмена; требует journal.store: console
@@ -540,7 +539,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ### Единый control plane (policy.db и rule-sets)
 
-- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{mode, mask_style, alias_domain, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.mask_style: aliases`.
+- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{mode, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. Ключи `bootstrap.mask_style` и `bootstrap.alias_domain` тоже удалены: режим маскирования задаётся группам и правилам, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
 - `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
 - Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `example/llm-rules`.
 - Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным подписанным rule-set.

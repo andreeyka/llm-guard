@@ -209,6 +209,11 @@ test('shadowed rules link from the report to their winners', async ({ page }) =>
     values: 0, fingerprinted: 0, top: [], verdicts: {}, lost: 4, lost_to: [{ key: 'winner', count: 4 }],
   } }))
   await page.route('**/api/rule-costs?*', r => r.fulfill({ json: { rules: [] } }))
+  await page.route('**/api/rule-detail?*', r => {
+    const id = new URL(r.request().url()).searchParams.get('rule')
+    r.fulfill({ json: { revision: 1, rule: { ...rules.find(x => x.id === id), mask_mode: 'token', default_mask_mode: 'token', mask_modes: ['token', 'redact'], tags: [], entity_types: [] },
+      datasets: [], wordlists: [], examples: { match: [], skip: [] } } })
+  })
 
   await page.goto('/#/rule-report')
   const section = (title: string) => page.locator('.report-section').filter({ has: page.getByRole('heading', { name: new RegExp(title) }) })

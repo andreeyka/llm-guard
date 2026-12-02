@@ -146,6 +146,14 @@ export function formatTime(iso) {
   const today = new Date().toDateString() === d.toDateString()
   return { time: timeFmt.format(d), date: today ? 'сегодня' : dateFmt.format(d) }
 }
+// sentence ends text with one period: Intl short months already end in one.
+export const sentence = text => text.endsWith('.') ? text : text + '.'
+
+// plural picks the Russian form for n: plural(2, 'обмен', 'обмена', 'обменов').
+const pluralRules = new Intl.PluralRules('ru-RU')
+export function plural(n, one, few, many) {
+  return { one, few, many, other: few }[pluralRules.select(n)] ?? many
+}
 export function formatStamp(iso) {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) || d.getFullYear() < 2000 ? '—' : stampFmt.format(d)
@@ -179,15 +187,17 @@ export const modes = {
   redact: { label: 'Redact', tone: 'redact' },
   observe: { label: 'Observe', tone: 'observe' },
 }
-export function modeLabel(mode, style) {
-  if (mode === 'mask') return style === 'aliases' ? 'Mask · Aliases' : 'Mask · Classic'
-  if (mode === 'redact') return 'Redact'
-  if (mode === 'observe') return 'Observe'
-  return mode || '—'
-}
-export const modeTone = (mode, style) => mode === 'mask' ? (style === 'aliases' ? 'mask-alias' : 'mask') : mode || 'muted'
+export const modeLabel = mode => modes[mode]?.label || mode || '—'
+export const modeTone = mode => modes[mode]?.tone || 'muted'
 export const actionLabels = { enforce: 'Enforce', observe: 'Observe', disabled: 'Off' }
 export const actionTitles = { enforce: 'Маскирует', observe: 'Только наблюдение', disabled: 'Выключено' }
+export const maskModes = ['token', 'alias', 'redact']
+export const maskLabels = { token: 'Token', alias: 'Alias', redact: 'Redact' }
+export const maskTitles = {
+  token: 'Обратимый маркер [dlp:тип:id], восстанавливается в ответе',
+  alias: 'Правдоподобное значение того же вида, восстанавливается в ответе',
+  redact: 'Имя типа без восстановления: значение не возвращается',
+}
 export const ttlOptions = [[0, 'Постоянно'], [900, '15 мин'], [3600, '1 час'], [28800, '8 часов'], [86400, '24 часа']]
 export const categoryLabels = { SECRETS: 'Секреты', PII: 'PII', MIXED: 'Смешанная' }
 export const tierLabels = { structured: 'structured', vendor: 'vendor', contextual: 'contextual', generic: 'generic' }
@@ -225,25 +235,50 @@ export function ReasonField({ value, onChange, label = 'Причина (в жу�
     <input type="text" placeholder=${placeholder} value=${value} maxLength="500" onInput=${e => onChange(e.currentTarget.value)}/></label>`
 }
 
-// Segmented is a single-choice button group.
-export function Segmented({ value, options, onChange, disabled, label, small }) {
-  return html`<div class=${'segmented' + (small ? ' small' : '')} role="radiogroup" aria-label=${label}>
+// Segmented is a single-choice button group. Options are [value, label,
+// tone, title]; label names the group for assistive technology.
+export function Segmented({ value, options, onChange, disabled, label, labelledBy, small }) {
+  return html`<div class=${'segmented' + (small ? ' small' : '')} role="radiogroup" aria-label=${labelledBy ? null : label} aria-labelledby=${labelledBy}>
     ${options.map(([v, l, tone, title]) => html`<button type="button" role="radio" aria-checked=${v === value} title=${title}
       class=${tone ? 'tone-' + tone : ''} disabled=${disabled} onClick=${() => v !== value && onChange(v)}>${l}</button>`)}
   </div>`
 }
+
+// mixedLabel describes a group whose rules disagree: "16/19 Enforce".
+const mixedLabel = (counts, labels) => Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${labels[k]} ${n}`).join(' · ')
 
 export function Toggle({ checked, onChange, disabled, label, title }) {
   return html`<button type="button" role="switch" aria-checked=${!!checked} aria-label=${label} title=${title || label}
     class=${'switch' + (checked ? ' on' : '')} disabled=${disabled} onClick=${() => onChange(!checked)}><span class="knob"></span></button>`
 }
 
-// TriSwitch is the Enforce / Observe / Off action control.
-export function TriSwitch({ value, onChange, disabled, inherited }) {
-  return html`<div class=${'tri' + (inherited ? ' inherited' : '')} role="radiogroup" aria-label="Действие">
+// TriSwitch is the Enforce / Observe / Off action control. A null value is
+// a mixed group: no option is selected and mixed names the split.
+export function TriSwitch({ value, onChange, disabled, inherited, mixed, label = 'Действие' }) {
+  return html`<div class=${'tri' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
     ${['enforce', 'observe', 'disabled'].map(a => html`<button type="button" role="radio" aria-checked=${value === a}
       class=${'tri-' + a} title=${actionTitles[a]} disabled=${disabled} onClick=${() => onChange(a)}>${actionLabels[a]}</button>`)}
+    ${value == null && mixed && html`<span class="mixed-note" title="Правила группы в разных состояниях">${mixedLabel(mixed, actionLabels)}</span>`}
   </div>`
+}
+
+// MaskSwitch is the Token / Alias / Redact mask mode control. allowed lists
+// the modes the rule (or any rule of the group) supports; a null value is
+// a mixed group.
+export function MaskSwitch({ value, onChange, disabled, inherited, allowed = maskModes, mixed, label = 'Режим маскирования', hint = {} }) {
+  return html`<div class=${'tri mask' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
+    ${maskModes.map(m => html`<button type="button" role="radio" aria-checked=${value === m} class=${'mask-' + m}
+      title=${allowed.includes(m) ? maskTitles[m] : hint[m] || 'Недоступно для этого правила'} disabled=${disabled || !allowed.includes(m)}
+      onClick=${() => onChange(m)}>${maskLabels[m]}</button>`)}
+    ${value == null && mixed && html`<span class="mixed-note" title="Правила группы маскируют по-разному">${mixedLabel(mixed, maskLabels)}</span>`}
+  </div>`
+}
+
+// uniform is the value every rule of a group shares, or null when they differ.
+export function uniform(counts, total) {
+  if (!total) return null
+  const all = Object.entries(counts).find(([, n]) => n === total)
+  return all ? all[0] : null
 }
 
 // Chips edits a string list: Enter or comma adds, Backspace removes the last.
@@ -270,10 +305,18 @@ export function Chips({ value = [], onChange, placeholder = 'Добавить…
   </div>`
 }
 
-export function Field({ label, hint, error, children, wide }) {
-  return html`<label class=${'field' + (wide ? ' wide' : '') + (error ? ' invalid' : '')}><span class="field-label">${label}</span>${children}
-    ${error ? html`<small class="danger-text">${error}</small>` : hint && html`<small class="muted">${hint}</small>`}</label>`
+// Field labels one input. A group field (radio groups, check rows) is a
+// div whose children name it through labelId instead of a <label>, so a
+// click on the caption does not press the first button.
+export function Field({ label, hint, error, children, wide, group, labelId }) {
+  const cls = 'field' + (wide ? ' wide' : '') + (error ? ' invalid' : '')
+  const tail = error ? html`<small class="danger-text" role="alert">${error}</small>` : hint && html`<small class="muted">${hint}</small>`
+  return group ? html`<div class=${cls}><span class="field-label" id=${labelId}>${label}</span>${children}${tail}</div>`
+    : html`<label class=${cls}><span class="field-label">${label}</span>${children}${tail}</label>`
 }
+
+// uniqueOpts drops repeated registry entries (same id).
+export const uniqueOpts = list => opts(list).filter((o, i, all) => o.id && all.findIndex(x => x.id === o.id) === i)
 
 // Modal is a dialog over the page; Escape and the backdrop close it.
 export function Modal({ title, onClose, children, wide }) {

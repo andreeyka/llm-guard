@@ -40,10 +40,10 @@ test('M key stays in header; GET carries schema and instance_id; policy mutation
   const get = calls.at(-1)
   assert.equal(get.path, 'policy'); assert.equal(get.query.schema, '1'); assert.equal(get.query.instance_id, 'one'); assert.equal(get.init.method, 'GET')
   assert.equal(currentPolicyRevision(), 42)
-  await apiMutate('policy.mode_set', { mode: 'mask', mask_style: 'aliases', ttl_seconds: 900, reason: '  rollout  ' })
+  await apiMutate('policy.mode_set', { mode: 'observe', ttl_seconds: 900, reason: '  rollout  ' })
   const put = calls.at(-1)
   assert.equal(put.path, 'policy/mode'); assert.equal(put.init.method, 'PUT')
-  assert.deepEqual(put.body, { mode: 'mask', mask_style: 'aliases', ttl_seconds: 900, expected_revision: 42, note: { label: '', reason: 'rollout' }, schema: 1, instance_id: 'one' })
+  assert.deepEqual(put.body, { mode: 'observe', ttl_seconds: 900, expected_revision: 42, note: { label: '', reason: 'rollout' }, schema: 1, instance_id: 'one' })
   assert.equal(currentPolicyRevision(), 43)
   // Explicit expected_revision and query parameters pass through unchanged.
   await apiMutate('exceptions.delete', { id: 'x1', expected_revision: 7 }, { id: 'x1' })
