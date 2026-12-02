@@ -268,6 +268,37 @@ git push origin v0.1.0 release/v0.1.0
 - Корень (прокси) не тегирован — решение владельца (шаг 4); зависимости корня
   обновлены на `engine v0.1.1` и `console v0.1.2`.
 
+## Выпуск v0.2.0 (2 декабря 2026)
+
+Крупный выпуск: движок v3, внешние подписанные rule-set-ы (`.lgr`, Ed25519, strict fail-closed без встроенного fallback; 294 аудированных правила вынесены в `andreeyka/llm-guard-rules`), единый control plane (`console/policystore`, `console/policyctl`, Portal API v2) для обоих хостов и визуальный Web UI v2 без legacy-слоя (PR #33, merge `09dee1a`).
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.2.0` | `09dee1a` (слияние #33) | `h1:zDSDfTbw/YKx3SPGqk7g/rnSaji6ZQG3H65sMPlxTvc=` |
+| `console` | `console/v0.2.0` | `34ed3a4` | `h1:UWnRIRrCGyrpxncJlWM/jIHyeoJah+1r/2PbAJ9qVFE=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.2.0` | `e4c1412` | `h1:Oso1Xyhl2DN4QgtxAbd8JgcbhLbreIFtohcnMpV/aqE=` |
+| корень `llm-guard` (прокси) | `v0.2.0` | `901a06f` | — (приложение, зависимостью не подключается) |
+
+- `engine`, `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git до и
+  после публикации корневого тега `v0.2.0`; внешний модуль собирает
+  `console/...` от v0.2.0 без `replace`. `scripts/check-engine-module.sh` и все
+  проверки `GOWORK=off` (tidy, сборка, `vet`, `go test -p 1`, acceptance,
+  `third_party/go-mitmproxy`) зелёные.
+- Артефакт `llm-guard-v0.2.0.so` (GitHub Release `plugins/cliproxy/v0.2.0`):
+  SHA-256 `42a59f37f806da409794478963910d7bf240f72bf0ed66d369815ede5fcb7a07`;
+  Go 1.26.10 linux/amd64, `CGO_ENABLED=1`; `vcs.revision=e4c1412…`,
+  `vcs.modified=false`; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- Артефакт `llm-guard-v0.2.0-linux-amd64` (GitHub Release `v0.2.0`):
+  SHA-256 `652c547e1177d22945d26cc8dc05f06e5631f7373d1964be3508ea303109345a`;
+  Go 1.26.10 linux/amd64, `GOWORK=off`, `-trimpath`; `mod llm-guard v0.2.0`,
+  `vcs.revision=901a06f…`, `vcs.modified=false`; `engine v0.2.0`, `console v0.2.0`.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+- В релизной ветке перед тегом `v0.2.0` добавлен коммит `e3c7f18`: явный
+  `Connection: close` при `502` на `CONNECT` в `third_party/go-mitmproxy` (для
+  совместимости с Go 1.26.0–1.26.8 при `GOWORK=off`) и удаление ссылки на
+  удалённый `bench-masking.sh` из `scripts/run-public.sh selftest`.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
