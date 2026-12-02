@@ -200,6 +200,7 @@ type ExchangeState struct {
 	Partial     bool
 	Rejected    bool
 	Reason      string
+	MaskStyle   string
 	RuleSources map[string]string
 }
 
@@ -222,7 +223,14 @@ type exchangeNote struct {
 	partial  bool
 	rejected bool
 	reason   string
+	style    string
 	sources  map[string]string
+}
+
+func (n *exchangeNote) setMaskStyle(style string) {
+	n.mu.Lock()
+	n.style = style
+	n.mu.Unlock()
 }
 
 func (n *exchangeNote) setSources(s map[string]string) {
@@ -261,5 +269,5 @@ func (n *exchangeNote) snapshot() ExchangeState {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return ExchangeState{Partial: n.partial, Rejected: n.rejected, Reason: n.reason, RuleSources: n.sources}
+	return ExchangeState{Partial: n.partial, Rejected: n.rejected, Reason: n.reason, MaskStyle: n.style, RuleSources: n.sources}
 }

@@ -39,6 +39,7 @@ func bind[Req, Resp any](f func(context.Context, Req) (Resp, error)) func(contex
 func (s *Services) operations() map[console.Operation]operation {
 	calls := map[console.Operation]func(context.Context, func(any) error) (any, error){
 		console.OpHealthStatus: bind(s.Status), console.OpHealthRuleStatus: bind(s.RuleStatus), console.OpAlertsList: bind(s.Alerts),
+		console.OpMaskStyleSet:    bind(s.SetMaskStyle),
 		console.OpCapabilitiesGet: bind(s.Capabilities),
 		console.OpJournalStats:    bind(s.RequestSizeStats), console.OpJournalFacets: bind(s.Facets), console.OpJournalFlows: bind(s.Flows),
 		console.OpJournalFlow: bind(s.Flow), console.OpJournalBody: bind(s.Body), console.OpJournalConversation: bind(s.Conversation),

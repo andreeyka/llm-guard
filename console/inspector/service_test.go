@@ -877,3 +877,53 @@ func TestServicesRevisionWithoutRuleControl(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 }
+
+func TestMaskStyleControl(t *testing.T) {
+	style := "classic"
+	svc := NewServices(instance, "cpa", nil, func() Status {
+		return Status{MaskStyle: style}
+	}, WithMaskStyleControl(func(_ context.Context, expected, next string) error {
+		if expected != style {
+			return console.ErrConflict
+		}
+		style = next
+		return nil
+	}))
+	read := as(t, console.ScopeRead)
+	edit := as(t, console.ScopeRead, console.ScopeEdit)
+	req := console.MaskStyleRequest{Meta: meta, Style: "enhanced", ExpectedStyle: "classic"}
+	if _, err := svc.SetMaskStyle(read, req); !errors.Is(err, console.ErrForbidden) {
+		t.Fatalf("read-only mutation: %v", err)
+	}
+	bad := req
+	bad.Style = "other"
+	if _, err := svc.SetMaskStyle(edit, bad); !errors.Is(err, console.ErrInvalid) {
+		t.Fatalf("invalid style: %v", err)
+	}
+	if result, err := svc.SetMaskStyle(edit, req); err != nil || result.Style != "enhanced" {
+		t.Fatalf("switch: %+v, %v", result, err)
+	}
+	if _, err := svc.SetMaskStyle(edit, req); !errors.Is(err, console.ErrConflict) {
+		t.Fatalf("stale style: %v", err)
+	}
+	view, err := svc.Status(read, console.Request{Meta: meta})
+	if err != nil || view.MaskStyle != "enhanced" {
+		t.Fatalf("status: %+v, %v", view, err)
+	}
+	for _, tc := range []struct {
+		ctx  context.Context
+		want bool
+	}{{read, false}, {edit, true}} {
+		caps, err := svc.Capabilities(tc.ctx, console.Request{Meta: meta})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found bool
+		for _, op := range caps.Operations {
+			found = found || op == console.OpMaskStyleSet
+		}
+		if found != tc.want {
+			t.Fatalf("switch capability = %v, want %v", found, tc.want)
+		}
+	}
+}

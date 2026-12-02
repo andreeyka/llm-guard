@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/rulehistory"
 	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
@@ -164,6 +165,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg = withStoredMaskStyle(cfg)
 	report := res.Report
 	if report == nil {
 		report = func(string) {}
@@ -471,6 +473,7 @@ func (r *realEngine) Prepare(ctx context.Context, cfg Config) (Prepared, bool, e
 			tx.Close()
 		}
 	}()
+	cfg = withStoredMaskStyle(cfg)
 	policy, sources, err := compilePolicy(ctx, cfg, tx.Snapshot())
 	if err != nil {
 		return nil, true, err
@@ -534,6 +537,46 @@ func (r *realEngine) ControlStatus() (engine.Revision, string) {
 	return r.revision, r.problem
 }
 
+func (r *realEngine) maskStyle() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.maskStyle()
+}
+
+func (r *realEngine) setMaskStyle(ctx context.Context, expected, style string) error {
+	return r.rules.WithCurrent(func(snapshot *rulesmgr.Snapshot) error {
+		r.mu.Lock()
+		cfg := r.cfg
+		r.mu.Unlock()
+		current := cfg.maskStyle()
+		if current == "" {
+			return console.Fail(console.ErrConflict, "mask style is only available in mask mode")
+		}
+		if current != expected {
+			return console.Fail(console.ErrConflict, "mask style has changed")
+		}
+		if current == style {
+			return nil
+		}
+		cfg.Style.Aliases = style == "enhanced"
+		policy, sources, err := compilePolicy(ctx, cfg, snapshot)
+		if err != nil {
+			return err
+		}
+		if !r.e.Status().Ready {
+			return console.ErrUnavailable
+		}
+		if err := storeMaskStyle(cfg.DataDir, style); err != nil {
+			return console.Fail(console.ErrUnavailable, "cannot save mask style")
+		}
+		if err := r.publish(ctx, cfg, policy, sources); err != nil {
+			return err
+		}
+		r.report("policy_published")
+		return nil
+	})
+}
+
 func (r *realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	res := r.e.Begin(ctx, req)
 	if res.Fault != nil || res.Exchange == nil {
@@ -560,6 +603,8 @@ type realExchange struct {
 }
 
 func (r realExchange) RuleSources() map[string]string { return r.sources }
+
+func (r realExchange) MaskStyle() string { return r.x.MaskStyle() }
 
 func (r realExchange) BindBackend(ctx context.Context, b string) engine.BindingResult {
 	return r.x.BindBackend(ctx, b)

@@ -18,6 +18,21 @@ type Health interface {
 	Status(context.Context, Request) (HealthStatus, error)
 	RuleStatus(context.Context, Request) (RuleStatus, error)
 }
+
+type MaskStyleControl interface {
+	SetMaskStyle(context.Context, MaskStyleRequest) (MaskStyleResult, error)
+}
+
+type MaskStyleRequest struct {
+	Meta
+	ExpectedStyle string `json:"expected_style"`
+	Style         string `json:"style"`
+}
+
+type MaskStyleResult struct {
+	Meta
+	Style string `json:"style"`
+}
 type Capabilities interface {
 	Capabilities(context.Context, Request) (CapabilitySet, error)
 }
@@ -160,6 +175,7 @@ type HealthStatus struct {
 	// journal flows record. The two are different strings by design.
 	Revision       string        `json:"revision"`
 	PolicyRevision string        `json:"policy_revision,omitempty"`
+	MaskStyle      string        `json:"mask_style,omitempty"`
 	Healthy        bool          `json:"healthy"`
 	Capture        CapturePolicy `json:"capture"`
 	Dropped        uint64        `json:"dropped"`

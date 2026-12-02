@@ -264,11 +264,21 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	if !found {
 		t.Fatal("write service not installed")
 	}
+	beforeStyle := call("GET", "status", nil)
+	if !strings.Contains(string(beforeStyle.Body), `"mask_style":"classic"`) {
+		t.Fatal("missing initial mask style", string(beforeStyle.Body))
+	}
+	style := mustJSON(console.MaskStyleRequest{Meta: console.Meta{Schema: 1, InstanceID: "test"}, ExpectedStyle: "classic", Style: "enhanced"})
+	call("PUT", "mask-style", style)
 	before := h.p.Status().Revision
 	body := mustJSON(map[string]any{"schema": 1, "instance_id": "test", "expected_revision": h.p.Rules().Snapshot().Revision, "rules": []string{"github_token"}, "action": "disabled", "note": map[string]string{"reason": "portal integration"}})
 	call("PUT", "rule-actions", body)
 	if h.p.Status().Revision == before {
 		t.Fatal("engine did not publish portal edit")
+	}
+	afterStyle := call("GET", "status", nil)
+	if !strings.Contains(string(afterStyle.Body), `"mask_style":"enhanced"`) {
+		t.Fatal("rule edit reset the mask style", string(afterStyle.Body))
 	}
 	out = call("GET", "rule-history", nil)
 	if !strings.Contains(string(out.Body), `"subject":"cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {

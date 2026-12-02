@@ -2,6 +2,7 @@ package inspector
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -274,6 +275,7 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 	}
 	st := s.status()
 	out := console.HealthStatus{Meta: s.meta(), HostKind: s.host, APIVersion: "v1", Revision: s.revision(), PolicyRevision: visiblePolicyRevision(st.PolicyRevision, has(p, console.ScopeReveal)), Healthy: true,
+		MaskStyle: st.MaskStyle,
 		Capture: console.CapturePolicy{StoreOriginals: st.StoreOriginals, StoreBodies: st.StoreBodies, BodyLimitBytes: int64(st.BodyLimitBytes),
 			HitLimit: journal.HitLimit, HitDetailLimitBytes: journal.BodyLimit, RetentionSeconds: st.RetentionSeconds},
 		Dropped: st.Dropped, DiskBytes: st.DiskBytes, Problems: []console.Problem{}}
@@ -290,6 +292,25 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 	out.TLS.Enabled = st.TLS != nil
 	out.TLS.Managed = st.TLS != nil
 	return out, nil
+}
+
+func (s *Services) SetMaskStyle(ctx context.Context, req console.MaskStyleRequest) (console.MaskStyleResult, error) {
+	p, err := s.authorize(ctx, req.Meta, console.OpMaskStyleSet)
+	if err != nil {
+		return console.MaskStyleResult{}, err
+	}
+	if s.h.setMaskStyle == nil {
+		return console.MaskStyleResult{}, console.ErrNotImplemented
+	}
+	valid := func(style string) bool { return style == "classic" || style == "enhanced" }
+	if !valid(req.Style) || !valid(req.ExpectedStyle) {
+		return console.MaskStyleResult{}, console.Fail(console.ErrInvalid, "style and expected_style must be classic or enhanced")
+	}
+	if err = s.h.setMaskStyle(ctx, req.ExpectedStyle, req.Style); err != nil {
+		return console.MaskStyleResult{}, mapped(err)
+	}
+	slog.Info("mask style updated", "principal", principalName(p), "previous", req.ExpectedStyle, "style", req.Style)
+	return console.MaskStyleResult{Meta: s.meta(), Style: req.Style}, nil
 }
 
 func (s *Services) RuleStatus(ctx context.Context, req console.Request) (console.RuleStatus, error) {
@@ -350,6 +371,8 @@ func hasSurface(r console.Route, surface console.RouteSurface) bool {
 func (s *Services) installed(op console.Operation) bool {
 	h := s.h
 	switch op {
+	case console.OpMaskStyleSet:
+		return h.setMaskStyle != nil
 	case console.OpAlertsList:
 		return h.alerts != nil
 	case console.OpRulesExceptions:

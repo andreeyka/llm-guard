@@ -12,6 +12,7 @@ type Operation string
 
 const (
 	OpHealthStatus         Operation = "health.status"
+	OpMaskStyleSet         Operation = "mask_style.set"
 	OpAlertsList           Operation = "alerts.list"
 	OpJournalStats         Operation = "journal.stats"
 	OpJournalFacets        Operation = "journal.facets"
@@ -99,6 +100,7 @@ type Route struct {
 // applications must not mutate this shared description.
 var Routes = []Route{
 	{Surfaces: []RouteSurface{SurfaceListener, SurfaceManagement}, Authentication: AuthSession, Operation: OpHealthStatus, Method: "GET", Path: "status", LegacyPath: "/api/v1/status", Query: []string{"schema", "instance_id"}, Service: "Health.Status", RequiredScopes: []Scope{ScopeRead}},
+	{Surfaces: []RouteSurface{SurfaceListener, SurfaceManagement}, Authentication: AuthSession, Operation: OpMaskStyleSet, Method: "PUT", Path: "mask-style", Query: []string{}, Service: "MaskStyleControl.SetMaskStyle", RequiredScopes: []Scope{ScopeRead, ScopeEdit}},
 	{Surfaces: []RouteSurface{SurfaceListener, SurfaceManagement}, Authentication: AuthSession, Operation: OpAlertsList, Method: "GET", Path: "alerts", LegacyPath: "/api/v1/alerts", Query: []string{"schema", "instance_id"}, Service: "Alerts.Alerts", RequiredScopes: []Scope{ScopeRead}},
 	{Surfaces: []RouteSurface{SurfaceListener, SurfaceManagement}, Authentication: AuthSession, Operation: OpJournalStats, Method: "GET", Path: "stats", LegacyPath: "/api/v1/stats", Query: []string{"schema", "instance_id"}, Service: "JournalReader.RequestSizeStats", RequiredScopes: []Scope{ScopeRead}},
 	{Surfaces: []RouteSurface{SurfaceListener, SurfaceManagement}, Authentication: AuthSession, Operation: OpJournalFacets, Method: "GET", Path: "facets", LegacyPath: "/api/v1/facets", Query: []string{"schema", "instance_id"}, Service: "JournalReader.Facets", RequiredScopes: []Scope{ScopeRead}},

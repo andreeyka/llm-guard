@@ -32,13 +32,14 @@ type Services struct {
 }
 
 var (
-	_ console.JournalReader = (*Services)(nil)
-	_ console.RulesService  = (*Services)(nil)
-	_ console.Analytics     = (*Services)(nil)
-	_ console.Verdicts      = (*Services)(nil)
-	_ console.Health        = (*Services)(nil)
-	_ console.Capabilities  = (*Services)(nil)
-	_ console.Alerts        = (*Services)(nil)
+	_ console.JournalReader    = (*Services)(nil)
+	_ console.RulesService     = (*Services)(nil)
+	_ console.Analytics        = (*Services)(nil)
+	_ console.Verdicts         = (*Services)(nil)
+	_ console.Health           = (*Services)(nil)
+	_ console.MaskStyleControl = (*Services)(nil)
+	_ console.Capabilities     = (*Services)(nil)
+	_ console.Alerts           = (*Services)(nil)
 )
 
 // NewServices builds the services of one console instance. host names the

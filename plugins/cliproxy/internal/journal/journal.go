@@ -47,6 +47,9 @@ func withExchange(ctx context.Context, ev engine.Event) context.Context {
 	}
 	if x.State != nil {
 		st := x.State()
+		if st.MaskStyle != "" {
+			cx.MaskStyle = st.MaskStyle
+		}
 		cx.Partial = st.Partial
 		if st.Rejected {
 			cx.Status, cx.Reason, cx.Sent = "blocked", st.Reason, console.SentNothing

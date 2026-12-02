@@ -330,6 +330,17 @@ func (x *Exchange) Revision() Revision {
 	return x.p.revision
 }
 
+// MaskStyle reports the replacement style pinned by Begin in mask mode.
+func (x *Exchange) MaskStyle() string {
+	if !x.usable() || x.p.mode != MaskMode {
+		return ""
+	}
+	if x.p.style.Aliases {
+		return "enhanced"
+	}
+	return "classic"
+}
+
 // RequestResult requires complete coverage and no fault. ForwardObserved requires
 // explicit ObserveMode and does not claim protection; all failures still Reject.
 type RequestResult struct {

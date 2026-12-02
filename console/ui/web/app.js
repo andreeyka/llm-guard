@@ -105,7 +105,8 @@ function App() {
       ${id && html`<${FlowCard} key=${id} id=${id} tab=${tab} detail=${detail} query=${query}/>`}
     </div>`
   } else if (section === 'rules') {
-    main = !id ? html`<${RuleList} promote=${!!status.data?.rule_promote} query=${query} control=${!!status.data?.rule_control}/>`
+    main = !id ? html`<${RuleList} promote=${!!status.data?.rule_promote} query=${query} control=${!!status.data?.rule_control}
+      maskStyle=${status.data?.mask_style} refreshStatus=${() => setTick(n => n + 1)}/>`
       : tab === 'versions' ? html`<${RuleVersion} rule=${id} revision=${detail} control=${!!status.data?.rule_control}/>`
       : html`<${RulePage} promote=${!!status.data?.rule_promote} key=${id} id=${id} tab=${tab} query=${query} control=${!!status.data?.rule_control}/>`
   } else if (section === 'rule-editor') {

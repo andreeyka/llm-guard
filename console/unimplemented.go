@@ -7,6 +7,10 @@ type UnimplementedServices struct{}
 
 var _ JournalReader = UnimplementedServices{}
 
+func (UnimplementedServices) SetMaskStyle(context.Context, MaskStyleRequest) (MaskStyleResult, error) {
+	return MaskStyleResult{}, ErrNotImplemented
+}
+
 func (UnimplementedServices) RequestSizeStats(context.Context, Request) (RequestSizeStats, error) {
 	return RequestSizeStats{}, ErrNotImplemented
 }
