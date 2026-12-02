@@ -2,7 +2,7 @@
 
 Модуль `github.com/andreeyka/llm-guard/plugins/cliproxy` — c-shared плагин для CLIProxyAPI (CPA) v8.1.8 (`linux/amd64`, `darwin/arm64`, `darwin/amd64`). Он маскирует секреты и персональные данные в запросах к моделям через публичный API движка `engine/` ([контракт](../engine/contract.md)) и восстанавливает их в ответах, в том числе потоковых.
 
-Статус: плагин работает на настоящем движке (потоки S7 и S12). С конфигурацией по умолчанию он компилирует встроенный каталог правил с `engine.DefaultBudget()`. На стоковом и патченном CPA провайдер видит маркеры, клиент получает исходные значения во всех четырёх протоколах, буферно и в потоке.
+Статус: плагин работает на настоящем движке (потоки S7 и S12) и на том же control plane, что и прокси (`console/policyctl`): правила приходят только из подписанных rule-sets (`rulesets`) и правил консоли, политика времени работы хранится в `data_dir/policy.db`, бюджет по умолчанию — `engine.DefaultBudget()`. Если включённых rule-sets нет или хотя бы один из них не загрузился и не прошёл проверку, плагин отказывает во всём трафике (fail-closed, запасного каталога нет). На стоковом и патченном CPA провайдер видит маркеры, клиент получает исходные значения во всех четырёх протоколах, буферно и в потоке.
 
 ## Требования
 
@@ -77,18 +77,23 @@ plugins:
       enabled: true
       required: true          # 0001: без готового плагина — 503; 0009: обходные маршруты — 403
       data_dir: /srv/llm-guard
-      mode: mask
       strict: required        # только аттестованный маршрут в наш исполнитель (0002); count_tokens — 501
       # strict: auto          # совместимость: строгий режим при аттестации, иначе консервативная схема
-      provider_credentials: block
+      rulesets:               # засевают пустой policy.db; токен — в окружении процесса CPA
+        - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+        - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-ru.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+      bootstrap: {mode: mask, provider_credentials: block}
       history: {store: sqlite, ttl: 24h}
       journal: {store: console, capture: originals, max_body_bytes: 131072, max_findings: 512, include_finding_values: true}
 ```
 
 `strict: required` даёт строгую гарантию, но отдаёт 501 на `count_tokens`;
 `strict: auto` маскирует и его в before-хуке. Последующие хуки других плагинов
-должны быть доверенными (см. «Граница доверия»). Ключи `data_dir/keys/*`
-создаются при первом старте; сохраняйте их в резервной копии отдельно от баз.
+должны быть доверенными (см. «Граница доверия»). Процессу CPA нужна переменная
+`LLM_GUARD_RULES_TOKEN` (токен GitHub с чтением `example/llm-rules`):
+первый старт скачивает и проверяет rule-sets, дальше они читаются из кеша
+`data_dir/rulesets/`. Ключи `data_dir/keys/*` создаются при первом старте;
+сохраняйте их в резервной копии отдельно от баз.
 
 **4. Ожидаемое состояние после старта.** `GET /v0/management/llm-guard/status`
 (с ключом управления CPA; при включённом портале — `/plugin-status`):
@@ -144,7 +149,7 @@ scripts/build.sh                   # linux -> llm-guard.so, macOS -> llm-guard.d
 install -D -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
 # macOS (Apple Silicon / Intel):
 # install -D -m 0644 llm-guard.dylib /srv/cpa/plugins/darwin/$(go env GOARCH)/llm-guard.dylib
-install -d -m 0700 /srv/llm-guard            # data_dir: ключ маркеров, слои правил
+install -d -m 0700 /srv/llm-guard            # data_dir: ключи, policy.db, кеш rule-sets
 ```
 
 `scripts/build.sh` — единственная продовая сборка (на Linux использует version script `exports.map` и `nm -D`, на macOS — `-Wl,-S,-exported_symbol,_cliproxy_plugin_init` и `nm -gU`). Сборка воспроизводима (`-trimpath`, пустой Go build ID) и статически включает SQLite (постоянная история S10), не экспортируя ни одного символа `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA. При загрузке `.dylib` через браузер на macOS перед запуском снимите карантин: `xattr -d com.apple.quarantine llm-guard*.dylib`.
@@ -200,7 +205,7 @@ request.complete    → Exchange.Finish(outcome) после окончания �
 
 | Точка | Отказ |
 |---|---|
-| register / reconfigure | Регистрация проходит всегда. При ошибке конфигурации или движка плагин отказывает во всём трафике, а при неудачном reconfigure остаётся прежний рабочий runtime без изменения ревизии, статуса загрузки, истории, журнала и файлов правил. Если бы регистрация упала, CPA выгрузил бы плагин и пропустил трафик без маскирования |
+| register / reconfigure | Регистрация проходит всегда. При ошибке конфигурации или движка плагин отказывает во всём трафике, а при неудачном reconfigure остаётся прежний рабочий runtime без изменения политики, журнала и истории; `policy.db` reconfigure не трогает никогда. Если бы регистрация упала, CPA выгрузил бы плагин и пропустил трафик без маскирования |
 | model.route | Только `Handled:false`, без RPC-ошибки |
 | intercept_before / after | Только `Terminate` с 4xx/5xx и телом в формате клиента. RPC-ошибку CPA считает «пропустить» (03 F1) |
 | executor | `pluginabi.Error` с кодом `request_scoped`: CPA не охлаждает и не ротирует credential из-за решения плагина |
@@ -229,26 +234,26 @@ plugins:
       enabled: true
       priority: 100
       required: true            # только патченный CPA (патч (а)); стоковый молча игнорирует
-      data_dir: /srv/llm-guard  # обязательно, только чистый абсолютный путь
-      mode: mask                # mask | redact | observe
-      provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
+      data_dir: /srv/llm-guard  # обязательно, только чистый абсолютный путь: ключи, policy.db, кеш rule-sets
       strict: auto              # auto | off | required
       fallback: true            # запасное восстановление в response-хуках
       tenant: cliproxy
-      rules:
-        builtin: true           # встроенный каталог движка (rules.FS); false — без него
-        packs: []               # паки правил (как rules.packs прокси)
-        remote: null            # удалённый источник (как rules.remote прокси)
-        layers:                 # порядок важен: поздние слои переопределяют ранние
-          - name: local
-            path: rules/local.yaml   # только относительно data_dir; абсолютные пути и выход через .. или симлинк запрещены
-          - name: inline
-            yaml: |
-              ...
-      style: {aliases: false, alias_domain: ""}
-      failure:
-        observe_strict: false        # false (по умолчанию): сбой observe-правил записывается, маскирование остаётся; true — отказ
-        audit_required: false        # true: каждое событие долговечно записано в журнал до продолжения обмена; требует journal.store
+      rulesets:                 # подписки, которыми засевается пустой policy.db (дальше — портал)
+        - id: core-secrets
+          type: remote          # remote | local
+          url: https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr
+          public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+          token_env: LLM_GUARD_RULES_TOKEN   # приватный репозиторий: bearer-токен из окружения
+          update_interval: 6h   # 0 — только вручную
+          auto_apply: false     # true — применять проверенные обновления сразу
+          enabled: true
+      bootstrap:                # засевает пустой policy.db; дальше этим владеет портал
+        mode: mask              # mask | redact | observe
+        mask_style: classic     # classic | aliases
+        alias_domain: ""        # DNS-суффикс вымышленных доменов (aliases)
+        provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
+        observe_strict: false   # false (по умолчанию): сбой observe-правил записывается, маскирование остаётся; true — отказ
+        audit_required: false   # true: каждое событие долговечно записано в журнал до продолжения обмена; требует journal.store: console
       cache: {max_bytes: 0, max_entries: 0, ttl: 0}   # кеш маскирования; все три > 0 включают
       history:
         store: memory           # memory | sqlite | off
@@ -293,7 +298,18 @@ plugins:
 
 EndpointID для правил со `scope.endpoints` — реестр движка `engine.DefaultEndpoint`: `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini-generate`/`gemini-stream`, для count_tokens — `compatible`. Правило, написанное для прокси, выбирает тот же трафик и в CPA.
 
-Каталоги файлов БД (включая `data_dir` для истории правил) не должны
+Ключи `mode`, `style`, `rules`, `failure` и `provider_credentials` верхнего
+уровня удалены: конфигурация с ними отклоняется с подсказкой (`config: rules was
+removed; use rulesets (subscriptions) and console custom rules` и т. п.), а
+плагин отказывает во всём трафике. `bootstrap` и `rulesets` действуют только
+на пустой `policy.db`: после первого старта режим, стиль, безопасность,
+профили, маршруты, действия, правила конструктора, исключения и подписки
+меняются в портале (ревизии `policy.db`), и reconfigure их не перезаписывает.
+CLIProxyAPI всегда отказывает в том, что нельзя замаскировать, и в файловых
+операциях: `on_unsupported: pass` и `file_operations: allow` плагин не
+принимает.
+
+Каталоги файлов БД (включая `data_dir` для `policy.db`) не должны
 разрешать запись группе и остальным (рекомендуется `chmod 700 <data_dir>`);
 для `journal.dir` требуются права не шире `0700`. Эти каталоги и файлы БД не могут быть симлинками.
 Файлы БД должны иметь права не шире `0600`; при нарушении открытие
@@ -305,7 +321,7 @@ EndpointID для правил со `scope.endpoints` — реестр движ�
 
 В `data_dir/keys/marker.key` хранится ключ маркеров: 32 байта, права 0600. Каталог `data_dir/keys` должен быть настоящим каталогом с правами не шире 0700; симлинки на каталог и файлы ключей отвергаются. Ключ создаётся при первом старте и не попадает ни в статус, ни в события.
 
-Management Center видит только начальные настройки через `ConfigFields`: `data_dir`, `mode`, `strict`, `fallback`, `tenant`. Слои правил и лимиты задаются в YAML или в портале.
+Management Center видит только начальные настройки через `ConfigFields`: `data_dir`, `strict`, `fallback`, `tenant`. Rule-sets, лимиты и бюджеты задаются в YAML; политика (режим, правила, исключения, маршруты) — в портале.
 
 ### История (продолжения диалога)
 
@@ -360,28 +376,54 @@ Management Center видит только начальные настройки 
 
 `journal.store: console` подключает журнал консоли S8 (`console/journal`) как один из приёмников: записи обменов со статусом, эндпоинтом, форматом, временем, версиями правил и находками (до `max_findings`, по умолчанию 512), значения находок — через отпечатки журнала (Fingerprinter) и, при `include_finding_values: true` (по умолчанию для `metadata` и `originals`), зашифрованные оригиналы и подмены для раскрытия (`reveal`) без сохранения тел в режиме `metadata`. Тела запросов и ответов сохраняются только при `capture: originals` / `redacted` (по умолчанию до 128 КиБ каждое). Журнал подключается к приёмникам только при принятии кандидата конфигурации; отклонённый кандидат не направляет в него события. Журнал открывается один раз на процесс; смена `journal.dir` вступает в силу после перезапуска CPA (счётчик `journal_reconfigure_ignored`), смена `journal.capture` и `include_finding_values` применяется на лету при `reconfigure`, а `journal.store: off` закрывает открытый журнал сразу, дождавшись его очереди. Если журнал не открылся, трафик продолжает идти (fault `journal_unavailable` в статусе). Каждый приёмник получает свою ограниченную очередь `journal.queue`; при переполнении событие отбрасывается со счётчиком. Что попадает в событие, решает `journal.capture` (по умолчанию только метаданные и находки, без тел).
 
-**Аудит (`failure.audit_required: true`).** Обмен продолжается только после того, как каждое его событие зафиксировано в журнале: синхронная транзакция SQLite с `synchronous=FULL` (коммит на стабильном носителе). Одновременно не больше `journal.audit_concurrency` записей, каждая в пределах `journal.audit_timeout`. Не успела — запрос получает отказ, ответ — Abort (контракт EventSink). Режим требует `journal.store: console` (иначе ошибка конфигурации), а любой подключённый приёмник без долговечного режима делает аудит невыполнимым — отказ. Журнал без аудита пишет асинхронно, но тоже с `synchronous=FULL`: подтверждённый коммит не теряется при сбое питания.
+**Аудит (`audit_required`: `bootstrap.audit_required` или «Безопасность хоста» в портале).** Обмен продолжается только после того, как каждое его событие зафиксировано в журнале: синхронная транзакция SQLite с `synchronous=FULL` (коммит на стабильном носителе). Одновременно не больше `journal.audit_concurrency` записей, каждая в пределах `journal.audit_timeout`. Не успела — запрос получает отказ, ответ — Abort (контракт EventSink). Режим требует `journal.store: console` (для `bootstrap.audit_required` иначе ошибка конфигурации), а любой подключённый приёмник без долговечного режима делает аудит невыполнимым — отказ. Журнал без аудита пишет асинхронно, но тоже с `synchronous=FULL`: подтверждённый коммит не теряется при сбое питания.
 
-## Управление правилами (control → engine)
+## Политика и правила (control plane)
 
-В режиме `mask` на странице «Правила» пользователи с правом редактирования
-могут выбрать стиль `Classic` или `Enhanced`. Выбор применяется к новым
-обменам и сохраняется после перезапуска в `data_dir/mask-style`.
-Пока сохранённого выбора нет, действует `style.aliases` из конфигурации
-плагина. В режимах `redact` и `observe` сохранённый стиль не используется.
+Плагин открывает тот же control plane, что и прокси (`console/policyctl`), с
+`host_kind=cliproxy`:
 
-Правила плагина ведёт менеджер правил консоли (`console/rulesmgr`), как в прокси:
-
-| Каталог | Содержимое |
+| Путь | Содержимое |
 |---|---|
-| `data_dir/rules/*.yaml` | слои проекта (правятся руками или через promote) |
-| `data_dir/rules/` + файл консоли (`rulesmgr.RulesFile`) | слой портала: правки правил, действия, временные отключения |
-| `data_dir/endpoints.d/` | необязательная таблица эндпоинтов |
-| `rules.packs` / `rules.remote` | паки и удалённый источник |
+| `data_dir/policy.db` | политика времени работы (`console/policystore`): неизменяемые ревизии с актором и причиной, CAS, откат, экспорт/импорт |
+| `data_dir/rulesets/` | проверенный кеш артефактов `.lgr` и подписей по SHA-256, индекс `current`/`previous`/`available`, ETag |
+| `data_dir/keys/` | ключ маркеров и ключи истории |
 
-Порядок слоёв политики: встроенный каталог → паки → слои `data_dir/rules` → слои из конфига (`rules.layers`) → слой портала (последним, он и переопределяет). Каждое изменение (правка в портале, promote, обновление пака, истечение временного действия, ручная правка файлов при следующем `plugin.reconfigure`) компилируется с настройками плагина и публикуется в **работающий** движок через `engine.Reload`. Движок не пересоздаётся: история, кеш и ключи сохраняются, а каждый обмен остаётся на ревизии политики, с которой начался (`Begin` её закрепляет). Ошибка компиляции оставляет прежнюю политику (счётчик `policy_not_applied:<код>`).
+Слои каждой политики: rule-sets в порядке подписок, затем слой консоли
+`console-custom.yaml` (правила конструктора и исключения). Перекрытия правил
+решаются по `tier`/`priority`/`merge` схемы v3 и не зависят от порядка слоёв
+([контракт движка](../engine/contract.md#схема-правил-v3)). Каждое изменение —
+правка в портале, откат ревизии, импорт, истечение TTL, применённое
+обновление rule-set — компилирует полный бандл (политика по умолчанию и по
+политике на каждый включённый маршрут) и публикуется в **работающие** движки
+(`policyctl.Engines`): история, кеш и ключи сохраняются, а каждый обмен
+остаётся на политике, с которой начался (`Begin` её закрепляет). Ошибка
+компиляции или публикации оставляет прежнюю политику (счётчик
+`policy_not_applied:<код>`, успешная публикация — `policy_published`).
 
-Точка подключения портала (S13) — `(*guard.Plugin).Rules()` (`*rulesmgr.Manager`): все операции записи менеджера (SaveRule, SetActionsFor, DeleteRule, Promote, исключения) сразу попадают в движок.
+**Маршрутные политики.** Плагин выбирает политику обмена через
+`engine.PolicyRouter` по `engine.RouteContext` с полями `EndpointID`,
+`Provider` (исходный формат запроса), `Model` (запрошенная модель),
+`Operation` (`generate`, `count_tokens`…) и `Caller` (область API-ключа
+клиента, `caller_scope`). Маршрут `policy.db` (`routes[]`) с `match.providers`,
+`match.models`, `match.operations`, `match.callers` или `match.endpoints`
+задаёт свой режим, стиль, профиль и действия групп. Маршрут по `hosts` плагин
+отклоняет: CPA не маршрутизирует по хосту (`supports_host_routes: false`).
+Пример — наблюдать без маскирования для одной модели:
+
+```json
+{"id": "gpt-observe", "name": "GPT в наблюдении", "enabled": true, "priority": 10,
+ "match": {"providers": ["openai"], "models": ["gpt-*"]}, "mode": "observe"}
+```
+
+Значения `match.endpoints` — те же EndpointID реестра движка, что и у `scope.endpoints` (см. «Конфигурация»).
+
+**Rule-sets.** Планировщик проверяет подписки с `update_interval > 0`;
+найденное обновление ждёт в «Источниках» портала (предпросмотр с diff и аудитом
+каталога, применение, откат), а с `auto_apply: true` применяется сразу.
+Офлайн-перезапуск читает проверенный кеш; холодный старт без сети или без
+`LLM_GUARD_RULES_TOKEN` (при `token_env`) не загружает правила, и плагин
+отказывает во всём трафике.
 
 Параметры `portal.*` проверяются до изменения движка и журнала: неверный кандидат
 при reconfigure отклоняется со счётчиком `reconfigure_rejected:portal_invalid`,
@@ -432,7 +474,7 @@ spec:
 а при наличии ошибки слоя — отдельное поле `layer` с именем файла без текста
 диагностики и значений правил.
 
-**Reconfigure.** CPA вызывает `plugin.reconfigure` при каждом применении своей конфигурации. Если процессные ресурсы не изменились (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`, `rules.packs`/`remote`), движок переиспользуется, а политика публикуется через Reload: продолжения из памяти не теряются. Смена ресурсов строит новый движок; старый закрывается, когда закреплённые за ним обмены закончились. Отказ кандидата не меняет ревизию политики и снимок правил, статус загрузки, историю правил, журнал или файлы правил. Дисковые правила, прочитанные при reconfigure, применяются только вместе с новым cfg: если эта комбинация не компилируется, кандидат отклоняется целиком. Успешная публикация снимка, политики, cfg, runtime и подключения журнала выполняется под общей блокировкой допуска обменов; история записывается после коммита. Триггер истории остаётся `signal`, отдельного `reconfigure` нет. Если чтение или обратимая запись правил на диске завершились ошибкой, cfg применяется с прежним работающим снимком правил; политика компилируется заново с этим снимком, а `rules_reload_failed` и статус ошибки загрузки обновляются только после успешного коммита. Если откат записи не удался либо cfg не компилируется с работающим снимком, кандидат отклоняется.
+**Reconfigure.** CPA вызывает `plugin.reconfigure` при каждом применении своей конфигурации. Reconfigure меняет только настройки хоста и ресурсы процесса и **никогда не перезаписывает `policy.db`**: `bootstrap` и `rulesets` засевают лишь пустую базу. Если процессные ресурсы не изменились (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`), движки переиспользуются: текущая политика `policy.db` компилируется заново с новыми бюджетом (`limits.budget`) и захватом (`journal.capture` и лимиты) через `policyctl.PrepareSettings` и публикуется, продолжения из памяти не теряются. Смена ресурсов строит новый control plane и движки над тем же `data_dir`; старые закрываются, когда закреплённые за ними обмены закончились. Если политика не компилируется с новыми настройками, кандидат отклоняется целиком (`reconfigure_rejected:<код>`), прежний runtime продолжает работать. Успешная публикация политики, cfg, runtime и подключения журнала выполняется под общей блокировкой допуска обменов.
 
 ## Management API
 
@@ -497,12 +539,20 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ## Миграция
 
+### Единый control plane (policy.db и rule-sets)
+
+- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на подписанные `.lgr`) и `bootstrap.{mode, mask_style, alias_domain, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.mask_style: aliases`.
+- `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
+- Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `example/llm-rules`.
+- Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным подписанным rule-set.
+- Portal API v2: API listener L/S — `/api/` (вместо прежнего префикса с версией), M — `/v0/management/llm-guard/`.
+
 ### Аудит v0.1.0
 
 - `plugins/cliproxy/scripts/build.sh ./out.so` теперь записывает результат относительно текущего каталога вызывающего, а не каталога `plugins/cliproxy`. Для прежнего расположения передайте `./plugins/cliproxy/out.so` из корня репозитория. Сборка поддерживает пути checkout с пробелами и запятыми.
-- PL-6: атомарный reconfigure; интеграторам нужно перейти на двухфазный `rulesmgr.Publisher`, `Sources`/`Prepare`/`ReloadTx`, `guard.Engine.Prepare` и ленивую функцию `Resources.Fingerprinter` (см. [MIGRATION.md](../../MIGRATION.md#аудит-v010-pl-6-атомарный-reconfigure-плагина)).
+- PL-6: атомарный reconfigure; интеграторам нужно перейти на `guard.Engine.Prepare` и ленивую функцию `Resources.Fingerprinter` (см. [MIGRATION.md](../../MIGRATION.md#аудит-v010-pl-6-атомарный-reconfigure-плагина)). Публикацию политики теперь выполняет `policyctl.Controller` (`SetPublisher`, `PrepareSettings`).
 - Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
-- Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации. Для `rules.layers[].path` перенесите файлы под `data_dir` и используйте относительный путь: абсолютные пути и выход через симлинки больше не допускаются.
+- Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации.
 - Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.
 
 - Каталог `data_dir/keys` с доступом группы или остальных пользователей теперь отвергается: перед обновлением выполните `chmod 700 <data_dir>/keys`. Для `marker.key`, `history-index.key` и `history-epoch-*.key` требуются обычные файлы по 32 байта с правами не шире 0600. Симлинки на каталог и файлы ключей замените настоящими каталогом и файлами, сохранив исходные байты ключей; не генерируйте новые ключи для существующей истории.
@@ -510,8 +560,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 - Самопроверка на stock CPA проверяет все зарегистрированные маршруты; один конфликт закрывает management- и resource-маршруты M/S с `503`, включая запросы с `X-Management-Key`.
 
 **Рецензия S12 и контур правил**
-- `failure.audit_required` теперь означает долговечную синхронную запись и требует `journal.store: console`; прежде он лишь ставил событие в очередь. Новые ключи `journal.audit_timeout`, `journal.audit_concurrency`.
-- Правила в `data_dir/rules` и слой портала ведёт менеджер правил консоли; `rules.layers` из конфига остаются и встают перед слоем портала. Новые `rules.packs`, `rules.remote`.
+- `audit_required` (тогда `failure.audit_required`, теперь `bootstrap.audit_required`) означает долговечную синхронную запись и требует `journal.store: console`; прежде он лишь ставил событие в очередь. Новые ключи `journal.audit_timeout`, `journal.audit_concurrency`.
 - `plugin.reconfigure` больше не пересоздаёт движок при неизменных ресурсах.
 - Клиенты без API-ключа больше не делят общую историю.
 - Ключи с правами шире 0600 отвергаются.
@@ -522,7 +571,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 - Продолжение на другом credential теперь 409 `continuation_credential_mismatch`.
 
 **S12 → после рецензии S9 и S8**
-- `failure.observe_best_effort` удалён. Вместо него `failure.observe_strict` с обратным смыслом и обратным значением по умолчанию: observe теперь по умолчанию best-effort (сбой observe-правил фиксируется в Coverage и событии, маскирование остаётся в силе). Кто полагался на строгость по умолчанию, задаёт `observe_strict: true`. Старый ключ отклоняется как ошибка конфигурации (плагин не готов и отказывает), чтобы смена смысла не прошла незаметно: удалите его.
+- `failure.observe_best_effort` удалён. Вместо него `observe_strict` (сейчас `bootstrap.observe_strict` и настройка безопасности в портале) с обратным смыслом и обратным значением по умолчанию: observe теперь по умолчанию best-effort (сбой observe-правил фиксируется в Coverage и событии, маскирование остаётся в силе). Кто полагался на строгость по умолчанию, задаёт `observe_strict: true`. Старый ключ отклоняется как ошибка конфигурации (плагин не готов и отказывает), чтобы смена смысла не прошла незаметно: удалите его.
 - Новый `journal.store: console` (по умолчанию `off`) с `journal.dir` и `journal.ttl`.
 - Claude `document` с текстовым источником и `tool_result` больше не дают 422.
 
@@ -557,7 +606,7 @@ portal:
 
 L требует отдельный ключ environment длиной не менее 32 байт даже на loopback.
 URL должен соответствовать TLS; S требует HTTPS и отдельный origin MC. Для M-only
-listen можно опустить. L UI: /console/, API: /api/v1/. M открывается через меню
+listen можно опустить. L UI: /console/, API: /api/ (Portal API v2). M открывается через меню
 LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html; каждый
 ассет зарегистрирован отдельно. Данные идут через /v0/management/llm-guard/… .
 Ключ CPA вводится в M и по умолчанию остаётся только в памяти страницы; при
@@ -568,12 +617,14 @@ LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html;
 обновления. Ключ CPA не передаётся iframe. Subject общего администратора CPA —
 cpa-management; список scopes S ограничивает делегирование (по умолчанию read).
 
-Портал использует `Plugin.Rules()` рабочего движка: правки, действия, паки и
-promote публикуются через `engine.Reload`. Promote недоступен с rules.remote.
-История правил хранится в `data_dir/rules-history.db` и содержит проверенную
-identity, audit ID, операцию и комментарий; remount не добавляет повторных
-подписок. `guard.Options.Console` позволяет заменить сборку сервисов. Отдельного
-менеджера правил для UI нет.
+Портал обслуживает Portal API v2 поверх control plane плагина
+(`inspector.WithPolicy` с `policyctl.Controller` рабочего runtime): режим,
+профили, маршруты, безопасность, действия групп и правил, конструктор,
+исключения и rule-sets меняют `policy.db` и публикуются в работающие движки
+(см. «Политика и правила»). История — ревизии `policy.db` с проверенным
+актором (`M:cpa-management`, `L:console-key`, субъект билета S) и причиной;
+remount не добавляет повторных подписок. `guard.Options.Console` позволяет
+заменить сборку сервисов.
 
 При замене runtime портал прекращает приём, отзывает сессии, дожидается HTTP и
 management-операций, освобождает listener и только затем разрешает rebind. Timeout
