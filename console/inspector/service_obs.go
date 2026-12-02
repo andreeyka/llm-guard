@@ -212,7 +212,7 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 		out.HostKind = ps.Host.HostKind
 		out.PolicyRevision = ps.Revision
 		out.CompiledRevision = visiblePolicyRevision(ps.CompiledRevision, has(p, console.ScopeReveal))
-		out.Mode, out.MaskStyle, out.AliasDomain, out.ModeExpiresAt = ps.Mode, ps.MaskStyle, ps.AliasDomain, ps.ModeExpiresAt
+		out.Mode, out.ModeExpiresAt = ps.Mode, ps.ModeExpiresAt
 		out.ActiveProfileID, out.ActiveProfileName = ps.ActiveProfileID, ps.ActiveProfileName
 		out.RuleSetsUpdatesAvailable = ps.UpdatesAvailable
 		out.HostCapabilities = ps.Host

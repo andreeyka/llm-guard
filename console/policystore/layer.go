@@ -15,7 +15,7 @@ import (
 const CustomLayerName = "console-custom.yaml"
 
 // CustomLayerYAML renders the policy's custom rules (compiled by
-// CompileRecipe) and enabled exceptions as a `version: 3` rule document for
+// CompileRecipe) and enabled exceptions as a `version: 4` rule document for
 // engine.Layer{Name: CustomLayerName, YAML: ...}. Exceptions keep their
 // value/pattern, types, rules and note, plus endpoints and paths when set;
 // the console-only id and enabled fields are dropped.

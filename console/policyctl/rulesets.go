@@ -144,7 +144,6 @@ func (c *Controller) PreviewRuleSet(ctx context.Context, id string) (console.Rul
 	if out.Audit, err = engine.AuditCatalog(ctx, nb.DefaultPolicy, engine.AuditOptions{}); err != nil {
 		return console.RuleSetPreview{}, mapError(err)
 	}
-	filterAudit(&out.Audit)
 	return out, nil
 }
 

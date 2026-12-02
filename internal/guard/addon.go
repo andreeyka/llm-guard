@@ -180,7 +180,6 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	}
 	fl.record = journal.Exchange{Started: f.StartTime, Method: r.Method, Path: r.URL.EscapedPath(), Endpoint: endpointID(endpoint)}
 	fl.route = engine.RouteContext{EndpointID: fl.record.Endpoint, Host: strings.ToLower(r.URL.Hostname()), Operation: string(cmp.Or(endpoint.Operation, engine.Generate))}
-	fl.record.MaskStyle = fl.maskStyle()
 	a.flows.Store(f, fl)
 	if done := f.Done(); done != nil {
 		go func() {
@@ -404,7 +403,6 @@ func (a *Addon) beginWith(ctx context.Context, fl *flow, r engine.BeginRequest) 
 		return fault
 	}
 	fl.adm, fl.exchange = adm, adm.Exchange
-	fl.record.MaskStyle = fl.maskStyle()
 	return nil
 }
 

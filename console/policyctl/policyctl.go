@@ -67,18 +67,20 @@ type Publisher func(ctx context.Context, compiled *CompiledBundle) error
 
 // Bootstrap seeds an empty policy.db. It never changes an existing policy.
 type Bootstrap struct {
-	RuleSets    []ruleset.Subscription
-	Mode        string // mask (default), redact or observe
-	MaskStyle   string // classic (default) or aliases
-	AliasDomain string
-	Security    *policystore.SecurityPolicy
+	RuleSets []ruleset.Subscription
+	Mode     string // mask (default), redact or observe
+	// GroupMasks seeds the mask mode overrides of groups, rule-sets or the
+	// wildcard "*": {"*": "alias"} masks with aliases every rule that has
+	// an alias source.
+	GroupMasks map[string]string
+	Security   *policystore.SecurityPolicy
 }
 
 // Config configures Open.
 type Config struct {
 	// DataDir holds policy.db and the rule-set cache (rulesets/).
 	DataDir string
-	// Bootstrap seeds an empty store (rule-sets, initial mode and style).
+	// Bootstrap seeds an empty store (rule-sets, initial mode and security).
 	Bootstrap Bootstrap
 	// Host describes the host and what it enforces.
 	Host HostCapabilities
@@ -180,13 +182,12 @@ func seedPolicy(b Bootstrap) (policystore.RuntimePolicy, error) {
 	if b.Mode != "" {
 		p.GlobalMode.Mode = b.Mode
 	}
-	if b.MaskStyle != "" {
-		p.GlobalMode.MaskStyle = b.MaskStyle
+	for k, v := range b.GroupMasks {
+		if p.GroupMasks == nil {
+			p.GroupMasks = map[string]policystore.MaskOverride{}
+		}
+		p.GroupMasks[k] = policystore.MaskOverride{MaskMode: v}
 	}
-	if p.GlobalMode.Mode != policystore.ModeMask {
-		p.GlobalMode.MaskStyle = ""
-	}
-	p.GlobalMode.AliasDomain = b.AliasDomain
 	if b.Security != nil {
 		p.Security = *b.Security
 	}

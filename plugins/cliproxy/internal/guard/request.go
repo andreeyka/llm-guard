@@ -129,9 +129,6 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	if src, ok := ex.(interface{ RuleSources() map[string]string }); ok {
 		note.setSources(src.RuleSources())
 	}
-	if styled, ok := ex.(interface{ MaskStyle() string }); ok {
-		note.setMaskStyle(styled.MaskStyle())
-	}
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID, e.annotate, e.note = strict, att.routeID, annotate, note

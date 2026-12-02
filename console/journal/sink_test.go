@@ -43,7 +43,7 @@ func TestSinkRecordsEngineEventWithHostFields(t *testing.T) {
 			ProtectedRequest: engine.CapturedBody{Body: []byte(`{"input":"<EMAIL_1>"}`), Available: true},
 		},
 	}
-	x := &Exchange{Started: at.Add(-time.Second), Method: "POST", Path: "/v1/responses", Endpoint: "openai", Format: "openai-responses", Status: "masked", MaskStyle: "classic",
+	x := &Exchange{Started: at.Add(-time.Second), Method: "POST", Path: "/v1/responses", Endpoint: "openai", Format: "openai-responses", Status: "masked",
 		RuleSources: map[string]string{"email": "id: email"}}
 	if err := sink.Emit(WithExchange(ctx, x), ev); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestSinkRecordsEngineEventWithHostFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Method != "POST" || rec.Path != "/v1/responses" || rec.Status != "masked" || rec.Format != "openai-responses" || rec.Revision != "rev-1" || rec.MaskStyle != "classic" {
+	if rec.Method != "POST" || rec.Path != "/v1/responses" || rec.Status != "masked" || rec.Format != "openai-responses" || rec.Revision != "rev-1" {
 		t.Fatalf("host fields %+v", rec)
 	}
 	if rec.RequestBodyBytes == nil || *rec.RequestBodyBytes != 24 || rec.RequestProcessingNS == nil || *rec.RequestProcessingNS != processing.Nanoseconds() {

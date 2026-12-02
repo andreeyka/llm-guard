@@ -597,7 +597,7 @@ func TestConfig(t *testing.T) {
 	if err != nil || c.Limits.MaskTimeout != 2*time.Second || c.Strict != StrictAuto || !c.FallbackEnabled() || c.budget().MaskTimeout != 2*time.Second {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if c.Bootstrap.Mode != "mask" || c.Bootstrap.MaskStyle != "classic" || c.Bootstrap.ProviderCredentials != "allow" {
+	if c.Bootstrap.Mode != "mask" || c.Bootstrap.GroupMasks != nil || c.Bootstrap.ProviderCredentials != "allow" {
 		t.Fatalf("bootstrap defaults %+v", c.Bootstrap)
 	}
 	if sec := c.Bootstrap.Security(); sec.OnUnsupported != "block" || sec.FileOperations != "block" {
@@ -609,7 +609,7 @@ func TestConfig(t *testing.T) {
 			t.Fatalf("%s: %v", removed, err)
 		}
 	}
-	for _, bad := range []string{"bootstrap: {mode: other}", "bootstrap: {mask_style: enhanced}", "bootstrap: {provider_credentials: mask}",
+	for _, bad := range []string{"bootstrap: {mode: other}", "bootstrap: {mask_style: aliases}", "bootstrap: {group_masks: {'*': classic}}", "bootstrap: {provider_credentials: mask}",
 		"rulesets: [{id: x, type: remote, url: 'file:///etc/passwd', enabled: true}]"} {
 		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + bad + "\n")); err == nil {
 			t.Fatalf("accepted %s", bad)

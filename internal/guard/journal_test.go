@@ -123,18 +123,15 @@ func TestJournalSafeCapture(t *testing.T) {
 	}
 }
 
-// The journal names the mask style of a masking flow, and no style when the
-// proxy only observes.
-func TestJournalRecordsMaskStyle(t *testing.T) {
-	for _, tc := range []struct{ mode, style, want string }{
-		{"mask", "classic", "classic"}, {"mask", "aliases", "aliases"}, {"observe", "classic", ""},
-	} {
+// The journal names the mode of a flow.
+func TestJournalRecordsMode(t *testing.T) {
+	for _, tc := range []struct{ mode string }{{"mask"}, {"observe"}} {
 		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode, c.Bootstrap.MaskStyle = tc.mode, tc.style })
+		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode = tc.mode })
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		audit.Requestheaders(f)
 		audit.Request(f)
@@ -143,8 +140,8 @@ func TestJournalRecordsMaskStyle(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
-		if err != nil || rec.Mode != tc.mode || rec.MaskStyle != tc.want {
-			t.Fatalf("%s/%s: mode %q style %q, %v", tc.mode, tc.style, rec.Mode, rec.MaskStyle, err)
+		if err != nil || rec.Mode != tc.mode {
+			t.Fatalf("%s: mode %q, %v", tc.mode, rec.Mode, err)
 		}
 		store.Close()
 	}

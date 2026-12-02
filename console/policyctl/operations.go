@@ -188,32 +188,20 @@ func ttlExpiry(now time.Time, ttl int64) (*time.Time, error) {
 	return &t, nil
 }
 
-// SetMode switches the global mode and style, optionally for ttl seconds
-// after which the previous mode and style return.
-func (c *Controller) SetMode(ctx context.Context, ch Change, mode, style, aliasDomain string, ttl int64) (console.PolicyView, error) {
+// SetMode switches the gateway-wide mode, optionally for ttl seconds after
+// which the previous mode returns.
+func (c *Controller) SetMode(ctx context.Context, ch Change, mode string, ttl int64) (console.PolicyView, error) {
 	expires, err := ttlExpiry(c.cfg.Now(), ttl)
 	if err != nil {
 		return console.PolicyView{}, err
 	}
 	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
 		g := p.GlobalMode
-		if mode != policystore.ModeMask {
-			style = ""
-		} else if style == "" {
-			style = policystore.StyleClassic
-		}
-		next := policystore.GlobalMode{Mode: mode, MaskStyle: style, AliasDomain: g.AliasDomain}
-		if aliasDomain != "" {
-			next.AliasDomain = strings.ToLower(aliasDomain)
-		}
+		next := policystore.GlobalMode{Mode: mode}
 		if expires != nil {
-			next.ExpiresAt = expires
-			next.RestoreMode, next.RestoreStyle = g.Mode, g.MaskStyle
+			next.ExpiresAt, next.RestoreMode = expires, g.Mode
 			if g.ExpiresAt != nil { // a temporary switch over a temporary switch restores the original
-				next.RestoreMode, next.RestoreStyle = g.RestoreMode, g.RestoreStyle
-			}
-			if next.RestoreMode != policystore.ModeMask {
-				next.RestoreStyle = ""
+				next.RestoreMode = g.RestoreMode
 			}
 		}
 		p.GlobalMode = next
@@ -229,7 +217,7 @@ func (c *Controller) SetSecurity(ctx context.Context, ch Change, s policystore.S
 	}))
 }
 
-// ActivateProfile makes a profile active and applies its mode, style and
+// ActivateProfile makes a profile active and applies its mode and
 // security; "" deactivates the active profile.
 func (c *Controller) ActivateProfile(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
 	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
@@ -243,15 +231,7 @@ func (c *Controller) ActivateProfile(ctx context.Context, ch Change, id string) 
 		}
 		p.ActiveProfileID = id
 		if pr.Mode != "" {
-			p.GlobalMode = policystore.GlobalMode{Mode: pr.Mode, MaskStyle: pr.MaskStyle, AliasDomain: p.GlobalMode.AliasDomain}
-			if pr.Mode == policystore.ModeMask && p.GlobalMode.MaskStyle == "" {
-				p.GlobalMode.MaskStyle = policystore.StyleClassic
-			}
-			if pr.Mode != policystore.ModeMask {
-				p.GlobalMode.MaskStyle = ""
-			}
-		} else if pr.MaskStyle != "" && p.GlobalMode.Mode == policystore.ModeMask {
-			p.GlobalMode.MaskStyle = pr.MaskStyle
+			p.GlobalMode = policystore.GlobalMode{Mode: pr.Mode}
 		}
 		if pr.Security != nil {
 			p.Security = *pr.Security
@@ -427,6 +407,76 @@ func (c *Controller) setOverride(ctx context.Context, ch Change, keys []string, 
 	}))
 }
 
+// SetGroupMask overrides (or, with mode "", clears the override of) the mask
+// mode of a group, rule-set or the wildcard "*".
+func (c *Controller) SetGroupMask(ctx context.Context, ch Change, group, mode string, ttl int64) (console.PolicyView, error) {
+	return c.setMask(ctx, ch, []string{group}, mode, ttl, "group", func(p *policystore.RuntimePolicy) *map[string]policystore.MaskOverride {
+		return &p.GroupMasks
+	})
+}
+
+// SetRuleMask overrides (or clears the override of) the mask mode of rules.
+// Every rule must support the mode: alias needs an alias source and a
+// structure rule never masks with a marker.
+func (c *Controller) SetRuleMask(ctx context.Context, ch Change, rules []string, mode string, ttl int64) (console.PolicyView, error) {
+	if mode != "" {
+		meta := c.Current().CatalogMeta
+		for _, id := range rules {
+			r, ok := meta.Rule(id)
+			switch {
+			case !ok:
+				return console.PolicyView{}, &console.ServiceError{Kind: console.ErrNotFound, Field: "rules", Rule: id, Message: "unknown rule " + id}
+			case !r.Mask.Allows(mode):
+				return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "mask_mode", Rule: id,
+					Message: fmt.Sprintf("rule %s cannot mask with %s; it supports %s", id, mode, strings.Join(r.Mask.Modes(), ", "))}
+			}
+		}
+	}
+	return c.setMask(ctx, ch, rules, mode, ttl, "rules", func(p *policystore.RuntimePolicy) *map[string]policystore.MaskOverride {
+		return &p.RuleMasks
+	})
+}
+
+func (c *Controller) setMask(ctx context.Context, ch Change, keys []string, mode string, ttl int64, field string, target func(*policystore.RuntimePolicy) *map[string]policystore.MaskOverride) (console.PolicyView, error) {
+	if len(keys) == 0 || slices.Contains(keys, "") {
+		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: field, Message: "name at least one " + field}
+	}
+	if mode != "" && !policystore.ValidMaskMode(mode) {
+		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "mask_mode", Message: "mask_mode must be token, alias, redact or empty"}
+	}
+	expires, err := ttlExpiry(c.cfg.Now(), ttl)
+	if err != nil {
+		return console.PolicyView{}, err
+	}
+	if mode == "" && expires != nil {
+		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "ttl_seconds", Message: "clearing an override takes no ttl"}
+	}
+	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+		m := target(p)
+		if *m == nil {
+			*m = map[string]policystore.MaskOverride{}
+		}
+		for _, key := range keys {
+			if mode == "" {
+				delete(*m, key)
+				continue
+			}
+			ov := policystore.MaskOverride{MaskMode: mode}
+			if expires != nil {
+				ov.ExpiresAt = expires
+				if prev, ok := (*m)[key]; ok {
+					ov.RestoreMaskMode = prev.MaskMode
+					if prev.ExpiresAt != nil {
+						ov.RestoreMaskMode = prev.RestoreMaskMode
+					}
+				}
+			}
+			(*m)[key] = ov
+		}
+		return nil
+	}))
+}
+
 // SaveCustomRule creates or updates a custom rule. The rule must compile,
 // pass its own examples and compile into the full catalog.
 func (c *Controller) SaveCustomRule(ctx context.Context, ch Change, r policystore.CustomRule) (console.PolicyView, error) {
@@ -448,7 +498,7 @@ func (c *Controller) SaveCustomRule(ctx context.Context, ch Change, r policystor
 	}))
 }
 
-// DeleteCustomRule removes a custom rule and its rule override.
+// DeleteCustomRule removes a custom rule and its rule overrides.
 func (c *Controller) DeleteCustomRule(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
 	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
 		i := slices.IndexFunc(p.CustomRules, func(r policystore.CustomRule) bool { return r.ID == id })
@@ -457,6 +507,7 @@ func (c *Controller) DeleteCustomRule(ctx context.Context, ch Change, id string)
 		}
 		p.CustomRules = slices.Delete(p.CustomRules, i, i+1)
 		delete(p.RuleOverrides, id)
+		delete(p.RuleMasks, id)
 		return nil
 	}))
 }

@@ -575,7 +575,7 @@ func TestReconfigureRejectedLeavesPolicyUntouched(t *testing.T) {
 func TestReconfigureKeepsConsolePolicy(t *testing.T) {
 	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if _, err := r.ctl.SetMode(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "redact", "", "", 0); err != nil {
+	if _, err := r.ctl.SetMode(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "redact", 0); err != nil {
 		t.Fatal(err)
 	}
 	edited := r.ctl.Current().Revision

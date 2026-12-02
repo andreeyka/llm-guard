@@ -663,15 +663,20 @@ func flagNames(flags []catalog.RegexFlag) []string {
 	return out
 }
 
-// sample shortens a probe text for the report.
+// maxAuditSample bounds the probe text a report carries. Probes and rule
+// examples are short; the report keeps them whole so a host can replay the
+// exact text (a long token cut short would no longer match).
+const maxAuditSample = 4096
+
+// sample is the probe text of a report entry, cut at maxAuditSample bytes
+// on a rune boundary.
 func sample(text string) string {
-	const limit = 160
-	if len(text) <= limit {
+	if len(text) <= maxAuditSample {
 		return text
 	}
-	cut := limit
+	cut := maxAuditSample
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "…"
+	return text[:cut]
 }

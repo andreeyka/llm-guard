@@ -60,6 +60,10 @@ const (
 	OpRulesCatalog     Operation = "rules.catalog"
 	OpRulesGroupAction Operation = "rules.group_action"
 	OpRulesAction      Operation = "rules.action"
+	OpRulesGroupMask   Operation = "rules.group_mask"
+	OpRulesMask        Operation = "rules.mask"
+	OpRulesDetail      Operation = "rules.detail"
+	OpRulesPlayground  Operation = "rules.playground"
 	OpRulesHealth      Operation = "rules.health"
 
 	OpBuilderMeta     Operation = "builder.meta"
@@ -180,6 +184,10 @@ func routeTable() []Route {
 		get(OpRulesCatalog, "rules", "PolicyService.Catalog", q(), read),
 		mut("PUT", OpRulesGroupAction, "rules/group-action", "PolicyService.SetGroupAction", nil, edit),
 		mut("PUT", OpRulesAction, "rules/action", "PolicyService.SetRuleAction", nil, edit),
+		mut("PUT", OpRulesGroupMask, "rules/group-mask", "PolicyService.SetGroupMask", nil, edit),
+		mut("PUT", OpRulesMask, "rules/mask", "PolicyService.SetRuleMask", nil, edit),
+		get(OpRulesDetail, "rule", "PolicyService.RuleDetail", q("rule"), read),
+		mut("POST", OpRulesPlayground, "playground", "PolicyService.Playground", nil, read),
 		get(OpRulesHealth, "rules/health", "PolicyService.RulesHealth", q("include_disabled", "run_cost"), read),
 
 		get(OpBuilderMeta, "builder/meta", "PolicyService.BuilderMeta", q(), read),

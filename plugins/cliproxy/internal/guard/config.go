@@ -64,9 +64,11 @@ type Config struct {
 
 // BootstrapConfig seeds an empty policy.db.
 type BootstrapConfig struct {
-	Mode        string `yaml:"mode"`         // mask (default) | redact | observe
-	MaskStyle   string `yaml:"mask_style"`   // classic (default) | aliases
-	AliasDomain string `yaml:"alias_domain"` // DNS suffix of fictional domains
+	Mode string `yaml:"mode"` // mask (default) | redact | observe
+	// GroupMasks seeds the mask mode of groups, rule-sets or "*":
+	// token | alias | redact. {"*": alias} masks every rule that has an
+	// alias source with fictional values of the same kind.
+	GroupMasks map[string]string `yaml:"group_masks"`
 	// ProviderCredentials is allow (default) or block: whether a request may
 	// hand the provider a credential of its own to use, such as the token
 	// of an MCP server. Either way it never reaches the journal.
@@ -88,9 +90,11 @@ func (b BootstrapConfig) Security() policystore.SecurityPolicy {
 // removedKeys moved into the control plane; a configuration that still sets
 // them is refused rather than silently running another policy.
 var removedKeys = map[string]string{
-	"mode": "bootstrap.mode (seed) or the console", "style": "bootstrap.mask_style/alias_domain (seed) or the console",
+	"mode": "bootstrap.mode (seed) or the console", "style": "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
 	"rules": "rulesets (subscriptions) and console custom rules", "failure": "bootstrap.observe_strict/audit_required (seed) or the console",
-	"provider_credentials": "bootstrap.provider_credentials (seed) or the console",
+	"provider_credentials":   "bootstrap.provider_credentials (seed) or the console",
+	"bootstrap.mask_style":   "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
+	"bootstrap.alias_domain": "the domain_suffix parameter of the rules' alias generators",
 }
 
 // CacheConfig maps to engine.CacheOptions; zero disables the cache.
@@ -269,8 +273,13 @@ func ParseConfig(raw []byte) (Config, error) {
 	var removed []error
 	var top map[string]any
 	if yaml.Unmarshal(raw, &top) == nil {
+		bootstrap, _ := top["bootstrap"].(map[string]any)
 		for _, k := range sortedKeys(removedKeys) {
-			if _, ok := top[k]; ok {
+			section, key := top, k
+			if rest, ok := strings.CutPrefix(k, "bootstrap."); ok {
+				section, key = bootstrap, rest
+			}
+			if _, ok := section[key]; ok {
 				removed = append(removed, fmt.Errorf("config: %s was removed; use %s", k, removedKeys[k]))
 			}
 		}
@@ -295,7 +304,6 @@ func (c *Config) applyDefaults() {
 		c.Tenant = defaultTenant
 	}
 	setDefault(&c.Bootstrap.Mode, policystore.ModeMask)
-	setDefault(&c.Bootstrap.MaskStyle, policystore.StyleClassic)
 	setDefault(&c.Bootstrap.ProviderCredentials, policystore.Allow)
 	if c.Strict == "" {
 		c.Strict = StrictAuto
@@ -353,8 +361,10 @@ func (c Config) validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("config: bootstrap.mode %q is not mask, redact or observe", b.Mode))
 	}
-	if b.MaskStyle != policystore.StyleClassic && b.MaskStyle != policystore.StyleAliases {
-		errs = append(errs, fmt.Errorf("config: bootstrap.mask_style %q is not classic or aliases", b.MaskStyle))
+	for group, mode := range b.GroupMasks {
+		if !policystore.ValidMaskMode(mode) {
+			errs = append(errs, fmt.Errorf("config: bootstrap.group_masks.%s %q is not token, alias or redact", group, mode))
+		}
 	}
 	if b.ProviderCredentials != policystore.Allow && b.ProviderCredentials != policystore.Block {
 		errs = append(errs, fmt.Errorf("config: bootstrap.provider_credentials %q is not allow or block", b.ProviderCredentials))

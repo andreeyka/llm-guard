@@ -433,8 +433,8 @@ func TestReconfigureKeepsHistory(t *testing.T) {
 	}
 }
 
-func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
-	h := newRealHarness(t, "bootstrap: {alias_domain: aliases.example.invalid}\n")
+func TestMaskModeSwitchPinsExistingExchanges(t *testing.T) {
+	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
 	begin := func() realExchange {
 		t.Helper()
@@ -448,44 +448,45 @@ func TestMaskStyleSwitchPinsExistingExchanges(t *testing.T) {
 		return x.(realExchange)
 	}
 	before := begin()
-	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "mask", "aliases", "", 0); err != nil {
+	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "*", "alias", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: 1}, "mask", "classic", "", 0); err == nil {
+	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: 1}, "*", "token", 0); err == nil {
 		t.Fatal("accepted a stale revision")
 	}
 	after := begin()
-	doc := engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`{"messages":[{"role":"user","content":"https://private.example"}]}`)}
+	doc := engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`{"messages":[{"role":"user","content":"write to ada@private.example.com"}]}`)}
 	for _, tc := range []struct {
-		x            realExchange
-		style, token string
+		x      realExchange
+		marker bool
 	}{
-		{before, "classic", "[dlp:domain:"},
-		{after, "aliases", ".aliases.example.invalid"},
+		{before, true},
+		{after, false},
 	} {
 		result := tc.x.Mask(t.Context(), doc)
-		if result.Fault != nil || tc.x.MaskStyle() != tc.style || tc.x.Mode() != engine.MaskMode || !bytes.Contains(result.Body, []byte(tc.token)) {
-			t.Fatalf("style %q: body %s, fault %v", tc.x.MaskStyle(), result.Body, result.Fault)
+		if result.Fault != nil || tc.x.Mode() != engine.MaskMode || bytes.Contains(result.Body, []byte("ada@private")) ||
+			bytes.Contains(result.Body, []byte("[dlp:")) != tc.marker {
+			t.Fatalf("marker %v: body %s, fault %v", tc.marker, result.Body, result.Fault)
 		}
 		tc.x.Finish(t.Context(), engine.Delivery{Outcome: engine.DeliveryRejected})
 	}
 }
 
-// A runtime policy edit (here the mask style) lives in policy.db: it
+// A runtime policy edit (here a group mask mode) lives in policy.db: it
 // survives a reconfigure and a restart; the bootstrap section never
 // overwrites it.
-func TestMaskStyleSurvivesRestart(t *testing.T) {
+func TestMaskModeSurvivesRestart(t *testing.T) {
 	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if _, err := r.ctl.SetMode(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "mask", "aliases", "", 0); err != nil {
+	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "*", "alias", 0); err != nil {
 		t.Fatal(err)
 	}
 	h.register(maskLike)
-	if got := r.ctl.Current().MaskStyle; got != "aliases" {
-		t.Errorf("style after reconfigure = %q", got)
+	if got := r.ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+		t.Errorf("mask mode after reconfigure = %q", got)
 	}
 	h.p.Shutdown()
-	cfg, err := ParseConfig([]byte("data_dir: " + h.dataDir + "\nbootstrap: {mask_style: classic}\n" + referenceRuleSets(t)))
+	cfg, err := ParseConfig([]byte("data_dir: " + h.dataDir + "\nbootstrap: {group_masks: {'*': token}}\n" + referenceRuleSets(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +495,7 @@ func TestMaskStyleSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = eng.Close(context.Background()) })
-	if got := eng.(*realEngine).ctl.Current().MaskStyle; got != "aliases" {
-		t.Errorf("style after restart = %q", got)
+	if got := eng.(*realEngine).ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+		t.Errorf("mask mode after restart = %q", got)
 	}
 }
