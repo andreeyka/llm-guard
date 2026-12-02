@@ -282,21 +282,34 @@ func TestFlowPagesAndFilters(t *testing.T) {
 }
 
 func TestMetadataOnlyWriter(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+	dir := filepath.Join(t.TempDir(), "journal")
+	s, err := Open(dir, time.Hour, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	w := NewWriter(s, true, false)
 	secret := "ada@lab.test"
-	if !w.TryRecord(Record{ID: "m", Status: "masked", Path: "/v1/chat", OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "[dlp:x]", Available: true}, Hits: []Hit{{ID: "h", RuleID: "email", Original: secret, Replacement: "[dlp:x]"}}}) {
+	if !w.TryRecord(Record{ID: "m", Status: "masked", Path: "/v1/chat", OriginalRequest: Body{Text: secret, Available: true}, SentRequest: Body{Text: "[dlp:x]", Available: true}, Hits: []Hit{{ID: "h", RuleID: "email", Path: "/input", Original: secret, Replacement: "[dlp:x]"}}}) {
+		t.Fatal("queue refused")
+	}
+	w.SetCapture(false, false)
+	if !w.TryRecord(Record{ID: "m-no-orig", Status: "masked", Path: "/v1/chat", OriginalRequest: Body{Text: secret, Available: true}, Hits: []Hit{{ID: "h", RuleID: "email", Path: "/input", Original: secret, Replacement: "[dlp:x]"}}}) {
 		t.Fatal("queue refused")
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	hidden, err := s.Flow(WithoutOriginals(context.Background()), "m")
+	if err != nil || !hidden.BodiesOmitted || hidden.OriginalRequest.Available || hidden.SentRequest.Available || hidden.Hits[0].Original != "" || hidden.Hits[0].Path != "" || hidden.Hits[0].Replacement != "[dlp:x]" {
+		t.Fatalf("undisclosed metadata flow: %+v %v", hidden, err)
+	}
 	r, err := s.Flow(WithOriginals(context.Background()), "m")
-	if err != nil || !r.BodiesOmitted || r.OriginalRequest.Available || r.SentRequest.Available || r.Hits[0].Original != "" || r.Hits[0].Replacement != "[dlp:x]" || r.Path != "/v1/chat" {
-		t.Fatalf("%+v %v", r, err)
+	if err != nil || !r.BodiesOmitted || r.OriginalRequest.Available || r.SentRequest.Available || r.Hits[0].Original != secret || r.Hits[0].Path != "/input" || r.Hits[0].Replacement != "[dlp:x]" || r.Path != "/v1/chat" {
+		t.Fatalf("disclosed metadata flow: %+v %v", r, err)
+	}
+	noOrig, err := s.Flow(WithOriginals(context.Background()), "m-no-orig")
+	if err != nil || !noOrig.BodiesOmitted || !noOrig.OriginalsOmitted || noOrig.Hits[0].Original != "" || noOrig.Hits[0].Path != "" || noOrig.Path != "" {
+		t.Fatalf("no-originals metadata flow: %+v %v", noOrig, err)
 	}
 }

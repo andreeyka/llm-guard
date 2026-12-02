@@ -93,7 +93,7 @@ func Translate(ev engine.Event, x *Exchange) Record {
 	r := Record{
 		ID: ev.Correlation.ExchangeID, Revision: string(ev.Revision), Mode: string(ev.Mode),
 		Reason: cmp.Or(x.Reason, ev.Reason), Partial: ev.Partial || x.Partial, Started: x.Started, Finished: ev.At,
-		Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, Status: x.Status,
+		Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, Status: cmp.Or(x.Status, eventStatus(ev)),
 		MaskStyle: x.MaskStyle, RuleYAML: x.RuleSources,
 		ObserveSkipped: ev.Coverage.ObserveSkipped > 0,
 	}
@@ -113,7 +113,7 @@ func Translate(ev engine.Event, x *Exchange) Record {
 	}
 	if c := ev.Capture; c != nil {
 		r.OriginalsOmitted, r.BodiesOmitted = c.OriginalsOmitted, c.BodiesOmitted
-		r.Partial = r.Partial || c.FindingsTruncated
+		r.HitsTruncated = c.FindingsTruncated
 		if c.OriginalRequest.TotalBytesKnown {
 			r.RequestBodyBytes = new(saturate(c.OriginalRequest.TotalBytes))
 		}
@@ -138,6 +138,31 @@ func Translate(ev engine.Event, x *Exchange) Record {
 		r.Hits = append(r.Hits, hit(f))
 	}
 	return r
+}
+
+// eventStatus derives the journal status from an engine event when the host
+// did not override it (for example before or during asynchronous masking).
+func eventStatus(ev engine.Event) string {
+	switch ev.RequestAction {
+	case engine.ForwardProtected:
+		if ev.RequestFindings == 0 {
+			return "clean"
+		}
+		if ev.Mode == engine.RedactMode {
+			return "redacted"
+		}
+		return "masked"
+	case engine.ForwardObserved:
+		if ev.RequestFindings == 0 && ev.ObservedFindings == 0 {
+			return "clean"
+		}
+		return "observed"
+	default:
+		if ev.Mode != "" || ev.Reason != "" || ev.Coverage.FieldsVisited > 0 {
+			return "blocked"
+		}
+		return ""
+	}
 }
 
 const maxInt = int(^uint(0) >> 1)

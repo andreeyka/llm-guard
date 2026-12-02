@@ -56,6 +56,14 @@ func (w *Writer) run() {
 	}
 }
 func (w *Writer) Dropped() uint64 { return w.dropped.Load() }
+
+// SetCapture updates the privacy policy applied to records prepared from now on.
+func (w *Writer) SetCapture(originals, bodies bool) {
+	w.mu.Lock()
+	w.originals, w.bodies = originals, bodies
+	w.mu.Unlock()
+}
+
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	if !w.closed {
@@ -141,20 +149,18 @@ func (w *Writer) prepare(r Record) Record {
 	r.ClientResponse = limitBody(r.ClientResponse)
 	if len(r.Hits) > HitLimit {
 		r.Hits = r.Hits[:HitLimit]
-		r.Partial = true
+		r.HitsTruncated = true
 	}
 	hits := make([]Hit, 0, len(r.Hits))
 	budget := BodyLimit
 	for _, h := range r.Hits {
-		if !w.originals || !w.bodies {
-			h.Original = ""
-		}
 		if !w.originals {
+			h.Original = ""
 			h.Path = ""
 		}
 		cost := len(h.Path) + len(h.Original) + len(h.Replacement) + len(h.SourceParts)*16 + len(h.Frames)*8
 		if cost > budget {
-			r.Partial = true
+			r.HitsTruncated = true
 			break
 		}
 		budget -= cost

@@ -103,8 +103,10 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		return p.refuse(wf.refusalBody, http.StatusNotImplemented, codeStrictCountToken, "count_tokens needs the conservative scheme"), nil
 	}
 
+	note := &exchangeNote{}
 	annotate := p.annotator(ExchangeInfo{Started: p.clock(), Method: http.MethodPost, Path: mdString(r.Metadata, mdRequestPath),
-		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream})
+		Endpoint: engine.DefaultEndpoint(wf.Engine, op, r.Stream), Format: string(wf.Engine), Stream: r.Stream,
+		MaskStyle: cfg.maskStyle(), State: note.snapshot})
 	if annotate != nil {
 		ctx = annotate(ctx)
 	}
@@ -121,9 +123,12 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	if refusal != nil {
 		return *refusal, nil
 	}
+	if src, ok := ex.(interface{ RuleSources() map[string]string }); ok {
+		note.setSources(src.RuleSources())
+	}
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
-	e.strict, e.routeID, e.annotate = strict, att.routeID, annotate
+	e.strict, e.routeID, e.annotate, e.note = strict, att.routeID, annotate, note
 	inserted := false
 	defer func() {
 		if !inserted {
@@ -148,7 +153,9 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 			return e.ex.BindBackend(ctx, pendingBackend)
 		})
 		if !bound.Bound || bound.Fault != nil {
-			return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, engineCode(bound.Fault, "backend_unbound"), "llm-guard could not bind the history namespace"), nil
+			code := engineCode(bound.Fault, "backend_unbound")
+			e.note.refuse(code)
+			return p.refuse(wf.refusalBody, http.StatusServiceUnavailable, code, "llm-guard could not bind the history namespace"), nil
 		}
 	}
 
@@ -162,6 +169,7 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 		out.Body = masked
 	}
 	if !p.table.insert(e) {
+		e.note.refuse(codeDuplicate)
 		return p.refuse(wf.refusalBody, http.StatusConflict, codeDuplicate, "llm-guard already holds an exchange for this request"), nil
 	}
 	inserted = true
@@ -219,12 +227,17 @@ func (p *Plugin) mask(ctx context.Context, e *entry, body []byte) ([]byte, *plug
 	var r pluginapi.RequestInterceptResponse
 	switch {
 	case outcome == boundedTimeout:
+		e.note.refuse(codeMaskTimeout)
 		r = p.refuse(render, http.StatusGatewayTimeout, codeMaskTimeout, "llm-guard masking timed out")
 	case outcome == boundedPanic:
+		e.note.refuse(codeInternal)
 		r = p.refuse(render, http.StatusInternalServerError, codeInternal, "llm-guard masking failed")
 	case !forwardable(res, e.rt.cfg.Mode):
-		r = p.refuse(render, engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "llm-guard could not protect the request")
+		code := engineCode(res.Fault, "mask_refused")
+		e.note.refuse(code)
+		r = p.refuse(render, engineRefusalStatus(res.Fault), code, "llm-guard could not protect the request")
 	case len(res.Body) == 0:
+		e.note.refuse(codeEmptyBody)
 		r = p.refuse(render, http.StatusUnprocessableEntity, codeEmptyBody, "llm-guard produced no protected body")
 	default:
 		if res.Action == engine.ForwardObserved {

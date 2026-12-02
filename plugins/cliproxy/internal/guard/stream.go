@@ -66,6 +66,7 @@ func (p *Plugin) executeStream(ctx context.Context, r executorRequest) (executor
 		return executorStreamHeaders{}, p.execRefusal(499, codeStreamAborted, errClientCanceledOpen.Error())
 	}
 	if up.Credential != nil && !p.serveCredential(e, up.Credential) {
+		e.note.refuse(codeCredentialMismatch)
 		p.table.terminate(e, engine.Delivery{Outcome: engine.DeliveryFailed})
 		return executorStreamHeaders{}, p.execRefusal(http.StatusConflict, codeCredentialMismatch, "the conversation continues on another upstream credential")
 	}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
 import { api, html, href, useFetch, sendJSON, formatCount, formatTime, formatExpiry, ReasonField, Notice, Loading } from './lib.js'
 import { useCursorList, MoreButton } from './flows.js'
-import { Replacement } from './findings.js'
+import { FoundValue, Replacement } from './findings.js'
 import { RemoteStatus } from './rule-packs.js'
 import { consoleFile, PromoteDialog } from './rule-promote.js'
 
@@ -456,12 +456,13 @@ export function RuleHits({ rule, query, selected }) {
       <a class="btn" href="#/rules">Все правила</a></div>
     <div class="table-scroll">
       <table class="grid compact">
-        <thead><tr><th>Обмен</th><th>Тип</th><th>Направление</th><th>Подмена</th><th>Поле</th></tr></thead>
+        <thead><tr><th>Обмен</th><th>Тип</th><th>Направление</th><th>Найдено</th><th>Подмена</th><th>Поле</th></tr></thead>
         <tbody>${list.items.map(h => {
           const link = href(['flows', h.flow_id, 'findings', h.id], query)
           return html`<tr key=${h.flow_id + h.id} class=${h.flow_id === selected ? 'selected' : ''} onClick=${() => { location.hash = link }}>
             <td><a class="mono" href=${link} onClick=${e => e.stopPropagation()}>${h.flow_id.slice(0, 8)}</a></td>
             <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
+            <td class="truncate"><${FoundValue} hit=${h}/></td>
             <td><${Replacement} hit=${h}/></td><td class="mono truncate">${h.path || '—'}</td></tr>`
         })}</tbody>
       </table>

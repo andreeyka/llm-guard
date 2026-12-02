@@ -3,10 +3,11 @@
 // plugin event fan-out; the host fields of each exchange (path, endpoint,
 // format, start) travel in the event context (journal.WithExchange).
 //
-// What is stored follows journal.capture: metadata keeps no bodies, redacted
-// keeps privacy-checked bodies, originals keeps original values and bodies.
-// The journal directory (default data_dir/journal) must be owner-only. The
-// portal that reads it is S13.
+// What is stored follows journal.capture: metadata keeps no bodies (finding
+// values follow include_finding_values, enabled by default), redacted keeps
+// privacy-checked bodies without originals, originals keeps original values
+// and bodies. The journal directory (default data_dir/journal) must be
+// owner-only. The portal that reads it is S13.
 package journal
 
 import (
@@ -25,12 +26,36 @@ const Name = "console"
 // Register makes journal.store: console available.
 func Register() error { return guard.RegisterJournal(Name, Open) }
 
+type infoKey struct{}
+
 // Annotate is the guard.Options.Annotate hook: it attaches the host fields
 // of an exchange to the context the engine emits events with.
 func Annotate(ctx context.Context, x guard.ExchangeInfo) context.Context {
-	return console.WithExchange(ctx, &console.Exchange{
-		Started: x.Started, Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format,
-	})
+	return context.WithValue(ctx, infoKey{}, x)
+}
+
+func withExchange(ctx context.Context, ev engine.Event) context.Context {
+	x, ok := ctx.Value(infoKey{}).(guard.ExchangeInfo)
+	if !ok {
+		return ctx
+	}
+	cx := &console.Exchange{
+		Started: x.Started, Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, MaskStyle: x.MaskStyle,
+	}
+	if ev.RequestAction == engine.Reject {
+		cx.Sent = console.SentNothing
+	}
+	if x.State != nil {
+		st := x.State()
+		cx.Partial = st.Partial
+		if st.Rejected {
+			cx.Status, cx.Reason, cx.Sent = "blocked", st.Reason, console.SentNothing
+		}
+		if ev.Kind == engine.EventFinish {
+			cx.RuleSources = st.RuleSources
+		}
+	}
+	return console.WithExchange(ctx, cx)
 }
 
 // Open opens the journal store, its asynchronous writer and the event sink.
@@ -61,9 +86,7 @@ func Open(_ context.Context, spec guard.JournalSpec) (guard.Journal, error) {
 		store.Close()
 		return nil, fmt.Errorf("journal: %w", err)
 	}
-	originals := spec.Config.Capture == "originals"
-	bodies := spec.Config.Capture != "metadata"
-	w := console.NewWriter(store, originals, bodies)
+	w := console.NewWriter(store, spec.Config.HasOriginals(), spec.Config.HasBodies())
 	return &journal{store: store, writer: w, sink: console.NewSink(w)}, nil
 }
 
@@ -73,11 +96,17 @@ type journal struct {
 	sink   *console.Sink
 }
 
-func (j *journal) Emit(ctx context.Context, ev engine.Event) error { return j.sink.Emit(ctx, ev) }
+func (j *journal) Emit(ctx context.Context, ev engine.Event) error {
+	return j.sink.Emit(withExchange(ctx, ev), ev)
+}
 
 // EmitDurable is the audit path: it returns after the record committed.
 func (j *journal) EmitDurable(ctx context.Context, ev engine.Event) error {
-	return j.sink.EmitDurable(ctx, ev)
+	return j.sink.EmitDurable(withExchange(ctx, ev), ev)
+}
+
+func (j *journal) Reconfigure(cfg guard.JournalConfig) {
+	j.writer.SetCapture(cfg.HasOriginals(), cfg.HasBodies())
 }
 
 func (j *journal) Fingerprinter() engine.Fingerprinter { return j.writer.Fingerprinter() }

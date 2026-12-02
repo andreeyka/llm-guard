@@ -148,6 +148,7 @@ type Record struct {
 	ReceivedResponse Body   `json:"received_response"`
 	ClientResponse   Body   `json:"client_response"`
 	Partial          bool   `json:"partial"`
+	HitsTruncated    bool   `json:"hits_truncated,omitempty"`
 	// ObservedFindings counts matches of rules in observe mode; nil when none ran.
 	ObservedFindings *int64     `json:"observed_findings,omitempty"`
 	Shadowed         []Shadowed `json:"shadowed,omitempty"`

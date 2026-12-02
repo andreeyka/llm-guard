@@ -41,6 +41,7 @@ type PortalConfig struct {
 	MCOrigins        []string        `yaml:"mc_origins"`
 	Scoped           bool            `yaml:"scoped"`
 	Scopes           []console.Scope `yaml:"scopes"`
+	RememberLogin    bool            `yaml:"remember_login"`
 }
 
 type portalMount struct {
@@ -162,8 +163,10 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPl
 		return fmt.Errorf("portal requires journal.store: console")
 	}
 	store := journal.Store()
+	originals := cfg.Journal.HasOriginals()
+	bodies := cfg.Journal.HasBodies()
 	status := func() inspector.Status {
-		st := inspector.Status{StoreOriginals: cfg.Journal.Capture == "originals", StoreBodies: cfg.Journal.Capture != "metadata", RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
+		st := inspector.Status{StoreOriginals: originals, StoreBodies: bodies, BodyLimitBytes: int(cfg.Journal.MaxBodyBytes), RetentionSeconds: int64(cfg.Journal.TTL.Seconds()), Dropped: j.Dropped(), DiskBytes: store.DiskBytes(), JournalMaintenanceError: store.MaintenanceError(), ConsoleAuth: true}
 		if c, ok := p.runtime().eng.(controlled); ok {
 			revision, _ := c.ControlStatus()
 			st.PolicyRevision = string(revision)
@@ -172,11 +175,17 @@ func (p *Plugin) configurePortal(ctx context.Context, cfg Config, plan *portalPl
 	}
 	// No independent rule manager is created: it would report edits that the
 	// production engine never uses. Capabilities expose installed services only.
-	opts := []inspector.Option{inspector.WithAnalytics(store, cfg.Journal.Capture == "originals", cfg.Journal.Capture != "metadata"), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000})}
+	opts := []inspector.Option{inspector.WithAnalytics(store, originals, bodies), inspector.WithTransport(console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000, RememberLogin: c.RememberLogin})}
 	var reader inspector.Reader = store
 	if rules := p.Rules(); rules != nil {
 		reader = inspector.WithCatalog(store, rules)
 		opts = append(opts, inspector.WithRuleControl(rules), inspector.WithRuleStatus(rules.Status), inspector.WithPackPreview(rules.PreviewPack), inspector.WithRulePromotion(cfg.Rules.Remote == nil))
+	}
+	if !originals {
+		reader = inspector.PrivateView{Reader: reader}
+	}
+	if !bodies {
+		reader = inspector.MetadataView{Reader: reader}
 	}
 	var svc console.UITransport = inspector.NewServices(c.InstanceID, "cpa", reader, status, opts...)
 	if real, ok := p.runtime().eng.(*realEngine); ok {

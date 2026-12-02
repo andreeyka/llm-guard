@@ -602,7 +602,7 @@ func TestReconfigureStageFailureKeepsConfigAvailable(t *testing.T) {
 	if h.p.counters.get("rules_reload_failed") != 1 || h.p.counters.get("reconfigure_rejected:engine_unavailable") != 0 {
 		t.Fatal("stage failure was not reported as a rules reload failure")
 	}
-	policy, err := compilePolicy(context.Background(), h.p.runtime().cfg, snapshot)
+	policy, _, err := compilePolicy(context.Background(), h.p.runtime().cfg, snapshot)
 	if err != nil || r.Status().Revision != policy.Revision() {
 		t.Fatal("fallback policy does not match running rules", err)
 	}
