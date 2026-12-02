@@ -281,6 +281,7 @@ func (e *entry) establishConnection(res http.ResponseWriter, f *Flow) (net.Conn,
 		for _, addon := range e.proxy.Addons {
 			addon.HTTPConnectError(f, err)
 		}
+		res.Header().Set("Connection", "close")
 		res.WriteHeader(502)
 		return nil, err
 	}
@@ -320,6 +321,7 @@ func (e *entry) directTransfer(res http.ResponseWriter, req *http.Request, f *Fl
 		for _, addon := range proxy.Addons {
 			addon.HTTPConnectError(f, err)
 		}
+		res.Header().Set("Connection", "close")
 		res.WriteHeader(502)
 		return
 	}
@@ -346,6 +348,7 @@ func (e *entry) httpsDialFirstAttack(res http.ResponseWriter, req *http.Request,
 		for _, addon := range proxy.Addons {
 			addon.HTTPConnectError(f, err)
 		}
+		res.Header().Set("Connection", "close")
 		res.WriteHeader(502)
 		return
 	}
