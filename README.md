@@ -29,21 +29,23 @@
 - **Что видно:** веб-консоль показывает каждый обмен, найденные значения и то,
   что ушло провайдеру, и управляет политикой без перезапуска.
 
-## Правила: подписанные rule-sets
+## Правила: внешние YAML rule-sets
 
 Встроенного каталога в рабочем процессе нет. Каждое правило приходит из
-**rule-set** — подписанного Ed25519 артефакта `.lgr` (в духе rule-sets
-sing-box) — или создаётся в консоли. Официальные наборы публикует приватный
-репозиторий `example/llm-rules`: `core-secrets`, `pii-ru`,
-`pii-global`, `pii-infra-geo` и выключенный по умолчанию `saas-gitleaks`.
+**YAML rule-set** (удалённый файл по HTTPS с авторизацией через креды Git или
+локальный YAML-файл / директория) или создаётся в консоли. Официальные наборы
+публикует приватный репозиторий `example/llm-rules`: `core-secrets`,
+`pii-ru`, `pii-global`, `pii-infra-geo` и выключенный по умолчанию
+`saas-gitleaks`. При загрузке `llm-guard` валидирует YAML и компилирует правила
+в память движком — во внешнем репозитории лежат только YAML-ы без компилятора.
 
 - Подписки перечислены в `rulesets` конфига; для приватного репозитория
   токен GitHub с правом чтения передаётся переменной `LLM_GUARD_RULES_TOKEN`
   (`token_env`).
-- Каждый артефакт проверяется по подписи и кешируется по содержимому в
-  `data_dir/rulesets/` (с ETag), поэтому перезапуск работает без сети.
+- Загруженные YAML-наборы кешируются по содержимому в `data_dir/rulesets/`
+  (с ETag), поэтому перезапуск работает без сети.
 - **Fail-closed без fallback:** если включённых rule-sets нет или хотя бы
-  один из них не загрузился и не прошёл проверку, прокси не стартует, а
+  один из них не загрузился и не скомпилировался, прокси не стартует, а
   плагин отказывает во всём трафике.
 - Обновления проверяются по `update_interval`, просматриваются (diff и аудит
   конфликтов) и применяются в консоли с откатом на шаг назад; `auto_apply: true`
@@ -75,8 +77,8 @@ YAML-конфиг только засевает пустой `policy.db` (сек
 - **Политика и режимы** (`#/policy`) — профили, маршрутные режимы (по хосту
   у прокси; по провайдеру, модели и вызывающему у плагина), безопасность хоста,
   ревизии с diff, откатом и бэкапом.
-- **Источники** (`#/rulesets`) — подписки rule-sets, проверка, предпросмотр,
-  применение и откат обновлений, импорт из `manifest.json`.
+- **Источники** (`#/rulesets`) — подписки YAML rule-sets, проверка, предпросмотр,
+  применение и откат обновлений, импорт из `manifest.yaml`.
 - **Правила** (`#/rules`) — каталог по группам с переключателем
   Enforce · Observe · Off и сроком, вкладка «Здоровье и конфликты» (аудит
   каталога: мёртвые и перекрытые правила, конфликты, падающие примеры).
@@ -90,10 +92,8 @@ YAML-конфиг только засевает пустой `policy.db` (сек
 ```bash
 llm-guard rulesets list -config config.yaml           # подписки и состояние кеша
 llm-guard rulesets update -config config.yaml [id]    # проверить и применить обновления
-llm-guard rulesets keygen -o signing.seed             # ключ издателя rule-set
-llm-guard rulesets sign -key signing.seed rules.lgr   # rules.lgr.sig
-llm-guard rulesets verify -public-key ed25519:KEY rules.lgr
-llm-guard rules audit -file rules.lgr -no-builtins    # конфликты, мёртвые правила, стоимость
+llm-guard rulesets verify rules/core-secrets.yaml     # валидация и компиляция YAML-набора (файла или папки)
+llm-guard rules audit -file rules/core-secrets.yaml -no-builtins -strict  # конфликты, мёртвые правила, стоимость
 llm-guard rules import-gitleaks -o gitleaks.yaml gitleaks.toml
 ```
 
@@ -106,14 +106,14 @@ llm-guard rules import-gitleaks -o gitleaks.yaml gitleaks.toml
 | Модуль | Что это |
 |---|---|
 | `engine/` (`github.com/andreeyka/llm-guard/engine`) | движок маскирования: чистый Go без cgo и без сети. Публичны пакет `engine` (обмен, поток, история, события, Evaluate, `AuditCatalog`, `PolicyRouter`) и модель правил `engine/rules`; ядро закрыто в `engine/internal/` |
-| `console/` (`…/console`) | control plane и консоль: `policyctl` (единый control plane), `policystore` (`policy.db`), `ruleset` (подписанные rule-sets), журнал (SQLite), портал, постоянная история, сервисный слой Portal API v2, UI |
+| `console/` (`…/console`) | control plane и консоль: `policyctl` (единый control plane), `policystore` (`policy.db`), `ruleset` (внешние YAML rule-sets), журнал (SQLite), портал, постоянная история, сервисный слой Portal API v2, UI |
 | `plugins/cliproxy/` (`…/plugins/cliproxy`) | c-shared плагин для [CLIProxyAPI](docs/plugins/cliproxy.md): тот же движок и тот же control plane внутри CPA |
 | корень (`llm-guard`) | HTTP(S)-прокси: транспорт, допуск по каталогу эндпоинтов, TLS; всё маскирование — через публичный API движка |
 
 ```
  прокси llm-guard ─┐   console/policyctl        ┌─ engine (Exchange, Stream, Evaluate,
                    ├── policystore (policy.db) ─┤          AuditCatalog, PolicyRouter)
- плагин CPA ───────┘   ruleset (.lgr), журнал,  └─ engine/rules (модель правил)
+ плагин CPA ───────┘   ruleset (YAML), журнал,  └─ engine/rules (модель правил)
                        портал (Portal API v2)
 ```
 

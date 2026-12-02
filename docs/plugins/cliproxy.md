@@ -80,8 +80,8 @@ plugins:
       strict: required        # только аттестованный маршрут в наш исполнитель (0002); count_tokens — 501
       # strict: auto          # совместимость: строгий режим при аттестации, иначе консервативная схема
       rulesets:               # засевают пустой policy.db; токен — в окружении процесса CPA
-        - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-        - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/example/llm-rules/main/dist/pii-ru.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+        - {id: core-secrets, type: remote, url: 'https://rules.example.com/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+        - {id: pii-ru, type: remote, url: 'https://rules.example.com/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
       bootstrap: {mode: mask, provider_credentials: block}
       history: {store: sqlite, ttl: 24h}
       journal: {store: console, capture: originals, max_body_bytes: 131072, max_findings: 512, include_finding_values: true}
@@ -241,8 +241,7 @@ plugins:
       rulesets:                 # подписки, которыми засевается пустой policy.db (дальше — портал)
         - id: core-secrets
           type: remote          # remote | local
-          url: https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr
-          public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+          url: https://rules.example.com/rules/core-secrets.yaml
           token_env: LLM_GUARD_RULES_TOKEN   # приватный репозиторий: bearer-токен из окружения
           update_interval: 6h   # 0 — только вручную
           auto_apply: false     # true — применять проверенные обновления сразу
@@ -386,7 +385,7 @@ Management Center видит только начальные настройки 
 | Путь | Содержимое |
 |---|---|
 | `data_dir/policy.db` | политика времени работы (`console/policystore`): неизменяемые ревизии с актором и причиной, CAS, откат, экспорт/импорт |
-| `data_dir/rulesets/` | проверенный кеш артефактов `.lgr` и подписей по SHA-256, индекс `current`/`previous`/`available`, ETag |
+| `data_dir/rulesets/` | кеш YAML rule-sets по SHA-256, индекс `current`/`previous`/`available`, ETag |
 | `data_dir/keys/` | ключ маркеров и ключи истории |
 
 Слои каждой политики: rule-sets в порядке подписок, затем слой консоли
@@ -541,7 +540,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ### Единый control plane (policy.db и rule-sets)
 
-- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на подписанные `.lgr`) и `bootstrap.{mode, mask_style, alias_domain, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.mask_style: aliases`.
+- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{mode, mask_style, alias_domain, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.mask_style: aliases`.
 - `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
 - Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `example/llm-rules`.
 - Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным подписанным rule-set.

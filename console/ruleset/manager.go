@@ -27,9 +27,9 @@ var (
 
 // Options configures a Manager.
 type Options struct {
-	// CacheDir holds <id>/<sha256>.lgr, <id>/<sha256>.sig and <id>/index.json.
+	// CacheDir holds <id>/<sha256>.yaml and <id>/index.json.
 	CacheDir string
-	// HTTPClient fetches remote artifacts; nil uses a client with a 60s timeout.
+	// HTTPClient fetches remote YAML rule-sets; nil uses a client with a 60s timeout.
 	HTTPClient *http.Client
 	// AllowPlainHTTP permits http:// sources (for loopback and tests).
 	AllowPlainHTTP bool
@@ -45,7 +45,7 @@ type Options struct {
 	UserAgent string
 }
 
-// LoadedRuleSet is a verified artifact ready to be compiled by the engine.
+// LoadedRuleSet is a validated YAML rule-set ready to be compiled by the engine.
 type LoadedRuleSet struct {
 	Subscription Subscription
 	Artifact     Artifact
@@ -67,7 +67,7 @@ type CheckResult struct {
 	Version     string `json:"version,omitempty"`
 }
 
-// Manager loads, caches, checks and promotes rule-set subscriptions.
+// Manager loads, caches, checks and promotes YAML rule-set subscriptions.
 type Manager struct {
 	opts  Options
 	cache cache
@@ -118,12 +118,12 @@ func (m *Manager) lock(id string) func() {
 	return mu.Unlock
 }
 
-// Load verifies and loads every enabled subscription, in order. It is
-// strictly fail-closed: the first subscription that cannot produce a
-// verified artifact makes Load return an error and leaves the previously
-// loaded set untouched. A remote subscription is served from its verified
-// cache when one exists (restarts work offline) and is fetched synchronously
-// only on a cold start.
+// Load validates and loads every enabled subscription, in order. It is
+// strictly fail-closed: the first subscription that cannot produce a valid
+// rule-set makes Load return an error and leaves the previously loaded set
+// untouched. A remote subscription is served from its local cache when one
+// exists (restarts work offline) and is fetched synchronously only on a cold
+// start.
 func (m *Manager) Load(ctx context.Context, subs []Subscription) ([]LoadedRuleSet, error) {
 	if err := ValidateSubscriptions(subs); err != nil {
 		return nil, err
@@ -191,29 +191,23 @@ func (m *Manager) checkTransport(sub Subscription) error {
 	if sub.Type != SourceRemote || m.opts.AllowPlainHTTP {
 		return nil
 	}
-	for _, raw := range []string{sub.URL, sub.signatureURL()} {
-		if u, err := url.Parse(raw); err == nil && u.Scheme == "http" {
-			return ErrInsecureTransport
-		}
+	if u, err := url.Parse(sub.URL); err == nil && u.Scheme == "http" {
+		return ErrInsecureTransport
 	}
 	return nil
 }
 
-// verify checks the signature (unless the subscription is explicitly
-// unsigned), decodes the artifact and binds it to the subscription ID.
-func (m *Manager) verify(sub Subscription, data, sig []byte) (LoadedRuleSet, error) {
-	if !sub.InsecureUnsigned {
-		if len(sig) == 0 {
-			return LoadedRuleSet{}, fmt.Errorf("%w: signature is missing", ErrSignature)
-		}
-		if err := Verify(sub.PublicKey, data, sig); err != nil {
-			return LoadedRuleSet{}, err
-		}
-	}
-	a, err := Decode(data)
+// compile decodes a YAML rule-set, binds it to the subscription ID and
+// renders the engine layer YAML.
+func (m *Manager) compile(sub Subscription, data []byte) (LoadedRuleSet, error) {
+	a, err := DecodeDocument(sub.ID, data)
 	if err != nil {
 		return LoadedRuleSet{}, err
 	}
+	return m.bindLoaded(sub, a, data)
+}
+
+func (m *Manager) bindLoaded(sub Subscription, a Artifact, data []byte) (LoadedRuleSet, error) {
 	if a.ID != sub.ID {
 		return LoadedRuleSet{}, fmt.Errorf("%w: artifact %q, subscription %q", errArtifactIDDoesNotMatch, a.ID, sub.ID)
 	}
@@ -224,28 +218,12 @@ func (m *Manager) verify(sub Subscription, data, sig []byte) (LoadedRuleSet, err
 	return LoadedRuleSet{Subscription: sub, Artifact: a, Digest: Digest(data), LayerName: LayerName(a), LayerYAML: layer}, nil
 }
 
-// readLocal reads a local artifact and, unless unsigned, its ".sig" file.
-func readLocal(sub Subscription) (data, sig []byte, err error) {
-	data, err = readLimited(sub.Path, MaxArtifactBytes)
-	if err != nil {
-		return nil, nil, err
-	}
-	if sub.InsecureUnsigned {
-		return data, nil, nil
-	}
-	sig, err = readLimited(sub.Path+".sig", MaxSignatureBytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrSignature, err)
-	}
-	return data, sig, nil
-}
-
 func (m *Manager) loadLocal(sub Subscription) (LoadedRuleSet, error) {
-	data, sig, err := readLocal(sub)
+	a, data, err := LoadPath(sub.ID, sub.Path)
 	if err != nil {
 		return LoadedRuleSet{}, err
 	}
-	loaded, err := m.verify(sub, data, sig)
+	loaded, err := m.bindLoaded(sub, a, data)
 	if err != nil {
 		return LoadedRuleSet{}, err
 	}
@@ -255,7 +233,7 @@ func (m *Manager) loadLocal(sub Subscription) (LoadedRuleSet, error) {
 	if err != nil {
 		idx = Index{}
 	}
-	if _, err := m.cache.put(sub.ID, data, sig); err != nil {
+	if _, err := m.cache.put(sub.ID, data); err != nil {
 		return LoadedRuleSet{}, err
 	}
 	if idx.CurrentDigest != loaded.Digest {
@@ -276,9 +254,9 @@ func (m *Manager) loadRemote(ctx context.Context, sub Subscription) (LoadedRuleS
 	if idxErr != nil {
 		cacheErr, idx = idxErr, Index{}
 	} else if idx.CurrentDigest != "" {
-		data, sig, err := m.cache.get(sub.ID, idx.CurrentDigest)
+		data, err := m.cache.get(sub.ID, idx.CurrentDigest)
 		if err == nil {
-			loaded, verr := m.verify(sub, data, sig)
+			loaded, verr := m.compile(sub, data)
 			if verr == nil {
 				return loaded, nil
 			}
@@ -287,11 +265,11 @@ func (m *Manager) loadRemote(ctx context.Context, sub Subscription) (LoadedRuleS
 		cacheErr = fmt.Errorf("cached artifact rejected: %w", err)
 	}
 	// Cold start (or unusable cache): fetch synchronously, fail closed.
-	data, sig, etag, _, err := m.fetchArtifact(ctx, sub, "")
+	data, etag, _, err := m.fetchArtifact(ctx, sub, "")
 	if err == nil {
 		var loaded LoadedRuleSet
-		if loaded, err = m.verify(sub, data, sig); err == nil {
-			if _, err = m.cache.put(sub.ID, data, sig); err == nil {
+		if loaded, err = m.compile(sub, data); err == nil {
+			if _, err = m.cache.put(sub.ID, data); err == nil {
 				if cacheErr != nil {
 					idx.CurrentDigest, idx.Version = "", "" // the broken entry is not a rollback target
 				}
@@ -310,7 +288,7 @@ func (m *Manager) loadRemote(ctx context.Context, sub Subscription) (LoadedRuleS
 		err = fmt.Errorf("%w; %v", err, cacheErr)
 	}
 	m.recordError(sub.ID, err)
-	return LoadedRuleSet{}, fmt.Errorf("no verified rule-set available (fail-closed): %w", err)
+	return LoadedRuleSet{}, fmt.Errorf("no valid rule-set available (fail-closed): %w", err)
 }
 
 // recordError best-effort stores err as the subscription's LastError.
@@ -338,35 +316,20 @@ func promote(idx *Index, digest, version string) {
 	}
 }
 
-// fetchArtifact GETs the artifact (conditionally when etag is set) and,
-// unless the subscription is unsigned, its signature.
-func (m *Manager) fetchArtifact(ctx context.Context, sub Subscription, etag string) (data, sig []byte, newETag string, notModified bool, err error) {
+// fetchArtifact GETs the YAML rule-set (conditionally when etag is set).
+func (m *Manager) fetchArtifact(ctx context.Context, sub Subscription, etag string) (data []byte, newETag string, notModified bool, err error) {
 	if err := m.checkTransport(sub); err != nil {
-		return nil, nil, "", false, err
+		return nil, "", false, err
 	}
 	token, err := bearerToken(sub.TokenEnv)
 	if err != nil {
-		return nil, nil, "", false, err
+		return nil, "", false, err
 	}
-	data, newETag, notModified, err = m.getAuth(ctx, sub.URL, etag, MaxArtifactBytes, token)
-	if err != nil || notModified {
-		return nil, nil, newETag, notModified, err
-	}
-	if !sub.InsecureUnsigned {
-		sig, _, _, err = m.getAuth(ctx, sub.signatureURL(), "", MaxSignatureBytes, token)
-		if err != nil {
-			return nil, nil, "", false, fmt.Errorf("%w: %v", ErrSignature, err)
-		}
-	}
-	return data, sig, newETag, false, nil
+	return m.getAuth(ctx, sub.URL, etag, MaxArtifactBytes, token)
 }
 
-// get performs one GET with a body limit and optional If-None-Match.
-func (m *Manager) get(ctx context.Context, rawURL, etag string, limit int64) (body []byte, newETag string, notModified bool, err error) {
-	return m.getAuth(ctx, rawURL, etag, limit, "")
-}
-
-// getAuth is get with an optional bearer token.
+// getAuth performs one GET with a body limit, optional If-None-Match and
+// optional bearer token.
 func (m *Manager) getAuth(ctx context.Context, rawURL, etag string, limit int64, token string) (body []byte, newETag string, notModified bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -409,8 +372,8 @@ func redactURL(raw string) string {
 	return u.String()
 }
 
-// CheckUpdate looks for a new artifact of one subscription. A remote source
-// is asked with If-None-Match; a new verified artifact is stored as
+// CheckUpdate looks for a new YAML rule-set of one subscription. A remote
+// source is asked with If-None-Match; a new valid artifact is stored as
 // available, or promoted to current when AutoApply is set and it is not a
 // downgrade. The subscription becomes known to the manager for
 // PreviewUpdate, ApplyUpdate and Rollback.
@@ -451,20 +414,27 @@ func (m *Manager) checkLocked(ctx context.Context, sub Subscription) (CheckResul
 		return CheckResult{}, nil, err
 	}
 	var (
-		data, sig []byte
-		etag      string
+		data   []byte
+		etag   string
+		loaded LoadedRuleSet
 	)
 	if sub.Type == SourceLocal {
-		if data, sig, err = readLocal(sub); err != nil {
+		a, raw, lerr := LoadPath(sub.ID, sub.Path)
+		if lerr != nil {
+			return fail(lerr)
+		}
+		loaded, err = m.bindLoaded(sub, a, raw)
+		if err != nil {
 			return fail(err)
 		}
+		data = raw
 	} else {
 		conditional := ""
 		if idx.CurrentDigest != "" || idx.AvailableDigest != "" {
 			conditional = idx.ETag
 		}
 		var notModified bool
-		data, sig, etag, notModified, err = m.fetchArtifact(ctx, sub, conditional)
+		data, etag, notModified, err = m.fetchArtifact(ctx, sub, conditional)
 		if err != nil {
 			return fail(err)
 		}
@@ -480,12 +450,12 @@ func (m *Manager) checkLocked(ctx context.Context, sub Subscription) (CheckResul
 			}
 			return res, nil, nil
 		}
+		loaded, err = m.compile(sub, data)
+		if err != nil {
+			return fail(err)
+		}
 	}
-	loaded, err := m.verify(sub, data, sig)
-	if err != nil {
-		return fail(err)
-	}
-	if _, err := m.cache.put(sub.ID, data, sig); err != nil {
+	if _, err := m.cache.put(sub.ID, data); err != nil {
 		return fail(err)
 	}
 	if sub.Type == SourceRemote {
@@ -499,7 +469,7 @@ func (m *Manager) checkLocked(ctx context.Context, sub Subscription) (CheckResul
 		res.UpToDate = true
 		idx.AvailableDigest, idx.AvailableVersion = "", ""
 	case idx.CurrentDigest == "":
-		// Nothing loaded yet: the first verified artifact becomes current.
+		// Nothing loaded yet: the first valid artifact becomes current.
 		promote(&idx, loaded.Digest, loaded.Artifact.Version)
 		res.Applied, applied = true, &loaded
 	default:
@@ -557,16 +527,16 @@ func (m *Manager) subscription(id string) (Subscription, error) {
 	return sub, nil
 }
 
-// cached reads and re-verifies one cached digest of a known subscription.
+// cached reads and re-validates one cached digest of a known subscription.
 func (m *Manager) cached(sub Subscription, digest string) (LoadedRuleSet, error) {
-	data, sig, err := m.cache.get(sub.ID, digest)
+	data, err := m.cache.get(sub.ID, digest)
 	if err != nil {
 		return LoadedRuleSet{}, err
 	}
-	return m.verify(sub, data, sig)
+	return m.compile(sub, data)
 }
 
-// Cached reads and re-verifies one cached digest (current, previous or
+// Cached reads and re-validates one cached digest (current, previous or
 // available) of a known subscription without changing its index.
 func (m *Manager) Cached(id, digest string) (LoadedRuleSet, error) {
 	sub, err := m.subscription(id)

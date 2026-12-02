@@ -169,7 +169,7 @@ func TestUpdateCASAndValidation(t *testing.T) {
 			p.CustomRules = []CustomRule{{ID: "x", Category: "SECRETS", Action: ActionEnforce, Recipe: RuleRecipe{Kind: KindCustomRegex, CustomRegex: &CustomRegexRecipe{Pattern: "("}}}}
 		},
 		"ruleset": func(p *RuntimePolicy) {
-			p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceRemote, URL: "https://example.com/a.lgr", Enabled: true}}
+			p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceRemote, URL: "file:///etc/passwd", Enabled: true}}
 		},
 	}
 	for name, mutate := range invalid {
@@ -242,7 +242,7 @@ func TestRollbackHistoryAndDiff(t *testing.T) {
 		p.Exceptions = append(p.Exceptions, PolicyException{ID: "second", Pattern: `^test-\d+$`, Enabled: true})
 		delete(p.GroupOverrides, "geolocation")
 		p.RuleOverrides = map[string]ActionOverride{"email": {Action: ActionObserve}}
-		p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceRemote, URL: "https://example.com/a.lgr", InsecureUnsigned: true, Enabled: true}}
+		p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceRemote, URL: "https://example.com/a.yaml", Enabled: true}}
 		return nil
 	})
 	if err != nil {
@@ -330,7 +330,7 @@ func TestExportImport(t *testing.T) {
 	r2, err := s.Update(ctx, 1, "alice", "", func(p *RuntimePolicy) error {
 		p.ActiveProfileID = ProfileStrict
 		p.Exceptions = []PolicyException{{ID: "fixture", Value: "acme_test", Types: []string{"secret"}, Enabled: true}}
-		p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceLocal, Path: "/etc/llm-guard/acme.lgr", InsecureUnsigned: true, UpdateInterval: time.Hour, Enabled: true}}
+		p.RuleSets = []ruleset.Subscription{{ID: "acme", Type: ruleset.SourceLocal, Path: "/etc/llm-guard/acme.yaml", UpdateInterval: time.Hour, Enabled: true}}
 		return nil
 	})
 	if err != nil {
@@ -361,7 +361,7 @@ security: {provider_credentials: block, on_unsupported: pass, file_operations: a
 group_overrides:
   ru-identity: {action: observe, expires_at: 2026-12-03T00:00:00Z, restore_action: enforce}
 rulesets:
-  - {id: acme, type: local, path: /x.lgr, insecure_unsigned: true, update_interval: 1h, enabled: true}
+  - {id: acme, type: local, path: /x.yaml, update_interval: 1h, enabled: true}
 `
 	rec, err = other.Import(ctx, rec.Rev, []byte(yamlDoc), "ops", "yaml")
 	if err != nil {
@@ -483,13 +483,9 @@ func TestRunAutoReverter(t *testing.T) {
 }
 
 func TestValidateAcceptsDefaultAndRuleSets(t *testing.T) {
-	_, pub, err := ruleset.GenerateKeys()
-	if err != nil {
-		t.Fatal(err)
-	}
 	p := DefaultPolicy()
 	p.RuleSets = []ruleset.Subscription{
-		{ID: "acme", Type: ruleset.SourceRemote, URL: "https://rules.example.com/acme.lgr", PublicKey: pub, UpdateInterval: 6 * time.Hour, Enabled: true},
+		{ID: "acme", Type: ruleset.SourceRemote, URL: "https://rules.example.com/acme.yaml", TokenEnv: "LLM_GUARD_RULES_TOKEN", UpdateInterval: 6 * time.Hour, Enabled: true},
 	}
 	p.Routes = []RoutePolicy{{ID: "all", Name: "Catch-all", Enabled: true}}
 	if err := Validate(p); err != nil {

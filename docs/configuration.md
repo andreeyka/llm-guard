@@ -507,19 +507,23 @@ observe-правил и восстановления, перекрытые пр�
 
 Встроенного каталога в рабочем процессе нет. Правила приходят из двух мест:
 
-1. **Rule-sets** — подписанные Ed25519 артефакты `.lgr` (в духе rule-sets
-   sing-box), на которые подписан сервер. Официальные наборы публикует
-   приватный репозиторий `example/llm-rules`: `core-secrets`
-   (секреты), `pii-ru` (персональные данные РФ), `pii-global` (международные
-   персональные данные), `pii-infra-geo` (инфраструктура и геоданные) и
-   выключенный в примерах конфига `saas-gitleaks` (правила gitleaks).
+1. **YAML rule-sets** — внешние YAML-файлы (по HTTPS с авторизацией через
+   креды Git) или локальные YAML-файлы и директории, на которые подписан
+   сервер. При загрузке `llm-guard` валидирует YAML и компилирует правила
+   движком прямо в память — во внешнем репозитории нет компилятора. Официальные
+   наборы публикует приватный репозиторий `example/llm-rules`:
+   `core-secrets` (секреты), `pii-ru` (персональные данные РФ), `pii-global`
+   (международные персональные данные), `pii-infra-geo` (инфраструктура и
+   геоданные) и выключенный в примерах конфига `saas-gitleaks` (правила
+   gitleaks).
 2. **Свои правила консоли** — правила [конструктора](#редактор-правил),
    хранятся в `policy.db`.
 
 **Fail-closed без запасного варианта.** Загрузка строгая: если включённых
-rule-sets нет или хотя бы один включённый rule-set не дал проверенного
-артефакта (из проверенного кеша или, на холодном старте, из источника),
-прокси не запускается, а плагин CLIProxyAPI отказывает во всём трафике. Пустого или встроенного каталога «на всякий случай» нет.
+rule-sets нет или хотя бы один включённый rule-set не загрузился и не
+скомпилировался (из локального кеша или, на холодном старте, из источника),
+прокси не запускается, а плагин CLIProxyAPI отказывает во всём трафике. Пустого
+или встроенного каталога «на всякий случай» нет.
 
 ### Подписки (`rulesets`)
 
@@ -528,47 +532,45 @@ data_dir: .llm-guard
 rulesets:
   - id: core-secrets
     type: remote
-    url: https://raw.githubusercontent.com/example/llm-rules/main/dist/core-secrets.lgr
-    public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI='
+    url: https://rules.example.com/rules/core-secrets.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h
     enabled: true
-  - {id: team, type: local, path: ./team.lgr, public_key: 'ed25519:...', enabled: true}
+  - {id: team, type: local, path: ./rules/team.yaml, enabled: true}
+  - {id: team-dir, type: local, path: ./rules.d, enabled: true}
 ```
 
 | Поле | Смысл |
 |---|---|
-| `id` | `[a-z0-9][a-z0-9_-]{0,63}`, уникален; должен совпадать с `id` артефакта |
-| `type` | `remote` (HTTPS) или `local` (файл) |
-| `url`, `sig_url` | адрес артефакта и подписи у `remote`; по умолчанию подпись — `url` + `.sig`. `http://` и учётные данные в URL запрещены |
-| `path` | путь к `.lgr` у `local`; подпись — соседний `.sig` |
-| `public_key` | `ed25519:<base64>` издателя; обязателен, если не задан `insecure_unsigned` |
+| `id` | `[a-z0-9][a-z0-9_-]{0,63}`, уникален; должен совпадать с `id` YAML-набора (если задан `format: 1`) |
+| `type` | `remote` (HTTPS) или `local` (файл или директория YAML) |
+| `url` | адрес YAML-файла у `remote`. `http://` и учётные данные в URL запрещены |
+| `path` | путь к YAML-файлу (формата `format: 1` или обычного `version: 2\|3`) или к директории YAML-файлов у `local` |
 | `token_env` | имя переменной окружения с токеном, который отправляется как `Authorization: Bearer` во всех запросах подписки (приватный репозиторий). Пустая переменная — ошибка загрузки (fail-closed). У `local` недопустим |
-| `insecure_unsigned` | разрешить артефакт без подписи; только осознанно, для разработки |
 | `update_interval` | как часто проверять обновления (`6h`); 0 — только вручную; не чаще раза в минуту |
-| `auto_apply` | `true` — применять проверенное обновление сразу (не понижение версии); иначе оно ждёт подтверждения в консоли |
+| `auto_apply` | `true` — применять обновление сразу (не понижение версии); иначе оно ждёт подтверждения в консоли |
 | `enabled` | выключенная подписка не загружается |
 
 Как и `bootstrap`, список `rulesets` засевает только пустой `policy.db`. Дальше
 подписки добавляют, меняют, выключают и удаляют в консоли («Источники»,
 `#/rulesets`) — изменение проверяется сразу: подписка, которая не загружается
-или не проходит подпись, не сохраняется. Последний включённый rule-set удалить
-нельзя.
+или не компилируется движком, не сохраняется. Последний включённый rule-set
+удалить нельзя.
 
-**Кеш и офлайн.** Проверенные артефакты и подписи хранятся по SHA-256 в
+**Кеш и офлайн.** Загруженные YAML-наборы хранятся по SHA-256 в
 `data_dir/rulesets/<id>/` вместе с индексом (`current`, `previous`,
 `available`, ETag, время и ошибка последней проверки). Перезапуск берёт
 `current` из кеша и работает без сети; к источнику сервер обращается
 синхронно только на холодном старте. Проверка обновлений — условный GET с
 `If-None-Match`: ответ 304 ничего не скачивает.
 
-**Обновления.** Новый проверенный артефакт становится `available`. В консоли
+**Обновления.** Новый валидный YAML-набор становится `available`. В консоли
 «Источники» показывают точку обновления (её же видно в Mode Bar), предпросмотр
 — изменения правил и аудит каталога, который получится после применения
 (мёртвые и перекрытые правила, конфликты, падающие примеры). «Применить»
-применяет ровно просмотренный артефакт (`expected_digest`), «Откатить» меняет
+применяет ровно просмотренный набор (`expected_digest`), «Откатить» меняет
 местами `current` и `previous`. Если каталог с обновлением не компилируется,
-ничего не меняется. Импорт из `manifest.json` репозитория (`POST
+ничего не меняется. Импорт из `manifest.yaml` репозитория (`POST
 rulesets/manifest`) показывает доступные наборы для подписки.
 
 ### Команда `llm-guard rulesets`
@@ -577,70 +579,81 @@ rulesets/manifest`) показывает доступные наборы для 
 llm-guard rulesets list -config config.yaml              # то же: status
 llm-guard rulesets update -config config.yaml            # все включённые remote
 llm-guard rulesets update -config config.yaml -apply=false core-secrets
+llm-guard rulesets verify rules/core-secrets.yaml        # проверка YAML-файла или директории
 ```
 
 `list` (`status`) печатает подписки из `policy.db` (до первого запуска — из
-конфига) с источником, подписью, версией, доступным обновлением, временем и
-ошибкой последней проверки; без подписок код выхода 1 («прокси не
-запустится»). `update` проверяет одну или все включённые remote-подписки и с
-`-apply` (по умолчанию) применяет найденное в кеше; работающий прокси
-подхватывает применённый артефакт при следующем запуске, а в консоли то же
-делается кнопками «Источников» без перезапуска.
+конфига) с источником, версией, доступным обновлением, временем и ошибкой
+последней проверки; без подписок код выхода 1 («прокси не запустится»).
+`update` проверяет одну или все включённые remote-подписки и с `-apply` (по
+умолчанию) применяет найденное в кеше; работающий прокси подхватывает
+применённый набор при следующем запуске, а в консоли то же делается кнопками
+«Источников» без перезапуска.
 
 ### Публикация своего rule-set
 
-`.lgr` — канонический JSON до 16 MiB:
+Rule-set — обычный YAML-документ до 16 MiB:
 
-```json
-{
-  "format": 1,
-  "id": "team",
-  "name": "Правила команды",
-  "version": "2026.12.1",
-  "min_engine_version": "0.1.0",
-  "wordlists": {"test_hosts": ["localhost", "example.invalid"]},
-  "groups": [{"id": "team-secrets", "title": "Секреты команды", "category": "SECRETS", "default_action": "enforce"}],
-  "rules": [{"id": "team_token", "group": "team-secrets", "category": "SECRETS", "action": "enforce",
-             "pattern": "team_[A-Za-z0-9]{32}", "layout": {"value": "$match", "parts": [{"hide": {"capture": "$value", "type": "secret"}}]}}],
-  "exceptions": []
-}
+```yaml
+format: 1
+id: team
+name: Правила команды
+version: 2026.12.1
+min_engine_version: 0.2.0
+wordlists:
+  test_hosts: [localhost, example.invalid]
+groups:
+  - id: team-secrets
+    title: Секреты команды
+    category: SECRETS
+    default_action: enforce
+rules:
+  - id: team_token
+    group: team-secrets
+    category: SECRETS
+    action: enforce
+    pattern: 'team_[A-Za-z0-9]{32}'
+    layout:
+      value: '$match'
+      parts:
+        - hide: {capture: '$value', type: secret}
+exceptions: []
 ```
 
-Правила внутри — схема движка `version: 3` (см. ниже) в JSON-форме; `groups`
-описывают группы для консоли (`category` — `SECRETS`, `PII` или `MIXED`,
-`default_action` — `enforce`, `observe` или `disabled`). Подпись и проверка:
+Правила внутри — схема движка `version: 3` (см. ниже); `groups` описывают
+группы для консоли (`category` — `SECRETS`, `PII` или `MIXED`,
+`default_action` — `enforce`, `observe` или `disabled`). Проверка до публикации
+делается самим бинарником `llm-guard`:
 
 ```bash
-llm-guard rulesets keygen -o signing.seed           # seed только владельцу; печатает ed25519:… публичный ключ
-llm-guard rulesets sign -key signing.seed team.lgr  # пишет team.lgr.sig
-llm-guard rulesets verify -public-key 'ed25519:…' team.lgr   # подпись и компиляция в движке
-llm-guard rules audit -file team.lgr -no-builtins -strict    # конфликты внутри набора
+llm-guard rulesets verify team.yaml                        # валидация и компиляция в движке
+llm-guard rules audit -file team.yaml -no-builtins -strict # конфликты внутри набора
 ```
 
-`verify` проверяет и подпись, и то, что набор компилируется движком. Seed
-держите в секретах CI, публикуйте `.lgr` и `.sig` по HTTPS (или раздавайте как
-`local`). Каталог репозитория — `manifest.json` (`format`, `updated_at`,
-`public_key`, `rulesets[]{id, name, version, url, sig_url, sha256,
-rule_count, default_enabled}`).
+`verify` принимает как один YAML-файл, так и директорию YAML-файлов и проверяет,
+что набор компилируется движком. Публикуйте YAML-файлы в приватном Git-репозитории
+(подключение по HTTPS с `token_env`) или раздавайте локально (`type: local`).
+Каталог репозитория — `manifest.yaml` (`format`, `updated_at`,
+`rulesets[]{id, name, version, url, sha256, rule_count, default_enabled}`).
 
 ### Аудит правил: `llm-guard rules audit`
 
 ```bash
-llm-guard rules audit -file core-secrets.lgr -file pii-ru.lgr -no-builtins
-llm-guard rules audit -file team.lgr -probe 'token team_…' -cost -json
+llm-guard rules audit -file rules/core-secrets.yaml -file rules/pii-ru.yaml -no-builtins
+llm-guard rules audit -file team.yaml -probe 'token team_…' -cost -json
 ```
 
 Команда компилирует каталог и показывает, как его правила взаимодействуют
 (`engine.AuditCatalog`): мёртвые и перекрытые правила, перекрытия разных
 типов и категорий, частичные пересечения, дублирующиеся шаблоны, примеры,
 которые не выполняются в полном каталоге, недостающие метаданные и, с
-`-cost`, стоимость каждого правила. `.lgr` читается так же, как его читает
-сервер (словари, правила, исключения). `-file` повторяется; `-dir` добавляет
-YAML-слои каталога перед файлами; без `-no-builtins` файлы накладываются на
-эталонный каталог модуля движка; `-all-enabled` проверяет выключенные
-правила как включённые; `-probe` добавляет текст к корпусу проб; `-json` —
-отчёт в JSON; `-strict` — код выхода 1 при критичной проблеме. Тот же аудит
-текущей политики показывает вкладка «Здоровье и конфликты» на экране
+`-cost`, стоимость каждого правила. YAML rule-set (`format: 1`) и директория
+читаются так же, как их читает сервер (словари, правила, исключения). `-file`
+повторяется; `-dir` добавляет YAML-слои каталога перед файлами; без `-no-builtins`
+файлы накладываются на эталонный каталог модуля движка; `-all-enabled` проверяет
+выключенные правила как включённые; `-probe` добавляет текст к корпусу проб;
+`-json` — отчёт в JSON; `-strict` — код выхода 1 при критичной проблеме. Тот же
+аудит текущей политики показывает вкладка «Здоровье и конфликты» на экране
 «Правила» (`GET rules/health`).
 
 ### Схема правил v3
@@ -1754,10 +1767,10 @@ cache: {max_bytes: 33554432, max_entries: 16384, ttl: 30m}
    `bootstrap.file_operations`. Стиль `enhanced` теперь называется `aliases`.
    `bootstrap` засевает только пустой `data_dir/policy.db`; дальше настройки
    меняются в консоли, с ревизиями и откатом.
-3. **Свои правила.** YAML-файлы проекта переносятся в собственный rule-set
-   (`.lgr`, подпись `llm-guard rulesets sign`, подписка `type: local` или
-   `remote`) или в конструктор консоли. Проверка до выкладки —
-   `llm-guard rules audit` и `llm-guard rulesets verify` (прежняя проверка
+3. **Свои правила.** YAML-файлы проекта подключаются как собственный rule-set
+   (`type: local` на файл/директорию или `type: remote` по HTTPS) или через
+   конструктор консоли. Проверка до выкладки — `llm-guard rules audit` и
+   `llm-guard rulesets verify` (прежняя проверка
    каталога и команды сборки и подписи наборов удалены).
 4. **Portal API v2.** API консоли — под `/api/` без версии в пути; маршруты и
    DTO другие, мутации — CAS по целой ревизии `policy.db`

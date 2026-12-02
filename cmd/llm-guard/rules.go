@@ -20,19 +20,20 @@ import (
 	"llm-guard/internal/gitleaks"
 )
 
-const rulesUsage = `usage: llm-guard rules audit [-file rules.yaml|rules.lgr ...] [-dir dir] [-no-builtins] [-all-enabled] [-probe text ...] [-cost] [-json] [-strict]
+const rulesUsage = `usage: llm-guard rules audit [-file rules.yaml ...] [-dir dir] [-no-builtins] [-all-enabled] [-probe text ...] [-cost] [-json] [-strict]
        llm-guard rules import-gitleaks [-prefix gl_] [-action observe] [-existing skip|override|all] [-o file.yaml] gitleaks.toml
 
-Rule-set authoring tools. The proxy itself loads rules only from rule-set
+Rule-set authoring tools. The proxy itself loads rules only from YAML rule-set
 subscriptions (see llm-guard rulesets) and console custom rules.
 
 "rules audit" compiles a catalog and reports how its rules interact: dead
 and shadowed rules, overlapping matches of different types or categories,
 duplicate patterns, examples that fail in the full catalog, missing metadata
 and, with -cost, what each rule costs. With -strict the exit status is 1 when
-the audit finds a critical problem. A .lgr rule-set is read like the
-server reads it (its wordlists, rules and exceptions). The files are applied
-over the engine's reference catalog unless -no-builtins audits them alone.
+the audit finds a critical problem. Rule-set YAML files (format: 1) are read
+the way the server reads them (wordlists, rules and exceptions); plain v2/v3
+rule files and directories are also accepted. The files are applied over the
+engine's reference catalog unless -no-builtins audits them alone.
 -dir adds every YAML layer of a directory before the files.
 `
 
@@ -132,7 +133,7 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	dir := flags.String("dir", "", "directory of YAML rule layers applied before the files")
 	var files, probes listFlag
-	flags.Var(&files, "file", "rules file to apply after the directory, .yaml or JSON .lgr (repeatable)")
+	flags.Var(&files, "file", "YAML rules or rule-set file/directory to apply after -dir (repeatable)")
 	flags.Var(&probes, "probe", "extra text to audit the rules on (repeatable)")
 	noBuiltins := flags.Bool("no-builtins", false, "audit the files on their own, without the built-in rules")
 	allEnabled := flags.Bool("all-enabled", false, "audit disabled rules as if enforced")
@@ -191,8 +192,8 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 }
 
 // auditLayers reads the layers in the order given: the directory (only when
-// -dir names one), then each file. A .lgr file is a rule-set artifact and is
-// rendered the way the server loads it.
+// -dir names one), then each file (or directory). Rule-set YAML documents
+// (format: 1) are rendered the way the server loads them.
 func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 	var layers []engine.Layer
 	if dir != "" {
@@ -205,19 +206,20 @@ func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 			return nil, err
 		}
 		for _, f := range read {
-			layers = append(layers, engine.Layer{Name: f.Name, YAML: f.Data})
+			layer, err := layerFromBytes(f.Name, f.Data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.Name, err)
+			}
+			layers = append(layers, layer)
 		}
 	}
 	for _, path := range files {
-		data, err := os.ReadFile(path)
+		info, err := os.Stat(path)
 		if err != nil {
 			return nil, err
 		}
-		switch ext := strings.ToLower(filepath.Ext(path)); ext {
-		case ".yaml", ".yml":
-			layers = append(layers, engine.Layer{Name: filepath.Base(path), YAML: data})
-		case ".lgr":
-			a, err := ruleset.Decode(data)
+		if info.IsDir() {
+			a, _, err := ruleset.LoadPath(defaultIDFromPath(path), path)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
@@ -226,8 +228,21 @@ func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}
 			layers = append(layers, engine.Layer{Name: ruleset.LayerName(a), YAML: y})
+			continue
+		}
+		switch ext := strings.ToLower(filepath.Ext(path)); ext {
+		case ".yaml", ".yml":
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			layer, err := layerFromBytes(filepath.Base(path), data)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			layers = append(layers, layer)
 		default:
-			return nil, fmt.Errorf("%s: expected a .yaml or .lgr rules file", path)
+			return nil, fmt.Errorf("%s: expected a .yaml or .yml rules file (or directory)", path)
 		}
 	}
 	if n := len(layers); n > 1 {
@@ -240,6 +255,26 @@ func auditLayers(dir string, files []string) ([]engine.Layer, error) {
 		}
 	}
 	return layers, nil
+}
+
+func layerFromBytes(name string, data []byte) (engine.Layer, error) {
+	if a, err := ruleset.Decode(data); err == nil {
+		y, err := ruleset.ToEngineLayerYAML(a)
+		if err != nil {
+			return engine.Layer{}, err
+		}
+		return engine.Layer{Name: ruleset.LayerName(a), YAML: y}, nil
+	}
+	return engine.Layer{Name: name, YAML: data}, nil
+}
+
+func defaultIDFromPath(path string) string {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	base = strings.ToLower(strings.ReplaceAll(base, "_", "-"))
+	if ruleset.ValidID(base) {
+		return base
+	}
+	return "local-rules"
 }
 
 // describeFault renders a compile fault with its diagnostics.
