@@ -92,7 +92,7 @@ admin: {listen: '127.0.0.1:9081'}
 # environment: LLM_GUARD_PROXY_KEY, and LLM_GUARD_ADMIN_KEY when the journal is
 # enabled (each from `openssl rand -hex 32`). Listeners may then leave loopback.
 # Use a CA-issued certificate (e.g. Let's Encrypt); rustls clients such as Codex
-# reject a self-signed leaf. SIGHUP reloads the certificate with the rules.
+# reject a self-signed leaf. SIGHUP reloads TLS certificates.
 # Clients: HTTPS_PROXY=https://guard:$LLM_GUARD_PROXY_KEY@guard.example.com:8443
 # The proxy then accepts only CONNECT to egress.ports on public addresses.
 # listen: 0.0.0.0:8443
