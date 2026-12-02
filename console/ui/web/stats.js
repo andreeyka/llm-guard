@@ -1,7 +1,7 @@
-import { api, html, useFetch, formatBytes, formatCount, formatDuration, Notice, Loading } from './lib.js'
+import { html, useApi, formatBytes, formatCount, formatDuration, Notice, Loading } from './lib.js'
 
 export function Stats({ status }) {
-  const stats = useFetch(api('stats'))
+  const stats = useApi('journal.stats')
   const s = stats.data
   let body
   if (stats.error) body = html`<${Notice} tone="danger">${stats.error}<//>`
@@ -27,9 +27,9 @@ export function Stats({ status }) {
     <p class="muted">По всему журналу за срок хранения. Размер тела после распаковки, до маскирования.</p>
     ${body}
     ${status && html`<h2>Журнал</h2><dl class="kv">
-      <div><dt>Хранение</dt><dd>${formatCount(Math.round(status.retention_seconds / 3600))} ч</dd></div>
-      <div><dt>Сохраняется</dt><dd>${!status.store_bodies ? 'только метаданные' : status.store_originals ? 'оригиналы и маскированные копии' : 'только маскированные копии'}</dd></div>
-      <div><dt>Лимит тела</dt><dd>${formatBytes(status.body_limit_bytes)}</dd></div>
+      <div><dt>Хранение</dt><dd>${formatCount(Math.round(status.capture?.retention_seconds / 3600))} ч</dd></div>
+      <div><dt>Сохраняется</dt><dd>${!status.capture?.store_bodies ? 'только метаданные' : status.capture?.store_originals ? 'оригиналы и маскированные копии' : 'только маскированные копии'}</dd></div>
+      <div><dt>Лимит тела</dt><dd>${formatBytes(status.capture?.body_limit_bytes)}</dd></div>
       <div><dt>Размер на диске</dt><dd>${formatBytes(status.disk_bytes)}</dd></div>
       <div><dt>Потеряно записей</dt><dd>${formatCount(status.dropped)}</dd></div>
     </dl>`}

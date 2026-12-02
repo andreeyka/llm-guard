@@ -1,15 +1,15 @@
 // Rule analytics: what one rule finds over the journal window, and a report
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
-import { api, html, href, useFetch, sendJSON, formatCount, formatDuration, formatTime, ReasonField, Notice, Loading } from './lib.js'
-import { VerdictExamples } from './verdict-examples.js'
-import { changeException, changeError } from './exceptions.js'
-import { consoleFile, PromoteDialog } from './rule-promote.js'
-import { RuleHits } from './rules.js'
+import { html, href, useApi, useMutation, can, formatCount, formatDuration, formatTime, actionTitles, ErrorNotice, Notice, Loading } from './lib.js'
+import { QuickException } from './exceptions.js'
+import { RuleHits, TierBadge } from './rules.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
 const share = (n, d) => d > 0 ? `${pct(n, d)}%` : '—'
 const requestMatches = s => s.masked + s.observed + s.lost
+
+const ruleLink = id => html`<a class="mono" href=${href(['rules', id])}>${id}</a>`
 
 // --- Daily chart --------------------------------------------------------------
 
@@ -115,122 +115,70 @@ function Breakdown({ title, items, empty, render = k => k }) {
 
 const verdictLabels = { false_positive: ['Ложное', 'danger'], confirmed: ['Верное', 'ok'] }
 
-function ValueRow({ v, rule, total, control, onChanged, canBan, canPromote, whole, version }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
-  const [action, setAction] = useState('')
-  const [reason, setReason] = useState('')
-  const mark = verdict => {
-    setBusy(true)
-    setError(null)
-    sendJSON('PUT', api(`rule-verdicts?rule=${encodeURIComponent(rule.id)}`), { value: v.value, verdict: v.verdict === verdict ? '' : verdict, flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit })
-      .then(() => { setBusy(false); onChanged() }, e => { setBusy(false); setError(e.message) })
-  }
-  // The value goes to the rule's banlist through the console, like a save in the editor.
-  const ban = () => {
-    setBusy(true)
-    setError(null)
-    sendJSON('GET', api(`rule-source?rule=${encodeURIComponent(rule.id)}`)).then(src => {
-      const model = { ...src.model, banlist: [...new Set([...(src.model.banlist || []), v.example])] }
-      return sendJSON('PUT', api(`rule?rule=${encodeURIComponent(rule.id)}`), { source: JSON.stringify(model), version: src.version, create: false, reason: reason.trim() || undefined })
-    }).then(() => sendJSON('PUT', api(`rule-verdicts?rule=${encodeURIComponent(rule.id)}`), { value: v.value, verdict: 'false_positive', flow: v.example_flow || v.last_flow, hit: v.example_hit || v.last_hit }))
-      .then(() => { setBusy(false); setAction(''); setReason(''); onChanged('Значение добавлено в banlist правила и отмечено как ложное.') }, e => { setBusy(false); setError(e.data?.error?.message || e.message) })
-  }
-  const exclude = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      await changeException('POST', { value: v.example }, reason)
-      setAction('')
-      setReason('')
-      onChanged('Значение добавлено в общие исключения.')
-    } catch (e) { setError(changeError(e)) }
-    finally { setBusy(false) }
-  }
+function ValueRow({ v, rule, total, control, onChanged, onExclude }) {
+  const m = useMutation()
+  const mark = verdict => m.run('verdicts.set', { verdict: { rule: rule.id, fingerprint: v.fingerprint, verdict: v.verdict === verdict ? '' : verdict, flow_id: v.example_flow || v.last_flow, hit_id: v.example_hit || v.last_hit } }, { rule: rule.id })
+    .then(() => onChanged(), () => {})
   const t = formatTime(v.last_seen)
   const [label, tone] = verdictLabels[v.verdict] || []
   return html`<tr>
-    <td class="value-cell">${v.example ? html`<code title=${'Отпечаток ' + v.value}>${v.example}</code>` : html`<code class="muted" title="Значение не хранится: journal.store_originals выключен">#${v.value.slice(0, 8)}</code>`}
+    <td class="value-cell">${v.example ? html`<code title=${'Отпечаток ' + v.fingerprint}>${v.example}</code>` : html`<code class="muted" title="Значение не хранится: journal.store_originals выключен">#${v.fingerprint.slice(0, 8)}</code>`}
       ${label && html` <span class=${'badge ' + tone}>${label}</span>`}</td>
     <td class="num">${formatCount(v.count)}</td>
     <td class="num muted">${share(v.count, total)}</td>
     <td class="num">${formatCount(v.flows)}</td>
     <td><a href=${href(['flows', v.last_flow, 'findings', v.last_hit])}>${t.time}</a> <span class="muted small">${t.date}</span></td>
     ${control && html`<td class="value-actions">
-      <button type="button" class=${'btn small' + (v.verdict === 'false_positive' ? ' pressed' : '')} disabled=${busy} aria-pressed=${v.verdict === 'false_positive'} onClick=${() => mark('false_positive')}
+      <button type="button" class=${'btn small' + (v.verdict === 'false_positive' ? ' pressed' : '')} disabled=${m.busy} aria-pressed=${v.verdict === 'false_positive'} onClick=${() => mark('false_positive')}
         title="Это не секрет и не персональные данные">Ложное</button>
-      <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
+      <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${m.busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
         title="Правило нашло то, что нужно">Верное</button>
-      ${canPromote && v.verdict && v.example && html`<${VerdictExamples} key=${v.verdict + version} rule=${rule.id} canBan=${canBan} onSaved=${onChanged}
-        mark=${{ ...v, flow_id: v.example_flow || v.last_flow, hit_id: v.example_hit || v.last_hit }}/>`}
-      ${canBan && html`<button type="button" class="btn small" disabled=${busy || !!action} onClick=${() => setAction('ban')}
-        title="Добавить значение в banlist правила">Не маскировать</button>`}
-      ${whole && v.example && html`<button type="button" class="btn small" disabled=${busy || !!action} onClick=${() => setAction('exclude')}>Исключить для всех правил</button>`}
-      ${action && html`<div class="row-actions">
-        <${ReasonField} value=${reason} onChange=${setReason}/>
-        <button type="button" class="btn small" disabled=${busy} onClick=${action === 'ban' ? ban : exclude}>${action === 'ban' ? 'Добавить в banlist' : 'Добавить в общие исключения'}</button>
-        <button type="button" class="btn small" disabled=${busy} onClick=${() => { setReason(''); setAction('') }}>Отмена</button></div>`}
-      ${error && html`<span class="small danger-text">${error}</span>`}
+      ${v.example && can('exceptions.save') && html`<button type="button" class="btn small" onClick=${() => onExclude(v)}>Исключить</button>`}
+      ${v.example && can('builder.preview') && html`<a class="btn small" href=${href(['rules', 'builder'], { sample: v.example, from: rule.id })}>В Playground</a>`}
+      ${m.error && html`<span class="small danger-text">${m.error.message}</span>`}
     </td>`}
   </tr>`
 }
 
 // --- Rule page ----------------------------------------------------------------
 
-const states = { enforce: ['Маскирует', 'ok'], observe: ['Наблюдение', 'info'], disabled: ['Отключено', 'muted'] }
-
 function Tile({ label, value, note, tone }) {
   return html`<div class=${tone ? 'tone-' + tone : ''}><dt>${label}</dt><dd>${value}</dd>${note && html`<small class="muted">${note}</small>`}</div>`
 }
 
-// wholeValue tells whether the rule hides its whole value as one part. Only
-// then is a found text the value the banlist compares against.
-const wholeValue = model => {
-  const l = model?.layout
-  return !!l && !l.format && l.parts?.length === 1 && l.parts[0].hide?.capture === '$value'
-}
-
-function Analytics({ rule, control, onRuleChanged }) {
+function Analytics({ rule }) {
   const [tick, setTick] = useState(0)
-  const [saved, setSaved] = useState('')
-  const a = useFetch(api(`rule-analytics?rule=${encodeURIComponent(rule.id)}&top=20`), tick)
-  const costs = useFetch(api('rule-costs'))
-  const source = useFetch(control && rule.active ? api(`rule-source?rule=${encodeURIComponent(rule.id)}`) : null, tick)
-  if (a.error) return html`<${Notice} tone="danger">${a.error}<//>`
+  const [excluding, setExcluding] = useState(null)
+  const a = useApi('analytics.rule', { rule: rule.id, top: 20 }, tick)
+  const costs = useApi('analytics.costs')
+  const control = can('verdicts.set')
+  if (a.error) return html`<${ErrorNotice} error=${a.problem || a.error}/>`
   if (!a.data) return html`<${Loading}/>`
   const d = a.data
-  const canPromote = control && rule.active && d.examples_kept && !!source.data
-  const whole = canPromote && wholeValue(source.data.model)
-  const changed = message => {
-    setSaved(message || '')
-    setTick(t => t + 1)
-    if (message) onRuleChanged()
-  }
   const requests = d.masked + d.observed
-  const cost = costs.data?.rules.find(c => c.rule === rule.id)
+  const cost = costs.data?.rules?.find(c => c.rule === rule.id)
   const costTotal = (costs.data?.rules || []).reduce((s, c) => s + c.ns, 0)
   const topShare = d.top.length && requests ? d.top[0].count / requests : 0
   const leaked = d.observed - d.covered
   const since = formatTime(d.since)
   return html`
-    ${saved && html`<${Notice} tone="ok">${saved}<//>`}
+    ${excluding && html`<${QuickException} hit=${{ original: excluding.example, rule_id: rule.id }} onClose=${() => setExcluding(null)}/>`}
     <p class="muted small">За срок хранения журнала, с ${since.time} ${since.date}.</p>
     <dl class="metrics">
       <${Tile} label="Находок в журнале" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} обменах`}/>
       <${Tile} label="Замаскировано в запросах" value=${formatCount(d.masked)}/>
       <${Tile} label="Перехвачено другими" value=${formatCount(d.lost)}
         note=${requestMatches(d) ? `${share(d.lost, requestMatches(d))} всех совпадений в запросах` : ''}/>
-      ${(d.observed > 0 || rule.action === 'observe') && html`<${Tile} label="Наблюдение" value=${formatCount(d.observed)} tone="info"
+      ${(d.observed > 0 || rule.effective_action === 'observe') && html`<${Tile} label="Наблюдение" value=${formatCount(d.observed)} tone="info"
         note=${`ушло как есть: ${formatCount(leaked)}, скрыто другими: ${formatCount(d.covered)}`}/>`}
       <${Tile} label="Восстановлено в ответах" value=${formatCount(d.restored)}/>
       <${Tile} label="Разных значений" value=${formatCount(d.values)} note=${d.fingerprinted < requests ? `по ${formatCount(d.fingerprinted)} срабатываниям с отпечатком` : ''}/>
       <${Tile} label="Ложные" tone=${d.verdicts.false_positive ? 'danger' : ''} value=${d.verdicts.false_positive ? `${formatCount(d.verdicts.false_positive)} знач.` : '—'}
         note=${d.verdicts.false_positive ? `${share(d.verdicts.false_hits, requests)} срабатываний` : d.verdicts.confirmed ? `верных значений: ${formatCount(d.verdicts.confirmed)}` : 'отметьте значения ниже'}/>
-      <${Tile} label="Время сканирования" value=${cost ? formatDuration(cost.ns / cost.scans) : '—'}
+      <${Tile} label="Время сканирования" value=${cost?.scans ? formatDuration(cost.ns / cost.scans) : '—'}
         note=${cost ? `на поле в среднем, ${share(cost.ns, costTotal)} общего времени правил` : 'правило ещё не запускалось в выборке'}/>
     </dl>
-    ${topShare >= 0.5 && requests >= 10 && html`<${Notice} tone="warn">На одно значение приходится ${pct(topShare, 1)}% срабатываний. Если это тестовое или служебное значение, отметьте его ложным
-      ${control ? ' или уберите кнопкой «Не маскировать»' : ''}.<//>`}
+    ${topShare >= 0.5 && requests >= 10 && html`<${Notice} tone="warn">На одно значение приходится ${pct(topShare, 1)}% срабатываний. Если это тестовое или служебное значение, отметьте его ложным или добавьте в исключения.<//>`}
     ${d.lost > 0 && html`<div class="breakdowns"><${Breakdown} title="Уступает правилам" items=${d.lost_to} render=${ruleLink}/></div>`}
     ${d.total === 0 && d.lost === 0 && html`<${Notice}>За срок хранения журнала правило ничего не нашло.<//>`}
     ${d.total > 0 && html`
@@ -239,48 +187,41 @@ function Analytics({ rule, control, onRuleChanged }) {
         <${Breakdown} title="Эндпоинты" items=${d.endpoints}/>
         <${Breakdown} title="Типы значений" items=${d.types}/>
         <${Breakdown} title="Поля запроса" items=${d.paths} empty=${d.paths_kept ? 'Нет данных.' : 'Поля видны только с journal.store_originals: true.'}/>
-        ${d.covered_by.length > 0 && html`<${Breakdown} title="Уже скрыто правилами" items=${d.covered_by} render=${k => html`<a href=${href(['rules', k])}>${k}</a>`}/>`}
+        ${d.covered_by.length > 0 && html`<${Breakdown} title="Уже скрыто правилами" items=${d.covered_by} render=${ruleLink}/>`}
       </div>
       <h2>Частые значения</h2>
-      ${canPromote && d.verdicts.confirmed + d.verdicts.false_positive > 0 && html`<${VerdictExamples} key=${tick} rule=${rule.id} onSaved=${changed}/>`}
       <p class="muted small">Значения узнаются по отпечатку: ключевому хешу, ключ которого не покидает базу журнала.
         ${!d.examples_kept && ' Сами значения не показываются: журнал не хранит оригиналы.'}</p>
       ${!d.top.length ? html`<${Notice}>Нет значений с отпечатком: они появляются у новых срабатываний.<//>` : html`
-      <div class="table-scroll"><table class="grid compact values">
+      <div class="table-scroll"><table class="grid compact values static">
         <thead><tr><th>Значение</th><th class="num">Срабатываний</th><th class="num">Доля</th><th class="num">Обменов</th><th>Последнее</th>${control && html`<th>Оценка</th>`}</tr></thead>
-        <tbody>${d.top.map(v => html`<${ValueRow} key=${v.value} v=${v} rule=${rule} total=${requests} control=${control}
-          canPromote=${canPromote} whole=${whole} version=${source.data?.version} canBan=${whole && v.example && !(source.data.model.banlist || []).includes(v.example)} onChanged=${changed}/>`)}</tbody>
+        <tbody>${d.top.map(v => html`<${ValueRow} key=${v.fingerprint} v=${v} rule=${rule} total=${requests} control=${control} onExclude=${setExcluding} onChanged=${() => setTick(t => t + 1)}/>`)}</tbody>
       </table></div>`}`}`
 }
 
-export function RulePage({ id, tab, query, control, promote }) {
-  const [moving, setMoving] = useState(false)
-  const [movedTo, setMovedTo] = useState('')
-  const [tick, setTick] = useState(0)
-  const refreshRule = () => setTick(n => n + 1)
-  const rules = useFetch(api('rules'), tick)
-  const rule = rules.data?.find(r => r.id === id) || { id, active: false }
-  const [label, tone] = states[rule.action] || []
+export function RulePage({ id, tab }) {
+  const catalog = useApi('rules.catalog')
+  const rule = catalog.data?.rules?.find(r => r.id === id) || { id }
+  const known = !!catalog.data?.rules?.some(r => r.id === id)
   const tabs = [['analytics', 'Аналитика'], ['hits', 'Срабатывания']]
   const current = tab === 'hits' ? 'hits' : 'analytics'
-  return html`<section class="page rule-page">
+  return html`<section class="page wide rule-page">
     <a class="back" href="#/rules">← Все правила</a>
-    <div class="editor-head"><div><h1>Правило <code>${id}</code></h1>
-      <div class="card-sub">${rule.title && html`<span>${rule.title}</span>`}
-        ${rule.active ? label && html`<span class=${'badge ' + tone}>${label}</span>` : rules.data && html`<span class="badge warn">Нет в каталоге</span>`}
-        ${(rule.tags || []).map(t => html`<span class="tag">${t}</span>`)}</div></div>
+    <header class="page-head"><div><h1>${rule.title || id} <code class="muted small">${id}</code></h1>
+      <div class="card-sub">
+        ${known ? html`<span class=${'badge act-' + rule.effective_action}>${actionTitles[rule.effective_action]}</span>` : catalog.data && html`<span class="badge warn">Нет в каталоге</span>`}
+        <${TierBadge} tier=${rule.tier}/>
+        ${rule.custom ? html`<span class="badge accent">Custom</span>` : rule.ruleset_id && html`<span class="tag mono">${rule.ruleset_id}</span>`}
+        ${(rule.entity_types || []).map(t => html`<span class="tag mono">${t}</span>`)}
+        ${(rule.tags || []).map(t => html`<span class="tag">${t}</span>`)}</div>
+      ${rule.description && html`<p class="muted small">${rule.description}</p>`}</div>
       <span class="spacer"></span>
-      ${rule.revision && html`<a class="btn" href=${href(['rules', id, 'versions', rule.revision])}>YAML</a>`}
-      <a class="btn" href=${href(['rule-history'], { rule: id })}>История</a>
-      ${control && rule.active && rule.file === consoleFile && html`<button class="btn" type="button" onClick=${() => setMoving(true)}>Перенести в файл…</button>`}
-      ${control && rule.active && html`<a class="btn primary" href=${href(['rule-editor', id])}>Изменить</a>`}
-    </div>
-    ${moving && html`<${PromoteDialog} ids=${[id]} writable=${promote} onClose=${() => setMoving(false)}
-      onMoved=${target => { setMoving(false); setMovedTo(target); refreshRule() }}/>`}
-    ${movedTo && html`<${Notice} tone="ok">Правило перенесено в <code>${movedTo}</code>.<//>`}
+      ${can('builder.preview') && html`<a class="btn" href=${href(['rules', 'builder'], { from: id })}>Открыть в Playground</a>`}
+      ${rule.custom && can('builder.save') && html`<a class="btn primary" href=${href(['rules', 'builder'], { id })}>Редактировать в конструкторе</a>`}
+    </header>
     <nav class="tabs inner" aria-label="Разделы правила">${tabs.map(([k, l]) => html`<a href=${href(['rules', id, k === 'analytics' ? '' : k].filter(Boolean))} aria-current=${current === k ? 'page' : null}>${l}</a>`)}</nav>
     ${current === 'hits' ? html`<div class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></div>`
-      : rules.data ? html`<${Analytics} rule=${rule} control=${control} onRuleChanged=${() => { setMovedTo(''); refreshRule() }}/>` : html`<${Loading}/>`}
+      : catalog.data || catalog.error ? html`<${Analytics} rule=${rule}/>` : html`<${Loading}/>`}
   </section>`
 }
 
@@ -300,7 +241,6 @@ export function estimate(c, costs) {
   return timed ? Math.round(c.scans * calls / timed) : 0
 }
 
-const ruleLink = id => html`<a class="mono" href=${href(['rules', id])}>${id}</a>`
 
 function LostRules({ title, hint, rows }) {
   return html`<${Section} title=${title} hint=${hint} rows=${rows.length}>
@@ -311,11 +251,11 @@ function LostRules({ title, hint, rows }) {
 }
 
 export function RuleReport() {
-  const report = useFetch(api('rule-report'))
-  const catalog = useFetch(api('rules'))
-  if (report.error || catalog.error) return html`<section class="page"><${Notice} tone="danger">${report.error || catalog.error}<//></section>`
+  const report = useApi('analytics.report')
+  const catalog = useApi('rules.catalog')
+  if (report.error || catalog.error) return html`<section class="page"><${ErrorNotice} error=${report.problem || catalog.problem || report.error || catalog.error}/></section>`
   if (!report.data || !catalog.data) return html`<section class="page"><${Loading}/></section>`
-  const rules = Object.fromEntries(catalog.data.filter(r => r.active).map(r => [r.id, r]))
+  const rules = Object.fromEntries(catalog.data.rules.map(r => [r.id, { ...r, action: r.effective_action }]))
   const stats = report.data.rules.filter(s => rules[s.rule])
   const requests = s => s.masked + s.observed
   const falsy = stats.filter(s => s.false_values > 0).sort((a, b) => b.false_hits - a.false_hits)
@@ -332,8 +272,8 @@ export function RuleReport() {
   const expensive = [...(costs?.rules || [])].sort((a, b) => b.ns - a.ns).slice(0, 10)
   const since = costs && formatTime(costs.since)
   return html`<section class="page report-page">
-    <a class="back" href="#/rules">← Все правила</a>
-    <h1>Анализ правил</h1>
+    <a class="back" href="#/rules?tab=health">← Здоровье правил</a>
+    <h1>Анализ правил по журналу</h1>
     <p class="muted">По журналу за срок хранения: ${formatCount(report.data.flows)} обменов. Правило открывается со своей аналитикой.</p>
     <dl class="metrics">
       <${Tile} label="Сработало правил" value=${formatCount(stats.length)} note=${`из ${formatCount(Object.values(rules).filter(r => r.action !== 'disabled').length)} включённых и в наблюдении`}/>
@@ -341,7 +281,7 @@ export function RuleReport() {
       <${Tile} label="Шумных" value=${formatCount(noisy.length)} tone=${noisy.length ? 'warn' : ''}/>
       <${Tile} label="Готовы к включению" value=${formatCount(ready.length)} tone=${ready.length ? 'info' : ''}/>
     </dl>
-    <${Section} title="Ложные срабатывания" rows=${falsy.length} hint="Правила, у которых есть значения, отмеченные как ложные. Их стоит добавить в banlist или поправить шаблон."
+    <${Section} title="Ложные срабатывания" rows=${falsy.length} hint="Правила, у которых есть значения, отмеченные как ложные. Их стоит добавить в исключения или поправить правило в конструкторе."
       empty="Ложных значений не отмечено. Отмечайте их на странице правила.">
       <table class="grid compact"><thead><tr><th>Правило</th><th class="num">Ложных значений</th><th class="num">Их срабатываний</th><th class="num">Доля</th></tr></thead>
         <tbody>${falsy.map(s => html`<tr><td>${ruleLink(s.rule)}</td><td class="num">${formatCount(s.false_values)}</td>
