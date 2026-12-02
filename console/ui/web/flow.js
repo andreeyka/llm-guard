@@ -61,6 +61,7 @@ export function FlowCard({ id, tab, detail, query }) {
   const rule = query.get('rule')
   const close = href(['flows'], query)
   const f = flow.data
+  const activeTab = tab || (f?.bodies_omitted && f?.hits.length ? 'findings' : 'conversation')
   const tabs = [['conversation', 'Диалог'], ['request', 'Запрос'], ['response', 'Ответ'],
     ['findings', 'Находки' + (f?.hits.length ? ` (${f.hits.length})` : '')], ['detail', 'Сведения']]
   return html`<aside class="pane card" aria-label="Карточка обмена">
@@ -70,7 +71,7 @@ export function FlowCard({ id, tab, detail, query }) {
         <h1><span class="method">${f.method}</span> <span class="mono">${f.path || f.endpoint}</span></h1>
         <div class="card-sub"><${Status} status=${f.status} partial=${f.partial}/><span class="muted">${f.endpoint}${f.format ? ' · ' + f.format : ''}</span></div>
         <nav class="tabs sub" aria-label="Разделы обмена">
-          ${tabs.map(([t, label]) => html`<a href=${href(['flows', id, t], query)} aria-current=${tab === t ? 'page' : null}>${label}</a>`)}
+          ${tabs.map(([t, label]) => html`<a href=${href(['flows', id, t], query)} aria-current=${activeTab === t ? 'page' : null}>${label}</a>`)}
         </nav>`}
     </div>
     <div class="card-body">
@@ -78,11 +79,11 @@ export function FlowCard({ id, tab, detail, query }) {
         <${Metrics} flow=${f}/>
         ${f.partial && html`<${Notice} tone="warn" role="note">Поток получен не полностью<//>`}
         ${f.bodies_omitted && html`<${Notice} role="note">Тексты обменов не сохраняются: журнал работает в режиме только метаданных.<//>`}
-        ${tab === 'conversation' && html`<${Conversation} flow=${f}/>`}
-        ${tab === 'request' && ['original_request', 'sent_request'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
-        ${tab === 'response' && ['received_response', 'client_response'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
-        ${tab === 'findings' && html`<${Findings} flow=${f} occurrence=${detail} query=${query}/>`}
-        ${tab === 'detail' && html`<${Details} flow=${f}/>`}`}
+        ${activeTab === 'conversation' && html`<${Conversation} flow=${f}/>`}
+        ${activeTab === 'request' && ['original_request', 'sent_request'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
+        ${activeTab === 'response' && ['received_response', 'client_response'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
+        ${activeTab === 'findings' && html`<${Findings} flow=${f} occurrence=${detail} query=${query}/>`}
+        ${activeTab === 'detail' && html`<${Details} flow=${f}/>`}`}
     </div>
   </aside>`
 }

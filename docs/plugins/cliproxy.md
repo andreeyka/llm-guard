@@ -82,7 +82,7 @@ plugins:
       # strict: auto          # совместимость: строгий режим при аттестации, иначе консервативная схема
       provider_credentials: block
       history: {store: sqlite, ttl: 24h}
-      journal: {store: console, capture: originals, max_body_bytes: 131072}
+      journal: {store: console, capture: originals, max_body_bytes: 131072, max_findings: 512, include_finding_values: true}
 ```
 
 `strict: required` даёт строгую гарантию, но отдаёт 501 на `count_tokens`;
@@ -264,9 +264,9 @@ plugins:
         key_epoch: "1"          # базовая эпоха ключа журнала, 1–64 символа [A-Za-z0-9_-]; смена — ротация (docs/console/journal.md)
         ttl: 720h               # хранение записей журнала; отрицательные значения запрещены, 0 — 30 дней
         capture: metadata       # metadata | redacted | originals
-        max_body_bytes: 0
-        max_findings: 0
-        include_finding_values: false
+        max_body_bytes: 0       # при включённом store: 0 для metadata, 131072 по умолчанию для redacted/originals
+        max_findings: 512       # при включённом store: 512 по умолчанию
+        include_finding_values: true  # при включённом store: true по умолчанию для metadata/originals (зашифрованные оригинал и замена находки), false для redacted
         queue: 1024             # очередь событий на каждый подключённый приёмник
         audit_timeout: 5s       # audit_required: дедлайн долговечной записи одного события
         audit_concurrency: 4    # audit_required: одновременных долговечных записей
@@ -353,7 +353,7 @@ Management Center видит только начальные настройки 
 
 Движок отдаёт события `request`, `response` и `finish` в EventSink плагина. Плагин раздаёт их подключённым приёмникам (`(*guard.Plugin).AddEventSink(name, sink)`).
 
-`journal.store: console` подключает журнал консоли S8 (`console/journal`) как один из приёмников: записи обменов с эндпоинтом, форматом, временем и находками, значения находок — через отпечатки журнала (Fingerprinter). Путь запроса и тела сохраняются только при `capture: originals` / `redacted`. Журнал подключается к приёмникам только при принятии кандидата конфигурации; отклонённый кандидат не направляет в него события. Журнал открывается один раз на процесс; смена `journal.dir` вступает в силу после перезапуска CPA (счётчик `journal_reconfigure_ignored`), а `journal.store: off` закрывает открытый журнал сразу, дождавшись его очереди. Если журнал не открылся, трафик продолжает идти (fault `journal_unavailable` в статусе). Каждый приёмник получает свою ограниченную очередь `journal.queue`; при переполнении событие отбрасывается со счётчиком. Что попадает в событие, решает `journal.capture` (по умолчанию только метаданные).
+`journal.store: console` подключает журнал консоли S8 (`console/journal`) как один из приёмников: записи обменов со статусом, эндпоинтом, форматом, временем, версиями правил и находками (до `max_findings`, по умолчанию 512), значения находок — через отпечатки журнала (Fingerprinter) и, при `include_finding_values: true` (по умолчанию для `metadata` и `originals`), зашифрованные оригиналы и подмены для раскрытия (`reveal`) без сохранения тел в режиме `metadata`. Тела запросов и ответов сохраняются только при `capture: originals` / `redacted` (по умолчанию до 128 КиБ каждое). Журнал подключается к приёмникам только при принятии кандидата конфигурации; отклонённый кандидат не направляет в него события. Журнал открывается один раз на процесс; смена `journal.dir` вступает в силу после перезапуска CPA (счётчик `journal_reconfigure_ignored`), смена `journal.capture` и `include_finding_values` применяется на лету при `reconfigure`, а `journal.store: off` закрывает открытый журнал сразу, дождавшись его очереди. Если журнал не открылся, трафик продолжает идти (fault `journal_unavailable` в статусе). Каждый приёмник получает свою ограниченную очередь `journal.queue`; при переполнении событие отбрасывается со счётчиком. Что попадает в событие, решает `journal.capture` (по умолчанию только метаданные и находки, без тел).
 
 **Аудит (`failure.audit_required: true`).** Обмен продолжается только после того, как каждое его событие зафиксировано в журнале: синхронная транзакция SQLite с `synchronous=FULL` (коммит на стабильном носителе). Одновременно не больше `journal.audit_concurrency` записей, каждая в пределах `journal.audit_timeout`. Не успела — запрос получает отказ, ответ — Abort (контракт EventSink). Режим требует `journal.store: console` (иначе ошибка конфигурации), а любой подключённый приёмник без долговечного режима делает аудит невыполнимым — отказ. Журнал без аудита пишет асинхронно, но тоже с `synchronous=FULL`: подтверждённый коммит не теряется при сбое питания.
 
@@ -533,6 +533,7 @@ portal:
   enabled: true
   instance_id: production-a
   management_origin: https://cpa.example.org
+  remember_login: false        # true — включить галочку «Запомнить ключ» по умолчанию в M
   listen: 127.0.0.1:9082
   listener_url: https://console.example.org/console/
   key_env: LLM_GUARD_CONSOLE_KEY
@@ -548,7 +549,10 @@ URL должен соответствовать TLS; S требует HTTPS и �
 listen можно опустить. L UI: /console/, API: /api/v1/. M открывается через меню
 LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html; каждый
 ассет зарегистрирован отдельно. Данные идут через /v0/management/llm-guard/… .
-Ключ CPA вводится в M и остаётся в памяти страницы. Меню LLM Guard · Scoped
+Ключ CPA вводится в M и по умолчанию остаётся только в памяти страницы; при
+отметке «Запомнить ключ» на форме входа (или `portal.remember_login: true` по
+умолчанию) проверенный ключ сохраняется в `localStorage` браузера до нажатия
+«Выйти» или ответа `401`/`403`. Меню LLM Guard · Scoped
 использует marker llmguard.portal_s.v1 и мост S5; старый MC показывает инструкцию
 обновления. Ключ CPA не передаётся iframe. Subject общего администратора CPA —
 cpa-management; список scopes S ограничивает делегирование (по умолчанию read).

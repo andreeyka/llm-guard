@@ -39,6 +39,7 @@ type entry struct {
 	// annotate adds host fields to the context of every engine call of this
 	// exchange (nil: none).
 	annotate func(context.Context) context.Context
+	note     *exchangeNote
 
 	mu       sync.Mutex
 	owner    owner

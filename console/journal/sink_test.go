@@ -154,3 +154,25 @@ func TestSinkSentFollowsHostOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestSinkDerivesStatusAndSeparatesHitsTruncatedFromPartial(t *testing.T) {
+	cases := []struct {
+		ev   engine.Event
+		want string
+	}{
+		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.ForwardProtected, RequestFindings: 2}, "masked"},
+		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.ForwardProtected, RequestFindings: 0, ObservedFindings: 5}, "clean"},
+		{engine.Event{Mode: engine.RedactMode, RequestAction: engine.ForwardProtected, RequestFindings: 1}, "redacted"},
+		{engine.Event{Mode: engine.ObserveMode, RequestAction: engine.ForwardObserved, ObservedFindings: 3}, "observed"},
+		{engine.Event{Mode: engine.ObserveMode, RequestAction: engine.ForwardObserved}, "clean"},
+		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.Reject, Reason: "body_limit"}, "blocked"},
+	}
+	for _, tc := range cases {
+		tc.ev.Correlation.ExchangeID = "id"
+		tc.ev.Capture = &engine.Capture{FindingsTruncated: true}
+		r := Translate(tc.ev, &Exchange{})
+		if r.Status != tc.want || r.Partial || !r.HitsTruncated {
+			t.Fatalf("ev=%+v -> status=%q partial=%v hitsTruncated=%v, want status=%q", tc.ev, r.Status, r.Partial, r.HitsTruncated, tc.want)
+		}
+	}
+}

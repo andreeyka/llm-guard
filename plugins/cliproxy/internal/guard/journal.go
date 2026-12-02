@@ -113,6 +113,10 @@ func (p *Plugin) commitJournal(c *journalCandidate, cfg Config) {
 	if c.j != nil {
 		p.journal, p.journalKey = c.j, c.key
 		p.events.add(journalSinkName, c.j, cfg.Journal.Queue)
+	} else if p.journal != nil && !c.ignored {
+		if rc, ok := p.journal.(interface{ Reconfigure(JournalConfig) }); ok {
+			rc.Reconfigure(cfg.Journal)
+		}
 	}
 	c.committed = true
 }
@@ -191,13 +195,71 @@ func (p *Plugin) journalStatus(cfg Config) JournalStatus {
 	return s
 }
 
+// ExchangeState reports the mutable host outcome known when an event is emitted.
+type ExchangeState struct {
+	Partial     bool
+	Rejected    bool
+	Reason      string
+	RuleSources map[string]string
+}
+
 // ExchangeInfo is what the host knows about an exchange beyond the engine
-// event (transport fields for the journal record).
+// event (transport fields and dynamic outcome for the journal record).
 type ExchangeInfo struct {
-	Started  time.Time
-	Method   string
-	Path     string
-	Endpoint string
-	Format   string
-	Stream   bool
+	Started   time.Time
+	Method    string
+	Path      string
+	Endpoint  string
+	Format    string
+	Stream    bool
+	MaskStyle string
+	State     func() ExchangeState
+}
+
+// exchangeNote tracks mutable host decisions for one exchange's journal context.
+type exchangeNote struct {
+	mu       sync.Mutex
+	partial  bool
+	rejected bool
+	reason   string
+	sources  map[string]string
+}
+
+func (n *exchangeNote) setSources(s map[string]string) {
+	if n == nil || len(s) == 0 {
+		return
+	}
+	n.mu.Lock()
+	n.sources = s
+	n.mu.Unlock()
+}
+
+func (n *exchangeNote) markPartial() {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.partial = true
+	n.mu.Unlock()
+}
+
+func (n *exchangeNote) refuse(reason string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.rejected = true
+	if n.reason == "" {
+		n.reason = reason
+	}
+	n.mu.Unlock()
+}
+
+func (n *exchangeNote) snapshot() ExchangeState {
+	if n == nil {
+		return ExchangeState{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return ExchangeState{Partial: n.partial, Rejected: n.rejected, Reason: n.reason, RuleSources: n.sources}
 }

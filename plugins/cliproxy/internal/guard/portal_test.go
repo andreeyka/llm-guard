@@ -631,3 +631,33 @@ func TestPortalStockSelfCheckForwardsBothAuthHeaders(t *testing.T) {
 		t.Fatalf("unexpected portal status after dual-header self-check: %+v", s)
 	}
 }
+
+func TestPortalRememberLoginBootstrapAndReconfigure(t *testing.T) {
+	_ = RegisterJournal("portal-remember", func(_ context.Context, s JournalSpec) (Journal, error) {
+		store, e := cj.Open(t.TempDir()+"/journal", time.Hour, time.Now)
+		return portalJournal{store}, e
+	})
+	base := "journal:\n  store: portal-remember\nportal:\n  enabled: true\n  instance_id: test\n  management_origin: https://cpa.test\n"
+	h := newHarness(t, base)
+	if len(h.p.Status().Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", h.p.Status().Warnings)
+	}
+	m := h.p.currentPortal()
+	acceptPortalRegistration(h.p, m)
+	indexResp, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "GET", Path: "/v0/resource/plugins/llm-guard/console/index.html"})
+	if !ok || indexResp.StatusCode != 200 || strings.Contains(string(indexResp.Body), "remember_login") {
+		t.Fatalf("default index should omit remember_login: ok=%v status=%d", ok, indexResp.StatusCode)
+	}
+
+	withRemember := base + "  remember_login: true\n"
+	h.register(withRemember)
+	if len(h.p.Status().Warnings) != 0 {
+		t.Fatalf("remember_login treated as unknown: %v", h.p.Status().Warnings)
+	}
+	m2 := h.p.currentPortal()
+	acceptPortalRegistration(h.p, m2)
+	indexResp, ok = m2.handle(context.Background(), pluginapi.ManagementRequest{Method: "GET", Path: "/v0/resource/plugins/llm-guard/console/index.html"})
+	if !ok || indexResp.StatusCode != 200 || !strings.Contains(string(indexResp.Body), `&#34;remember_login&#34;:true`) && !strings.Contains(string(indexResp.Body), `"remember_login":true`) {
+		t.Fatalf("expected remember_login:true in bootstrap HTML, got status=%d body=%s", indexResp.StatusCode, indexResp.Body)
+	}
+}

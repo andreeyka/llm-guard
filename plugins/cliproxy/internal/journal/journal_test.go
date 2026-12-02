@@ -118,8 +118,11 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 	if !strings.Contains(full.OriginalRequest.Text, secret) || len(full.Hits) == 0 || full.Hits[0].Original == "" {
 		t.Fatalf("original capture did not roundtrip: request=%q hits=%+v", full.OriginalRequest.Text, full.Hits)
 	}
-	if r.Endpoint != "openai-chat" || r.Format != "openai-chat" || r.RequestFindings == nil || *r.RequestFindings == 0 || r.Started.IsZero() {
+	if r.Endpoint != "openai-chat" || r.Format != "openai-chat" || r.Status != "masked" || r.MaskStyle != "classic" || r.Partial || r.RequestFindings == nil || *r.RequestFindings == 0 || r.Started.IsZero() {
 		t.Fatalf("record: %+v", r)
+	}
+	if yaml, e := store.RuleVersion(console.WithOriginals(context.Background()), full.Hits[0].RuleID, r.Revision); e != nil || yaml == "" {
+		t.Fatalf("rule version not stored: %q %v", yaml, e)
 	}
 	for _, suffix := range []string{"", "-wal"} {
 		db, e := os.ReadFile(filepath.Join(dir, "journal", "journal.db") + suffix)
@@ -231,5 +234,123 @@ func TestJournalKeyDirectoryConfiguration(t *testing.T) {
 	if j, err := Open(context.Background(), guard.JournalSpec{DataDir: dir, Config: guard.JournalConfig{Dir: "journal", TTL: time.Hour, KeyDir: "journal/vault"}}); err == nil {
 		j.Close()
 		t.Fatal("nested key directory accepted")
+	}
+}
+
+func TestDefaultMetadataJournalKeepsFindingsStatusesAndNoPlaintext(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := guard.New(guard.Options{Annotate: Annotate})
+	p.SetHost(echo{})
+	call(t, p, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console}\n"), "schema_version": 11}, nil)
+
+	run := func(id, content string) pluginapi.RequestInterceptResponse {
+		md := map[string]any{"request_id": id, "caller_scope": "scope-1", "request_path": "/v1/chat/completions"}
+		var body []byte
+		if content == "INVALID" {
+			body = []byte("{not-json")
+		} else {
+			body, _ = json.Marshal(map[string]any{"model": "echo", "messages": []any{map[string]any{"role": "user", "content": content}}})
+		}
+		var before pluginapi.RequestInterceptResponse
+		call(t, p, pluginabi.MethodRequestInterceptBefore, map[string]any{"RequestID": id, "SourceFormat": "openai",
+			"Body": body, "CallerScope": "scope-1", "Metadata": md}, &before)
+		if !before.Terminate {
+			if perr := call(t, p, pluginabi.MethodExecutorExecute, map[string]any{"Model": "echo", "Format": "openai",
+				"SourceFormat": "openai", "Payload": before.Body, "Metadata": md}, nil); perr != nil {
+				t.Fatal(perr)
+			}
+			call(t, p, pluginabi.MethodRequestComplete, map[string]any{"RequestID": id, "Outcome": "succeeded", "StatusCode": 200, "Metadata": md}, nil)
+		}
+		return before
+	}
+
+	if b := run("m1", "token "+secret); b.Terminate {
+		t.Fatalf("masked request terminated: %s", b.ResponseBody)
+	}
+	if b := run("c1", "hello world"); b.Terminate {
+		t.Fatalf("clean request terminated: %s", b.ResponseBody)
+	}
+	if b := run("b1", "INVALID"); !b.Terminate {
+		t.Fatal("invalid JSON must terminate")
+	}
+
+	// Reconfigure live to max_findings: 1 and verify HitsTruncated is separate from Partial.
+	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console, max_findings: 1}\n")}, nil)
+	if b := run("t1", "tokens "+secret+" and ada@example.org"); b.Terminate {
+		t.Fatalf("truncated-findings request terminated: %s", b.ResponseBody)
+	}
+
+	// Reconfigure live to include_finding_values: false and verify originals are omitted.
+	call(t, p, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte("data_dir: " + dir + "\njournal: {store: console, include_finding_values: false}\n")}, nil)
+	if b := run("n1", "token "+secret); b.Terminate {
+		t.Fatalf("no-values request terminated: %s", b.ResponseBody)
+	}
+
+	if !p.Shutdown() {
+		t.Fatal("shutdown did not drain")
+	}
+
+	store, err := console.Open(filepath.Join(dir, "journal"), 24*time.Hour, time.Now, console.FileKeys{Dir: filepath.Join(dir, "keys", "journal"), Epoch: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	page, err := store.Flows(context.Background(), console.FlowQuery{Limit: 10})
+	if err != nil || len(page.Items) != 5 {
+		t.Fatalf("flows: %+v %v", page, err)
+	}
+	byReq := map[string]console.Record{}
+	for _, item := range page.Items {
+		byReq[item.RequestID] = item
+	}
+	m1 := byReq["m1"]
+	if m1.Status != "masked" || m1.MaskStyle != "classic" || m1.Partial || m1.HitsTruncated || !m1.BodiesOmitted {
+		t.Fatalf("m1 summary: %+v", m1)
+	}
+	hidden, err := store.Flow(console.WithoutOriginals(context.Background()), m1.ID)
+	if err != nil || len(hidden.Hits) == 0 || hidden.Hits[0].Original != "" || !strings.HasPrefix(hidden.Hits[0].Replacement, "[dlp:") || hidden.OriginalRequest.Available || hidden.SentRequest.Available {
+		t.Fatalf("m1 undisclosed: %+v %v", hidden, err)
+	}
+	revealed, err := store.Flow(console.WithOriginals(context.Background()), m1.ID)
+	if err != nil || len(revealed.Hits) == 0 || revealed.Hits[0].Original != secret || !strings.HasPrefix(revealed.Hits[0].Replacement, "[dlp:") || revealed.OriginalRequest.Available || revealed.SentRequest.Available {
+		t.Fatalf("m1 disclosed: %+v %v", revealed, err)
+	}
+
+	c1 := byReq["c1"]
+	if c1.Status != "clean" || c1.Partial || c1.HitsTruncated {
+		t.Fatalf("c1 summary: %+v", c1)
+	}
+
+	b1 := byReq["b1"]
+	if b1.Status != "blocked" || b1.Reason != "unsupported_input" || b1.Partial {
+		t.Fatalf("b1 summary: %+v", b1)
+	}
+
+	t1 := byReq["t1"]
+	if t1.Status != "masked" || t1.Partial || !t1.HitsTruncated {
+		t.Fatalf("t1 summary (must not set Partial on hit truncation): %+v", t1)
+	}
+
+	n1 := byReq["n1"]
+	noVals, err := store.Flow(console.WithOriginals(context.Background()), n1.ID)
+	if err != nil || len(noVals.Hits) == 0 || noVals.Hits[0].Original != "" {
+		t.Fatalf("n1 with include_finding_values=false kept original: %+v %v", noVals, err)
+	}
+
+	for _, suffix := range []string{"", "-wal"} {
+		db, e := os.ReadFile(filepath.Join(dir, "journal", "journal.db") + suffix)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		if bytes.Contains(db, []byte(secret)) {
+			t.Fatal("plugin stored plaintext in metadata mode", suffix)
+		}
 	}
 }

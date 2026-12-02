@@ -43,7 +43,7 @@ func (h handlers) snippet(ctx context.Context, flow, hitID string) (snippetResul
 	unavailable := func(message string) *snippetProblem {
 		return snippetFailure(console.ErrNotFound, "snippet_unavailable", message)
 	}
-	if !h.analytics.examples {
+	if !h.analytics.examples || !h.analytics.bodies {
 		return snippetResult{}, unavailable(noOriginal)
 	}
 	rec, err := h.reader.Flow(ctx, flow)

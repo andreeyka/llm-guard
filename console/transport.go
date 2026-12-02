@@ -160,6 +160,7 @@ type UITransportConfig struct {
 	Model          AccessModel `json:"model"`
 	Updates        UpdateMode  `json:"updates"`
 	PollIntervalMS int64       `json:"poll_interval_ms"`
+	RememberLogin  bool        `json:"remember_login,omitempty"`
 }
 
 // Validate checks the mount paths: same-origin absolute paths ending in "/",

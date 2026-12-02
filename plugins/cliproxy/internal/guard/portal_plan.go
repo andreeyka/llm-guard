@@ -109,7 +109,7 @@ func planPortal(cfg Config) (*portalPlan, error) {
 
 func portalConfig(plan *portalPlan, service console.UITransport, ops []console.Operation) portal.Config {
 	c := plan.cfg
-	return portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000}, Service: service, ListenerURL: c.ListenerURL, MCOrigins: c.MCOrigins, ManagementOrigin: c.ManagementOrigin, Operations: ops}
+	return portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: c.InstanceID}, BasePath: console.DefaultManagementBasePath, AssetBasePath: "/v0/resource/plugins/llm-guard/console/", Model: console.ModelM, Updates: console.UpdatePoll, PollIntervalMS: 5000, RememberLogin: c.RememberLogin}, Service: service, ListenerURL: c.ListenerURL, MCOrigins: c.MCOrigins, ManagementOrigin: c.ManagementOrigin, Operations: ops}
 }
 
 func localPortalConfig(plan *portalPlan, pc portal.Config, grants []console.Scope) portal.Config {
@@ -119,6 +119,7 @@ func localPortalConfig(plan *portalPlan, pc portal.Config, grants []console.Scop
 	pc.Transport.Model = console.ModelL
 	if plan.cfg.Scoped {
 		pc.Transport.Model = console.ModelS
+		pc.Transport.RememberLogin = false
 	}
 	return pc
 }

@@ -23,7 +23,7 @@ type asset struct {
 
 func (p *Portal) mountAssets() error {
 	// Only public transport metadata is embedded. No credential, ticket or
-	// session is ever rendered into HTML, a URL or a persisted browser store.
+	// session is ever rendered into HTML or a URL.
 	bootstrap := struct {
 		console.UITransportConfig
 		MCOrigins []string        `json:"mc_origins"`

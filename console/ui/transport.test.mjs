@@ -95,3 +95,96 @@ test('L logout sends the CSRF proof from login and cookie restore', async () => 
     }
   } finally { globalThis.document = previousDocument }
 })
+
+test('M remembers key in localStorage only on opt-in and clears it on logout or 401', async () => {
+  const previousDocument = globalThis.document
+  const previousParent = globalThis.parent
+  const store = new Map()
+  const storage = {
+    getItem: k => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true })
+  try {
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, remember_login: true }) }) }
+    let statusCode = 200
+    globalThis.fetch = async () => ({
+      ok: statusCode === 200,
+      status: statusCode,
+      json: async () => ({ scopes: ['read', 'reveal'], operations: [] }),
+    })
+    const m1 = await import('./web/transport.js?remember=1')
+    assert.equal(m1.canRememberLogin, true)
+    assert.equal(m1.defaultRememberLogin, true)
+
+    // Without remember flag, nothing is persisted.
+    await m1.login('ephemeral-key', undefined, false)
+    assert.equal(store.size, 0)
+    await m1.logout()
+
+    // Failed login with remember=true never persists invalid credentials.
+    statusCode = 401
+    await assert.rejects(() => m1.login('wrong-key', undefined, true))
+    assert.equal(store.size, 0)
+
+    // Successful login with remember=true persists key and restores on reload.
+    statusCode = 200
+    await m1.login('saved-management-key', undefined, true)
+    assert.equal(store.size, 1)
+    assert([...store.values()].includes('saved-management-key'))
+
+    const restoredCalls = []
+    let finishRestore
+    globalThis.fetch = (url, init = {}) => {
+      restoredCalls.push({ url: String(url), init })
+      return new Promise(resolve => {
+        finishRestore = () => resolve({ ok: true, status: 200, json: async () => ({ scopes: ['read'], operations: [] }) })
+      })
+    }
+    const m2 = await import('./web/transport.js?remember=2')
+    assert.equal(m2.isRestoring(), true)
+    assert.equal(m2.isAuthenticated(), false)
+    finishRestore()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(m2.isRestoring(), false)
+    assert.equal(m2.isAuthenticated(), true)
+    assert.equal(restoredCalls.length, 1)
+    assert.equal(restoredCalls[0].init.headers.Authorization, 'Bearer saved-management-key')
+
+    // A 401 during active session wipes localStorage immediately.
+    globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => null })
+    await assert.rejects(() => m2.request('GET', '/v0/management/llm-guard/status'))
+    assert.equal(store.size, 0)
+    assert.equal(m2.isAuthenticated(), false)
+
+    // Stale key on startup 401 is wiped after a single capabilities check.
+    store.set('llm-guard:key:M:one:/v0/management/llm-guard/', 'rotated-key')
+    let staleChecks = 0
+    globalThis.fetch = async () => { staleChecks++; return { ok: false, status: 401, json: async () => null } }
+    const m3 = await import('./web/transport.js?remember=3')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(staleChecks, 1)
+    assert.equal(m3.isRestoring(), false)
+    assert.equal(m3.isAuthenticated(), false)
+    assert.equal(store.size, 0)
+
+    // HTTPS L (cookie) and embedded S never enable localStorage key persistence.
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'L', base_path: '/api/', remember_login: true }) }) }
+    globalThis.fetch = async () => ({ ok: false, status: 401, headers: new Headers(), json: async () => null })
+    const lCookie = await import('./web/transport.js?remember=4')
+    assert.equal(lCookie.canRememberLogin, false)
+    assert.equal(lCookie.defaultRememberLogin, false)
+
+    globalThis.parent = { postMessage: () => {} }
+    globalThis.addEventListener = () => {}
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'S', base_path: '/api/', remember_login: true }) }) }
+    const sPortal = await import('./web/transport.js?remember=5')
+    assert.equal(sPortal.canRememberLogin, false)
+    assert.equal(sPortal.defaultRememberLogin, false)
+  } finally {
+    delete globalThis.localStorage
+    globalThis.document = previousDocument
+    globalThis.parent = previousParent
+  }
+})

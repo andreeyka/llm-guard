@@ -206,7 +206,7 @@ func (s *Services) Flow(ctx context.Context, req console.FlowRequest) (console.F
 		return console.FlowDetail{}, err
 	}
 	d := console.FlowDetail{Meta: s.meta(), FlowSummary: summaryOf(r), OriginalsOmitted: r.OriginalsOmitted, BodiesOmitted: r.BodiesOmitted,
-		Captures: []console.Capture{}, Hits: []console.Hit{}, Shadowed: []console.ShadowedFinding{}, HitsTruncated: r.Partial && len(r.Hits) >= journal.HitLimit}
+		Captures: []console.Capture{}, Hits: []console.Hit{}, Shadowed: []console.ShadowedFinding{}, HitsTruncated: r.HitsTruncated || (r.Partial && len(r.Hits) >= journal.HitLimit)}
 	if req.Reveal {
 		d.Path = r.Path
 	}

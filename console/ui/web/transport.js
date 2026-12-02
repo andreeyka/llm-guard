@@ -6,16 +6,39 @@ export const LOCKED = 'llm-guard:locked'
 export const UNLOCKED = 'llm-guard:unlocked'
 export const transport = JSON.parse(document.querySelector('meta[name="llm-guard-transport"]').content)
 const meta = { schema: 1, instance_id: transport.instance_id }
-let csrf = '', token = '', capabilities = null, sessionID = '', revision = '', authRevision = 0
+let csrf = '', token = '', capabilities = null, sessionID = '', revision = '', authRevision = 0, restoring = false
 const sources = new Map(), revisions = new Map()
 export const model = transport.model === 'S' && parent === window ? 'L' : transport.model
 const cookieLogin = model === 'L' && new URL(location.origin).protocol === 'https:'
+export const canRememberLogin = !cookieLogin && model !== 'S'
+export const defaultRememberLogin = canRememberLogin && !!transport.remember_login
+export const isRestoring = () => restoring
+const keyStoreName = `llm-guard:key:${model}:${transport.instance_id || ''}:${transport.base_path || ''}`
+function keyStorage() {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    if (desc && 'get' in desc && typeof process !== 'undefined' && process.versions?.node) return null
+    return globalThis.localStorage || null
+  } catch { return null }
+}
+function readStoredKey() {
+  if (!canRememberLogin) return ''
+  try { return keyStorage()?.getItem(keyStoreName) || '' } catch { return '' }
+}
+function writeStoredKey(value) {
+  try {
+    const s = keyStorage()
+    if (!s) return
+    if (value && canRememberLogin) s.setItem(keyStoreName, value)
+    else s.removeItem(keyStoreName)
+  } catch { /* private mode */ }
+}
 export const scopes = () => capabilities?.scopes || []
 export const can = op => capabilities?.operations?.includes(op) || false
 export const isAuthenticated = () => !!capabilities && (model === 'L' || !!token)
 export let reveal = false
 export function setReveal(value) { reveal = value && scopes().includes('reveal'); dispatchEvent(new Event(UNLOCKED)) }
-export function forget() { csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }
+export function forget() { writeStoredKey(''); restoring = false; csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }
 export class HTTPError extends Error {
   constructor(status, data) { super(data?.error?.message || (status === 401 ? 'Нужен ключ консоли.' : 'Запрос отклонён.')); this.status = status; this.data = data }
 }
@@ -38,7 +61,7 @@ async function wire(path, method = 'GET', query = {}, body, signal, credential =
   return data
 }
 
-export async function login(credential, principal) {
+export async function login(credential, principal, remember = false) {
   if (cookieLogin) {
     const res = await fetch(transport.base_path + 'session', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: credential }) })
     if (!res.ok) throw new HTTPError(res.status)
@@ -46,7 +69,9 @@ export async function login(credential, principal) {
     credential = ''
   }
   const caps = await wire('capabilities', 'GET', {}, undefined, undefined, credential)
+  restoring = false
   token = credential; capabilities = caps; sessionID = principal?.session_id || ''; authRevision++
+  if (canRememberLogin) writeStoredKey(remember ? credential : '')
   dispatchEvent(new Event(UNLOCKED))
 }
 export async function logout() {
@@ -65,6 +90,22 @@ if (cookieLogin) {
     csrf = proof; capabilities = caps
     dispatchEvent(new Event(UNLOCKED))
   }).catch(() => {})
+}
+const rememberedKey = readStoredKey()
+if (rememberedKey) {
+  const epoch = authRevision
+  restoring = true
+  wire('capabilities', 'GET', {}, undefined, undefined, rememberedKey).then(caps => {
+    if (epoch !== authRevision) return
+    restoring = false
+    token = rememberedKey; capabilities = caps; authRevision++
+    dispatchEvent(new Event(UNLOCKED))
+  }).catch(err => {
+    if (epoch !== authRevision) return
+    if (err?.status === 401 || err?.status === 403) writeStoredKey('')
+    restoring = false
+    dispatchEvent(new Event(LOCKED))
+  })
 }
 if (model === 'S') {
   const stop = scopedSession(transport, login, () => dispatchEvent(new Event(LOCKED)))
