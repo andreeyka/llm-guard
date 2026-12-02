@@ -184,7 +184,7 @@ func (s *Services) RollbackRuleSet(ctx context.Context, req console.RuleSetCheck
 
 func (s *Services) RuleSetManifest(ctx context.Context, req console.ManifestRequest) (console.RuleSetManifest, error) {
 	return call(s, ctx, req.Meta, console.OpRuleSetsManifest, func(c *policyctl.Controller, _ console.Principal) (console.RuleSetManifest, error) {
-		return c.RuleSetManifest(ctx, req.URL, req.PublicKey, req.TokenEnv)
+		return c.RuleSetManifest(ctx, req.URL, req.TokenEnv)
 	})
 }
 

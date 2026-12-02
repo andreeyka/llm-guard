@@ -610,12 +610,12 @@ func TestConfig(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"bootstrap: {mode: other}", "bootstrap: {mask_style: enhanced}", "bootstrap: {provider_credentials: mask}",
-		"rulesets: [{id: x, type: remote, url: 'https://r.example/x.lgr', enabled: true}]"} {
+		"rulesets: [{id: x, type: remote, url: 'file:///etc/passwd', enabled: true}]"} {
 		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + bad + "\n")); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
 	}
-	c, err = ParseConfig([]byte("data_dir: " + dir + "\nrulesets: [{id: core, type: remote, url: 'https://r.example/core.lgr', public_key: 'ed25519:+44+uhCPsV3eZpTymyrPlIOTS5A9UHO9ZJCjwNN3/VI=', token_env: RULES_TOKEN, enabled: true}]\nbootstrap: {mode: redact}\n"))
+	c, err = ParseConfig([]byte("data_dir: " + dir + "\nrulesets: [{id: core, type: remote, url: 'https://r.example/core.yaml', token_env: RULES_TOKEN, enabled: true}]\nbootstrap: {mode: redact}\n"))
 	if err != nil || len(c.RuleSets) != 1 || c.Bootstrap.Mode != "redact" || len(c.Unknown) != 0 {
 		t.Fatalf("%+v %v", c, err)
 	}

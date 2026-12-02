@@ -28,17 +28,13 @@ type Index struct {
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// cache stores artifacts by content address with atomic writes.
+// cache stores YAML rule-sets by content address with atomic writes.
 type cache struct{ dir string }
 
 func (c cache) subDir(id string) string { return filepath.Join(c.dir, id) }
 
 func (c cache) artifactPath(id, digest string) string {
-	return filepath.Join(c.subDir(id), digest+".lgr")
-}
-
-func (c cache) sigPath(id, digest string) string {
-	return filepath.Join(c.subDir(id), digest+".sig")
+	return filepath.Join(c.subDir(id), digest+".yaml")
 }
 
 func (c cache) indexPath(id string) string { return filepath.Join(c.subDir(id), "index.json") }
@@ -76,8 +72,8 @@ func (c cache) writeIndex(id string, idx Index) error {
 	return nil
 }
 
-// put stores an artifact (and its signature, when present) under its digest.
-func (c cache) put(id string, data, sig []byte) (string, error) {
+// put stores a YAML rule-set under its content digest.
+func (c cache) put(id string, data []byte) (string, error) {
 	digest := Digest(data)
 	if err := os.MkdirAll(c.subDir(id), 0o700); err != nil {
 		return "", err
@@ -87,35 +83,22 @@ func (c cache) put(id string, data, sig []byte) (string, error) {
 			return "", err
 		}
 	}
-	if len(sig) > 0 {
-		if err := writeAtomic(c.sigPath(id, digest), sig); err != nil {
-			return "", err
-		}
-	}
 	return digest, nil
 }
 
-// get reads a cached artifact, verifying its content against the digest,
-// and its signature file when one exists (nil otherwise).
-func (c cache) get(id, digest string) (data, sig []byte, err error) {
+// get reads a cached YAML rule-set and verifies its content against digest.
+func (c cache) get(id, digest string) ([]byte, error) {
 	if !digestPattern.MatchString(digest) {
-		return nil, nil, fmt.Errorf("invalid digest %q", digest)
+		return nil, fmt.Errorf("invalid digest %q", digest)
 	}
-	data, err = readLimited(c.artifactPath(id, digest), MaxArtifactBytes)
+	data, err := readLimited(c.artifactPath(id, digest), MaxArtifactBytes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if got := Digest(data); got != digest {
-		return nil, nil, fmt.Errorf("cached artifact %s/%s is corrupt (sha256 %s)", id, digest, got)
+		return nil, fmt.Errorf("cached artifact %s/%s is corrupt (sha256 %s)", id, digest, got)
 	}
-	sig, err = readLimited(c.sigPath(id, digest), MaxSignatureBytes)
-	if errors.Is(err, fs.ErrNotExist) {
-		return data, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return data, sig, nil
+	return data, nil
 }
 
 // prune removes cached files no index slot references.
@@ -128,7 +111,7 @@ func (c cache) prune(id string, idx Index) {
 	for _, e := range entries {
 		name := e.Name()
 		ext := filepath.Ext(name)
-		if ext != ".lgr" && ext != ".sig" {
+		if ext != ".yaml" && ext != ".lgr" && ext != ".sig" {
 			continue
 		}
 		if digest := strings.TrimSuffix(name, ext); digestPattern.MatchString(digest) && !keep[digest] {

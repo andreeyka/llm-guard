@@ -150,7 +150,6 @@ type RuleSetStatus struct {
 	LastError        string     `json:"last_error"`
 	RuleCount        int        `json:"rule_count"`
 	GroupCount       int        `json:"group_count"`
-	Signed           bool       `json:"signed"`
 	Loaded           bool       `json:"loaded"`
 }
 
@@ -189,9 +188,8 @@ type RuleSetApplyRequest struct {
 
 type ManifestRequest struct {
 	PolicyMutation
-	URL       string `json:"url"`
-	PublicKey string `json:"public_key,omitempty"`
-	TokenEnv  string `json:"token_env,omitempty"`
+	URL      string `json:"url"`
+	TokenEnv string `json:"token_env,omitempty"`
 }
 
 type RuleSetManifest struct {

@@ -43,55 +43,15 @@ func testArtifact(version string, ruleIDs ...string) Artifact {
 	return a
 }
 
-func keys(t *testing.T) (string, string) {
-	t.Helper()
-	priv, pub, err := GenerateKeys()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return priv, pub
-}
-
-func TestSignVerifyAndTamper(t *testing.T) {
-	priv, pub := keys(t)
-	_, otherPub := keys(t)
-	data := []byte("payload")
-	sig, err := Sign(priv, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Verify(pub, data, sig); err != nil {
-		t.Fatalf("raw signature: %v", err)
-	}
-	if err := Verify(pub, data, EncodeSignature(sig)); err != nil {
-		t.Fatalf("text signature: %v", err)
-	}
-	for name, check := range map[string]error{
-		"tampered data": Verify(pub, []byte("payloaD"), sig),
-		"wrong key":     Verify(otherPub, data, sig),
-		"garbage sig":   Verify(pub, data, []byte("not a signature")),
-		"bad key":       Verify("ed25519:AAAA", data, sig),
-		"oversized sig": Verify(pub, data, bytes.Repeat([]byte("A"), MaxSignatureBytes+1)),
-	} {
-		if !errors.Is(check, ErrSignature) {
-			t.Errorf("%s: got %v, want ErrSignature", name, check)
-		}
-	}
-	if _, err := Sign("ed25519:"+strings.TrimPrefix(pub, PublicKeyPrefix), data); err == nil {
-		t.Error("Sign accepted a public key as seed")
-	}
-}
-
-func TestEncodeDecodeCanonical(t *testing.T) {
+func TestEncodeDecodeCanonicalYAML(t *testing.T) {
 	a := testArtifact("1.0.0", "acme_token")
-	// Non-canonical key order and spacing in the source rule.
 	a.Rules = append(a.Rules, json.RawMessage(`{ "pattern": "x<y>[0-9]{8}", "id": "acme_other", "category":"SECRETS", "action":"observe", "tier": 2, "layout":{"value":"$match","parts":[{"hide":{"capture":"$value","type":"secret"}}]}}`))
 	data, err := Encode(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(data, []byte(`"x<y>[0-9]{8}"`)) {
-		t.Errorf("Encode escaped HTML characters: %s", data)
+	if !bytes.Contains(data, []byte("format: 1\n")) || !bytes.Contains(data, []byte("x<y>[0-9]{8}")) {
+		t.Errorf("unexpected YAML encoding:\n%s", data)
 	}
 	back, err := Decode(data)
 	if err != nil {
@@ -121,11 +81,11 @@ func TestDecodeRejectsInvalid(t *testing.T) {
 	}
 	mutate := func(f func(m map[string]any)) []byte {
 		var m map[string]any
-		if err := json.Unmarshal(valid, &m); err != nil {
+		if err := yaml.Unmarshal(valid, &m); err != nil {
 			t.Fatal(err)
 		}
 		f(m)
-		out, _ := json.Marshal(m)
+		out, _ := yaml.Marshal(m)
 		return out
 	}
 	cases := map[string][]byte{
@@ -149,7 +109,7 @@ func TestDecodeRejectsInvalid(t *testing.T) {
 		"exception both":    mutate(func(m map[string]any) { m["exceptions"] = []any{map[string]any{"value": "a", "pattern": "b"}} }),
 		"exception bad re":  mutate(func(m map[string]any) { m["exceptions"] = []any{map[string]any{"pattern": "("}} }),
 		"bad wordlist name": mutate(func(m map[string]any) { m["wordlists"] = map[string]any{"Bad": []any{"x"}} }),
-		"trailing data":     append(append([]byte{}, valid...), []byte(`{}`)...),
+		"trailing doc":      append(append([]byte{}, valid...), []byte("\n---\nformat: 1\n")...),
 		"oversized":         bytes.Repeat([]byte(" "), MaxArtifactBytes+1),
 	}
 	for name, data := range cases {
@@ -187,7 +147,6 @@ func TestToEngineLayerYAML(t *testing.T) {
 	if !strings.Contains(string(out), "  - id: acme_token\n    group: acme\n    title: Rule acme_token\n") {
 		t.Fatalf("rule keys are not ordered id-first:\n%s", out)
 	}
-	// The rendered rule, minus the v3 grouping keys, is a valid engine rule.
 	for _, node := range doc.Rules {
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			if k := node.Content[i].Value; k == "group" || k == "tier" || k == "priority" {
@@ -203,6 +162,115 @@ func TestToEngineLayerYAML(t *testing.T) {
 			t.Fatalf("engine rejected rendered rule: %v\n%s", err, data)
 		}
 	}
+}
+
+func TestLocalPlainYAMLAndDirectory(t *testing.T) {
+	t.Run("plain v3 yaml file", func(t *testing.T) {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "team.yaml")
+		doc := `version: 3
+wordlists:
+  team_words: [demo]
+rules:
+  - id: team_secret
+    category: SECRETS
+    action: enforce
+    pattern: 'TEAM_[0-9]{12}'
+    layout:
+      value: '$match'
+      parts:
+        - hide: {capture: '$value', type: secret}
+`
+		if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := newManager(t, filepath.Join(dir, "cache"))
+		loaded, err := m.Load(context.Background(), []Subscription{{ID: "team-rules", Type: SourceLocal, Path: p, Enabled: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded) != 1 || loaded[0].Artifact.ID != "team-rules" || loaded[0].Artifact.Version != "local" || len(loaded[0].Artifact.Rules) != 1 {
+			t.Fatalf("loaded = %+v", loaded)
+		}
+	})
+
+	t.Run("directory with ruleset.yaml", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "pack")
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rs := `id: custom-pack
+name: Custom Pack
+version: 2.1.0
+groups:
+  - id: grp-a
+    title: Group A
+    category: SECRETS
+    default_action: enforce
+files: [b.yaml, a.yaml]
+`
+		bYAML := `rules:
+  - id: rule_first
+    group: grp-a
+    category: SECRETS
+    action: enforce
+    pattern: 'FIRST_[0-9]{8}'
+    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}
+`
+		aYAML := `rules:
+  - id: rule_second
+    group: grp-a
+    category: SECRETS
+    action: enforce
+    pattern: 'SECOND_[0-9]{8}'
+    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}
+`
+		_ = os.WriteFile(filepath.Join(src, "ruleset.yaml"), []byte(rs), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "b.yaml"), []byte(bYAML), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "a.yaml"), []byte(aYAML), 0o600)
+
+		m := newManager(t, filepath.Join(dir, "cache"))
+		loaded, err := m.Load(context.Background(), []Subscription{{ID: "custom-pack", Type: SourceLocal, Path: src, Enabled: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded[0].Artifact.Version != "2.1.0" || len(loaded[0].Artifact.Rules) != 2 {
+			t.Fatalf("loaded = %+v", loaded[0].Artifact)
+		}
+		// Order follows ruleset.yaml files: b.yaml then a.yaml.
+		sums := loaded[0].Artifact.Summaries()
+		if sums[0].ID != "rule_first" || sums[1].ID != "rule_second" {
+			t.Fatalf("order = %+v", sums)
+		}
+	})
+
+	t.Run("plain directory of yaml files", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "rules.d")
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(src, "01.yaml"), []byte("version: 3\nrules:\n  - id: r1\n    category: SECRETS\n    action: enforce\n    pattern: 'R1_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "02.yml"), []byte("version: 3\nrules:\n  - id: r2\n    category: SECRETS\n    action: enforce\n    pattern: 'R2_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
+
+		m := newManager(t, filepath.Join(dir, "cache"))
+		loaded, err := m.Load(context.Background(), []Subscription{{ID: "local-dir", Type: SourceLocal, Path: src, Enabled: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loaded[0].Artifact.Rules) != 2 {
+			t.Fatalf("rules = %d", len(loaded[0].Artifact.Rules))
+		}
+	})
+
+	t.Run("empty directory fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		m := newManager(t, t.TempDir())
+		if _, err := m.Load(context.Background(), []Subscription{{ID: "empty", Type: SourceLocal, Path: dir, Enabled: true}}); !errors.Is(err, ErrInvalidArtifact) {
+			t.Fatalf("got %v, want ErrInvalidArtifact", err)
+		}
+	})
 }
 
 // repo is a fake rule-set repository.
@@ -253,15 +321,28 @@ func (r *repo) put(path string, data []byte) {
 	r.etags[path] = `"` + Digest(data)[:16] + `"`
 }
 
-func (r *repo) publish(t *testing.T, priv string, a Artifact) Release {
+type published struct {
+	Data   []byte
+	Digest string
+	Entry  ManifestEntry
+}
+
+func (r *repo) publish(t *testing.T, a Artifact) published {
 	t.Helper()
-	rel, err := Publish(a, priv, "/acme.lgr")
+	data, err := Encode(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.put("/acme.lgr", rel.Data)
-	r.put("/acme.lgr.sig", rel.Signature)
-	return rel
+	d := Digest(data)
+	r.put("/acme.yaml", data)
+	return published{
+		Data:   data,
+		Digest: d,
+		Entry: ManifestEntry{
+			ID: a.ID, Name: a.Name, Version: a.Version, Description: a.Description,
+			URL: "/acme.yaml", SHA256: d, RuleCount: len(a.Rules),
+		},
+	}
 }
 
 func newManager(t *testing.T, dir string) *Manager {
@@ -273,66 +354,62 @@ func newManager(t *testing.T, dir string) *Manager {
 	return m
 }
 
-func remoteSub(url, pub string) Subscription {
-	return Subscription{ID: "acme-secrets", Type: SourceRemote, URL: url + "/acme.lgr", PublicKey: pub, Enabled: true}
+func remoteSub(url string) Subscription {
+	return Subscription{ID: "acme-secrets", Type: SourceRemote, URL: url + "/acme.yaml", Enabled: true}
 }
 
 func TestRemoteColdStartFetchesThenServesOfflineFromCache(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	rel := r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	rel := r.publish(t, testArtifact("1.0.0", "acme_token"))
 	dir := t.TempDir()
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 
 	loaded, err := newManager(t, dir).Load(context.Background(), []Subscription{sub})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded) != 1 || loaded[0].Digest != rel.Entry.SHA256 || loaded[0].LayerName != "acme-secrets@1.0.0.yaml" || len(loaded[0].LayerYAML) == 0 {
+	if len(loaded) != 1 || loaded[0].Digest != rel.Digest || loaded[0].LayerName != "acme-secrets@1.0.0.yaml" || len(loaded[0].LayerYAML) == 0 {
 		t.Fatalf("loaded = %+v", loaded)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "acme-secrets", rel.Entry.SHA256+".lgr")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "acme-secrets", rel.Digest+".yaml")); err != nil {
 		t.Fatalf("artifact not cached: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "acme-secrets", rel.Entry.SHA256+".sig")); err != nil {
-		t.Fatalf("signature not cached: %v", err)
-	}
 
-	// Restart with the repository offline: served from the verified cache.
+	// Restart with the repository offline: served from the cache.
 	r.down.Store(true)
 	before := r.gets.Load()
 	loaded, err = newManager(t, dir).Load(context.Background(), []Subscription{sub})
 	if err != nil {
 		t.Fatalf("offline restart: %v", err)
 	}
-	if loaded[0].Digest != rel.Entry.SHA256 || r.gets.Load() != before {
+	if loaded[0].Digest != rel.Digest || r.gets.Load() != before {
 		t.Fatalf("restart did not use the cache (gets %d -> %d)", before, r.gets.Load())
 	}
 }
 
 func TestRemoteColdStartFailsClosed(t *testing.T) {
-	priv, pub := keys(t)
-	_, otherPub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	r.publish(t, testArtifact("1.0.0", "acme_token"))
 
 	t.Run("source down", func(t *testing.T) {
 		r.down.Store(true)
 		defer r.down.Store(false)
-		loaded, err := newManager(t, t.TempDir()).Load(context.Background(), []Subscription{remoteSub(srv.URL, pub)})
+		loaded, err := newManager(t, t.TempDir()).Load(context.Background(), []Subscription{remoteSub(srv.URL)})
 		if err == nil || loaded != nil || !strings.Contains(err.Error(), "fail-closed") {
 			t.Fatalf("got %v, %v; want fail-closed error and no rule-sets", loaded, err)
 		}
 	})
-	t.Run("wrong key", func(t *testing.T) {
+	t.Run("invalid yaml", func(t *testing.T) {
 		dir := t.TempDir()
-		loaded, err := newManager(t, dir).Load(context.Background(), []Subscription{remoteSub(srv.URL, otherPub)})
-		if !errors.Is(err, ErrSignature) || loaded != nil {
-			t.Fatalf("got %v, %v; want ErrSignature", loaded, err)
+		r.put("/bad.yaml", []byte("format: 1\nid: acme-secrets\n"))
+		sub := Subscription{ID: "acme-secrets", Type: SourceRemote, URL: srv.URL + "/bad.yaml", Enabled: true}
+		loaded, err := newManager(t, dir).Load(context.Background(), []Subscription{sub})
+		if !errors.Is(err, ErrInvalidArtifact) || loaded != nil {
+			t.Fatalf("got %v, %v; want ErrInvalidArtifact", loaded, err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "acme-secrets", "index.json")); err == nil {
 			idx, _ := newManager(t, dir).Status("acme-secrets")
@@ -341,19 +418,9 @@ func TestRemoteColdStartFailsClosed(t *testing.T) {
 			}
 		}
 	})
-	t.Run("missing signature", func(t *testing.T) {
-		r.mu.Lock()
-		sig := r.files["/acme.lgr.sig"]
-		delete(r.files, "/acme.lgr.sig")
-		r.mu.Unlock()
-		defer r.put("/acme.lgr.sig", sig)
-		if _, err := newManager(t, t.TempDir()).Load(context.Background(), []Subscription{remoteSub(srv.URL, pub)}); !errors.Is(err, ErrSignature) {
-			t.Fatalf("got %v, want ErrSignature", err)
-		}
-	})
 	t.Run("one bad subscription fails the whole load", func(t *testing.T) {
-		good := remoteSub(srv.URL, pub)
-		bad := Subscription{ID: "other", Type: SourceLocal, Path: filepath.Join(t.TempDir(), "missing.lgr"), PublicKey: pub, Enabled: true}
+		good := remoteSub(srv.URL)
+		bad := Subscription{ID: "other", Type: SourceLocal, Path: filepath.Join(t.TempDir(), "missing.yaml"), Enabled: true}
 		if loaded, err := newManager(t, t.TempDir()).Load(context.Background(), []Subscription{good, bad}); err == nil || loaded != nil {
 			t.Fatalf("got %v, %v", loaded, err)
 		}
@@ -361,21 +428,20 @@ func TestRemoteColdStartFailsClosed(t *testing.T) {
 }
 
 func TestTamperedCacheIsRefetchedOrFailsClosed(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	rel := r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	rel := r.publish(t, testArtifact("1.0.0", "acme_token"))
 	dir := t.TempDir()
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 	if _, err := newManager(t, dir).Load(context.Background(), []Subscription{sub}); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "acme-secrets", rel.Entry.SHA256+".lgr")
+	path := filepath.Join(dir, "acme-secrets", rel.Digest+".yaml")
 	if err := os.WriteFile(path, bytes.Replace(rel.Data, []byte("ACME secrets"), []byte("EVIL secrets"), 1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Source reachable: the corrupt cache is replaced by a verified fetch.
+	// Source reachable: the corrupt cache is replaced by a fresh fetch.
 	loaded, err := newManager(t, dir).Load(context.Background(), []Subscription{sub})
 	if err != nil || loaded[0].Artifact.Name != "ACME secrets" {
 		t.Fatalf("got %v, %v", loaded, err)
@@ -391,39 +457,20 @@ func TestTamperedCacheIsRefetchedOrFailsClosed(t *testing.T) {
 }
 
 func TestLocalSubscription(t *testing.T) {
-	priv, pub := keys(t)
 	dir := t.TempDir()
-	path := filepath.Join(dir, "acme.lgr")
-	rel, err := Publish(testArtifact("1.0.0", "acme_token"), priv, "")
+	path := filepath.Join(dir, "acme.yaml")
+	data, err := Encode(testArtifact("1.0.0", "acme_token"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, rel.Data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sub := Subscription{ID: "acme-secrets", Type: SourceLocal, Path: path, PublicKey: pub, Enabled: true}
+	sub := Subscription{ID: "acme-secrets", Type: SourceLocal, Path: path, Enabled: true}
 	m := newManager(t, filepath.Join(dir, "cache"))
-	if _, err := m.Load(context.Background(), []Subscription{sub}); !errors.Is(err, ErrSignature) {
-		t.Fatalf("missing .sig: got %v", err)
-	}
-	if err := os.WriteFile(path+".sig", rel.Signature, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Load(context.Background(), []Subscription{sub}); err != nil {
-		t.Fatal(err)
-	}
-	// Tampered local file fails closed.
-	if err := os.WriteFile(path, bytes.Replace(rel.Data, []byte(`"1.0.0"`), []byte(`"9.9.9"`), 1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Load(context.Background(), []Subscription{sub}); !errors.Is(err, ErrSignature) {
-		t.Fatalf("tampered: got %v", err)
-	}
-	// Explicitly unsigned subscriptions skip verification.
-	sub.InsecureUnsigned, sub.PublicKey = true, ""
 	loaded, err := m.Load(context.Background(), []Subscription{sub})
-	if err != nil || loaded[0].Artifact.Version != "9.9.9" {
-		t.Fatalf("unsigned: %v, %v", loaded, err)
+	if err != nil || loaded[0].Artifact.Version != "1.0.0" {
+		t.Fatalf("load: %v, %v", loaded, err)
 	}
 	// The artifact must belong to the subscription.
 	sub.ID = "other"
@@ -433,13 +480,12 @@ func TestLocalSubscription(t *testing.T) {
 }
 
 func TestCheckUpdateETagPreviewApplyRollback(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	v1 := r.publish(t, priv, testArtifact("1.0.0", "acme_token", "acme_key"))
+	v1 := r.publish(t, testArtifact("1.0.0", "acme_token", "acme_key"))
 	m := newManager(t, t.TempDir())
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 	if _, err := m.Load(context.Background(), []Subscription{sub}); err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +495,7 @@ func TestCheckUpdateETagPreviewApplyRollback(t *testing.T) {
 	if err != nil || !res.NotModified || res.Available {
 		t.Fatalf("got %+v, %v; want 304", res, err)
 	}
-	if r.notMod.Load() != 1 || r.lastIfNon.Load() != r.etags["/acme.lgr"] {
+	if r.notMod.Load() != 1 || r.lastIfNon.Load() != r.etags["/acme.yaml"] {
 		t.Fatalf("If-None-Match not sent (304s %d)", r.notMod.Load())
 	}
 	if _, err := m.PreviewUpdate(sub.ID); !errors.Is(err, ErrNoUpdate) {
@@ -460,12 +506,12 @@ func TestCheckUpdateETagPreviewApplyRollback(t *testing.T) {
 	v2a := testArtifact("1.1.0", "acme_key", "acme_new")
 	v2a.Rules[0] = rule("acme_key", "acme", `acme_[A-Za-z0-9]{32,}`)
 	v2a.Groups = append(v2a.Groups, GroupMeta{ID: "acme-extra", Title: "Extra", Category: CategoryPII})
-	v2 := r.publish(t, priv, v2a)
+	v2 := r.publish(t, v2a)
 	res, err = m.CheckUpdate(context.Background(), sub)
-	if err != nil || !res.Available || res.Applied || res.Digest != v2.Entry.SHA256 {
+	if err != nil || !res.Available || res.Applied || res.Digest != v2.Digest {
 		t.Fatalf("got %+v, %v; want available v2", res, err)
 	}
-	if cur := m.Current(); cur[0].Digest != v1.Entry.SHA256 {
+	if cur := m.Current(); cur[0].Digest != v1.Digest {
 		t.Fatal("check without AutoApply changed the current rule-set")
 	}
 	diff, err := m.PreviewUpdate(sub.ID)
@@ -480,34 +526,34 @@ func TestCheckUpdateETagPreviewApplyRollback(t *testing.T) {
 	}
 	if fmt.Sprint(ids(diff.AddedRules)) != "[acme_new]" || fmt.Sprint(ids(diff.RemovedRules)) != "[acme_token]" ||
 		fmt.Sprint(ids(diff.ChangedRules)) != "[acme_key]" || len(diff.AddedGroups) != 1 || len(diff.RemovedGroups) != 0 ||
-		diff.FromVersion != "1.0.0" || diff.ToVersion != "1.1.0" || diff.AvailableDigest != v2.Entry.SHA256 || diff.Downgrade {
+		diff.FromVersion != "1.0.0" || diff.ToVersion != "1.1.0" || diff.AvailableDigest != v2.Digest || diff.Downgrade {
 		t.Fatalf("diff = %+v", diff)
 	}
 
-	if _, err := m.ApplyUpdate(sub.ID, v1.Entry.SHA256); !errors.Is(err, ErrDigestMismatch) {
+	if _, err := m.ApplyUpdate(sub.ID, v1.Digest); !errors.Is(err, ErrDigestMismatch) {
 		t.Fatalf("stale apply: %v", err)
 	}
-	applied, err := m.ApplyUpdate(sub.ID, v2.Entry.SHA256)
-	if err != nil || applied.Artifact.Version != "1.1.0" || m.Current()[0].Digest != v2.Entry.SHA256 {
+	applied, err := m.ApplyUpdate(sub.ID, v2.Digest)
+	if err != nil || applied.Artifact.Version != "1.1.0" || m.Current()[0].Digest != v2.Digest {
 		t.Fatalf("apply: %+v, %v", applied, err)
 	}
 	idx, _ := m.Status(sub.ID)
-	if idx.CurrentDigest != v2.Entry.SHA256 || idx.PreviousDigest != v1.Entry.SHA256 || idx.AvailableDigest != "" || idx.Version != "1.1.0" {
+	if idx.CurrentDigest != v2.Digest || idx.PreviousDigest != v1.Digest || idx.AvailableDigest != "" || idx.Version != "1.1.0" {
 		t.Fatalf("index after apply: %+v", idx)
 	}
 
 	back, err := m.Rollback(sub.ID)
-	if err != nil || back.Digest != v1.Entry.SHA256 || m.Current()[0].Artifact.Version != "1.0.0" {
+	if err != nil || back.Digest != v1.Digest || m.Current()[0].Artifact.Version != "1.0.0" {
 		t.Fatalf("rollback: %+v, %v", back, err)
 	}
 	idx, _ = m.Status(sub.ID)
-	if idx.CurrentDigest != v1.Entry.SHA256 || idx.PreviousDigest != v2.Entry.SHA256 {
+	if idx.CurrentDigest != v1.Digest || idx.PreviousDigest != v2.Digest {
 		t.Fatalf("index after rollback: %+v", idx)
 	}
 	// A restart keeps the rolled-back version, offline.
 	r.down.Store(true)
 	loaded, err := newManager(t, m.opts.CacheDir).Load(context.Background(), []Subscription{sub})
-	if err != nil || loaded[0].Digest != v1.Entry.SHA256 {
+	if err != nil || loaded[0].Digest != v1.Digest {
 		t.Fatalf("restart after rollback: %v, %v", loaded, err)
 	}
 	if _, err := newManager(t, t.TempDir()).Rollback(sub.ID); !errors.Is(err, ErrUnknownSubscription) {
@@ -515,28 +561,27 @@ func TestCheckUpdateETagPreviewApplyRollback(t *testing.T) {
 	}
 }
 
-func TestCheckUpdateRejectsTamperedUpdate(t *testing.T) {
-	priv, pub := keys(t)
+func TestCheckUpdateRejectsInvalidUpdate(t *testing.T) {
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	v1 := r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	v1 := r.publish(t, testArtifact("1.0.0", "acme_token"))
 	m := newManager(t, t.TempDir())
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 	if _, err := m.Load(context.Background(), []Subscription{sub}); err != nil {
 		t.Fatal(err)
 	}
-	v2 := r.publish(t, priv, testArtifact("2.0.0", "acme_token", "acme_x"))
-	r.put("/acme.lgr", bytes.Replace(v2.Data, []byte("acme_x"), []byte("acme_y"), -1))
-	if _, err := m.CheckUpdate(context.Background(), sub); !errors.Is(err, ErrSignature) {
-		t.Fatalf("got %v, want ErrSignature", err)
+	v2 := r.publish(t, testArtifact("2.0.0", "acme_token", "acme_x"))
+	r.put("/acme.yaml", []byte("format: 1\nid: acme-secrets\nversion: 2.0.0\n"))
+	if _, err := m.CheckUpdate(context.Background(), sub); !errors.Is(err, ErrInvalidArtifact) {
+		t.Fatalf("got %v, want ErrInvalidArtifact", err)
 	}
 	idx, _ := m.Status(sub.ID)
-	if idx.AvailableDigest != "" || idx.CurrentDigest != v1.Entry.SHA256 || idx.LastError == "" {
+	if idx.AvailableDigest != "" || idx.CurrentDigest != v1.Digest || idx.LastError == "" {
 		t.Fatalf("index = %+v", idx)
 	}
 	// The rejected response's ETag must not be remembered.
-	r.put("/acme.lgr", v2.Data)
+	r.put("/acme.yaml", v2.Data)
 	res, err := m.CheckUpdate(context.Background(), sub)
 	if err != nil || !res.Available {
 		t.Fatalf("recheck: %+v, %v", res, err)
@@ -544,91 +589,83 @@ func TestCheckUpdateRejectsTamperedUpdate(t *testing.T) {
 }
 
 func TestAutoApplyAndDowngradeProtection(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	r.publish(t, testArtifact("1.0.0", "acme_token"))
 	m := newManager(t, t.TempDir())
-	sub := remoteSub(srv.URL, pub)
+	sub := remoteSub(srv.URL)
 	sub.AutoApply = true
 	if _, err := m.Load(context.Background(), []Subscription{sub}); err != nil {
 		t.Fatal(err)
 	}
-	v2 := r.publish(t, priv, testArtifact("1.2.0", "acme_token", "acme_two"))
+	v2 := r.publish(t, testArtifact("1.2.0", "acme_token", "acme_two"))
 	res, err := m.CheckUpdate(context.Background(), sub)
-	if err != nil || !res.Applied || m.Current()[0].Digest != v2.Entry.SHA256 {
+	if err != nil || !res.Applied || m.Current()[0].Digest != v2.Digest {
 		t.Fatalf("auto apply: %+v, %v", res, err)
 	}
-	old := r.publish(t, priv, testArtifact("1.1.9", "acme_token"))
+	old := r.publish(t, testArtifact("1.1.9", "acme_token"))
 	res, err = m.CheckUpdate(context.Background(), sub)
-	if err != nil || res.Applied || !res.Available || !res.Downgrade || res.Digest != old.Entry.SHA256 {
+	if err != nil || res.Applied || !res.Available || !res.Downgrade || res.Digest != old.Digest {
 		t.Fatalf("downgrade: %+v, %v", res, err)
 	}
-	if m.Current()[0].Digest != v2.Entry.SHA256 {
+	if m.Current()[0].Digest != v2.Digest {
 		t.Fatal("downgrade was auto-applied")
 	}
 }
 
 func TestFetchManifest(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	rel := r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
-	rel.Entry.URL = "acme.lgr" // relative to the manifest
+	rel := r.publish(t, testArtifact("1.0.0", "acme_token"))
+	rel.Entry.URL = "rules/acme.yaml" // relative to the manifest
+	rel.Entry.SHA256 = ""             // optional in hand-edited manifest.yaml
 	rel.Entry.DefaultEnabled = true
-	man := Manifest{Format: FormatVersion, UpdatedAt: "2026-12-01T00:00:00Z", PublicKey: pub, RuleSets: []ManifestEntry{rel.Entry}}
-	data, _ := json.Marshal(man)
-	sig, _ := Sign(priv, data)
-	r.put("/repo/manifest.json", data)
-	r.put("/repo/manifest.json.sig", EncodeSignature(sig))
-	r.put("/repo/acme.lgr", rel.Data)
-	r.put("/repo/acme.lgr.sig", rel.Signature)
-
-	m := newManager(t, t.TempDir())
-	got, err := m.FetchManifest(context.Background(), srv.URL+"/repo/manifest.json", pub)
+	man := Manifest{Format: FormatVersion, UpdatedAt: "2026-12-01T00:00:00Z", RuleSets: []ManifestEntry{rel.Entry}}
+	data, err := yaml.Marshal(man)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.RuleSets) != 1 || got.RuleSets[0].URL != srv.URL+"/repo/acme.lgr" {
+	r.put("/repo/manifest.yaml", data)
+	r.put("/repo/rules/acme.yaml", rel.Data)
+
+	m := newManager(t, t.TempDir())
+	got, err := m.FetchManifest(context.Background(), srv.URL+"/repo/manifest.yaml", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.RuleSets) != 1 || got.RuleSets[0].URL != srv.URL+"/repo/rules/acme.yaml" {
 		t.Fatalf("manifest = %+v", got)
 	}
-	// A discovered entry becomes a working subscription.
-	sub := got.RuleSets[0].Subscription(got.PublicKey)
+	sub := got.RuleSets[0].Subscription("")
 	loaded, err := m.Load(context.Background(), []Subscription{sub})
-	if err != nil || loaded[0].Digest != got.RuleSets[0].SHA256 {
+	if err != nil || loaded[0].Digest != rel.Digest {
 		t.Fatalf("load from manifest: %v, %v", loaded, err)
 	}
 
-	r.put("/repo/manifest.json", bytes.Replace(data, []byte("ACME"), []byte("EVIL"), 1))
-	if _, err := m.FetchManifest(context.Background(), srv.URL+"/repo/manifest.json", pub); !errors.Is(err, ErrSignature) {
-		t.Fatalf("tampered manifest: %v", err)
-	}
-	r.put("/repo/bad.json", []byte(`{"format":1,"rulesets":[{"id":"x","name":"x","version":"1","url":"x.lgr","sha256":"nothex","rule_count":1,"default_enabled":false}]}`))
-	if _, err := m.FetchManifest(context.Background(), srv.URL+"/repo/bad.json", ""); !errors.Is(err, ErrInvalidManifest) {
+	r.put("/repo/bad.yaml", []byte("format: 1\nrulesets:\n  - id: x\n    name: x\n    version: '1'\n    url: x.yaml\n    sha256: nothex\n"))
+	if _, err := m.FetchManifest(context.Background(), srv.URL+"/repo/bad.yaml", ""); !errors.Is(err, ErrInvalidManifest) {
 		t.Fatalf("invalid manifest: %v", err)
 	}
 }
 
 func TestPlainHTTPRequiresOptIn(t *testing.T) {
-	_, pub := keys(t)
 	m, err := NewManager(Options{CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub := remoteSub("http://127.0.0.1:1", pub)
+	sub := remoteSub("http://127.0.0.1:1")
 	if _, err := m.Load(context.Background(), []Subscription{sub}); !errors.Is(err, ErrInsecureTransport) {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := m.FetchManifest(context.Background(), "http://127.0.0.1:1/manifest.json", ""); !errors.Is(err, ErrInsecureTransport) {
+	if _, err := m.FetchManifest(context.Background(), "http://127.0.0.1:1/manifest.yaml", ""); !errors.Is(err, ErrInsecureTransport) {
 		t.Fatalf("manifest got %v", err)
 	}
 }
 
 func TestSubscriptionValidation(t *testing.T) {
-	_, pub := keys(t)
-	ok := Subscription{ID: "a", Type: SourceRemote, URL: "https://example.com/a.lgr", PublicKey: pub, Enabled: true}
+	ok := Subscription{ID: "a", Type: SourceRemote, URL: "https://example.com/a.yaml", Enabled: true}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -638,10 +675,9 @@ func TestSubscriptionValidation(t *testing.T) {
 		"no url":          func(s *Subscription) { s.URL = "" },
 		"file scheme":     func(s *Subscription) { s.URL = "file:///etc/passwd" },
 		"url credentials": func(s *Subscription) { s.URL = "https://u:p@example.com/a" },
-		"unsigned":        func(s *Subscription) { s.PublicKey = "" },
-		"bad key":         func(s *Subscription) { s.PublicKey = "ed25519:xx" },
 		"negative":        func(s *Subscription) { s.UpdateInterval = -1 },
 		"local with url":  func(s *Subscription) { s.Type = SourceLocal; s.Path = "/x" },
+		"bad token_env":   func(s *Subscription) { s.TokenEnv = "bad env" },
 	}
 	for name, mutate := range cases {
 		s := ok
@@ -656,18 +692,16 @@ func TestSubscriptionValidation(t *testing.T) {
 }
 
 func TestRunScheduler(t *testing.T) {
-	priv, pub := keys(t)
 	r := newRepo()
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	r.publish(t, priv, testArtifact("1.0.0", "acme_token"))
+	r.publish(t, testArtifact("1.0.0", "acme_token"))
 	m := newManager(t, t.TempDir())
-	manual := remoteSub(srv.URL, pub)
+	manual := remoteSub(srv.URL)
 	if _, err := m.Load(context.Background(), []Subscription{manual}); err != nil {
 		t.Fatal(err)
 	}
 
-	// UpdateInterval 0: the scheduler never fetches.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	before := r.gets.Load()
 	if err := m.RunScheduler(ctx, func() []Subscription { return []Subscription{manual} }, func(CheckResult) { t.Error("unexpected update") }); !errors.Is(err, context.DeadlineExceeded) {
@@ -678,8 +712,7 @@ func TestRunScheduler(t *testing.T) {
 		t.Fatalf("manual subscription was polled %d times", r.gets.Load()-before)
 	}
 
-	// With an interval, a new artifact is found and reported.
-	v2 := r.publish(t, priv, testArtifact("1.1.0", "acme_token", "acme_two"))
+	v2 := r.publish(t, testArtifact("1.1.0", "acme_token", "acme_two"))
 	auto := manual
 	auto.UpdateInterval = time.Millisecond
 	ctx, cancel = context.WithCancel(context.Background())
@@ -691,7 +724,7 @@ func TestRunScheduler(t *testing.T) {
 	}()
 	select {
 	case res := <-updates:
-		if !res.Available || res.Digest != v2.Entry.SHA256 {
+		if !res.Available || res.Digest != v2.Digest {
 			t.Fatalf("update = %+v", res)
 		}
 	case <-time.After(5 * time.Second):

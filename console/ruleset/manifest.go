@@ -1,49 +1,72 @@
 package ruleset
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
-// Manifest is the `manifest.json` catalog of a rule-set repository.
+// Manifest is the `manifest.yaml` (or `manifest.json`) catalog of a rule-set
+// repository.
 type Manifest struct {
-	Format    int             `json:"format"`
-	UpdatedAt string          `json:"updated_at"`
-	PublicKey string          `json:"public_key,omitempty"`
-	RuleSets  []ManifestEntry `json:"rulesets"`
+	Format    int             `json:"format" yaml:"format"`
+	UpdatedAt string          `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
+	RuleSets  []ManifestEntry `json:"rulesets" yaml:"rulesets"`
 }
 
-// ManifestEntry describes one published rule-set. URL and SigURL are
-// absolute after FetchManifest resolves them against the manifest URL.
+// ManifestEntry describes one published YAML rule-set. URL is absolute after
+// FetchManifest resolves it against the manifest URL.
 type ManifestEntry struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Version        string `json:"version"`
-	Description    string `json:"description,omitempty"`
-	URL            string `json:"url"`
-	SigURL         string `json:"sig_url,omitempty"`
-	SHA256         string `json:"sha256"`
-	RuleCount      int    `json:"rule_count"`
-	DefaultEnabled bool   `json:"default_enabled"`
+	ID             string `json:"id" yaml:"id"`
+	Name           string `json:"name" yaml:"name"`
+	Version        string `json:"version" yaml:"version"`
+	Description    string `json:"description,omitempty" yaml:"description,omitempty"`
+	URL            string `json:"url" yaml:"url"`
+	SHA256         string `json:"sha256,omitempty" yaml:"sha256,omitempty"`
+	RuleCount      int    `json:"rule_count,omitempty" yaml:"rule_count,omitempty"`
+	DefaultEnabled bool   `json:"default_enabled,omitempty" yaml:"default_enabled,omitempty"`
 }
 
 // ErrInvalidManifest marks every manifest decoding or validation failure.
 var ErrInvalidManifest = errors.New("invalid rule-set manifest")
 
-// DecodeManifest strictly reads and validates a manifest.
+// DecodeManifest strictly reads and validates a YAML (or JSON) manifest.
 func DecodeManifest(data []byte) (Manifest, error) {
 	if len(data) > MaxManifestBytes {
 		return Manifest{}, fmt.Errorf("%w: exceeds %d bytes", ErrInvalidManifest, MaxManifestBytes)
 	}
+	if !utf8.Valid(data) {
+		return Manifest{}, fmt.Errorf("%w: manifest is not valid UTF-8", ErrInvalidManifest)
+	}
 	var m Manifest
-	if err := strictJSON(data, &m); err != nil {
+	if err := strictYAML(data, &m); err != nil {
 		return Manifest{}, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
 	}
 	return m, m.Validate()
+}
+
+func strictYAML(data []byte, out any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("trailing YAML document")
+		}
+		return err
+	}
+	return nil
 }
 
 // Validate checks the manifest envelope and its entries.
@@ -57,11 +80,6 @@ func (m Manifest) Validate() error {
 	if m.UpdatedAt != "" {
 		if _, err := time.Parse(time.RFC3339, m.UpdatedAt); err != nil {
 			return bad("updated_at is not RFC 3339")
-		}
-	}
-	if m.PublicKey != "" {
-		if _, err := ParsePublicKey(m.PublicKey); err != nil {
-			return bad("%v", err)
 		}
 	}
 	if m.RuleSets == nil {
@@ -80,7 +98,7 @@ func (m Manifest) Validate() error {
 			return bad("rulesets[%d].version is empty", i)
 		case strings.TrimSpace(e.URL) == "":
 			return bad("rulesets[%d].url is empty", i)
-		case !digestPattern.MatchString(e.SHA256):
+		case e.SHA256 != "" && !digestPattern.MatchString(e.SHA256):
 			return bad("rulesets[%d].sha256 is not a lowercase hex SHA-256", i)
 		case e.RuleCount < 0:
 			return bad("rulesets[%d].rule_count is negative", i)
@@ -91,19 +109,10 @@ func (m Manifest) Validate() error {
 }
 
 // FetchManifest downloads a manifest catalog so the UI can list the
-// rule-sets a repository publishes. With a non-empty pubKey the manifest
-// must carry a valid signature at manifestURL + ".sig"; with an empty pubKey
-// it is read unsigned (discovery only: every artifact is still verified
-// against its subscription's key when it is loaded). Relative entry URLs are
-// resolved against manifestURL.
-func (m *Manager) FetchManifest(ctx context.Context, manifestURL, pubKey string) (Manifest, error) {
-	return m.FetchManifestWithToken(ctx, manifestURL, pubKey, "")
-}
-
-// FetchManifestWithToken is FetchManifest for a private source: tokenEnv
-// names the environment variable of the bearer token (see
-// Subscription.TokenEnv). Entries of the returned manifest inherit it.
-func (m *Manager) FetchManifestWithToken(ctx context.Context, manifestURL, pubKey, tokenEnv string) (Manifest, error) {
+// rule-sets a repository publishes. tokenEnv names the optional environment
+// variable holding a bearer token for private repositories. Relative entry
+// URLs are resolved against manifestURL.
+func (m *Manager) FetchManifest(ctx context.Context, manifestURL, tokenEnv string) (Manifest, error) {
 	token, err := bearerToken(tokenEnv)
 	if err != nil {
 		return Manifest{}, err
@@ -119,15 +128,6 @@ func (m *Manager) FetchManifestWithToken(ctx context.Context, manifestURL, pubKe
 	if err != nil {
 		return Manifest{}, err
 	}
-	if pubKey != "" {
-		sig, _, _, err := m.getAuth(ctx, manifestURL+".sig", "", MaxSignatureBytes, token)
-		if err != nil {
-			return Manifest{}, fmt.Errorf("%w: %v", ErrSignature, err)
-		}
-		if err := Verify(pubKey, data, sig); err != nil {
-			return Manifest{}, err
-		}
-	}
 	man, err := DecodeManifest(data)
 	if err != nil {
 		return Manifest{}, err
@@ -136,11 +136,6 @@ func (m *Manager) FetchManifestWithToken(ctx context.Context, manifestURL, pubKe
 		e := &man.RuleSets[i]
 		if e.URL, err = resolve(base, e.URL); err != nil {
 			return Manifest{}, fmt.Errorf("%w: rulesets[%d].url: %v", ErrInvalidManifest, i, err)
-		}
-		if e.SigURL != "" {
-			if e.SigURL, err = resolve(base, e.SigURL); err != nil {
-				return Manifest{}, fmt.Errorf("%w: rulesets[%d].sig_url: %v", ErrInvalidManifest, i, err)
-			}
 		}
 	}
 	return man, nil
@@ -155,44 +150,13 @@ func resolve(base *url.URL, ref string) (string, error) {
 	return abs, validHTTPURL(abs)
 }
 
-// Subscription returns a remote subscription for a manifest entry. publicKey
-// defaults to the manifest key when empty.
-func (e ManifestEntry) Subscription(publicKey string) Subscription {
+// Subscription returns a remote subscription for a manifest entry.
+func (e ManifestEntry) Subscription(tokenEnv string) Subscription {
 	return Subscription{
-		ID:        e.ID,
-		Type:      SourceRemote,
-		URL:       e.URL,
-		SigURL:    e.SigURL,
-		PublicKey: publicKey,
-		Enabled:   e.DefaultEnabled,
+		ID:       e.ID,
+		Type:     SourceRemote,
+		URL:      e.URL,
+		TokenEnv: tokenEnv,
+		Enabled:  e.DefaultEnabled,
 	}
-}
-
-// Release is a published artifact: its canonical bytes, `.sig` file content
-// and manifest entry.
-type Release struct {
-	Data      []byte
-	Signature []byte
-	Entry     ManifestEntry
-}
-
-// Publish encodes and signs an artifact for a repository. url is where the
-// artifact will be served; the signature is expected at url + ".sig".
-func Publish(a Artifact, privateSeed, url string) (Release, error) {
-	data, err := Encode(a)
-	if err != nil {
-		return Release{}, err
-	}
-	sig, err := Sign(privateSeed, data)
-	if err != nil {
-		return Release{}, err
-	}
-	return Release{
-		Data:      data,
-		Signature: EncodeSignature(sig),
-		Entry: ManifestEntry{
-			ID: a.ID, Name: a.Name, Version: a.Version, Description: a.Description,
-			URL: url, SHA256: Digest(data), RuleCount: len(a.Rules),
-		},
-	}, nil
 }
