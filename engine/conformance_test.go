@@ -1041,6 +1041,16 @@ func evaluateEditor(t *testing.T) {
 	if !strings.Contains(e.Macros[0].Pattern, "{{") || e.Macros[0].Name == "" {
 		t.Fatalf("macro metadata: %+v", e.Macros[0])
 	}
+	// A lexicon rule reads the datasets of the running catalog.
+	town := "id: town\ncategory: PII\naction: enforce\nlexicon: cities\nboundary: identifier\nlayout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}\nmask: {mode: alias, pool: city_aliases}\nexamples: {match: [из Москвы]}\n"
+	res = evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(town)}})
+	if !res.Editor.Valid || res.Editor.ExpandedPattern != "" {
+		t.Fatalf("lexicon editor: %+v", res.Editor)
+	}
+	res = evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(strings.Replace(town, "lexicon: cities", "lexicon: nowhere", 1))}})
+	if res.Editor.Valid || res.Editor.Diagnostics[0].Code != "unknown_dataset" {
+		t.Fatalf("unknown dataset: %+v", res.Editor)
+	}
 }
 
 func evaluateNoSideEffects(t *testing.T) {

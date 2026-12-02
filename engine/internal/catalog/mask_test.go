@@ -204,3 +204,28 @@ rules:
 		t.Error("a project layer set a deadline")
 	}
 }
+
+// The effective YAML keeps every mask spec, also one with per-type sources
+// only, so a patch of the rule cannot drop it.
+func TestMaskSurvivesYAMLRoundTrip(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := c.EffectiveYAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range c.Rules {
+		if r.Mask == nil {
+			continue
+		}
+		back, err := DecodeRule([]byte(source[r.ID]))
+		if err != nil {
+			t.Fatal(r.ID, err)
+		}
+		if back.MaskMode() != r.MaskMode() || back.Mask.AliasCapable() != r.Mask.AliasCapable() || len(back.Mask.Types) != len(r.Mask.Types) {
+			t.Fatalf("%s: mask lost in %s", r.ID, source[r.ID])
+		}
+	}
+}

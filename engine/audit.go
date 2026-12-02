@@ -551,7 +551,7 @@ func (st *auditStats) duplicates(rules []auditRule) {
 	var keys []string
 	for _, r := range rules {
 		where, _ := json.Marshal([]any{r.rule.Field, r.rule.Scope, r.rule.Context})
-		key := strings.Join(slices.Sorted(slices.Values(flagNames(r.rule.Flags))), ",") + "\x00" + string(where) + "\x00" + r.rule.Pattern
+		key := strings.Join(slices.Sorted(slices.Values(flagNames(r.rule.Flags))), ",") + "\x00" + string(where) + "\x00" + r.rule.Pattern + "\x00" + r.rule.Lexicon
 		if byPattern[key] == nil {
 			keys = append(keys, key)
 		}
@@ -577,10 +577,10 @@ func (st *auditStats) duplicates(rules []auditRule) {
 	}
 }
 
-// detection is the part of a rule that decides what it finds and how it
-// masks it, without identity, metadata, action or precedence.
+// detection is the part of a rule that decides what it finds and where,
+// without identity, metadata, action, precedence or replacement.
 func detection(r catalog.Rule) string {
-	r.ID, r.Title, r.Description, r.Tags, r.Group = "", "", "", nil, ""
+	r.ID, r.Title, r.Description, r.Tags, r.Group, r.Mask = "", "", "", nil, "", nil
 	r.Action, r.Tier, r.Priority, r.Merge, r.Examples = "", "", 0, "", nil
 	data, _ := json.Marshal(r)
 	return string(data)

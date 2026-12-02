@@ -51,6 +51,9 @@ func regexDetail(err error) string {
 // CompilePattern expands the catalog's built-in patterns and applies the rule flags.
 // The inspector uses the same expression for capture names and journal examples.
 func CompilePattern(rule catalog.Rule) (*regexp.Regexp, error) {
+	if rule.Lexicon != "" {
+		return nil, errors.New("a lexicon rule searches for dataset forms, not a pattern")
+	}
 	prefix := ""
 	if slices.Contains(rule.Flags, catalog.RegexFlagIgnoreCase) {
 		prefix += "i"
