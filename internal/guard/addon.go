@@ -9,12 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -25,18 +26,17 @@ import (
 // engine.Exchange and carries out the engine's decisions on the wire. What is
 // sensitive, masking, restoration, history and events belong to the engine;
 // the addon owns transport, content codings and the on_unsupported policy.
+// The policy of every exchange is selected per request by the published
+// bundle's router (endpoint, host, operation) and runs on that route's
+// engine; mode and security switch at runtime without a restart.
 type Addon struct {
 	proxy.BaseAddon
 	cfg     config.Config
-	rules   *rulesmgr.Manager
-	engine  *engine.Engine
+	catalog *endpoints.Catalog
+	engines *policyctl.Engines
 	journal engine.EventSink
 	capture engine.CapturePolicy
-	// mu pins a policy generation together with Begin, so an exchange
-	// reports the rule sources of exactly the revision it runs.
-	mu    sync.RWMutex
-	gen   *generation
-	flows sync.Map
+	flows   sync.Map
 }
 
 // Services are the host-owned dependencies the addon hands to the engine.
@@ -52,13 +52,15 @@ type Services struct {
 	Capture engine.CapturePolicy
 }
 
-// New starts the engine on the current rule snapshot and follows every later
-// snapshot rules publishes. key is the marker key; mask mode requires it.
-func New(cfg config.Config, rules *rulesmgr.Manager, key []byte, s Services) (*Addon, error) {
-	a := &Addon{cfg: cfg, rules: rules, journal: s.Journal, capture: s.Capture}
-	gen, err := a.compile(rules.Snapshot())
-	if err != nil {
-		return nil, err
+// New starts the engines of the controller's current bundle and installs
+// itself as the controller's publisher, so every later bundle (console
+// edits, TTL expiry, rule-set updates) reaches new exchanges at once. key is
+// the 32-byte marker key: it is always set, so switching to mask mode at
+// runtime needs no restart. catalog is the endpoint table.
+func New(cfg config.Config, ctl *policyctl.Controller, catalog *endpoints.Catalog, key []byte, s Services) (*Addon, error) {
+	a := &Addon{cfg: cfg, catalog: catalog, journal: s.Journal, capture: s.Capture}
+	if catalog == nil {
+		return nil, errors.New("guard: an endpoint catalog is required")
 	}
 	deps := engine.Dependencies{Fingerprinter: s.Fingerprinter}
 	if cfg.TrustedClient != "" {
@@ -67,38 +69,42 @@ func New(cfg config.Config, rules *rulesmgr.Manager, key []byte, s Services) (*A
 	if s.Journal != nil {
 		deps.Events = hostEvents{a}
 	}
-	if key != nil {
-		if len(key) != 32 {
-			return nil, errors.New("the marker key must be 32 bytes")
-		}
-		deps.Keys = markerKey(key)
+	if len(key) != 32 {
+		return nil, errors.New("the marker key must be 32 bytes")
 	}
+	deps.Keys = markerKey(key)
 	var opts engine.Options
-	if c := cfg.Cache; c != nil && cfg.Mode == string(engine.MaskMode) {
+	if c := cfg.Cache; c != nil {
 		opts.Cache = engine.CacheOptions{MaxBytes: uint64(c.MaxBytes), MaxEntries: uint64(c.MaxEntries), TTL: c.TTL}
 	}
-	if a.engine, err = engine.New(gen.policy, opts, deps); err != nil {
+	b := ctl.Current()
+	var err error
+	if a.engines, err = policyctl.NewEngines(b, opts, deps); err != nil {
 		return nil, err
 	}
-	a.gen = gen
-	rules.SetPublisher(a.reload)
-	if cfg.Unsupported == config.UnsupportedPass {
-		slog.Warn("on_unsupported: pass forwards every request that cannot be masked to the provider unmasked")
+	ctl.SetPublisher(a.Publish)
+	if b.Security.OnUnsupported == "pass" {
+		warnPass()
 	}
 	return a, nil
 }
 
-// Close stops admission and releases the engine cache when the proxy shuts down.
+func warnPass() {
+	slog.Warn("on_unsupported: pass forwards every request that cannot be masked to the provider unmasked")
+}
+
+// Close stops admission and releases the engine caches when the proxy shuts down.
 func (a *Addon) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = a.engine.Close(ctx)
+	_ = a.engines.Close(ctx)
 }
 
 // flow is the host state of one admitted HTTP exchange.
 type flow struct {
-	gen      *generation // the snapshot whose endpoints admitted the flow
-	pinned   *generation // the generation the exchange runs (Begin)
+	bundle   *policyctl.CompiledBundle // the bundle published when the flow was admitted
+	adm      policyctl.Admission       // the exchange and the policy it runs (Begin)
+	route    engine.RouteContext       // what selects the flow's policy
 	endpoint endpoints.Entry
 	ctx      context.Context // outlives the client request until release
 	cancel   context.CancelFunc
@@ -149,8 +155,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 	// method the registry inspects. From now on every failure goes through
 	// unsupported.
 	upgrade := websocketUpgrade(r.Header)
-	gen := a.current()
-	catalog := gen.snap.Endpoints
+	catalog := a.catalog
 	endpoint, known := catalog.Match(r.URL)
 	if path, compatible := catalog.Compatible(r.URL); !known && compatible {
 		endpoint, known = path, true
@@ -169,14 +174,13 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(flowContext(f)))
-	fl := &flow{gen: gen, endpoint: endpoint, ctx: ctx, cancel: cancel}
+	fl := &flow{bundle: a.bundle(), endpoint: endpoint, ctx: ctx, cancel: cancel}
 	if f.Id.ID() != 0 || f.Id.Version() != 0 {
 		fl.corr.ExchangeID = f.Id.String()
 	}
 	fl.record = journal.Exchange{Started: f.StartTime, Method: r.Method, Path: r.URL.EscapedPath(), Endpoint: endpointID(endpoint)}
-	if a.cfg.Mode == string(engine.MaskMode) {
-		fl.record.MaskStyle = a.cfg.MaskStyle
-	}
+	fl.route = engine.RouteContext{EndpointID: fl.record.Endpoint, Host: strings.ToLower(r.URL.Hostname()), Operation: string(cmp.Or(endpoint.Operation, engine.Generate))}
+	fl.record.MaskStyle = fl.maskStyle()
 	a.flows.Store(f, fl)
 	if done := f.Done(); done != nil {
 		go func() {
@@ -342,12 +346,12 @@ func (a *Addon) Request(f *proxy.Flow) {
 // (forwardable), or names the reason a refused one cannot be forwarded.
 func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
 	switch {
-	case !a.forwardable(res):
+	case !forwardable(fl.mode(), res):
 	case res.Action == engine.ForwardProtected:
 		fl.status = statusClean
 		if res.Changed {
 			fl.status = statusMasked
-			if a.cfg.Mode == string(engine.RedactMode) {
+			if fl.mode() == engine.RedactMode {
 				fl.status = statusRedacted
 			}
 		}
@@ -369,38 +373,38 @@ func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
 
 // forwardable checks a Mask result at the host boundary: only a complete,
 // faultless ForwardProtected, or ForwardObserved in observe mode, may leave
-// the proxy. Anything else, unknown actions included, is a refusal.
-func (a *Addon) forwardable(r engine.RequestResult) bool {
+// the proxy. Anything else, unknown actions included, is a refusal. mode is
+// the mode of the policy the exchange pinned.
+func forwardable(mode engine.Mode, r engine.RequestResult) bool {
 	if r.Fault != nil || !r.Coverage.Complete {
 		return false
 	}
 	switch r.Action {
 	case engine.ForwardProtected:
-		return a.cfg.Mode != string(engine.ObserveMode)
+		return mode != engine.ObserveMode
 	case engine.ForwardObserved:
-		return a.cfg.Mode == string(engine.ObserveMode) && !r.Changed
+		return mode == engine.ObserveMode && !r.Changed
 	}
 	return false
 }
 
-// begin opens the exchange on the current generation: scope, endpoint and
+// begin opens the exchange on the current bundle: scope, endpoint and
 // declared streaming come from HTTP, never from the body.
 func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
-	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, fl.gen.snap.Endpoints), Correlation: fl.corr, Format: fl.format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate),
+	r := engine.BeginRequest{Scope: a.scope(f.Request, fl.format, a.catalog), Correlation: fl.corr, Format: fl.format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate),
 		EndpointID: fl.record.Endpoint, Streaming: streaming}
 	return a.beginWith(flowContext(f), fl, r)
 }
 
-// beginWith opens the exchange of a flow on the current generation.
+// beginWith opens the exchange of a flow on the engine of the policy its
+// route selects in the current bundle.
 func (a *Addon) beginWith(ctx context.Context, fl *flow, r engine.BeginRequest) *engine.Fault {
-	a.mu.RLock()
-	res := a.engine.Begin(ctx, r)
-	fl.pinned = a.gen
-	a.mu.RUnlock()
-	if res.Fault != nil {
-		return res.Fault
+	adm, fault := a.engines.Begin(ctx, fl.route, r)
+	if fault != nil {
+		return fault
 	}
-	fl.exchange = res.Exchange
+	fl.adm, fl.exchange = adm, adm.Exchange
+	fl.record.MaskStyle = fl.maskStyle()
 	return nil
 }
 

@@ -1,6 +1,5 @@
-//go:build browserfixture
-
-// This host-only Playwright fixture opens a disposable, synthetic SQLite journal.
+// This host-only Playwright fixture opens a disposable, synthetic SQLite journal
+// and serves it through the Portal API v2 console of the proxy.
 package main
 
 import (
@@ -22,12 +21,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/inspector"
 	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"github.com/andreeyka/llm-guard/console/portal"
 	"llm-guard/internal/access"
 )
 
-// fixtureConsoleKey is the synthetic key of the console served on 127.0.0.1:19443.
+// fixtureInstance is the instance ID of both fixture consoles.
+const fixtureInstance = "fixture"
+
+// fixtureConsoleKey is the synthetic console key of both fixture consoles
+// (http://127.0.0.1:19081 and https://127.0.0.1:19443).
 const fixtureConsoleKey = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed"
 
 // selfSigned issues a throwaway certificate for the keyed console.
@@ -142,23 +149,52 @@ func run() error {
 	if err := putDialog(reopened, now); err != nil {
 		return err
 	}
-	status := func() inspector.Status {
-		return inspector.Status{StoreOriginals: true, StoreBodies: true, RetentionSeconds: 3600, BodyLimitBytes: journal.BodyLimit, Dropped: 3, DiskBytes: reopened.DiskBytes()}
+	// The fixture's policy is the built-in catalog behind the policy control
+	// plane, exactly as the proxy serves it (cmd/llm-guard/console.go).
+	subs, err := policyctltest.WriteBuiltin(filepath.Join(dir, "rulesets-src"))
+	if err != nil {
+		return err
 	}
-	srv := http.Server{Addr: "127.0.0.1:19081", Handler: inspector.NewHandler(reopened, status)}
-	go func() { <-ctx.Done(); srv.Close() }()
-	// The same journal behind a console key, as in public mode.
+	ctl, err := policyctl.Open(ctx, policyctl.Config{DataDir: filepath.Join(dir, "policy"), Bootstrap: policyctl.Bootstrap{RuleSets: subs},
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
+	if err != nil {
+		return err
+	}
+	defer ctl.Close()
 	key, err := access.ParseKey("fixture console key", fixtureConsoleKey)
 	if err != nil {
 		return err
 	}
+	// Model L always requires the console key. Over plain HTTP the viewer
+	// signs in with a bearer key; over HTTPS it trades the key for a cookie.
+	consolePortal := func(listen, scheme string) (http.Handler, error) {
+		status := func() inspector.Status {
+			return inspector.Status{StoreOriginals: true, StoreBodies: true, RetentionSeconds: 3600, BodyLimitBytes: journal.BodyLimit, Dropped: 3,
+				DiskBytes: reopened.DiskBytes(), ConsoleAuth: true}
+		}
+		transport := console.UITransportConfig{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: fixtureInstance}, BasePath: "/api/", AssetBasePath: "/",
+			Model: console.ModelL, Updates: console.UpdatePoll, PollIntervalMS: 5000}
+		svc := inspector.NewServices(fixtureInstance, policyctl.HostMITMProxy, reopened, status,
+			inspector.WithAnalytics(reopened, true, true), inspector.WithPolicy(ctl), inspector.WithTransport(transport))
+		return portal.New(portal.Config{Transport: transport, Service: svc, ListenerURL: scheme + "://" + listen + "/",
+			Local: console.LocalIdentity{Credential: key, Subject: inspector.KeySubject, InstanceID: fixtureInstance,
+				Grants: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit, console.ScopePromote}}})
+	}
+	plain, err := consolePortal("127.0.0.1:19081", "http")
+	if err != nil {
+		return err
+	}
+	srv := http.Server{Addr: "127.0.0.1:19081", Handler: plain}
+	go func() { <-ctx.Done(); srv.Close() }()
 	cert, err := selfSigned()
 	if err != nil {
 		return err
 	}
-	keyed := func() inspector.Status { s := status(); s.ConsoleAuth = true; return s }
-	secure := http.Server{Addr: "127.0.0.1:19443", Handler: inspector.RequireKey(inspector.NewHandler(reopened, keyed), key, time.Now),
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	keyed, err := consolePortal("127.0.0.1:19443", "https")
+	if err != nil {
+		return err
+	}
+	secure := http.Server{Addr: "127.0.0.1:19443", Handler: keyed, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
 	go func() { <-ctx.Done(); secure.Close() }()
 	go func() {
 		if err := secure.ListenAndServeTLS("", ""); err != http.ErrServerClosed {

@@ -35,7 +35,7 @@ func BenchmarkEngineMaskBenchBody(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for b.Loop() {
-		ex, f := e.Begin(ctx, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat,
+		ex, f := e.Begin(ctx, engine.RouteContext{}, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat,
 			Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
 		if f != nil {
 			b.Fatal(f)

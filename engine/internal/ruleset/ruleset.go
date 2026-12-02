@@ -113,7 +113,8 @@ func Compile(in Input) (*Set, error) {
 	versions := make(map[domain.RuleID]string, len(source))
 	h := sha256.New()
 	enc := json.NewEncoder(h)
-	// Rule order participates in detection precedence.
+	// The revision covers rule order too, though precedence no longer
+	// depends on it (Rule.Tier, Priority).
 	for _, r := range full.Rules {
 		versions[r.ID] = catalog.RuleVersion(source[r.ID])
 		if err = enc.Encode(source[r.ID]); err != nil {

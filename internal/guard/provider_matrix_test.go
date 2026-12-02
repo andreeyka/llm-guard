@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console/endpoints"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
 )
@@ -86,17 +85,12 @@ func matrixFixtures(t *testing.T) []providerOperation {
 }
 
 // matrixAddon runs on the synthetic marker key, whose markers the fixtures name.
-func matrixAddon(t *testing.T, rules *rulesmgr.Manager, edits ...func(*config.Config)) *Addon {
+func matrixAddon(t *testing.T, rules *testRules, edits ...func(*config.Config)) *Addon {
 	t.Helper()
 	if rules == nil {
 		rules = fixtureRules(t)
 	}
-	a, err := New(fixtureConfig(t, edits...), rules, syntheticKey(), Services{State: memoryStore(t, nil)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
-	return a
+	return newAddonKey(t, fixtureConfig(t, edits...), rules, syntheticKey(), Services{State: memoryStore(t, nil)})
 }
 
 // syntheticKey is the marker key 0, 1, …, 31.
@@ -219,13 +213,13 @@ func TestSyntheticProviderMatrix(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte("endpoints:\n  - {id: team-custom, url: 'https://assistant.team.test/gateway/ask', format: openai-responses}\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	rules, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := matrixAddon(t, rules)
 	registered := []string{}
-	for _, entry := range a.rules.Snapshot().Endpoints.Entries() {
+	for _, entry := range a.catalog.Entries() {
 		registered = append(registered, entry.ID)
 	}
 	slices.Sort(registered)
@@ -243,7 +237,7 @@ func TestSyntheticProviderMatrix(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			entry, ok := a.rules.Snapshot().Endpoints.Match(u)
+			entry, ok := a.catalog.Match(u)
 			support := map[string]string{"unsupported": "unsupported", "files": "files"}[op.Format]
 			if !ok || entry.ID != op.ID || cmp.Or(support, "supported") != entry.Support || support == "" && string(entry.Format) != op.Format ||
 				string(entry.Operation) != cmp.Or(op.Operation, "generate") {
@@ -256,7 +250,7 @@ func TestSyntheticProviderMatrix(t *testing.T) {
 				}
 				for _, policy := range policies {
 					t.Run(c.Name+"/"+policy, func(t *testing.T) {
-						a.cfg.Unsupported, a.cfg.FileOperations = policy, map[string]string{"block": "block", "pass": "allow"}[policy]
+						setSecurity(t, a, policy, map[string]string{"block": "block", "pass": "allow"}[policy])
 						var count atomic.Int32
 						h := matrixProvider(t, op, c, &count)
 						status, body := localMatrixExchange(t, a, op, c, h)
@@ -315,12 +309,12 @@ func nativeProviderMatrix(t *testing.T, policy string) {
 	if err = os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(yaml.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+	rules, err := withEndpoints(t, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := matrixAddon(t, rules, func(c *config.Config) {
-		c.Unsupported, c.FileOperations = policy, map[string]string{"block": "block", "pass": "allow"}[policy]
+		c.Bootstrap.OnUnsupported, c.Bootstrap.FileOperations = policy, map[string]string{"block": "block", "pass": "allow"}[policy]
 	})
 	// The upstream is a one-off httptest certificate. The client validates the
 	// downstream TLS certificate against the generated, test-only proxy CA.

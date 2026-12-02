@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 )
 
 // Analytics aggregates the journal per rule. *journal.Store implements it.
@@ -31,8 +30,5 @@ func WithAnalytics(a Analytics, originals, bodies bool) Option {
 		h.hideReplay = !originals || !bodies
 	}
 }
-
-// WithRuleCosts serves the sampled scanning cost of each rule.
-func WithRuleCosts(f func() rulesmgr.Costs) Option { return func(h *handlers) { h.costs = f } }
 
 const maxTopValues = 50

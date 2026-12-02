@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -37,13 +36,24 @@ func fixtureConfig(t testing.TB, edits ...func(*config.Config)) config.Config {
 	return cfg
 }
 
-// newAddon starts the addon on the rules with the zero marker key.
-func newAddon(t testing.TB, cfg config.Config, m *rulesmgr.Manager, s Services) *Addon {
+// newAddon starts the addon on the rules with the zero marker key and a
+// control plane of its own.
+func newAddon(t testing.TB, cfg config.Config, r *testRules, s Services) *Addon {
 	t.Helper()
-	a, err := New(cfg, m, testKey, s)
+	return newAddonKey(t, cfg, r, testKey, s)
+}
+
+// newAddonKey is newAddon with another marker key.
+func newAddonKey(t testing.TB, cfg config.Config, r *testRules, key []byte, s Services) *Addon {
+	t.Helper()
+	ctl := r.controller(cfg, s.Capture)
+	a, err := New(cfg, ctl, r.catalog, key, s)
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.ctl = ctl
+	controllers.Store(a, ctl)
+	t.Cleanup(func() { controllers.Delete(a) })
 	t.Cleanup(a.Close)
 	return a
 }
@@ -56,15 +66,6 @@ func memoryStore(t testing.TB, clock func() time.Time) *engine.MemoryStore {
 		t.Fatal(err)
 	}
 	return s
-}
-
-func fixtureRules(t testing.TB) *rulesmgr.Manager {
-	t.Helper()
-	m, err := rulesmgr.New(t.TempDir(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m
 }
 
 // fixtureAddon is the factory proxy with a trusted client and a memory history.
@@ -175,7 +176,7 @@ func streamThrough(t testing.TB, a *Addon, f *proxy.Flow, upstream io.Reader) st
 // a request document, every JSON name and value included.
 func revealing(t testing.TB, a *Addon, format engine.Format, body string) bool {
 	t.Helper()
-	r := a.engine.Evaluate(t.Context(), nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{
+	r := a.engines.Default().Evaluate(t.Context(), nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{
 		Document: engine.Document{Format: format, Operation: engine.Generate, Body: []byte(body)}, EndpointID: engine.CompatibleEndpoint, ContainsOnly: true}})
 	if r.Fault != nil || !r.Accepted || r.PrivateCopy == nil {
 		t.Fatalf("privateCopy refused: %+v", r.Fault)
@@ -183,5 +184,5 @@ func revealing(t testing.TB, a *Addon, format engine.Format, body string) bool {
 	return r.PrivateCopy.Contains
 }
 
-// enhanced selects mask_style: enhanced.
-func enhanced(c *config.Config) { c.MaskStyle = config.MaskStyleEnhanced }
+// enhanced selects mask_style: aliases.
+func enhanced(c *config.Config) { c.Bootstrap.MaskStyle = config.MaskStyleAliases }

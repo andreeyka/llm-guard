@@ -1,12 +1,13 @@
 import { useState } from './vendor/preact-htm.js'
-import { api, html, href, useFetch, formatCount, Notice, Loading } from './lib.js'
+import { html, href, useApi, can, formatCount, Notice, Loading } from './lib.js'
+import { QuickException } from './exceptions.js'
 
 const context = 240
 
 // highlight splits a body at recorded wire ranges, including JSON escapes and
 // interleaved SSE frames. Go measures bytes, JavaScript strings use UTF-16.
 export function highlight(text, hit, output) {
-  const single = output ? { start: hit.output_start, end: hit.output_end } : { start: hit.start, end: hit.end }
+  const single = (output ? hit.output : hit.input) || {}
   const spans = !output && hit.source_parts?.length ? hit.source_parts : [single]
   const bytes = new TextEncoder().encode(text)
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -41,13 +42,13 @@ function Excerpt({ parts }) {
 
 function Side({ flow, kind, label, hit, output }) {
   const info = flow.bodies[kind]
-  const body = useFetch(info?.available ? api(`flow-body?flow=${encodeURIComponent(flow.id)}&kind=${kind}`) : null)
+  const body = useApi(info?.available ? 'journal.body' : null, { flow: flow.id, kind })
   let content
   if (!info?.available) content = html`<${Notice}>Текст не сохранён.<//>`
   else if (body.error) content = html`<${Notice} tone="danger">${body.error}<//>`
   else if (!body.data) content = html`<${Loading}/>`
   else {
-    const parts = highlight(body.data.text, hit, output)
+    const parts = highlight(body.data.body?.text ?? body.data.text ?? '', hit, output)
     content = parts ? html`<${Excerpt} parts=${parts}/>` : html`<${Notice}>Точный фрагмент недоступен.<//>`
   }
   return html`<section class="side"><h3>${label}</h3>${content}${info?.truncated && html`<p class="muted small">Тело усечено.</p>`}</section>`
@@ -68,17 +69,35 @@ export function Replacement({ hit }) {
     : html` <span class="muted small">ушло как есть</span>`}`
 }
 
+// playgroundLink opens the rule builder with a real sample from traffic.
+export function playgroundLink(hit, flow) {
+  return href(['rules', 'builder'], { sample: hit.original || '', path: hit.path || '', endpoint: flow?.endpoint || '', from: hit.rule_id || '' })
+}
+
+// QuickActions are the one-click feedback loop from a finding to policy.
+export function QuickActions({ hit, flow, onExclude }) {
+  const exclude = can('exceptions.save'), play = can('builder.preview')
+  if (!exclude && !play) return null
+  return html`<span class="quick-actions" onClick=${e => e.stopPropagation()}>
+    ${exclude && html`<button type="button" class="btn small" title="Добавить в исключения" onClick=${() => onExclude(hit)}>Исключить</button>`}
+    ${play && html`<a class="btn small" title="Открыть в Playground конструктора правил" href=${playgroundLink(hit, flow)}>В Playground</a>`}
+  </span>`
+}
+
 export function Findings({ flow, occurrence, query }) {
+  const [excluding, setExcluding] = useState(null)
   const hits = flow.hits
+  const quick = excluding && html`<${QuickException} hit=${excluding} flow=${flow} onClose=${() => setExcluding(null)}/>`
   const hit = hits.find(h => h.id === occurrence)
   if (occurrence && !hit) return html`<${Notice}>Срабатывание отсутствует.<//>`
   if (!hit) {
     if (!hits.length) return html`<${Notice}>Срабатываний нет.<//>`
-    return html`${flow.hits_truncated && html`<${Notice} tone="warn" role="note">Показаны первые ${formatCount(hits.length)} срабатываний: список усечён по лимиту журнала.<//>`}
+    return html`${quick}${flow.hits_truncated && html`<${Notice} tone="warn" role="note">Показаны первые ${formatCount(hits.length)} срабатываний: список усечён по лимиту журнала.<//>`}
       <div class="table-scroll"><table class="grid compact">
       <thead><tr><th>Правило</th><th>Тип</th><th>Направление</th><th>Найдено</th><th>Подмена</th><th>Поле</th></tr></thead>
       <tbody>${hits.map(h => html`<tr key=${h.id} onClick=${() => { location.hash = href(['flows', flow.id, 'findings', h.id], query) }}>
-        <td><a href=${href(['flows', flow.id, 'findings', h.id], query)} onClick=${e => e.stopPropagation()}>${h.rule_id}</a></td>
+        <td><a href=${href(['flows', flow.id, 'findings', h.id], query)} onClick=${e => e.stopPropagation()}>${h.rule_id}</a>
+          <div><${QuickActions} hit=${h} flow=${flow} onExclude=${setExcluding}/></div></td>
         <td>${h.type}</td><td>${h.direction === 'response' ? 'Ответ' : 'Запрос'}</td>
         <td class="truncate"><${FoundValue} hit=${h} originalsOmitted=${flow.originals_omitted}/></td>
         <td><${Replacement} hit=${h}/></td><td class="mono truncate">${h.path || '—'}</td>
@@ -87,7 +106,7 @@ export function Findings({ flow, occurrence, query }) {
   const response = hit.direction === 'response'
   const sides = response ? [['received_response', 'Ответ провайдера'], ['client_response', 'Ответ клиенту']]
     : [['original_request', 'Исходный запрос'], ['sent_request', 'Запрос провайдеру']]
-  return html`<section class="finding">
+  return html`${quick}<section class="finding">
     <a class="back" href=${href(['flows', flow.id, 'findings'], query)}>← Все находки обмена</a>
     <h2>${hit.rule_id}</h2>
     <dl class="kv">
@@ -98,7 +117,9 @@ export function Findings({ flow, occurrence, query }) {
     </dl>
     <nav class="links">
       ${hit.source_flow_id && hit.source_id && html`<a href=${href(['flows', hit.source_flow_id, 'findings', hit.source_id], query)}>Исходное срабатывание</a>`}
-      <a href=${href(['rules', hit.rule_id, 'versions', hit.revision])}>YAML правила</a>
+      <a href=${href(['rules', hit.rule_id])}>Аналитика правила</a>
+      <a href=${href(['rules', hit.rule_id, 'versions', hit.revision])}>Версия правила</a>
+      <${QuickActions} hit=${hit} flow=${flow} onExclude=${setExcluding}/>
     </nav>
     ${hit.observed && html`<${Notice}>Правило работает в режиме наблюдения: значение записано в журнал, ${hit.covered_by
       ? html`а скрыто оно правилом <code>${hit.covered_by}</code>.` : 'но ушло провайдеру без изменений.'}<//>`}

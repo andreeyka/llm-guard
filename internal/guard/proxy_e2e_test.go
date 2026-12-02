@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
 	"llm-guard/internal/config"
 	"net"
 	"net/http"
@@ -191,7 +190,7 @@ func trustForTest(certs ...*x509.Certificate) {
 
 func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 	// Check configuration even on runners that cannot create a TCP listener.
-	if _, err := config.Read(strings.NewReader("on_unsupported: block")); err != nil {
+	if _, err := config.Read(strings.NewReader("bootstrap: {on_unsupported: block}")); err != nil {
 		t.Fatal(err)
 	}
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
@@ -228,11 +227,11 @@ func TestUnsupportedNeverReachesUpstream(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte(routes), 0600); err != nil {
 				t.Fatal(err)
 			}
-			rules, err := rulesmgr.NewWithEndpoints(t.TempDir(), false, dir, false)
+			rules, err := withEndpoints(t, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Unsupported, c.MaxBodyBytes = policy, 256 }), rules, Services{})
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Bootstrap.OnUnsupported, c.MaxBodyBytes = policy, 256 }), rules, Services{})
 			p, err := proxy.NewProxy(&proxy.Options{CaRootPath: t.TempDir(), StreamLargeBodies: a.cfg.MaxBodyBytes + 1})
 			if err != nil {
 				t.Fatal(err)

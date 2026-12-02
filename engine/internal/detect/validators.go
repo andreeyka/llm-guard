@@ -23,6 +23,9 @@ type validationInput struct {
 type validatorSpec struct {
 	validate  func(validationInput) bool
 	normalize spanNormalizer
+	// slide retries a rejected match at each later word inside it, for
+	// patterns of a fixed number of words (slide.go).
+	slide bool
 }
 
 // validatorRegistry is the closed registry of typed validator implementations.
@@ -47,7 +50,7 @@ var validatorRegistry = map[catalog.CheckID]validatorSpec{
 	catalog.ValidatorUserHostIPv4:           {validate: userHostValidator(ipv4Valid)},
 	catalog.ValidatorUserHostIPv6:           {validate: userHostValidator(bracketedIPv6Valid)},
 	catalog.ValidatorEmailPersonal:          {validate: valueValidator(emailPersonalValid)},
-	catalog.ValidatorNameWithPatronymic:     {validate: valueValidator(nameWithPatronymicValid)},
+	catalog.ValidatorNameWithPatronymic:     {validate: valueValidator(nameWithPatronymicValid), slide: true},
 	catalog.ValidatorFIOInitials:            {validate: valueValidator(fioInitialsValid)},
 	catalog.ValidatorDNI:                    {validate: valueValidator(dniValid)},
 	catalog.ValidatorSSN:                    {validate: valueValidator(ssnValid)},

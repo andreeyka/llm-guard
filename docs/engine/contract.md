@@ -1,27 +1,25 @@
 # Контракт движка
 
 Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Документ описывает
-**текущий** API и обязателен для хостов (прокси, плагин CPA, консоль). Как
-контракт складывался (S2 → S9 → S11 → S15) и почему решения такие —
-[история контракта](../research/engine-extraction/impl/engine-contract-history.md)
-и отчёты потоков в `docs/research/engine-extraction/impl/`.
+**текущий** API и обязателен для хостов (прокси, плагин CPA, консоль).
 
 ## Версии
 
 - **Версия модуля** — тег `engine/vX.Y.Z`. Первый выпуск — `engine/v0.1.0`:
-  поверхность ещё развивается, в v0 возможны ломающие изменения, каждое
-  описывается в MIGRATION.md.
+  поверхность ещё развивается, в v0 возможны ломающие изменения.
 - **Версия схемы событий** — `EventSchema = 1`, поле `Event.Schema`. Это версия
   формы событий для приёмников, а не модуля: тег v0.x не означает schema 0, и
   schema 1 не требует модуля v1.
-- **Версия файла правил** — `version: 2` в YAML (`rules.Version`).
+- **Версия файла правил** — `version: 3` в YAML (`rules.Version`), см.
+  [«Схема правил v3»](#схема-правил-v3). Файлы `version: 2` (без уровней,
+  приоритетов и словарей) загружаются без изменений.
 
 ## Пакеты
 
 | Пакет | Назначение |
 |---|---|
-| `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов |
-| `engine/rules` | модель исходников правил для control: встроенный каталог, YAML-модель, слои, control-снимок `Set` |
+| `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`), выбор политики по маршруту (`PolicyRouter`) |
+| `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v3, словари, слои, control-снимок `Set` |
 | `engine/internal/…` | ядро (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); из других модулей импортировать нельзя |
 
 Сторонние зависимости — только `gopkg.in/yaml.v3`, `golang.org/x/net`,
@@ -93,8 +91,8 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 | Поле | Смысл |
 |---|---|
 | `RevisionSalt []byte` | необязательная соль экземпляра, только для хеша Revision; nil и пустой срез сохраняют прежнюю ревизию байт в байт |
-| `Layers []Layer` | YAML-слои поверх встроенного каталога; `Layer.Name` обязателен (это File в диагностике) |
-| `Builtins fs.FS` | nil — встроенный каталог (`rules.FS`); свой fs.FS — изолированный каталог (alone-превью) |
+| `Layers []Layer` | YAML-слои поверх базового каталога `Builtins`, в порядке применения; `Layer.Name` обязателен (это File в диагностике) |
+| `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог. Control plane `console/policyctl` передаёт `policyctl.EmptyBuiltins()` (одно выключенное правило-заглушку): все правила приходят слоями rule-sets и консоли |
 | `IgnoreExceptions bool` | true — компиляция без исключений каталога для превью без права видеть исключения; false сохраняет прежнее поведение |
 | `Mode` | `MaskMode`, `RedactMode`, `ObserveMode` |
 | `Style` | `Aliases`, `AliasDomain`: меняет замены, не чувствительность |
@@ -103,15 +101,18 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 | `Capture` | см. «События и захват» |
 | `ProviderCredentials` | `allow` (пусто) или `block`; см. «Запрос» |
 
-Compile никогда не читает рабочий каталог и не скачивает правила.
-Слой `console-rules.yaml`, если задан, должен быть единственным с таким именем
-и последним в `Layers`; иначе возвращается `invalid_policy`. Проверка примеров
+Compile никогда не читает рабочий каталог и не скачивает правила: загрузку,
+проверку подписи и кеш rule-sets выполняет хост (`console/ruleset`), а движок
+получает готовые YAML-слои. Имя `rules.ConsoleFile` зарезервировано: слой с
+этим именем допустим только последним в `Layers` (иначе `invalid_policy`);
+`policyctl` его не использует, его слой правил консоли — `console-custom.yaml`.
+Проверка примеров
 при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
 правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
 `Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
 политики (Mode, Style, Failure, Budget, Capture, ProviderCredentials, IgnoreExceptions), с добавлением непустой RevisionSalt. Это
-ревизия политики данных. Ревизия исходников control — `rules.Set.Revision`, см.
-«Две ревизии». `Policy.Mode()` — режим; `Policy.Costs()` — выборочная
+ревизия политики данных. Ревизия документа политики консоли — целое число
+`policy.db`, см. «Две ревизии». `Policy.Mode()` — режим; `Policy.Costs()` — выборочная
 стоимость правил этой политики (`RuleCosts`: только ID правил и измерения).
 
 `RevisionSalt` добавляется в Bound только при ненулевой длине. Соль не хранится
@@ -122,8 +123,8 @@ Compile никогда не читает рабочий каталог и не �
 Непустая соль задаёт формат `s1-<sha256>`: префикс позволяет хостам отличать
 солёные ревизии от старых. Пустая соль сохраняет формат без префикса.
 
-`IgnoreExceptions=true` удаляет исключения всех источников (паки, проектные и
-консольный слои) после загрузки, до проверки примеров и
+`IgnoreExceptions=true` удаляет исключения всех слоёв (rule-sets и слой
+консоли) после загрузки, до проверки примеров и
 построения детектора. Это распространяется и на `EvaluateEditor`; ревизия
 отличается даже при пустом списке исключений. Ошибки разбора слоёв по-прежнему
 возвращаются из `Compile`.
@@ -132,6 +133,123 @@ Observe-правила по умолчанию best-effort: сбой observe-п�
 не отменяет готового маскирования, запрос проходит с `Coverage.ObserveSkipped=1`
 и `Coverage.Reason="observe_skipped: <код>"`. `ObserveStrict=true` отклоняет такой
 запрос (`observe_failed`). Отмена контекста запроса отклоняет всегда.
+
+## Схема правил v3
+
+Файл правил (`rules.Document`) — `version`, необязательные `wordlists` и
+`rules`. Слой rule-set (`.lgr`, рендер `console/ruleset.ToEngineLayerYAML`) и
+слой консоли (`console-custom.yaml`) — такие же документы `version: 3`.
+
+```yaml
+version: 3
+wordlists:
+  test_hosts: [localhost, example.invalid]
+rules:
+  - id: acme_api_key
+    title: Ключ API Acme
+    group: cloud-ai-keys          # семейство правил; консоль переключает его целиком
+    category: SECRETS
+    action: enforce
+    tier: vendor                  # structured | vendor | contextual | generic; пусто — выводится
+    priority: 10                  # -1000…1000, решает внутри уровня
+    merge: none                   # auto (пусто) | none
+    pattern: 'acme_[A-Za-z0-9]{32}'
+    boundary: word
+    allowlist: [$test_hosts]      # ссылка на словарь
+    layout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}
+    examples: {match: ['key=acme_0123456789abcdef0123456789abcdef'], skip: ['acme_short']}
+```
+
+| Поле | Смысл |
+|---|---|
+| `group` | семейство правил (`[a-z0-9_-]`), например `cloud-ai-keys`. Rule-set описывает группы в `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); консоль показывает каталог по группам и меняет действие группы одним переключателем |
+| `tier` | грубый класс приоритета при перекрытии: `structured` (400) > `vendor` (300) > `contextual` (200) > `generic` (100). Пустой уровень выводится из формы правила (`Rule.EffectiveTier`): `layout.format` или `field` — `structured`; `specificity: explicit-context` или `keywords` — `contextual`; иначе `vendor` |
+| `priority` | целое от `rules.MinPriority` (−1000) до `rules.MaxPriority` (1000), по умолчанию 0; решает внутри одного уровня, больше — сильнее |
+| `merge` | `auto` (пусто — то же): перекрывающиеся находки объединяются в один span, если оба правила это разрешают и совпадают уровень, категория и тип сущности. `none`: никогда не объединять, находка старшего правила сохраняет точный span |
+| `wordlists` | именованные списки слов документа (`name: [слова]`, имя `[a-z0-9_-]{1,64}`). Правило ссылается на список записью `$name` в `context_dampeners`, `negative_keywords`, `banlist`, `stopwords` и `allowlist`; при загрузке ссылка заменяется словами (`rules.ExpandWordlists`). Список не может ссылаться на другой список; ссылка на неизвестный список — `unknown_wordlist`. Поздний слой может добавить списки или переопределить список: все правила любого слоя, которые на него ссылаются, читают новые слова |
+
+Остальные поля правила (`scope`, `field`, `pattern`, `flags`, `boundary`,
+`layout`, `context`, `specificity`, `keywords`, `min_length`, `min_entropy`,
+`max_input_runes`, `checks`, `examples`, `title`, `description`, `tags`) не
+изменились; их описание — [configuration, «Схема правил v3»](../configuration.md#схема-правил-v3).
+
+**Разрешение перекрытий детерминировано** и не зависит ни от порядка правил в
+YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`). Кандидаты
+упорядочены строго и полностью:
+
+1. выше ранг уровня (`tier`);
+2. выше `priority`;
+3. `SECRETS` раньше `PII`;
+4. длиннее span;
+5. меньше ID правила (затем начало span и тип).
+
+На одинаковом span в пределах одного уровня и приоритета побеждает правило с
+явным контекстом (`specificity: explicit-context`). Перекрывающиеся находки
+объединяются по правилу `merge` (выше). Два правила с одинаковым ID в разных
+слоях — `duplicate_rule`, кроме патча `override: true` формата прежних
+слоёв.
+
+## Аудит каталога
+
+`engine.AuditCatalog(ctx, *Policy, AuditOptions) (AuditReport, error)`
+исследует, как правила скомпилированной политики взаимодействуют: каждое
+правило прогоняется отдельно и в составе полного каталога на своих примерах,
+встроенном корпусе проб и `AuditOptions.ExtraProbes` — никогда не на трафике.
+
+| `AuditOptions` | Смысл |
+|---|---|
+| `IncludeDisabled` | проверять выключенные правила как включённые: какие конфликты они принесут |
+| `ExtraProbes []string` | дополнительные тексты к корпусу проб |
+| `RunCostBench` | замерить стоимость каждого правила на синтетическом тексте (`Costs`: `ns`, `ns_per_kib`, `candidates`) |
+
+`AuditReport` содержит счётчики правил по действиям, `dead_rules` (правило не
+компилируется, не выигрывает ни одного своего примера или все его значения
+перекрыты), `shadowed` (значения, которые правило находит само, но отдаёт
+другому; `same_type`, `same_category`, `observe`), `conflicts` с видами
+`type_mismatch`, `category_mismatch`, `partial_overlap`, `duplicate_pattern`,
+`example_failures` (пример не выполняется в полном каталоге),
+`missing_metadata` и `summary{critical_count, warning_count}`. Критичны мёртвые
+правила, падающие примеры и `duplicate_pattern` с полностью одинаковой
+детекцией; остальное — предупреждения. `AuditReport.HasCritical()` — есть ли
+критичная проблема.
+
+Пользователи: `llm-guard rules audit` (`-strict` — код выхода 1 при критичной
+проблеме), операция консоли `rules.health` (`GET rules/health`) и предпросмотр
+обновления rule-set (`rulesets.preview`), который аудирует каталог с
+обновлением до его применения.
+
+## Маршрутизация политик
+
+`engine.PolicyRouter` выбирает политику обмена. Он неизменяем и безопасен для
+конкурентного использования; чтобы поменять маршруты, хост публикует новый
+роутер.
+
+```go
+router, err := engine.NewPolicyRouter(defaultPolicy, []engine.RouteEntry{
+    {ID: "gpt-observe", Match: engine.RouteMatcher{Models: []string{"gpt-*"}}, Policy: observePolicy},
+})
+pol, routeID := router.Select(engine.RouteContext{EndpointID: "openai-chat", Model: "gpt-5"})
+```
+
+- `RouteContext{EndpointID, Host, Provider, Model, Operation, Caller}` — что
+  хост знает об обмене; любое поле может быть пустым.
+- `RouteMatcher{Endpoints, Hosts, Providers, Models, Operations, Callers}` —
+  списки шаблонов без учёта регистра, `*` — любая последовательность символов.
+  Пустой список подходит к любому значению; каждый непустой список должен
+  совпасть со своим полем.
+- `Select` возвращает политику **первого** подходящего маршрута в порядке
+  `routes` и его ID, иначе политику по умолчанию и `""`. nil-роутер ничего не
+  выбирает. `Default()` и `Routes()` (копия в порядке приоритета) — для статуса.
+- `NewPolicyRouter` проверяет уникальность и непустоту ID, непустые шаблоны и
+  скомпилированную политику каждого маршрута; ошибка — `invalid_policy` с
+  диагностикой `invalid_route`.
+
+Control plane `console/policyctl` строит из включённых маршрутных политик
+`policy.db` по одной скомпилированной политике на маршрут, упорядочивает их по
+убыванию `priority` и публикует роутер вместе с политикой по умолчанию.
+Хосты заполняют то, что знают: прокси — `EndpointID`, `Host`, `Operation`;
+плагин CLIProxyAPI — `EndpointID`, `Provider` (исходный формат), `Model`,
+`Operation`, `Caller` (область API-ключа клиента).
 
 ## Бюджет
 
@@ -690,8 +808,9 @@ data; `MemoryStore` кодека не требует.
 
 ## `engine/rules`: модель правил
 
-Кому нужен: менеджер правил и редактор консоли, пакеты правил, CLI правил
-(`llm-guard rules convert`, `bundle`), конвертер gitleaks. Это **исходники**
+Кому нужен: control plane консоли (`console/policyctl`, конструктор правил
+`console/policystore`), CLI `llm-guard rules audit` и `llm-guard rules
+import-gitleaks`, инструменты сборки rule-sets. Это **исходники**
 правил, а не исполнение: пакет ничего не маскирует и не сканирует. `rules.Set`
 не содержит детектора — прямого `Detect` в обход бюджета, Coverage и Begin нет.
 
@@ -706,8 +825,7 @@ data; `MemoryStore` кодека не требует.
 или **новом экспортированном методе типа из `engine/internal`**, достижимого
 через модель. Тот же тест требует, чтобы у каждого достижимого типа ядра было
 публичное имя в `rules`. Изменение поверхности — осознанный шаг: обновить
-снимок (`go test ./rules -run TestPublicSurface -update-surface`), этот раздел и
-MIGRATION.md.
+снимок (`go test ./rules -run TestPublicSurface -update-surface`) и этот раздел.
 
 Внешний потребитель без доступа к `internal` (`scripts/check-engine-module.sh`)
 объявляет в Go правила со всеми типизированными значениями — флагами,
@@ -719,13 +837,13 @@ MIGRATION.md.
 
 | Группа | Имена |
 |---|---|
-| Встроенный каталог | `FS fs.FS`; `Version` = 2; `ConsoleFile` |
+| Эталонный каталог | `FS fs.FS` (каталог модуля; рабочие политики `policyctl` его не используют); `Version` = 3; `ConsoleFile` (зарезервированное имя последнего слоя, см. «Политика») |
 | Идентификаторы | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` |
-| Файл и каталог | `Document{Version, Rules}`, `Catalog{Rules, Exceptions, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
-| Правило | `Rule`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
+| Файл и каталог | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
+| Правило | `Rule`, `PriorityTier` (`TierInferred`, `TierStructured`, `TierVendor`, `TierContextual`, `TierGeneric`), `MergePolicy` (`MergeDefault`, `MergeAuto`, `MergeNone`), `MinPriority`/`MaxPriority`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
 | Раскладка | `Layout`, `LayoutPart`, `FieldPolicy`, `KeepCapture`, `Hide`, `Literal`, `Capture` (`CaptureMatch`, `CaptureValue`) |
 | Исключения | `Exception` |
-| Ошибки | `ConfigError`, `ConfigErrorKind` (все 12 видов `ConfigError*`), `LayerError` |
+| Ошибки | `ConfigError`, `ConfigErrorKind` (все 13 видов `ConfigError*`, включая `ConfigErrorUnknownWordlist`), `LayerError` |
 | Control-снимок | `Input`, `Set` |
 
 Имена проверок, кроме `CheckAssignmentValue`, задаются строкой YAML
@@ -740,6 +858,7 @@ MIGRATION.md.
 | `Load() (Catalog, error)` | встроенный каталог |
 | `LoadLayers(builtin, extra fs.FS) (Catalog, error)` | встроенный каталог со слоями каталога extra |
 | `ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error)` | слои каталога в порядке применения |
+| `ExpandWordlists(Rule, map[string][]string) (Rule, error)` | заменить ссылки `$name` правила словами списков |
 | `DecodeRule([]byte) (Rule, error)`, `DecodeException([]byte) (Exception, error)` | строгий разбор одного правила / исключения |
 | `DecodeStrictDocument[T any]([]byte, *T) error` | строгий YAML: неизвестные поля и лишние документы — ошибка |
 | `Diff(base, next Rule) (*yaml.Node, error)` | патч верхнего слоя |
@@ -753,14 +872,15 @@ MIGRATION.md.
 | Тип | Методы |
 |---|---|
 | `Catalog` | `Clone() Catalog`, `Index(RuleID) int`, `EffectiveYAML() (map[RuleID]string, error)`, `(*Catalog) Apply(LayerFile) error` |
-| `Rule` | `Validate() error` (семантика без компиляции regexp), `EntityTypes() []EntityType` |
+| `Rule` | `Validate() error` (семантика без компиляции regexp), `EntityTypes() []EntityType`, `EffectiveTier() PriorityTier`, `HasWordlistRefs() bool` |
 | `Exception` | `Compile(index int) (*regexp.Regexp, error)` (проверка записи и её regexp), `MarshalYAML() (any, error)` |
 | `Check` | `MarshalYAML() (any, error)`, `(*Check) UnmarshalYAML(*yaml.Node) error` |
 | `Examples` | `MarshalYAML() (any, error)` |
 | `Scope` | `IsZero() bool` |
 | `RuleAction`, `Category` | `Description() string`, `Validate() error` |
 | `EntityType` | `Description() string`, `Validate() error`, `Category() Category` |
-| `RegexFlag`, `Boundary`, `Specificity`, `KeywordBoundary`, `CheckID`, `Structure`, `ConfigErrorKind` | `Description() string` |
+| `PriorityTier` | `Description() string`, `Rank() int` |
+| `RegexFlag`, `Boundary`, `Specificity`, `KeywordBoundary`, `CheckID`, `Structure`, `MergePolicy`, `ConfigErrorKind` | `Description() string` |
 | `*ConfigError` | `Error() string` |
 | `*LayerError` | `Error() string`, `Unwrap() error` |
 | `*Set` | `Rule(RuleID) (Rule, bool)`, `Base(RuleID) (Rule, bool)` |
@@ -780,19 +900,20 @@ Orphans, Catalog, Below}` — каждый Compile возвращает свеж
 рекурсивно публичная модель `rules` с собственными типами-данными без методов
 ядра и явные операции над исходниками (`Apply`, `Clone`, `EffectiveYAML`,
 `Validate` — функциями `rules`), с преобразованием в `catalog` только при
-компиляции. Это ломающее изменение для потребителей методов и будет описано в
-MIGRATION.md; в v0.1 оно не реализуется.
+компиляции. Это ломающее изменение для потребителей методов; в v0.1 оно не реализуется.
 
 ## Две ревизии
 
 | Ревизия | Где | Что покрывает | Для чего |
 |---|---|---|---|
-| ревизия политики | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал | правила, исключения и все настройки политики | аудит обменов: какой политикой маскировался запрос |
-| ревизия исходников | `rules.Set.Revision` | правила, их порядок, исключения и `Input.Bound` хоста (таблица эндпоинтов) | CAS-публикация в консоли, история правил |
+| ревизия политики движка | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал; в статусе консоли `compiled_revision` | правила, исключения и все настройки скомпилированной политики (своя у каждой маршрутной политики) | аудит обменов: какой политикой маскировался запрос |
+| ревизия `policy.db` | `console/policystore`, в статусе консоли `policy_revision`, в Portal API v2 `revision`/`expected_revision` | весь документ политики времени работы (целое число, растёт с каждой правкой) | CAS-мутации консоли, история ревизий, откат |
 
-Строки не взаимозаменяемы: одна ревизия исходников при разных настройках
-политики даёт разные ревизии политики. Хост показывает обе под явными именами;
-см. MIGRATION.md, «Решения владельца».
+Строки не взаимозаменяемы: одна ревизия `policy.db` при разных настройках
+хоста (бюджет, захват) или разных версиях rule-sets даёт разные ревизии
+политики движка. `rules.Set.Revision` — ревизия исходников control-снимка
+`rules.Compile`; control plane `policyctl` её не использует. Хост показывает
+ревизии под явными именами.
 
 ## Проверки
 

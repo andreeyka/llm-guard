@@ -1,13 +1,15 @@
-// S3 wire adapter. Components keep their presentation models; all network
-// calls use exact manifest routes, versioned DTOs and server authorization.
+// Portal API v2 client. This module owns the session bootstrap (Model L
+// cookie/CSRF, Model M bearer key, Model S ticket exchange) and one direct
+// client over the manifest routes: no payload remapping, no legacy paths.
 import { scopedSession } from './session.js'
 
 export const LOCKED = 'llm-guard:locked'
 export const UNLOCKED = 'llm-guard:unlocked'
+export const REVISION = 'llm-guard:revision'
 export const transport = JSON.parse(document.querySelector('meta[name="llm-guard-transport"]').content)
 const meta = { schema: 1, instance_id: transport.instance_id }
-let csrf = '', token = '', capabilities = null, sessionID = '', revision = '', authRevision = 0, restoring = false
-const sources = new Map(), revisions = new Map()
+let csrf = '', token = '', capabilities = null, sessionID = '', authRevision = 0, restoring = false
+let policyRevision = 0, effectiveRevision = '', actorLabel = () => ''
 export const model = transport.model === 'S' && parent === window ? 'L' : transport.model
 const cookieLogin = model === 'L' && new URL(location.origin).protocol === 'https:'
 export const canRememberLogin = !cookieLogin && model !== 'S'
@@ -38,15 +40,104 @@ export const can = op => capabilities?.operations?.includes(op) || false
 export const isAuthenticated = () => !!capabilities && (model === 'L' || !!token)
 export let reveal = false
 export function setReveal(value) { reveal = value && scopes().includes('reveal'); dispatchEvent(new Event(UNLOCKED)) }
-export function forget() { writeStoredKey(''); restoring = false; csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; revision = ''; sources.clear(); revisions.clear(); authRevision++; dispatchEvent(new Event(LOCKED)) }
-export class HTTPError extends Error {
-  constructor(status, data) { super(data?.error?.message || (status === 401 ? 'Нужен ключ консоли.' : 'Запрос отклонён.')); this.status = status; this.data = data }
+// setActorLabel installs the source of note.label (the optional signature).
+export function setActorLabel(fn) { actorLabel = fn }
+export const currentPolicyRevision = () => policyRevision
+export function forget() { writeStoredKey(''); restoring = false; csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; policyRevision = 0; effectiveRevision = ''; authRevision++; dispatchEvent(new Event(LOCKED)) }
+
+// ApiError is a structured Portal problem: code, message and the locators
+// (field, rule, detail) the server attaches to validation failures.
+export class ApiError extends Error {
+  constructor(status, data) {
+    const p = data?.error || {}
+    super(p.message || (status === 401 ? 'Нужен ключ консоли.' : status === 409 ? 'Политика изменилась: обновите страницу и повторите.' : 'Запрос отклонён.'))
+    this.status = status; this.data = data; this.code = p.code || ''; this.field = p.field || ''; this.rule = p.rule || ''; this.detail = p.detail || ''; this.retryable = !!p.retryable
+  }
+  get conflict() { return this.status === 409 }
+}
+export { ApiError as HTTPError }
+
+// Route kinds: 'read' is a GET; 'query' is a POST evaluation without CAS;
+// 'policy' mutates the PolicyStore with an integer expected_revision; 'journal'
+// mutates journal state with the string effective revision.
+const R = (method, path, kind, extra = {}) => ({ method, path, kind, ...extra })
+export const routes = {
+  'health.status': R('GET', 'status', 'read'),
+  'capabilities.get': R('GET', 'capabilities', 'read'),
+  'alerts.list': R('GET', 'alerts', 'read'),
+  'journal.stats': R('GET', 'stats', 'read'),
+  'journal.facets': R('GET', 'facets', 'read'),
+  'journal.flows': R('GET', 'flows', 'read'),
+  'journal.flow': R('GET', 'flow', 'read', { reveal: true }),
+  'journal.body': R('GET', 'flow-body', 'read', { reveal: true }),
+  'journal.conversation': R('GET', 'flow-conversation', 'read', { reveal: true }),
+  'journal.hits': R('GET', 'rule-hits', 'read', { reveal: true }),
+  'journal.rule_version': R('GET', 'rule-version', 'read'),
+  'journal.snippet': R('GET', 'hit-snippet', 'read', { reveal: true }),
+  'analytics.rule': R('GET', 'rule-analytics', 'read', { reveal: true }),
+  'analytics.report': R('GET', 'rule-report', 'read'),
+  'analytics.costs': R('GET', 'rule-costs', 'read'),
+  'verdicts.list': R('GET', 'rule-verdicts', 'read'),
+  'verdicts.set': R('PUT', 'rule-verdicts', 'journal'),
+  'ticket.revoke': R('POST', 'ticket/revoke', 'query'),
+
+  'policy.get': R('GET', 'policy', 'read'),
+  'policy.mode_set': R('PUT', 'policy/mode', 'policy'),
+  'policy.security_set': R('PUT', 'policy/security', 'policy'),
+  'policy.profile_activate': R('PUT', 'policy/profile', 'policy'),
+  'policy.profile_save': R('POST', 'policy/profiles', 'policy'),
+  'policy.profile_delete': R('DELETE', 'policy/profiles', 'policy'),
+  'policy.routes_set': R('PUT', 'policy/routes', 'policy'),
+  'policy.revisions': R('GET', 'policy/revisions', 'read'),
+  'policy.revision_diff': R('GET', 'policy/revisions/diff', 'read'),
+  'policy.rollback': R('POST', 'policy/rollback', 'policy'),
+  'policy.export': R('GET', 'policy/export', 'read'),
+  'policy.import': R('POST', 'policy/import', 'policy'),
+
+  'rulesets.list': R('GET', 'rulesets', 'read'),
+  'rulesets.upsert': R('POST', 'rulesets', 'policy'),
+  'rulesets.delete': R('DELETE', 'rulesets', 'policy'),
+  'rulesets.check': R('POST', 'rulesets/check', 'query'),
+  'rulesets.preview': R('POST', 'rulesets/preview', 'query'),
+  'rulesets.apply': R('POST', 'rulesets/apply', 'policy'),
+  'rulesets.rollback': R('POST', 'rulesets/rollback', 'policy'),
+  'rulesets.manifest': R('POST', 'rulesets/manifest', 'query'),
+
+  'rules.catalog': R('GET', 'rules', 'read'),
+  'rules.group_action': R('PUT', 'rules/group-action', 'policy'),
+  'rules.action': R('PUT', 'rules/action', 'policy'),
+  'rules.health': R('GET', 'rules/health', 'read'),
+
+  'builder.meta': R('GET', 'builder/meta', 'read'),
+  'builder.list': R('GET', 'custom-rules', 'read'),
+  'builder.get': R('GET', 'custom-rule', 'read'),
+  'builder.preview': R('POST', 'builder/preview', 'query'),
+  'builder.backtest': R('POST', 'builder/backtest', 'query'),
+  'builder.save': R('PUT', 'custom-rule', 'policy'),
+  'builder.delete': R('DELETE', 'custom-rule', 'policy'),
+
+  'exceptions.list': R('GET', 'exceptions', 'read'),
+  'exceptions.save': R('POST', 'exceptions', 'policy'),
+  'exceptions.delete': R('DELETE', 'exceptions', 'policy'),
+}
+
+// track remembers the revisions that later mutations compare against.
+function track(op, data) {
+  if (!data || typeof data !== 'object') return
+  let next = policyRevision
+  if (op === 'health.status') {
+    if (typeof data.revision === 'string') effectiveRevision = data.revision
+    const pr = Number(data.policy_revision)
+    if (data.policy_revision != null && data.policy_revision !== '' && Number.isInteger(pr)) next = pr
+  } else if (op === 'policy.revisions' && Number.isInteger(data.current_revision)) next = data.current_revision
+  else if (Number.isInteger(data.revision) && routes[op]?.kind !== 'journal') next = data.revision
+  if (next !== policyRevision && next >= policyRevision) { policyRevision = next; dispatchEvent(new Event(REVISION)) }
 }
 
 async function wire(path, method = 'GET', query = {}, body, signal, credential = token) {
   const url = new URL(transport.base_path + path, location.origin)
   if (url.origin !== location.origin) throw new Error('Неверный адрес API.')
-  for (const [k, values] of Object.entries(query)) for (const v of Array.isArray(values) ? values : [values]) if (v !== undefined && v !== '') url.searchParams.append(k, String(v))
+  for (const [k, values] of Object.entries(query || {})) for (const v of Array.isArray(values) ? values : [values]) if (v !== undefined && v !== null && v !== '') url.searchParams.append(k, String(v))
   if (method === 'GET') for (const [k, v] of Object.entries(meta)) url.searchParams.set(k, String(v))
   const headers = { Accept: 'application/json' }
   if (model === 'L' && csrf && method !== 'GET') headers['X-CSRF-Token'] = csrf
@@ -57,14 +148,48 @@ async function wire(path, method = 'GET', query = {}, body, signal, credential =
   const response = await fetch(url, init)
   const data = await response.json().catch(() => null)
   if (epoch !== authRevision) throw new Error('Сессия изменилась.')
-  if (!response.ok) { if (response.status === 401 && credential === token) forget(); throw new HTTPError(response.status, data) }
+  if (!response.ok) { if (response.status === 401 && credential === token) forget(); throw new ApiError(response.status, data) }
+  return data
+}
+
+function route(op) {
+  const r = routes[op]
+  if (!r) throw new Error('Неизвестная операция API: ' + op)
+  return r
+}
+
+// apiGet calls a read route; schema and instance_id are always attached.
+export async function apiGet(op, params = {}, signal) {
+  const r = route(op)
+  if (r.method !== 'GET') throw new Error(op + ' не является чтением.')
+  const query = { ...params }
+  if (r.reveal) query.reveal = reveal
+  const data = await wire(r.path, 'GET', query, undefined, signal)
+  track(op, data)
+  return data
+}
+
+// apiMutate calls a POST/PUT/DELETE route. Policy mutations get the last known
+// integer expected_revision and note {label, reason}; `reason` in body moves
+// into the note. Query-only evaluations (preview, check) are sent as given.
+export async function apiMutate(op, body = {}, query = {}, signal) {
+  const r = route(op)
+  if (r.method === 'GET') throw new Error(op + ' не является изменением.')
+  const { reason, ...rest } = body || {}
+  const b = { ...rest }
+  if (r.kind === 'policy' || r.kind === 'journal') {
+    b.note = rest.note || { label: actorLabel() || '', reason: (reason || '').trim() }
+    if (b.expected_revision === undefined) b.expected_revision = r.kind === 'policy' ? policyRevision : effectiveRevision
+  }
+  const data = await wire(r.path, r.method, query, b, signal)
+  track(op, data)
   return data
 }
 
 export async function login(credential, principal, remember = false) {
   if (cookieLogin) {
     const res = await fetch(transport.base_path + 'session', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: credential }) })
-    if (!res.ok) throw new HTTPError(res.status)
+    if (!res.ok) throw new ApiError(res.status)
     csrf = res.headers.get('X-CSRF-Token') || ''
     credential = ''
   }
@@ -110,78 +235,4 @@ if (rememberedKey) {
 if (model === 'S') {
   const stop = scopedSession(transport, login, () => dispatchEvent(new Event(LOCKED)))
   addEventListener('pagehide', () => { stop(); forget() }, { once: true })
-}
-
-const summary = f => ({ ...f, request_processing_ns: f.timing?.processing_ns, observe_skipped: !!f.coverage?.observe_skipped })
-const hit = h => ({ ...h, value: h.fingerprint, start: h.input?.start, end: h.input?.end, output_start: h.output?.start, output_end: h.output?.end, decoded_start: h.decoded?.start, decoded_end: h.decoded?.end })
-const matched = (f, sample) => ({ ...f, text: new TextDecoder().decode(new TextEncoder().encode(sample).slice(f.span.start, f.span.end)), by: f.covered_by })
-
-export function present(path, data, input = {}, caps = capabilities) {
-  if (path === 'rule-schema') {
-    const out = { ...data, types: data.entity_types, specificity: data.specificities }
-    for (const key of ['categories', 'actions', 'types', 'boundaries', 'specificity', 'flags', 'keyword_boundaries', 'checks', 'structures', 'macros']) out[key] = (out[key] || []).map(e => ({ ...e, id: e.name }))
-    return out
-  }
-  if (path === 'status') return { ...data, ...data.capture, console_auth: true, rule_control: caps?.operations?.includes('rules.save'), rule_promote: caps?.operations?.includes('rules.promote_commit'), store_originals: data.capture?.store_originals && caps?.scopes?.includes('reveal') }
-  if (path === 'flows') return { ...data, items: data.items.map(summary) }
-  if (path === 'flow') return { ...summary(data), bodies: Object.fromEntries((data.captures || []).map(c => [c.kind, c])), hits: (data.hits || []).map(hit), shadowed: (data.shadowed || []).map(s => ({ ...s, by: s.covered_by })) }
-  if (path === 'flow-body') return data.body
-  if (path === 'flow-conversation') return { ...data, messages: data.items }
-  if (path === 'rule-hits') return { ...data, items: data.items.map(hit) }
-  if (path === 'rules') return data.rules.map(r => ({ ...r, configured: r.configured !== r.action ? r.configured : '' }))
-  if (path === 'rule-source' || path === 'rule-version') return { ...data, id: data.rule, builtin: data.source === 'builtin', source: data.yaml }
-  if (path === 'hit-snippet') return { ...data, value: data.fingerprint }
-  if (path === 'rule-verdicts') return (data.items || []).map(v => ({ ...v, value: v.fingerprint }))
-  if (path === 'exceptions') return (data.items || []).map(e => ({ ...JSON.parse(e.yaml), console: e.source === 'console', yaml: e.yaml }))
-  if (path === 'rule-history') return { ...data, items: data.items.map(e => ({ ...e, seq: e.sequence, at: e.audit.at, actor: e.audit.note?.label, reason: e.audit.note?.reason })) }
-  if (path === 'rule-analytics') return { ...data, top: (data.top || []).map(v => ({ ...v, value: v.fingerprint })) }
-  if (path === 'rule-packs/preview') return { ...data, changes: data.changes.map(c => ({ ...c, before_action: c.before, after_action: c.after })) }
-  if (path === 'rule-drafts') {
-    const sample = input.sample || '', bytes = new TextEncoder().encode(sample), decoder = new TextDecoder(), segments = []
-    let pos = 0
-    for (const f of [...(data.candidate.findings || [])].filter(f => !f.observed).sort((a, b) => a.span.start - b.span.start)) {
-      if (f.span.start < pos) continue
-      if (f.span.start > pos) segments.push({ text: decoder.decode(bytes.slice(pos, f.span.start)) })
-      segments.push({ ...f, text: decoder.decode(bytes.slice(f.span.start, f.span.end)) }); pos = f.span.end
-    }
-    if (pos < bytes.length) segments.push({ text: decoder.decode(bytes.slice(pos)) })
-    return { ...data, captures: data.validation.captures, error: data.validation.problems?.[0], segments, shadowed: (data.shadowed || []).map(f => matched(f, sample)), lost: (data.lost || []).map(f => matched(f, sample)), observed: (data.candidate.findings || []).filter(f => f.observed).map(f => matched(f, sample)) }
-  }
-  if (path === 'rule-drafts/backtest') return { ...data, rule: data.deltas.find(d => d.rule === input.replaces) || data.deltas[0] || { before: 0, after: 0, observed: 0 }, others: data.deltas.filter(d => d.rule !== input.replaces) }
-  if (path === 'rule-status') return { ...data, error: data.error && { ...data.error, kind: data.error.code } }
-  return data
-}
-
-export async function request(method, address, input, signal, label = '') {
-  const url = new URL(address, location.origin), path = url.pathname.slice(transport.base_path.length)
-  if (url.origin !== location.origin || !url.pathname.startsWith(transport.base_path)) throw new Error('Неверный путь API.')
-  const query = {}; for (const key of new Set(url.searchParams.keys())) { const values = url.searchParams.getAll(key); query[key] = values.length === 1 ? values[0] : values }
-  if (['flow', 'flow-body', 'flow-conversation', 'rule-hits', 'rule-analytics', 'hit-snippet'].includes(path)) query.reveal = reveal
-  if (path === 'rule-history' && query.before) { query.cursor = query.before; delete query.before }
-  if (path === 'rule-promote' && query.id) { query.rules = query.id; delete query.id }
-  const b = { ...(input || {}) }, rule = query.rule
-  if (method !== 'GET') {
-    const mutation = !['rule-drafts', 'rule-drafts/backtest', 'rule-validate', 'rule-examples', 'rule-packs/preview', 'mask-style'].includes(path)
-    if (mutation) { b.expected_revision = input?.expected_revision || sources.get(rule)?.revision || revisions.get(({ 'rule-actions': 'rules', 'rule-reload': 'rule-status', 'rule-packs/apply': 'rule-packs/preview', 'rule-packs/rollback': 'rule-packs/preview' })[path] || path) || revision; b.note = { reason: b.reason || '', label }; delete b.reason }
-    if (path === 'rule') { b.expected_version = b.version || (b.create ? '' : sources.get(rule)?.version || ''); delete b.version }
-    if (path === 'rule-actions') { b.rules = b.ids; delete b.ids }
-    if (path === 'rule-action' || path === 'rule-actions') {
-      const duration = /^(\d+)(m|h|d)$/.exec(b.for || '')
-      if (b.for && !duration) throw new Error('Неверный срок переключения.')
-      b.ttl_seconds = b.ttl_seconds || (duration ? Number(duration[1]) * ({ m: 60, h: 3600, d: 86400 })[duration[2]] : 0)
-      delete b.for
-    }
-    if (path === 'rule-verdicts') { const v = { rule, fingerprint: b.value, verdict: b.verdict, flow_id: b.flow, hit_id: b.hit }; for (const k of ['value', 'verdict', 'flow', 'hit']) delete b[k]; b.verdict = v }
-    if (path === 'exceptions') b.exception = { yaml: b.exception.yaml || JSON.stringify(b.exception) }
-    if (path === 'rule-promote') { b.rules = b.ids || []; b.digest = b.preview; delete b.ids; delete b.preview }
-    if (['rule-drafts', 'rule-drafts/backtest', 'rule-validate', 'rule-examples'].includes(path)) b.revision = sources.get(b.replaces)?.revision || revision
-    if (path === 'rule-drafts/backtest') { b.limits = { max_flows: b.flows }; b.query = { ...meta, limit: b.flows }; delete b.flows }
-  }
-  const data = await wire(path, method, query, b, signal)
-  if (data.revision) { revision = data.revision; revisions.set(path, data.revision) }
-  if (path === 'rule-source') sources.set(rule, { revision: data.revision, version: data.version })
-  if (path === 'rules') for (const r of data.rules) sources.set(r.id, { revision: data.revision, version: r.version })
-  if (path === 'status' && !capabilities) capabilities = await wire('capabilities')
-  if (method !== 'GET' && data.audit_id) { if (rule) sources.delete(rule); return data }
-  return present(path, data, input, capabilities)
 }

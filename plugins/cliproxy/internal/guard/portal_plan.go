@@ -114,7 +114,7 @@ func portalConfig(plan *portalPlan, service console.UITransport, ops []console.O
 
 func localPortalConfig(plan *portalPlan, pc portal.Config, grants []console.Scope) portal.Config {
 	pc.Local = console.LocalIdentity{Credential: portalKey(sha256.Sum256(plan.key)), Subject: "console-key", InstanceID: plan.cfg.InstanceID, Grants: grants}
-	pc.Transport.BasePath = "/api/v1/"
+	pc.Transport.BasePath = "/api/"
 	pc.Transport.AssetBasePath = "/console/"
 	pc.Transport.Model = console.ModelL
 	if plan.cfg.Scoped {

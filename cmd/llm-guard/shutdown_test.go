@@ -51,7 +51,7 @@ func TestRunContextDrainsBeforeClosingJournal(t *testing.T) {
 	must(t, os.Mkdir(endpoints, 0700))
 	must(t, os.WriteFile(filepath.Join(endpoints, "local.yaml"), []byte(fmt.Sprintf("endpoints:\n  - {id: local, url: '%s/v1/responses', format: openai-responses}\n", provider.URL)), 0600))
 	file := filepath.Join(dir, "config.yaml")
-	source := fmt.Sprintf("listen: 127.0.0.1:0\nca_dir: %s\nadmin: {listen: '127.0.0.1:0'}\njournal: {dir: %s}\nendpoints: {extra_dir: %s}\n", filepath.Join(dir, "ca"), filepath.Join(dir, "journal"), endpoints)
+	source := fmt.Sprintf("listen: 127.0.0.1:0\nca_dir: %s\nadmin: {listen: '127.0.0.1:0'}\njournal: {dir: %s}\nendpoints: {extra_dir: %s}\n", filepath.Join(dir, "ca"), filepath.Join(dir, "journal"), endpoints) + ruleSetsConfig(t, dir)
 	must(t, os.WriteFile(file, []byte(source), 0600))
 	ready := make(chan *observedListener, 1)
 	calls := 0

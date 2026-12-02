@@ -179,7 +179,8 @@ func TestFieldRuleShadowsItsDuplicate(t *testing.T) {
 	for _, r := range builtins.Rules {
 		if r.ID == "username_field" {
 			duplicate := r
-			duplicate.ID = "username_duplicate"
+			// Equal rules tie on rank: the smaller rule ID wins.
+			duplicate.ID = "username_field_copy"
 			rules = append(rules, r, duplicate)
 		}
 	}
@@ -189,7 +190,7 @@ func TestFieldRuleShadowsItsDuplicate(t *testing.T) {
 	}
 	tr := Turn{}
 	_, err = tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatClaude, []byte(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"f","input":{"user":"ivan"}}]}]}`))
-	if err != nil || len(tr.Occurrences) != 1 || len(tr.Shadowed) != 1 || tr.Shadowed[0] != (domain.Shadowed{Rule: "username_duplicate", By: "username_field", Count: 1}) {
+	if err != nil || len(tr.Occurrences) != 1 || len(tr.Shadowed) != 1 || tr.Shadowed[0] != (domain.Shadowed{Rule: "username_field_copy", By: "username_field", Count: 1}) {
 		t.Fatalf("hits %+v, shadowed %+v, %v", tr.Occurrences, tr.Shadowed, err)
 	}
 }

@@ -91,7 +91,7 @@ scope: {endpoints: [openai-responses], paths: ['/input/1/content']}`,
 action: observe
 scope: {endpoints: [compatible], paths: ['/input/0/content']}`,
 	} {
-		if _, err := a.rules.SaveRule([]byte(rule+definition), ""); err != nil {
+		if _, err := rulesOf(t, a).SaveRule([]byte(rule+definition), ""); err != nil {
 			t.Fatal(err)
 		}
 	}

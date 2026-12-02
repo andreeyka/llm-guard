@@ -5,19 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/andreeyka/llm-guard/console"
-	"github.com/andreeyka/llm-guard/console/evaluation"
-	"github.com/andreeyka/llm-guard/console/inspector"
-	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/portal"
-	"github.com/andreeyka/llm-guard/console/rulesmgr"
-	"github.com/andreeyka/llm-guard/engine"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/andreeyka/llm-guard/console"
+	"github.com/andreeyka/llm-guard/console/inspector"
+	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policyctl/policyctltest"
+	"github.com/andreeyka/llm-guard/console/portal"
 )
 
 type key string
@@ -32,35 +32,35 @@ func main() {
 	os.MkdirAll(dir, 0700)
 	store, e := journal.Open(dir+"/journal", time.Hour, time.Now)
 	must(e)
-	m, e := rulesmgr.New(dir+"/rules", true)
+	subs, e := policyctltest.WriteBuiltin(dir + "/rulesets-src")
 	must(e)
-	spec := m.Snapshot().Spec()
-	spec.Budget = engine.DefaultBudget()
-	spec.Mode = engine.ObserveMode
-	policy, e := engine.Compile(context.Background(), spec)
+	ctl, e := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir + "/policy", Bootstrap: policyctl.Bootstrap{RuleSets: subs},
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
 	must(e)
-	eng, e := engine.New(policy, engine.Options{}, engine.Dependencies{})
-	must(e)
-	eval := evaluation.New(eng, engine.Compile)
+	defer ctl.Close()
 	now := time.Now()
-	must(store.Put(context.Background(), journal.Record{ID: "fixture", Status: "masked", Endpoint: "openai", Format: "openai-chat", Method: "POST", Started: now, Finished: now, Revision: m.Snapshot().Revision, RequestFindings: new(int64(1)), OriginalRequest: journal.Body{Available: true, Text: `{"messages":[{"role":"user","content":"ada@lab.test"}]}`}, Hits: []journal.Hit{{ID: "hit", RuleID: "email", Original: "ada@lab.test", Direction: "request"}}}))
+	must(store.Put(context.Background(), journal.Record{ID: "fixture", Status: "masked", Endpoint: "openai", Format: "openai-chat", Method: "POST", Started: now, Finished: now, Revision: string(ctl.Current().DefaultPolicy.Revision()), RequestFindings: new(int64(1)), OriginalRequest: journal.Body{Available: true, Text: `{"messages":[{"role":"user","content":"ada@lab.test"}]}`}, Hits: []journal.Hit{{ID: "hit", RuleID: "email", Original: "ada@lab.test", Direction: "request"}}}))
 	status := func() inspector.Status {
 		return inspector.Status{StoreOriginals: true, StoreBodies: true, RetentionSeconds: 3600, ConsoleAuth: true}
 	}
-	opts := []inspector.Option{inspector.WithRuleControl(m), inspector.WithSnapshots(m.Snapshot), inspector.WithRuleStatus(m.Status), inspector.WithEvaluation(eval), inspector.WithAnalytics(store, true, true)}
-	h := inspector.NewHandler(inspector.WithCatalog(store, m), status, opts...)
-	local := httptest.NewTLSServer(inspector.RequireKey(h, key("fixture-console-key"), time.Now))
-	defer local.Close()
+	opts := []inspector.Option{inspector.WithPolicy(ctl), inspector.WithAnalytics(store, true, true)}
 	defer store.Close()
-	defer eng.Close(context.Background())
 	mc := httptest.NewUnstartedServer(nil)
 	s := httptest.NewUnstartedServer(nil)
+	l := httptest.NewUnstartedServer(nil)
 	origin := "https://" + s.Listener.Addr().String()
 	mcOrigin := "https://" + mc.Listener.Addr().String()
 	b, e := portal.NewBroker(portal.BrokerConfig{InstanceID: "fixture", Origin: origin, Grants: []console.Scope{console.ScopeRead, console.ScopeReveal}})
 	must(e)
-	svc := inspector.NewServices("fixture", "cpa", inspector.WithCatalog(store, m), status, opts...)
-	pc := portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: "fixture"}, Model: console.ModelS, BasePath: "/api/v1/", AssetBasePath: "/console/"}, Service: svc, Broker: b, ListenerURL: origin + "/console/", MCOrigins: []string{mcOrigin}, ManagementOrigin: mcOrigin}
+	svc := inspector.NewServices("fixture", "mitmproxy", store, status, opts...)
+	lp, e := portal.New(portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: "fixture"}, Model: console.ModelL, BasePath: "/api/", AssetBasePath: "/"},
+		Service: svc, ListenerURL: "https://" + l.Listener.Addr().String() + "/",
+		Local: console.LocalIdentity{Credential: key("fixture-console-key"), Subject: "console-key", InstanceID: "fixture", Grants: []console.Scope{console.ScopeRead, console.ScopeReveal, console.ScopeEdit}}})
+	must(e)
+	l.Config.Handler = lp
+	l.StartTLS()
+	defer l.Close()
+	pc := portal.Config{Transport: console.UITransportConfig{Meta: console.Meta{Schema: 1, InstanceID: "fixture"}, Model: console.ModelS, BasePath: "/api/", AssetBasePath: "/console/"}, Service: svc, Broker: b, ListenerURL: origin + "/console/", MCOrigins: []string{mcOrigin}, ManagementOrigin: mcOrigin}
 	sp, e := portal.New(pc)
 	must(e)
 	s.Config.Handler = sp
@@ -90,7 +90,7 @@ func main() {
 		a.Management(w, r, principal)
 	})
 	mc.StartTLS()
-	out, _ := json.Marshal(map[string]string{"l": local.URL + "/", "s": s.URL + "/console/", "mc": mc.URL + "/", "m": mc.URL + "/portal/index.html"})
+	out, _ := json.Marshal(map[string]string{"l": l.URL + "/", "s": s.URL + "/console/", "mc": mc.URL + "/", "m": mc.URL + "/portal/index.html"})
 	os.WriteFile(dir+"/urls.json", out, 0600)
 	fmt.Println(string(out))
 	defer mc.Close()

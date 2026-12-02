@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { api, html, getJSON, formatBytes, formatCount, Masked, replacements, Notice, Loading } from './lib.js'
+import { html, apiGet, formatBytes, formatCount, Masked, replacements, Notice, Loading } from './lib.js'
 
 const batch = 10
 const collapseAt = 1600
@@ -39,13 +39,13 @@ export function Conversation({ flow }) {
   const [source, setSource] = useState(sources[0])
   const [state, setState] = useState(null)
   const ctl = useRef(null)
-  const base = api(`flow-conversation?flow=${encodeURIComponent(flow.id)}&kind=${source}&limit=${batch}`)
+  const base = `${flow.id}:${source}`
   const load = (before) => {
     ctl.current?.abort()
     const c = ctl.current = new AbortController()
     setState(s => ({ ...(before == null ? {} : s), loading: true }))
-    getJSON(base + (before == null ? '' : '&before=' + before), c.signal).then(
-      page => c.signal.aborted || setState(s => ({ ...page, messages: before == null ? page.messages : [...page.messages, ...s.messages] })),
+    apiGet('journal.conversation', { flow: flow.id, kind: source, limit: batch, before: before ?? undefined }, c.signal).then(
+      page => c.signal.aborted || setState(s => ({ ...page, messages: before == null ? page.items : [...page.items, ...s.messages] })),
       err => c.signal.aborted || setState(s => ({ ...s, loading: false, error: err.message })))
   }
   useEffect(() => { if (source) load(); return () => ctl.current?.abort() }, [base])

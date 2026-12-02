@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { api, html, href, useFetch, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
+import { html, href, useApi, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
 import { Conversation } from './conversation.js'
 import { Findings } from './findings.js'
 
@@ -18,8 +18,8 @@ function pretty(text) {
 function RawBody({ id, kind, info, hits }) {
   const [open, setOpen] = useState(true)
   const [formatted, setFormatted] = useState(true)
-  const body = useFetch(open && info?.available ? api(`flow-body?flow=${encodeURIComponent(id)}&kind=${kind}`) : null)
-  const text = body.data?.text ?? ''
+  const body = useApi(open && info?.available ? 'journal.body' : null, { flow: id, kind })
+  const text = body.data?.body?.text ?? body.data?.text ?? ''
   const nice = formatted && body.data ? pretty(text) : null
   return html`<details class="body" open=${open} onToggle=${e => setOpen(e.currentTarget.open)}>
     <summary><span>${bodyLabels[kind]}</span>
@@ -40,10 +40,10 @@ function RawBody({ id, kind, info, hits }) {
 function Metrics({ flow }) {
   return html`<dl class="metrics">
     <div class="request-size"><dt>Размер запроса до маскирования</dt><dd>${flow.request_body_bytes == null ? 'Неизвестен' : formatBytes(flow.request_body_bytes, true)}</dd></div>
-    <div class="request-processing"><dt>Обработка PII</dt><dd>${formatDuration(flow.request_processing_ns)}</dd></div>
+    <div class="request-processing"><dt>Обработка PII</dt><dd>${formatDuration(flow.timing?.processing_ns)}</dd></div>
     <div class="request-findings"><dt>Найдено элементов PII</dt><dd>${formatCount(flow.request_findings)}</dd></div>
     ${flow.observed_findings != null && html`<div class="observed-findings" title="Правила в режиме наблюдения: найдено, но не замаскировано">
-      <dt>Наблюдение</dt><dd>${flow.observe_skipped ? 'не выполнено' : formatCount(flow.observed_findings)}</dd></div>`}
+      <dt>Наблюдение</dt><dd>${flow.coverage?.observe_skipped ? 'не выполнено' : formatCount(flow.observed_findings)}</dd></div>`}
     <div><dt>Весь обмен</dt><dd>${elapsedMs(flow)}</dd></div>
   </dl>`
 }
@@ -56,8 +56,12 @@ function Details({ flow }) {
   return html`<dl class="kv">${rows.filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`
 }
 
+// bodiesOf indexes the stored captures of a flow by kind.
+export const bodiesOf = f => Object.fromEntries((f.captures || []).map(c => [c.kind, c]))
+
 export function FlowCard({ id, tab, detail, query }) {
-  const flow = useFetch(api('flow?flow=') + encodeURIComponent(id))
+  const raw = useApi('journal.flow', { flow: id })
+  const flow = raw.data ? { ...raw, data: { ...raw.data, hits: raw.data.hits || [], bodies: bodiesOf(raw.data) } } : raw
   const rule = query.get('rule')
   const close = href(['flows'], query)
   const f = flow.data

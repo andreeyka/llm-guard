@@ -13,7 +13,6 @@ import (
 
 func TestExactRoutesAndServiceBindings(t *testing.T) {
 	paths, operations := map[string]bool{}, map[console.Operation]bool{}
-	legacy := 0
 	for _, route := range console.Routes {
 		if route.Authentication == "" {
 			t.Errorf("%s has no authentication policy", route.Operation)
@@ -32,20 +31,6 @@ func TestExactRoutesAndServiceBindings(t *testing.T) {
 		if route.Path == "" || strings.ContainsAny(route.Path, "{}?*") || strings.HasPrefix(route.Path, "/") {
 			t.Errorf("route cannot be mounted exactly under a base path: %q", route.Path)
 		}
-		if route.LegacyPath != "" {
-			legacy++
-		}
-		for _, parameter := range []string{"flow", "rule", "kind", "revision", "hit"} {
-			if strings.Contains(route.LegacyPath, "{"+parameter+"}") {
-				found := false
-				for _, q := range route.Query {
-					found = found || q == parameter
-				}
-				if !found {
-					t.Errorf("%s loses path parameter %s", key, parameter)
-				}
-			}
-		}
 		service, method, ok := strings.Cut(route.Service, ".")
 		if !ok {
 			t.Fatalf("invalid binding %q", route.Service)
@@ -57,9 +42,6 @@ func TestExactRoutesAndServiceBindings(t *testing.T) {
 		if _, ok := reflect.TypeOf(implementation).MethodByName(method); !ok {
 			t.Errorf("%s has no callable contract", route.Service)
 		}
-	}
-	if legacy != 38 {
-		t.Errorf("legacy routes = %d, want 36 inspector + 2 session", legacy)
 	}
 }
 
@@ -122,32 +104,44 @@ func TestCredentialsNotInGenericJSON(t *testing.T) {
 }
 
 func TestMutationWireSchemaAndScope(t *testing.T) {
-	input := console.SaveRuleRequest{Mutation: console.Mutation{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: "instance-a"}, ExpectedRevision: "r1"}, Rule: "rule-a", ExpectedVersion: "v1"}
+	input := console.RuleActionRequest{PolicyMutation: console.PolicyMutation{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: "instance-a"}, ExpectedRevision: 7}, Rules: []string{"rule-a"}, Action: "observe"}
 	data, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got console.SaveRuleRequest
+	var got console.RuleActionRequest
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(input, got) {
 		t.Fatalf("lost mutation preconditions: %s", data)
 	}
+	var legacy console.Mutation
+	if err := json.Unmarshal([]byte(`{"expected_revision":42}`), &legacy); err != nil || legacy.ExpectedRevision != "42" {
+		t.Fatalf("numeric revision: %+v %v", legacy, err)
+	}
 	for _, route := range console.Routes {
-		if route.Operation != console.OpRulesPromoteCommit && route.Operation != console.OpJournalSnippet && route.Operation != console.OpRulesBacktest {
+		if route.Operation != console.OpJournalSnippet && route.Operation != console.OpBuilderBacktest {
 			continue
-		}
-		want := console.ScopeReveal
-		if route.Operation == console.OpRulesPromoteCommit {
-			want = console.ScopePromote
 		}
 		found := false
 		for _, scope := range route.RequiredScopes {
-			found = found || scope == want
+			found = found || scope == console.ScopeReveal
 		}
 		if !found {
-			t.Errorf("%s lacks %s", route.Operation, want)
+			t.Errorf("%s lacks %s", route.Operation, console.ScopeReveal)
+		}
+	}
+	for _, route := range console.Routes {
+		if route.Method != "GET" && route.Authentication == console.AuthSession && len(route.RequiredScopes) > 0 &&
+			route.Operation != console.OpSessionLogout && route.Operation != console.OpRuleSetsPreview && route.Operation != console.OpRuleSetsManifest {
+			edit := false
+			for _, scope := range route.RequiredScopes {
+				edit = edit || scope == console.ScopeEdit
+			}
+			if !edit {
+				t.Errorf("mutation %s does not require edit", route.Operation)
+			}
 		}
 	}
 }

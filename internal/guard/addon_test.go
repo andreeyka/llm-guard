@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/config"
 )
@@ -64,9 +65,9 @@ func TestServerHistory(t *testing.T) {
 			body = `{"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`
 		}
 		f := startTurn(a, p, body)
-		key := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+		key := a.scope(f.Request, engine.OpenAIResponses, a.catalog)
 		if claude {
-			key = a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
+			key = a.scope(f.Request, engine.Claude, a.catalog)
 		}
 		d := markerIn(t, string(f.Request.Body), "domain")
 		response := `{"id":"A","status":"completed","output":[]}`
@@ -139,7 +140,7 @@ func TestClaudeConflictingStart(t *testing.T) {
 	}
 	stop := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 	f := startTurn(a, "/v1/messages", `{"stream":true,"thread":{"type":"create"},"messages":[{"content":"ada@lab.test"}]}`)
-	scope := a.scope(f.Request, engine.Claude, a.current().snap.Endpoints)
+	scope := a.scope(f.Request, engine.Claude, a.catalog)
 	streamThrough(t, a, f, strings.NewReader(start("A")+stop+start("B")))
 	for _, id := range []string{"A", "B"} {
 		if _, ok, _ := h.Load(t.Context(), scope, id); ok {
@@ -152,7 +153,7 @@ func TestUnstoredContinuationRenewsOnlyParent(t *testing.T) {
 	h := memoryStore(t, func() time.Time { return now })
 	a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 	first := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)
-	scope := a.scope(first.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+	scope := a.scope(first.Request, engine.OpenAIResponses, a.catalog)
 	finishJSON(t, a, first, `{"id":"A","status":"completed","output":[]}`)
 	now = now.Add(time.Hour - time.Second)
 	next := startTurn(a, "/v1/responses", `{"previous_response_id":"A","store":false,"input":"bob@other.test"}`)
@@ -180,10 +181,10 @@ func TestScopeKeepsCredentialFieldsSeparate(t *testing.T) {
 	// Plain concatenation would make both sets the same string.
 	f.Request.Header["Authorization"] = []string{"key"}
 	f.Request.Header["X-Api-Key"] = []string{"Authorization"}
-	first := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints)
+	first := a.scope(f.Request, engine.OpenAIResponses, a.catalog)
 	f.Request.Header["Authorization"] = []string{"keyheader:X-Api-KeyAuthorization"}
 	delete(f.Request.Header, "X-Api-Key")
-	if second := a.scope(f.Request, engine.OpenAIResponses, a.current().snap.Endpoints); first.Backend == "" || second.Backend == "" || second == first {
+	if second := a.scope(f.Request, engine.OpenAIResponses, a.catalog); first.Backend == "" || second.Backend == "" || second == first {
 		t.Fatal("distinct credential sets shared a scope")
 	}
 }
@@ -203,7 +204,7 @@ func TestUnsuccessfulServerTurnsLeaveHistoryDeadline(t *testing.T) {
 			h := memoryStore(t, func() time.Time { return now })
 			a := newAddon(t, fixtureConfig(t), fixtureRules(t), Services{State: h})
 			first := startTurn(a, tc.path, tc.first)
-			scope := a.scope(first.Request, tc.format, a.current().snap.Endpoints)
+			scope := a.scope(first.Request, tc.format, a.catalog)
 			finishJSON(t, a, first, tc.ok)
 			root, exists, _ := h.Load(t.Context(), scope, "A")
 			if !exists {
@@ -263,7 +264,7 @@ func TestUnsupportedDecision(t *testing.T) {
 			if strings.HasSuffix(tc.name, "media") {
 				f.Request.Header.Set("Content-Type", "text/plain")
 			}
-			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Unsupported, c.Mode = tc.policy, tc.mode }), rules, Services{})
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Bootstrap.OnUnsupported, c.Bootstrap.Mode = tc.policy, tc.mode }), rules, Services{})
 			a.Requestheaders(f)
 			if tc.stream {
 				f.Stream = true
@@ -304,7 +305,7 @@ func TestUnsupportedKeepsOriginalWire(t *testing.T) {
 	} {
 		for _, policy := range []string{"block", "pass"} {
 			t.Run(tc.name+"/"+policy, func(t *testing.T) {
-				a.cfg.Unsupported = policy
+				setSecurity(t, a, policy, "")
 				f := flowFor("/v1/responses", string(tc.body))
 				f.Request.URL.Host = "api.openai.com"
 				f.Request.Header.Set("Content-Type", tc.media)
@@ -338,7 +339,7 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 	for _, mode := range []string{"mask", "redact", "observe"} {
 		for _, policy := range []string{"pass", "block"} {
 			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
-				c.Mode, c.Unsupported = mode, policy
+				c.Bootstrap.Mode, c.Bootstrap.OnUnsupported = mode, policy
 				c.Work.ScanBytes = config.ScalingLimit{Base: 3, HardCap: 3}
 			}), rules, Services{})
 			raw := []byte(`{"input":"ada@lab.test"}`)
@@ -362,14 +363,19 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 
 func TestProxyRuleEditWaitsForEnginePublication(t *testing.T) {
 	a, _ := fixtureAddon(t)
-	before := a.rules.Snapshot()
-	if err := a.engine.Close(context.Background()); err != nil {
+	ctl := controllerOf(t, a)
+	before := ctl.Current()
+	if err := a.engines.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.rules.SetAction("email", "disabled"); err == nil {
+	if _, err := ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: before.Revision}, []string{"email"}, "disabled", 0); err == nil {
 		t.Fatal("closed engine accepted rule edit")
 	}
-	if a.rules.Snapshot() != before || a.current().snap != before {
-		t.Fatal("failed publication advanced catalog")
+	head, err := ctl.Store().Current(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctl.Current() != before || a.bundle() != nil && a.bundle() != before || head.Policy.RuleOverrides["email"].Action == "disabled" {
+		t.Fatal("failed publication advanced the policy")
 	}
 }
