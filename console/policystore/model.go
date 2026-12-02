@@ -164,11 +164,11 @@ func BuiltInProfiles() []Profile {
 			Mode:        ModeMask,
 			MaskStyle:   StyleClassic,
 			GroupActions: map[string]string{
-				GroupWildcard:    ActionEnforce,
-				"personal-names": ActionObserve,
-				"ru-address":     ActionObserve,
-				"geolocation":    ActionDisabled,
-				"saas-gitleaks":  ActionDisabled,
+				GroupWildcard:   ActionEnforce,
+				"names-global":  ActionObserve,
+				"address-ru":    ActionObserve,
+				"geolocation":   ActionDisabled,
+				"saas-gitleaks": ActionDisabled,
 			},
 		},
 		{

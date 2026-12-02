@@ -24,6 +24,7 @@ rules:
     layout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}
     context_dampeners: [$demo-words, literal]
     stopwords: [$demo-words]
+    allowlist: [$demo-words]
 `
 
 func TestWordlistsExpandAcrossLayers(t *testing.T) {
@@ -33,7 +34,9 @@ func TestWordlistsExpandAcrossLayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := c.Rules[c.Index("token")]
-	if !slices.Equal(r.ContextDampeners, []string{"example", "sample", "literal"}) || !slices.Equal(r.Stopwords, []string{"example", "sample"}) {
+	if !slices.Equal(r.ContextDampeners, []string{"example", "sample", "literal"}) ||
+		!slices.Equal(r.Stopwords, []string{"example", "sample"}) ||
+		!slices.Equal(r.Allowlist, []string{"example", "sample"}) {
 		t.Fatalf("expanded: %+v", r)
 	}
 	if r.Tier != TierVendor || r.Priority != 10 || r.Merge != MergeNone || r.Group != "test-keys" {

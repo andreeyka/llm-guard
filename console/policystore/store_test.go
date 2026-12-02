@@ -71,7 +71,7 @@ func TestOpenSeedsDefaultPolicy(t *testing.T) {
 		t.Fatalf("profiles = %v", ids)
 	}
 	dev := cur.Policy.Profiles[0]
-	if dev.GroupActions["geolocation"] != ActionDisabled || dev.GroupActions["personal-names"] != ActionObserve || dev.GroupActions["saas-gitleaks"] != ActionDisabled {
+	if dev.GroupActions["geolocation"] != ActionDisabled || dev.GroupActions["names-global"] != ActionObserve || dev.GroupActions["address-ru"] != ActionObserve || dev.GroupActions["saas-gitleaks"] != ActionDisabled {
 		t.Fatalf("dev-code = %+v", dev)
 	}
 	strict := cur.Policy.Profiles[2]
