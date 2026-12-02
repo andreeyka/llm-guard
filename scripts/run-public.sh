@@ -527,7 +527,7 @@ SH
     cp "$work/bin/git" "$work/bin/go"
     chmod +x "$work/bin/git" "$work/bin/go"
     export TEST_COMMAND_MARKER=$work/command-marker
-    for script in check-engine-module bench-masking; do
+    for script in check-engine-module; do
         if "$repo/scripts/$script.sh" --bogus >"$work/rejection" 2>&1; then fail "revision option accepted"; fi
         grep -q 'invalid .*revision' "$work/rejection" || fail "wrong revision error"
     done

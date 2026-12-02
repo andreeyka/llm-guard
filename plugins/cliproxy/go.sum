@@ -1,9 +1,9 @@
 github.com/MoeForge/moego v0.1.0-alpha.5 h1:/pFyEhm0GYdOGfwawNjzLx+DoDQVoCI0dLsu8Sbpac8=
 github.com/MoeForge/moego v0.1.0-alpha.5/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
-github.com/andreeyka/llm-guard/console v0.1.2 h1:yaG615KRLIqqSJwkjHIgSidylJhBnwR0k4lafApL2pY=
-github.com/andreeyka/llm-guard/console v0.1.2/go.mod h1:zQHZzSUfGsAphfJoneLlgYXqAffAxD8gB7E3Trht/6M=
-github.com/andreeyka/llm-guard/engine v0.1.1 h1:PnBYrQJS4o7pmSRzpIEpHXmsy3bLBWLftzog8t6wXYs=
-github.com/andreeyka/llm-guard/engine v0.1.1/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
+github.com/andreeyka/llm-guard/console v0.2.0 h1:UWnRIRrCGyrpxncJlWM/jIHyeoJah+1r/2PbAJ9qVFE=
+github.com/andreeyka/llm-guard/console v0.2.0/go.mod h1:VUc3+9yBlQ1d+M3MpqDu6izp/4yVbYYucbUbYIsbs4Q=
+github.com/andreeyka/llm-guard/engine v0.2.0 h1:zDSDfTbw/YKx3SPGqk7g/rnSaji6ZQG3H65sMPlxTvc=
+github.com/andreeyka/llm-guard/engine v0.2.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
 github.com/mattn/go-sqlite3 v1.14.32 h1:JD12Ag3oLy1zQA+BNn74xRgaBbdhbNIDYvQUEuuErjs=
 github.com/mattn/go-sqlite3 v1.14.32/go.mod h1:Uh1q+B4BYcTPb+yiD3kU8Ct7aC0hY9fxUwlHK0RXw+Y=
 github.com/router-for-me/CLIProxyAPI/v8 v8.1.8 h1:AQ21LB3zuh0Kez1uPSjGFrgLVEwipJ3jITPEjMxi2MA=
