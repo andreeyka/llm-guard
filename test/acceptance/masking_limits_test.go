@@ -345,17 +345,17 @@ func TestMaskingLimitsTLSProviderPaths(t *testing.T) {
 			if status != 422 || calls.Load() != int32(len(cases)) {
 				t.Fatalf("signed body: status=%d calls=%d", status, calls.Load())
 			}
-			var partial, signed bool
+			var hitsTruncated, signed bool
 			for _, rec := range s.flows(t, len(cases)+1) {
-				if rec.Partial && len(rec.Hits) == journal.HitLimit {
-					partial = true
+				if rec.HitsTruncated && !rec.Partial && len(rec.Hits) == journal.HitLimit {
+					hitsTruncated = true
 				}
 				if rec.Status == "blocked" && rec.Reason == "signed_body" {
 					signed = true
 				}
 			}
-			if !partial || !signed {
-				t.Fatalf("missing partial (%t) or signed-body (%t) journal record", partial, signed)
+			if !hitsTruncated || !signed {
+				t.Fatalf("missing hits_truncated (%t) or signed-body (%t) journal record", hitsTruncated, signed)
 			}
 		})
 	}
