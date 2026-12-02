@@ -102,8 +102,7 @@ scripts/run-public.sh
 | `BYPASS` | — | хосты через запятую, которые идут без расшифровки, см. [Клиенты](clients.md#инструменты-агента-git-npm-и-другие) |
 | `STAGING=1` | — | тестовый Let's Encrypt: мягкие лимиты, недоверенный сертификат |
 | `ACME_EMAIL` | — | контакт аккаунта ACME |
-| `MASK_STYLE` | `classic` | начальный стиль маскирования (`classic` или `aliases`) для первичной инициализации `policy.db`; дальше режим и стиль переключаются в консоли |
-| `MASK_DOMAIN` | `example.invalid` | собственная зона доменных псевдонимов для `aliases` |
+| `MASK_MODE` | `token` | начальный режим маскирования всех групп (`token` или `alias`) для первичной инициализации `policy.db`; дальше режимы групп и правил переключаются в консоли |
 | `LLM_GUARD_RULES_TOKEN` | — | токен чтения приватного репозитория наборов правил (`andreeyka/llm-guard-rules`), см. [Конфигурация](configuration.md) |
 | `TRUSTED_CLIENT` | `owner` | стабильное имя владельца прокси (`trusted_client`). К нему привязана история продолжений: `previous_response_id`, в том числе внутри WebSocket-сессии Codex. Один прокси — один владелец; разные учётные данные провайдера и так получают раздельные истории. Имя запоминается между перезапусками |
 | `RUN_DIR` | `~/llm-guard-public` | рабочий каталог сервиса |
@@ -111,7 +110,7 @@ scripts/run-public.sh
 Пример:
 
 ```bash
-MASK_STYLE=aliases scripts/run-public.sh restart
+MASK_MODE=alias scripts/run-public.sh restart
 BYPASS='github.com,*.github.com,registry.npmjs.org' scripts/run-public.sh restart
 ```
 

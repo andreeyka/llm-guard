@@ -502,3 +502,64 @@ details.compiled pre { margin-top: .4rem }
 }
 .card-body .grid .truncate { max-width: 10rem }
 .card-body td .quick-actions { margin-top: .3rem }
+
+/* Mask modes: per-rule and per-group switches, mixed group states */
+.segmented button { white-space: nowrap }
+.tri.mask .mask-token[aria-checked=true] { background: var(--mask); color: #fff }
+.tri.mask .mask-alias[aria-checked=true] { background: var(--alias); color: #fff }
+.tri.mask .mask-redact[aria-checked=true] { background: var(--redact); color: #fff }
+.tri button:disabled:not([aria-checked=true]) { opacity: .45; cursor: not-allowed }
+.tri.mixed { border-style: dashed }
+.tri .mixed-note { align-self: center; padding: 0 .55rem; border-left: 1px dashed var(--border); font-size: .72rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums }
+.badge.mask-token { background: var(--mask-soft); color: var(--mask) }
+.badge.mask-alias { background: var(--alias-soft); color: var(--alias) }
+.badge.mask-redact { background: var(--redact-soft); color: var(--redact) }
+.badge.mask-mixed, .badge.act-mixed { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--border) }
+.group-card.act-mixed { border-left-style: dashed; border-left-color: var(--muted) }
+.group-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem }
+.mask-control { display: inline-flex; align-items: center; gap: .4rem }
+.rule-row { grid-template-columns: minmax(0, 1fr) 4.5rem auto minmax(0, 14rem) }
+.rule-switch { flex-wrap: wrap }
+.tag.entity { border-style: solid; background: var(--surface-2) }
+.label-row { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: .3rem 0 0 }
+
+/* Rule page */
+.rule-page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .2rem 0 .8rem }
+.definition-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: .9rem; margin-bottom: 1rem }
+.def-card { padding: .9rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); min-width: 0 }
+.def-card.wide { grid-column: 1 / -1 }
+.def-card h2 { margin: 0 0 .6rem; font-size: 1rem }
+.def-card .pattern { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem }
+.def-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .8rem; margin: .5rem 0 0; font-size: .85rem }
+.def-list dt { color: var(--muted) }
+.def-list dd { margin: 0 }
+.dataset + .dataset { margin-top: .8rem; padding-top: .8rem; border-top: 1px dashed var(--border) }
+.dataset-preview td { white-space: nowrap }
+.example-list { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .3rem }
+.example-list code { overflow-wrap: anywhere }
+
+/* Catalog playground */
+.playground-grid { display: flex; flex-direction: column; gap: .9rem }
+.playground-grid textarea { width: 100%; margin-bottom: .45rem }
+.round-trip { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: .9rem }
+.round-trip h3 { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .4rem; font-size: .95rem }
+.round-trip pre { white-space: pre-wrap; overflow-wrap: anywhere }
+.inspected-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: .9rem }
+.inspected-rule header { display: flex; align-items: center; gap: .6rem; margin-bottom: .4rem }
+.inspected-rule h3 { margin: 0; font-size: .95rem }
+.playground-findings tr.inspected td { background: var(--accent-soft) }
+code.sample { display: inline-block; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom }
+
+/* Health: expected tier fallbacks are collapsed, apart from warnings */
+.report-section.fallbacks > summary { cursor: pointer; list-style: revert }
+.report-section.fallbacks > summary h3 { display: inline; margin: 0 }
+
+/* Builder: the sticky save bar never covers the last fields */
+main:has(.builder-page) { scroll-padding-bottom: 14rem }
+.builder-left { padding-bottom: 1rem }
+.gateway-mode .mode-switcher { display: flex; flex-direction: column; gap: .5rem; margin-top: .6rem }
+.gateway-mode .mode-switcher .segmented { display: inline-flex }
+.gateway-mode .mode-switcher .segmented button { border-top: 0; border-left: 1px solid var(--border) !important }
+.gateway-mode .mode-switcher .segmented button:first-child { border-left: 0 !important }
+.playground-grid .builder-card > h2 { margin-top: 0 }
+.field > .segmented { align-self: flex-start }

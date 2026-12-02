@@ -1,9 +1,11 @@
 // Rule analytics: what one rule finds over the journal window, and a report
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useApi, useMutation, can, formatCount, formatDuration, formatTime, actionTitles, ErrorNotice, Notice, Loading } from './lib.js'
+import { html, href, useApi, useMutation, can, formatCount, formatDuration, formatTime, actionTitles, maskLabels, maskTitles, sentence, plural,
+  ErrorNotice, Notice, Loading } from './lib.js'
 import { QuickException } from './exceptions.js'
-import { RuleHits, TierBadge } from './rules.js'
+import { RuleHits, TierBadge, RuleControls, OverrideNote } from './rules.js'
+import { playgroundLink } from './health.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
 const share = (n, d) => d > 0 ? `${pct(n, d)}%` : '—'
@@ -134,7 +136,7 @@ function ValueRow({ v, rule, total, control, onChanged, onExclude }) {
       <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${m.busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
         title="Правило нашло то, что нужно">Верное</button>
       ${v.example && can('exceptions.save') && html`<button type="button" class="btn small" onClick=${() => onExclude(v)}>Исключить</button>`}
-      ${v.example && can('builder.preview') && html`<a class="btn small" href=${href(['rules', 'builder'], { sample: v.example, from: rule.id })}>В Playground</a>`}
+      ${v.example && can('rules.playground') && html`<a class="btn small" href=${playgroundLink(v.example, [rule.id])}>В Playground</a>`}
       ${m.error && html`<span class="small danger-text">${m.error.message}</span>`}
     </td>`}
   </tr>`
@@ -163,9 +165,9 @@ function Analytics({ rule }) {
   const since = formatTime(d.since)
   return html`
     ${excluding && html`<${QuickException} hit=${{ original: excluding.example, rule_id: rule.id }} onClose=${() => setExcluding(null)}/>`}
-    <p class="muted small">За срок хранения журнала, с ${since.time} ${since.date}.</p>
+    <p class="muted small">${sentence(`За срок хранения журнала, с ${since.time} ${since.date}`)}</p>
     <dl class="metrics">
-      <${Tile} label="Находок в журнале" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} обменах`}/>
+      <${Tile} label="Находок в журнале" value=${formatCount(d.total)} note=${`в ${formatCount(d.flows)} ${plural(d.flows, 'обмене', 'обменах', 'обменах')}`}/>
       <${Tile} label="Замаскировано в запросах" value=${formatCount(d.masked)}/>
       <${Tile} label="Перехвачено другими" value=${formatCount(d.lost)}
         note=${requestMatches(d) ? `${share(d.lost, requestMatches(d))} всех совпадений в запросах` : ''}/>
@@ -199,26 +201,104 @@ function Analytics({ rule }) {
       </table></div>`}`}`
 }
 
+// Definition shows how a rule detects and masks: its pattern or lexicon,
+// the datasets and wordlists it references, its mask spec and examples.
+function Definition({ d }) {
+  const r = d.rule
+  return html`<section class="rule-definition" aria-label="Устройство правила">
+    <div class="definition-grid">
+      <section class="def-card"><h2>Детектор</h2>
+        ${d.lexicon ? html`<p><span class="field-label">Словарь (lexicon)</span> <code>${d.lexicon}</code></p>
+            <p class="muted small">Все формы набора без учёта регистра, самое длинное слева, в пределах границы.</p>`
+          : d.pattern ? html`<span class="field-label">Шаблон RE2</span><pre class="code small pattern">${d.pattern}</pre>` : html`<p class="muted small">Правило собрано из полей (field / structure).</p>`}
+        <dl class="def-list">
+          ${d.flags?.length > 0 && html`<dt>Флаги</dt><dd>${d.flags.map(f => html`<code>${f}</code> `)}</dd>`}
+          ${d.boundary && html`<dt>Граница</dt><dd><code>${d.boundary}</code></dd>`}
+          ${d.keywords?.length > 0 && html`<dt>Ключевые слова</dt><dd>${d.keywords.map(k => html`<span class="tag">${k}</span>`)}</dd>`}
+          ${d.checks?.length > 0 && html`<dt>Проверки</dt><dd>${d.checks.map(c => html`<code>${c}</code> `)}</dd>`}
+          <dt>Уровень</dt><dd>${r.tier ? html`<${TierBadge} tier=${r.tier}/>` : html`<span class="muted">выводится из формы правила</span>`} · приоритет ${r.priority}</dd>
+        </dl>
+      </section>
+      <section class="def-card"><h2>Маскирование</h2>
+        <p><span class=${'badge mask-' + r.mask_mode} title=${maskTitles[r.mask_mode]}>${maskLabels[r.mask_mode] || r.mask_mode}</span>
+          ${r.mask_mode !== r.default_mask_mode && html` <span class="muted small">в каталоге: ${maskLabels[r.default_mask_mode]}</span>`}</p>
+        <p class="muted small">${maskTitles[r.mask_mode]}.</p>
+        <dl class="def-list"><dt>Доступно</dt><dd>${(r.mask_modes || []).map(m => maskLabels[m]).join(' · ')}</dd>
+          <dt>Псевдонимы</dt><dd>${r.alias_capable ? 'есть источник (пул или генератор)' : html`<span class="muted">нет источника: Alias недоступен</span>`}</dd></dl>
+        ${d.mask && html`<span class="field-label">mask</span><pre class="code small">${JSON.stringify(d.mask, null, 1).replace(/\n\s*/g, ' ')}</pre>`}
+      </section>
+      ${(d.datasets.length > 0 || d.wordlists.length > 0) && html`<section class="def-card wide"><h2>Наборы данных и словари</h2>
+        ${d.datasets.map(ds => html`<div class="dataset" key=${ds.name + ds.use}>
+          <p><code>${ds.name}</code> <span class="tag">${{ lexicon: 'ищет по нему', pool: 'пул псевдонимов', source: 'формы значения' }[ds.use] || ds.use}</span>
+            <span class="muted small">${formatCount(ds.entries)} ${plural(ds.entries, 'запись', 'записи', 'записей')} · ${formatCount(ds.arity)} ${plural(ds.arity, 'форма', 'формы', 'форм')}</span></p>
+          ${ds.preview.length > 0 && html`<div class="table-scroll"><table class="grid compact static dataset-preview"><tbody>
+            ${ds.preview.map((row, i) => html`<tr key=${i}>${row.map(f => html`<td>${f}</td>`)}</tr>`)}</tbody></table></div>
+            ${ds.entries > ds.preview.length && html`<p class="muted small">Показаны первые ${formatCount(ds.preview.length)}.</p>`}`}
+        </div>`)}
+        ${d.wordlists.map(w => html`<div class="dataset" key=${w.name}>
+          <p><code>$${w.name}</code> <span class="tag">${w.use.join(', ')}</span> <span class="muted small">${formatCount(w.words)} ${plural(w.words, 'слово', 'слова', 'слов')}</span></p>
+          <p class="chip-list">${w.preview.map(x => html`<span class="tag mono">${x}</span>`)}${w.words > w.preview.length && html`<span class="muted small">…</span>`}</p>
+        </div>`)}
+      </section>`}
+      <section class="def-card wide"><h2>Примеры</h2>
+        ${!d.examples.match.length && !d.examples.skip.length ? html`<p class="muted small">У правила нет примеров.</p>` : html`<div class="examples-grid">
+          ${[['match', 'Должно сработать (Match)'], ['skip', 'Должно пропустить (Skip)']].map(([k, label]) => html`<div class="examples-col"><h3>${label}</h3>
+            <ul class="example-list">${d.examples[k].map((x, i) => html`<li key=${i}><code>${x}</code>
+              ${can('rules.playground') && html` <a class="link small" href=${playgroundLink(x, [r.id])}>Playground</a>`}</li>`)}</ul></div>`)}</div>`}
+      </section>
+    </div>
+    ${d.yaml && html`<details class="compiled"><summary class="muted small">YAML правила в текущей политике</summary><pre class="code small">${d.yaml}</pre></details>`}
+  </section>`
+}
+
 export function RulePage({ id, tab }) {
-  const catalog = useApi('rules.catalog')
-  const rule = catalog.data?.rules?.find(r => r.id === id) || { id }
-  const known = !!catalog.data?.rules?.some(r => r.id === id)
+  const [tick, setTick] = useState(0)
+  // Journal links may name a rule the catalog no longer has: ask for its
+  // detail only when the catalog knows it.
+  const catalog = useApi('rules.catalog', {}, tick)
+  const listed = catalog.data?.rules?.find(r => r.id === id)
+  const detail = useApi(listed ? 'rules.detail' : null, { rule: id }, tick)
+  const m = useMutation()
+  const d = detail.data
+  const rule = d?.rule || listed || { id }
+  const known = !!listed
   const tabs = [['analytics', 'Аналитика'], ['hits', 'Срабатывания']]
   const current = tab === 'hits' ? 'hits' : 'analytics'
+  const tags = (rule.tags || []).filter(t => !(rule.entity_types || []).includes(t))
+  const change = async (op, body) => { try { await m.run(op, body); setTick(t => t + 1) } catch { /* shown */ } }
+  const reset = async r => {
+    try {
+      if (r.override) await m.run('rules.action', { rules: [r.id], action: '' })
+      if (r.mask_override) await m.run('rules.mask', { rules: [r.id], mask_mode: '' })
+      setTick(t => t + 1)
+    } catch { /* shown */ }
+  }
+  const sample = d?.examples?.match?.[0] || ''
   return html`<section class="page wide rule-page">
     <a class="back" href="#/rules">← Все правила</a>
-    <header class="page-head"><div><h1>${rule.title || id} <code class="muted small">${id}</code></h1>
+    <header class="page-head"><div><h1>${rule.title || id}${rule.title && html` <code class="muted small">${id}</code>`}</h1>
       <div class="card-sub">
         ${known ? html`<span class=${'badge act-' + rule.effective_action}>${actionTitles[rule.effective_action]}</span>` : catalog.data && html`<span class="badge warn">Нет в каталоге</span>`}
         <${TierBadge} tier=${rule.tier}/>
-        ${rule.custom ? html`<span class="badge accent">Custom</span>` : rule.ruleset_id && html`<span class="tag mono">${rule.ruleset_id}</span>`}
-        ${(rule.entity_types || []).map(t => html`<span class="tag mono">${t}</span>`)}
-        ${(rule.tags || []).map(t => html`<span class="tag">${t}</span>`)}</div>
+        ${rule.custom ? html`<span class="badge accent">Custom</span>` : rule.ruleset_id && html`<span class="tag mono" title="Набор правил">${rule.ruleset_id}</span>`}
+        ${d?.group && html`<a class="tag" href=${href(['rules'], { group: d.group.id })} title="Группа">${d.group.title || d.group.id}</a>`}
+      </div>
+      ${(rule.entity_types || []).length > 0 && html`<p class="label-row small"><span class="muted">Типы сущностей:</span> ${rule.entity_types.map(t => html`<span class="tag mono entity">${t}</span>`)}</p>`}
+      ${tags.length > 0 && html`<p class="label-row small"><span class="muted">Теги:</span> ${tags.map(t => html`<span class="tag">#${t}</span>`)}</p>`}
       ${rule.description && html`<p class="muted small">${rule.description}</p>`}</div>
       <span class="spacer"></span>
-      ${can('builder.preview') && html`<a class="btn" href=${href(['rules', 'builder'], { from: id })}>Открыть в Playground</a>`}
+      ${can('rules.playground') && html`<a class="btn" href=${playgroundLink(sample, [id])}>Открыть в Playground</a>`}
       ${rule.custom && can('builder.save') && html`<a class="btn primary" href=${href(['rules', 'builder'], { id })}>Редактировать в конструкторе</a>`}
     </header>
+    ${d && html`<div class="rule-page-controls">
+      <${RuleControls} r=${rule} control=${can('rules.action')} busy=${m.busy} onAction=${(r, action) => change('rules.action', { rules: [r.id], action })}
+        onMask=${(r, mask_mode) => change('rules.mask', { rules: [r.id], mask_mode })} onReset=${reset}/>
+      <${OverrideNote} o=${rule.override} restore=${actionTitles[rule.override?.restore_action]}/>
+      <${OverrideNote} o=${rule.mask_override} restore=${maskLabels[rule.mask_override?.restore_mask_mode]} what="Маскирование"/>
+    </div>`}
+    <${ErrorNotice} error=${m.error}/>
+    <${ErrorNotice} error=${catalog.problem || catalog.error || detail.problem || detail.error}/>
+    ${d && html`<${Definition} d=${d}/>`}
     <nav class="tabs inner" aria-label="Разделы правила">${tabs.map(([k, l]) => html`<a href=${href(['rules', id, k === 'analytics' ? '' : k].filter(Boolean))} aria-current=${current === k ? 'page' : null}>${l}</a>`)}</nav>
     ${current === 'hits' ? html`<div class="pane list-pane"><${RuleHits} rule=${id} query=${new URLSearchParams({ rule: id })}/></div>`
       : catalog.data || catalog.error ? html`<${Analytics} rule=${rule}/>` : html`<${Loading}/>`}
@@ -274,7 +354,7 @@ export function RuleReport() {
   return html`<section class="page report-page">
     <a class="back" href="#/rules?tab=health">← Здоровье правил</a>
     <h1>Анализ правил по журналу</h1>
-    <p class="muted">По журналу за срок хранения: ${formatCount(report.data.flows)} обменов. Правило открывается со своей аналитикой.</p>
+    <p class="muted">По журналу за срок хранения: ${formatCount(report.data.flows)} ${plural(report.data.flows, 'обмен', 'обмена', 'обменов')}. Правило открывается со своей аналитикой.</p>
     <dl class="metrics">
       <${Tile} label="Сработало правил" value=${formatCount(stats.length)} note=${`из ${formatCount(Object.values(rules).filter(r => r.action !== 'disabled').length)} включённых и в наблюдении`}/>
       <${Tile} label="С ложными значениями" value=${formatCount(falsy.length)} tone=${falsy.length ? 'danger' : ''}/>
