@@ -1,9 +1,9 @@
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/andreeyka/llm-guard/console v0.3.0 h1:kuvFFSSM/6odQhOCh3Jb9uPkPfLjBT8gl+x7jYx0huc=
-github.com/andreeyka/llm-guard/console v0.3.0/go.mod h1:VUc3+9yBlQ1d+M3MpqDu6izp/4yVbYYucbUbYIsbs4Q=
-github.com/andreeyka/llm-guard/engine v0.2.0 h1:zDSDfTbw/YKx3SPGqk7g/rnSaji6ZQG3H65sMPlxTvc=
-github.com/andreeyka/llm-guard/engine v0.2.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
+github.com/andreeyka/llm-guard/console v0.4.0 h1:a0fAv2eLTdmp8YWnZZuWSsioXOXa1PBI5Im5mddmOUg=
+github.com/andreeyka/llm-guard/console v0.4.0/go.mod h1:rGXBsUYRfqjH7KKfxXchXvP+DR6BUBXWU5aeJiOtZkM=
+github.com/andreeyka/llm-guard/engine v0.4.0 h1:vAwnnDEKorO8i1mTmcXxNjQ3QbaAOcEYm89yK3qtNfw=
+github.com/andreeyka/llm-guard/engine v0.4.0/go.mod h1:f3F5qT81mXvF9uugHniG3WivaKCA0IFMVve8AXStoA4=
 github.com/andybalholm/brotli v1.2.1 h1:R+f5xP285VArJDRgowrfb9DqL18yVK0gKAW/F+eTWro=
 github.com/andybalholm/brotli v1.2.1/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
