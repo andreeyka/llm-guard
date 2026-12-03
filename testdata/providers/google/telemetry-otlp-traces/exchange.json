@@ -1,0 +1,35 @@
+{
+  "id": "google-telemetry-otlp-traces",
+  "url": "https://telemetry.googleapis.com/v1/traces",
+  "format": "otlp-traces",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceSpans": [
+          {
+            "scopeSpans": [
+              {
+                "spans": [
+                  {
+                    "name": "agent.turn",
+                    "attributes": [
+                      {
+                        "key": "user.email",
+                        "value": {
+                          "stringValue": "ada@lab.test"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}

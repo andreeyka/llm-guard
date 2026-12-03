@@ -1,0 +1,24 @@
+{
+  "id": "anthropic-statsig",
+  "url": "https://statsig.anthropic.com/v1/rgstr",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "events": [
+          {
+            "eventName": "cli_session",
+            "metadata": {
+              "contact": "ada@lab.test"
+            }
+          }
+        ]
+      },
+      "response": {
+        "success": true
+      }
+    }
+  ]
+}

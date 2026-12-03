@@ -233,7 +233,7 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 			return nil, err
 		}
 		for _, file := range files {
-			if file.IsDir() || !strings.HasSuffix(file.Name(), ".yaml") {
+			if file.IsDir() || !strings.HasSuffix(file.Name(), ".yaml") || strings.HasSuffix(file.Name(), ".example.yaml") {
 				continue
 			}
 			raw, err := fs.ReadFile(layer, file.Name())
@@ -358,12 +358,13 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 					return nil, fmt.Errorf("%s: unknown operation %q", e.ID, e.Operation)
 				}
 				switch e.Format {
-				case "auto", engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini, engine.JSON:
+				case "auto", engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini, engine.JSON,
+					engine.OTLPLogs, engine.OTLPMetrics, engine.OTLPTraces:
 				default:
 					return nil, fmt.Errorf("%s: unknown endpoint format %q", e.ID, e.Format)
 				}
-				if e.Format == engine.JSON && (e.Operation == engine.Generate || e.Operation == engine.Complete) {
-					return nil, fmt.Errorf("%s: a json document has no answer to restore: name its operation (count_tokens, embed, store)", e.ID)
+				if (e.Format == engine.JSON || e.Format == engine.OTLPLogs || e.Format == engine.OTLPMetrics || e.Format == engine.OTLPTraces) && (e.Operation == engine.Generate || e.Operation == engine.Complete) {
+					return nil, fmt.Errorf("%s: a json or otlp document has no answer to restore: name its operation (count_tokens, embed, store)", e.ID)
 				}
 				if e.Support != SupportSupported && e.Support != SupportUnsupported && e.Support != SupportFiles {
 					return nil, fmt.Errorf("%s: invalid operation support", e.ID)

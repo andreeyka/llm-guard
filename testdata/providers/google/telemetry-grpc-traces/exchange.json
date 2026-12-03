@@ -1,0 +1,35 @@
+{
+  "id": "google-telemetry-grpc-traces",
+  "url": "https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+  "format": "otlp-traces",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceSpans": [
+          {
+            "scopeSpans": [
+              {
+                "spans": [
+                  {
+                    "name": "agent.turn",
+                    "attributes": [
+                      {
+                        "key": "user.email",
+                        "value": {
+                          "stringValue": "ada@lab.test"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}

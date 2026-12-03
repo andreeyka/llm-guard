@@ -1,0 +1,37 @@
+# Example template for additional telemetry endpoints (corporate OTLP collectors,
+# shared SaaS intake hosts). Files ending in .example.yaml are ignored by the
+# catalog loader. To enable any of these entries, copy this file to a *.yaml
+# name (for example, endpoints.d/telemetry.yaml), uncomment the entries you need
+# and point intercept.endpoints_dir at endpoints.d in config.yaml.
+#
+# IMPORTANT: Adding an entry turns its hostname into a "provider host", meaning
+# any other request with a body to that host is refused (unregistered_operation)
+# unless listed here or in uninspected_operations. Keep shared SaaS hosts
+# (Datadog, Sentry, Google Clearcut) commented out unless you intend to govern
+# all traffic to those hostnames through the proxy.
+#
+# For non-443 OTLP ports (4317 for gRPC, 4318 for HTTP), also allow them in
+# config.yaml under egress.ports:
+#   egress:
+#     ports: [443, 4317, 4318]
+
+# endpoints:
+#   # Corporate OTLP/HTTP collector (JSON or Protobuf)
+#   - {id: corp-otlp-logs, url: 'https://otel.corp.example:4318/v1/logs', format: otlp-logs, operation: store}
+#   - {id: corp-otlp-metrics, url: 'https://otel.corp.example:4318/v1/metrics', format: otlp-metrics, operation: store}
+#   - {id: corp-otlp-traces, url: 'https://otel.corp.example:4318/v1/traces', format: otlp-traces, operation: store}
+#
+#   # Corporate OTLP/gRPC collector (unary HTTP/2 Protobuf)
+#   - {id: corp-otlp-grpc-logs, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store}
+#   - {id: corp-otlp-grpc-metrics, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store}
+#   - {id: corp-otlp-grpc-traces, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store}
+#
+#   # Datadog Logs (JSON array payloads, supported since PR 1)
+#   - {id: datadog-logs-us1, url: 'https://http-intake.logs.datadoghq.com/api/v2/logs', format: json, operation: store}
+#   - {id: datadog-logs-us5, url: 'https://browser-intake-us5-datadoghq.com/api/v2/logs', format: json, operation: store}
+#
+#   # Sentry (envelope framing is not JSON; refused under on_unsupported)
+#   - {id: sentry-envelope, url: 'https://*.ingest.sentry.io/api/*/envelope/', support: unsupported}
+#
+#   # Google Clearcut (proprietary binary protobuf; refused under on_unsupported)
+#   - {id: google-clearcut, url: 'https://play.googleapis.com/log', support: unsupported}

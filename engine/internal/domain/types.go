@@ -224,6 +224,11 @@ const (
 	// user data: telemetry, cloud tasks and other operations without a model
 	// protocol of their own.
 	WireFormatJSON WireFormat = "json"
+	// WireFormatOTLP* are OpenTelemetry v1 telemetry exports, accepted as JSON
+	// objects or binary OTLP protobuf messages.
+	WireFormatOTLPLogs    WireFormat = "otlp-logs"
+	WireFormatOTLPMetrics WireFormat = "otlp-metrics"
+	WireFormatOTLPTraces  WireFormat = "otlp-traces"
 )
 
 func (w WireFormat) Description() string {
@@ -244,9 +249,19 @@ func (w WireFormat) Description() string {
 		return "Gemini CLI payload"
 	case WireFormatJSON:
 		return "JSON document"
+	case WireFormatOTLPLogs:
+		return "OTLP logs payload"
+	case WireFormatOTLPMetrics:
+		return "OTLP metrics payload"
+	case WireFormatOTLPTraces:
+		return "OTLP traces payload"
 	default:
 		return ""
 	}
+}
+
+func (w WireFormat) IsOTLP() bool {
+	return w == WireFormatOTLPLogs || w == WireFormatOTLPMetrics || w == WireFormatOTLPTraces
 }
 
 func (w WireFormat) Validate() error {

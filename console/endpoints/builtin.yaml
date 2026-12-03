@@ -57,14 +57,12 @@ endpoints:
   - {id: chatgpt-gov-codex-compact, url: 'https://gov.chatgpt.com/backend-api/codex/responses/compact', format: openai-responses}
   - {id: chatgpt-gov-codex-runtime, url: 'https://gov.chatgpt.com/backend-api/runtime', format: json, operation: store}
   - {id: chatgpt-gov-codex-runtime-action, url: 'https://gov.chatgpt.com/backend-api/runtime/*', format: json, operation: store}
-  # Codex usage analytics and its OpenTelemetry export. OTLP is read when it
-  # is JSON (application/json); protobuf (application/x-protobuf) cannot be
-  # read and is refused (unsupported_media_type): Codex telemetry can be
-  # turned off instead, see docs/configuration.md.
+  # Codex usage analytics and its OpenTelemetry export. OTLP accepts both
+  # application/json and binary OTLP v1 protobuf (application/x-protobuf).
   - {id: chatgpt-codex-turn-costs, url: 'https://api.chatgpt.com/v1/analytics/codex/turn-costs', format: json, operation: store}
-  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: json, operation: store}
-  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: json, operation: store}
-  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: json, operation: store}
+  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: otlp-metrics, operation: store}
+  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: otlp-traces, operation: store}
+  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: otlp-logs, operation: store}
   # Anthropic
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
   - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
@@ -79,6 +77,7 @@ endpoints:
   - {id: anthropic-feature-flags-authed, url: 'https://api.anthropic.com/api/eval-authed/*', format: json, operation: store}
   - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store}
   - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store}
+  - {id: anthropic-statsig, url: 'https://statsig.anthropic.com/v1/*', format: json, operation: store}
   # Other Claude Code calls with a body (sign-in, account and organization
   # settings, onboarding, consents): JSON documents as well.
   - {id: anthropic-claude-code-api-key, url: 'https://api.anthropic.com/api/oauth/claude_cli/create_api_key', format: json, operation: store}
@@ -133,6 +132,13 @@ endpoints:
   - {id: antigravity-sandbox-fetch-models, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
   - {id: antigravity-sandbox-get-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:getCodeAssistGlobalUserSetting', format: json, operation: store}
   - {id: antigravity-sandbox-set-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:setCodeAssistGlobalUserSetting', format: json, operation: store}
+  # Google Cloud Telemetry (OTLP/HTTP and unary OTLP/gRPC)
+  - {id: google-telemetry-otlp-traces, url: 'https://telemetry.googleapis.com/v1/traces', format: otlp-traces, operation: store}
+  - {id: google-telemetry-otlp-metrics, url: 'https://telemetry.googleapis.com/v1/metrics', format: otlp-metrics, operation: store}
+  - {id: google-telemetry-otlp-logs, url: 'https://telemetry.googleapis.com/v1/logs', format: otlp-logs, operation: store}
+  - {id: google-telemetry-grpc-traces, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store}
+  - {id: google-telemetry-grpc-metrics, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store}
+  - {id: google-telemetry-grpc-logs, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store}
   # Azure OpenAI
   - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
   - {id: azure-completions, url: 'https://*.openai.azure.com/openai/deployments/*/completions', format: openai-chat, operation: complete}

@@ -1,7 +1,7 @@
 {
   "id": "chatgpt-codex-otlp-traces",
   "url": "https://ab.chatgpt.com/otlp/v1/traces",
-  "format": "json",
+  "format": "otlp-traces",
   "operation": "store",
   "cases": [
     {

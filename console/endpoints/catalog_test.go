@@ -154,14 +154,14 @@ func TestRegisteredPathNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	for address, want := range map[string]string{
-		"https://chatgpt.com/backend-api/codex/responses/":   "chatgpt-codex",
-		"https://chatgpt.com/Backend-api/codex/responses":    "chatgpt-codex",
-		"https://chatgpt.com/backend-api//codex/./responses": "chatgpt-codex",
-		"https://api.deepseek.com/chat/completions/":         "deepseek-chat",
-		"https://API.DEEPSEEK.COM/Chat/Completions":          "deepseek-chat",
-		"https://api.deepseek.com/chat%2Fcompletions":        "deepseek-chat",
-		"https://api.openai.com/v1/responses/":                                   "openai-responses",
-		"https://api.deepseek.com/chat/completions/extra":                        "",
+		"https://chatgpt.com/backend-api/codex/responses/":                             "chatgpt-codex",
+		"https://chatgpt.com/Backend-api/codex/responses":                              "chatgpt-codex",
+		"https://chatgpt.com/backend-api//codex/./responses":                           "chatgpt-codex",
+		"https://api.deepseek.com/chat/completions/":                                   "deepseek-chat",
+		"https://API.DEEPSEEK.COM/Chat/Completions":                                    "deepseek-chat",
+		"https://api.deepseek.com/chat%2Fcompletions":                                  "deepseek-chat",
+		"https://api.openai.com/v1/responses/":                                         "openai-responses",
+		"https://api.deepseek.com/chat/completions/extra":                              "",
 		"https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": "antigravity-stream",
 		"https://cloudcode-pa.googleapis.com/V1INTERNAL%3AstreamGenerateContent":       "antigravity-stream",
 		"https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent":         "antigravity-daily-generate",
@@ -349,6 +349,50 @@ func TestWebSocketForwardable(t *testing.T) {
 		}
 		if got := w.Forwardable(typ, []byte(msg)); got != want {
 			t.Errorf("%s: forwardable %v", msg, got)
+		}
+	}
+}
+
+func TestOTLPFormatsAndExampleFiles(t *testing.T) {
+	// Commented-out *.example.yaml files in extra dirs must be ignored by Load.
+	c, err := Load(Builtin, fstest.MapFS{
+		"telemetry.example.yaml": {Data: []byte("# commented out example file\n")},
+	})
+	if err != nil {
+		t.Fatalf("Load with .example.yaml failed: %v", err)
+	}
+
+	// Verify new builtin OTLP, Statsig and Google Telemetry endpoints match with expected formats.
+	for rawURL, want := range map[string]struct{ id, format string }{
+		"https://ab.chatgpt.com/otlp/v1/metrics":                                                          {"chatgpt-codex-otlp-metrics", "otlp-metrics"},
+		"https://ab.chatgpt.com/otlp/v1/traces":                                                           {"chatgpt-codex-otlp-traces", "otlp-traces"},
+		"https://ab.chatgpt.com/otlp/v1/logs":                                                             {"chatgpt-codex-otlp-logs", "otlp-logs"},
+		"https://statsig.anthropic.com/v1/rgstr":                                                          {"anthropic-statsig", "json"},
+		"https://telemetry.googleapis.com/v1/traces":                                                      {"google-telemetry-otlp-traces", "otlp-traces"},
+		"https://telemetry.googleapis.com/v1/metrics":                                                     {"google-telemetry-otlp-metrics", "otlp-metrics"},
+		"https://telemetry.googleapis.com/v1/logs":                                                        {"google-telemetry-otlp-logs", "otlp-logs"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export":     {"google-telemetry-grpc-traces", "otlp-traces"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export": {"google-telemetry-grpc-metrics", "otlp-metrics"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export":       {"google-telemetry-grpc-logs", "otlp-logs"},
+	} {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := c.Match(u)
+		if !ok || e.ID != want.id || string(e.Format) != want.format || e.Operation != "store" {
+			t.Errorf("%s: got ok=%v %+v, want id=%s format=%s op=store", rawURL, ok, e, want.id, want.format)
+		}
+	}
+
+	// OTLP formats must reject restored operations (default generate, explicit generate/complete).
+	for _, bad := range []string{
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/logs', format: otlp-logs}\n",
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/metrics', format: otlp-metrics, operation: generate}\n",
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/traces', format: otlp-traces, operation: complete}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("accepted invalid OTLP endpoint: %q", bad)
 		}
 	}
 }
