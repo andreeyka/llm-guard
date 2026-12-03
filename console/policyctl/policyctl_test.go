@@ -194,7 +194,7 @@ func TestGroupAndRuleActions(t *testing.T) {
 	}
 }
 
-func TestModeTTLAndPublisher(t *testing.T) {
+func TestOverrideTTLAndPublisher(t *testing.T) {
 	ctl, clk := open(t, mitm)
 	ctx := context.Background()
 	var published []*policyctl.CompiledBundle
@@ -202,35 +202,46 @@ func TestModeTTLAndPublisher(t *testing.T) {
 		published = append(published, b)
 		return nil
 	})
-	v, err := ctl.SetMode(ctx, ch(ctl), "observe", 600)
+	v, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"email"}, policystore.ActionObserve, 600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Policy.GlobalMode.Mode != "observe" || v.Policy.GlobalMode.RestoreMode != "mask" || ctl.Current().DefaultPolicy.Mode() != engine.ObserveMode {
-		t.Fatalf("mode = %+v", v.Policy.GlobalMode)
-	}
-	if st := ctl.Status(); st.Mode != "observe" || st.ModeExpiresAt == "" {
-		t.Fatalf("status = %+v", st)
+	if ov := v.Policy.RuleOverrides["email"]; ov.Action != policystore.ActionObserve || ov.ExpiresAt == nil {
+		t.Fatalf("override = %+v", ov)
 	}
 	clk.add(11 * time.Minute)
 	if err := ctl.ExpireDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if b := ctl.Current(); b.Mode != "mask" || len(published) != 2 {
-		t.Fatalf("after expiry: %s, %d publications", b.Mode, len(published))
+	if b := ctl.Current(); b.Policy.RuleOverrides != nil || len(published) != 2 {
+		t.Fatalf("after expiry: %+v, %d publications", b.Policy.RuleOverrides, len(published))
+	}
+	// Activating a profile with mode observe switches the compiled default mode,
+	// and deactivating it returns to mask.
+	if _, err := ctl.ActivateProfile(ctx, ch(ctl), policystore.ProfileAuditOnly); err != nil {
+		t.Fatal(err)
+	}
+	if b := ctl.Current(); b.Mode != policystore.ModeObserve || b.DefaultPolicy.Mode() != engine.ObserveMode {
+		t.Fatalf("after audit-only profile: mode=%s engine=%s", b.Mode, b.DefaultPolicy.Mode())
+	}
+	if _, err := ctl.ActivateProfile(ctx, ch(ctl), ""); err != nil {
+		t.Fatal(err)
+	}
+	if b := ctl.Current(); b.Mode != policystore.ModeMask || b.DefaultPolicy.Mode() != engine.MaskMode {
+		t.Fatalf("after clearing profile: mode=%s engine=%s", b.Mode, b.DefaultPolicy.Mode())
 	}
 	// A failing publisher keeps the bundle and reverts the store.
 	ctl.SetPublisher(func(context.Context, *policyctl.CompiledBundle) error { return errors.New("host refused") })
 	before := ctl.Current()
-	if _, err := ctl.SetMode(ctx, ch(ctl), "redact", 0); err == nil {
+	if _, err := ctl.ActivateProfile(ctx, ch(ctl), policystore.ProfileAuditOnly); err == nil {
 		t.Fatal("a refused publication succeeded")
 	}
 	if ctl.Current() != before {
 		t.Fatal("the bundle changed after a refused publication")
 	}
 	head, _ := ctl.Store().Current(ctx)
-	if head.Policy.GlobalMode.Mode != "mask" || ctl.LastError() == "" {
-		t.Fatalf("store head after refused publication: %+v, last error %q", head.Policy.GlobalMode, ctl.LastError())
+	if head.Policy.ActiveProfileID != "" || ctl.LastError() == "" {
+		t.Fatalf("store head after refused publication: %q, last error %q", head.Policy.ActiveProfileID, ctl.LastError())
 	}
 }
 

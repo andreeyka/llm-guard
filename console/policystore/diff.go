@@ -10,7 +10,6 @@ import (
 
 // Policy sections reported by PolicyDiff.Sections, in this order.
 const (
-	SectionMode           = "global_mode"
 	SectionSecurity       = "security"
 	SectionProfile        = "active_profile"
 	SectionProfiles       = "profiles"
@@ -44,7 +43,6 @@ type PolicyDiff struct {
 	FromRev        int64        `json:"from_rev"`
 	ToRev          int64        `json:"to_rev"`
 	Sections       []string     `json:"sections"`
-	GlobalMode     *ValueChange `json:"global_mode,omitempty"`
 	Security       *ValueChange `json:"security,omitempty"`
 	ActiveProfile  *ValueChange `json:"active_profile,omitempty"`
 	Profiles       *SetChange   `json:"profiles,omitempty"`
@@ -89,7 +87,6 @@ func DiffPolicies(from, to RuntimePolicy) PolicyDiff {
 		}
 		return c
 	}
-	d.GlobalMode = value(SectionMode, from.GlobalMode, to.GlobalMode)
 	d.Security = value(SectionSecurity, from.Security, to.Security)
 	d.ActiveProfile = value(SectionProfile, from.ActiveProfileID, to.ActiveProfileID)
 	d.Profiles = set(SectionProfiles, diffByID(from.Profiles, to.Profiles, func(p Profile) string { return p.ID }))

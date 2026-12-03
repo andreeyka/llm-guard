@@ -514,9 +514,9 @@ func (s *Store) Import(ctx context.Context, expectedRev int64, data []byte, acto
 	return rec, err
 }
 
-// ExpireDue reverts every expired temporary setting (global mode, group
-// and rule overrides) of the head policy as one audited revision by
-// ActorTTL. It returns nil when nothing has expired.
+// ExpireDue reverts every expired temporary setting (group and rule
+// overrides) of the head policy as one audited revision by ActorTTL. It
+// returns nil when nothing has expired.
 func (s *Store) ExpireDue(ctx context.Context, now time.Time) (*RevisionRecord, error) {
 	var reason string
 	rec, created, err := s.write(ctx, -1, ActorTTL, &reason, KindTTL, func(_ *sql.Tx, head RevisionRecord) (RuntimePolicy, int64, bool, error) {

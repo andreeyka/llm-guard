@@ -12,7 +12,7 @@ import (
 
 // policyOperations are the Portal API v2 policy control plane operations.
 var policyOperations = map[console.Operation]bool{
-	console.OpPolicyGet: true, console.OpPolicyModeSet: true, console.OpPolicySecuritySet: true, console.OpPolicyProfileActivate: true,
+	console.OpPolicyGet: true, console.OpPolicySecuritySet: true, console.OpPolicyProfileActivate: true,
 	console.OpPolicyProfileSave: true, console.OpPolicyProfileDelete: true, console.OpPolicyRoutesSet: true, console.OpPolicyRevisions: true,
 	console.OpPolicyRevisionDiff: true, console.OpPolicyRollback: true, console.OpPolicyExport: true, console.OpPolicyImport: true,
 	console.OpRuleSetsList: true, console.OpRuleSetsUpsert: true, console.OpRuleSetsDelete: true, console.OpRuleSetsCheck: true,
@@ -72,12 +72,6 @@ func mutate[R any, P stamped[R]](s *Services, ctx context.Context, m console.Pol
 func (s *Services) Policy(ctx context.Context, req console.Request) (console.PolicyView, error) {
 	return call(s, ctx, req.Meta, console.OpPolicyGet, func(c *policyctl.Controller, _ console.Principal) (console.PolicyView, error) {
 		return c.PolicyView(), nil
-	})
-}
-
-func (s *Services) SetMode(ctx context.Context, req console.ModeRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyModeSet, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetMode(ctx, ch, req.Mode, req.TTLSeconds)
 	})
 }
 

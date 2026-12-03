@@ -36,13 +36,16 @@ async function reset(page) {
   }
 }
 
-test('the header has no global mask style selector', async ({ page }) => {
+test('the header and policy page have no global mode or mask style switcher', async ({ page }) => {
   await page.goto('/#/rules')
   const header = page.locator('header.top')
   await expect(header.getByRole('link', { name: /rev #\d+/ })).toBeVisible()
   await expect(header).not.toContainText('Classic')
   await expect(header).not.toContainText('Aliases')
   await expect(header.locator('.mode-pill')).toHaveCount(0)
+  await page.goto('/#/policy')
+  await expect(page.getByRole('heading', { name: 'Политика и режимы' })).toBeVisible()
+  await expect(page.locator('.gateway-mode')).toHaveCount(0)
 })
 
 test('a group with mixed rules selects no action or mask mode', async ({ page }) => {

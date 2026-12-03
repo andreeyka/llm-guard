@@ -132,7 +132,7 @@ func (p *Plugin) interceptBefore(ctx context.Context, r interceptRequest) (plugi
 	// The entry now owns the slot; this call holds its first reference.
 	e := newEntry(rt, ex, key, wf, op, p.clock())
 	e.strict, e.routeID, e.annotate, e.note = strict, att.routeID, annotate, note
-	e.mode = engine.Mode(cfg.Bootstrap.Mode)
+	e.mode = engine.Mode(cfg.Bootstrap.defaultMode())
 	if m, ok := ex.(interface{ Mode() engine.Mode }); ok {
 		e.mode = m.Mode()
 	}

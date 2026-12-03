@@ -9,12 +9,6 @@ import (
 // describes what it reverted, in a stable order.
 func expire(p *RuntimePolicy, now time.Time) []string {
 	var reverted []string
-	g := &p.GlobalMode
-	if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
-		g.Mode = g.RestoreMode
-		g.ExpiresAt, g.RestoreMode = nil, ""
-		reverted = append(reverted, "global_mode")
-	}
 	for _, o := range []struct {
 		name string
 		m    map[string]ActionOverride
@@ -62,7 +56,6 @@ func NextExpiry(p RuntimePolicy) *time.Time {
 			next = &v
 		}
 	}
-	consider(p.GlobalMode.ExpiresAt)
 	for _, m := range []map[string]ActionOverride{p.GroupOverrides, p.RuleOverrides} {
 		for _, ov := range m {
 			consider(ov.ExpiresAt)

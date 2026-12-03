@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 )
 
@@ -575,18 +576,18 @@ func TestReconfigureRejectedLeavesPolicyUntouched(t *testing.T) {
 func TestReconfigureKeepsConsolePolicy(t *testing.T) {
 	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if _, err := r.ctl.SetMode(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "redact", 0); err != nil {
+	if _, err := r.ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, policystore.ProfileAuditOnly); err != nil {
 		t.Fatal(err)
 	}
 	edited := r.ctl.Current().Revision
 	before := h.p.counters.get("policy_published")
 	// The bootstrap section only seeds an empty policy.db.
-	h.register("bootstrap: {mode: observe}\n" + maskLike)
+	h.register("bootstrap: {profile: dev-code}\n" + maskLike)
 	rt := h.p.runtime()
 	if rt.eng != r || rt.cfg.Limits.MaskTimeout != 31*time.Second {
 		t.Fatal("engine not reused with the new settings")
 	}
-	if b := r.ctl.Current(); b.Revision != edited || b.Mode != "redact" || h.p.Status().Mode != "redact" {
+	if b := r.ctl.Current(); b.Revision != edited || b.Mode != "observe" || h.p.Status().Mode != "observe" {
 		t.Fatalf("reconfigure changed the console policy: rev %d mode %s", b.Revision, b.Mode)
 	}
 	if got := h.p.counters.get("policy_published") - before; got != 1 {

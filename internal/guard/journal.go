@@ -38,7 +38,7 @@ func (h hostEvents) Emit(ctx context.Context, ev engine.Event) error {
 	switch ev.Kind {
 	case engine.EventFinish:
 		// Observe mode: a request in which no rule found anything is clean.
-		if fl.status == statusObserved && ev.RequestFindings == 0 {
+		if fl.status == statusObserved && ev.RequestFindings == 0 && ev.ObservedFindings == 0 {
 			fl.status = statusClean
 		}
 		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)

@@ -216,7 +216,6 @@ rulesets:
   - {id: pii-infra-geo, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-infra-geo.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
   - {id: saas-gitleaks, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/saas-gitleaks.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
 bootstrap:
-  mode: mask
   provider_credentials: block
   group_masks: {'*': $mask_mode}
 ca_dir: .llm-guard-ca

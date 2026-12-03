@@ -219,7 +219,10 @@ func TestPlaygroundMaskModes(t *testing.T) {
 	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"person_login"}, policystore.ActionObserve, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ctl.SetMode(ctx, ch(ctl), policystore.ModeObserve, 0); err != nil {
+	if _, err := ctl.SaveProfile(ctx, ch(ctl), policystore.Profile{ID: "obs", Name: "Observe", Mode: policystore.ModeObserve}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctl.ActivateProfile(ctx, ch(ctl), "obs"); err != nil {
 		t.Fatal(err)
 	}
 	original := ctl.Current()

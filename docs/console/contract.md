@@ -95,7 +95,6 @@
 
 | Поле | Что |
 |---|---|
-| `global_mode` | `mode` (`mask`/`redact`/`observe`); временное переключение — `expires_at` с `restore_mode` |
 | `group_masks`, `rule_masks` | `{id: {mask_mode: token\|alias\|redact, expires_at?, restore_mask_mode?}}`; ключ `group_masks` — группа, rule-set или `*`. Слои: режим правила < `group_masks` профиля < политики < маршрута < `rule_masks`; `alias` группы достаётся только правилам с источником псевдонима |
 | `security` | `provider_credentials` (`allow`/`block`), `on_unsupported` (`block`/`pass`), `file_operations` (`block`/`allow`), `observe_strict`, `audit_required` |
 | `active_profile_id`, `profiles` | профили; четыре встроенных только для чтения: `dev-code` (секреты в enforce, шумный PII прозы в observe), `corporate-pii` (всё в enforce, стиль `aliases`), `strict` (всё в enforce, `aliases`, блок учётных данных провайдера, строгий observe и обязательный аудит), `audit-only` (режим `observe`, всё в observe). Активация профиля применяет его режим, стиль и безопасность |
@@ -338,7 +337,6 @@ management) с аутентификацией `session`.
 | `POST ticket/exchange` | `ticket.exchange` | `TicketBroker.Exchange` | — | только listener, аутентификация `ticket` |
 | `POST ticket/revoke` | `ticket.revoke` | `TicketBroker.Revoke` | — | read, `session_or_management` |
 | `GET policy` | `policy.get` | `PolicyService.Policy` | — | read |
-| `PUT policy/mode` | `policy.mode_set` | `PolicyService.SetMode` | — | read,edit |
 | `PUT policy/security` | `policy.security_set` | `PolicyService.SetSecurity` | — | read,edit |
 | `PUT policy/profile` | `policy.profile_activate` | `PolicyService.ActivateProfile` | — | read,edit |
 | `POST policy/profiles` | `policy.profile_save` | `PolicyService.SaveProfile` | — | read,edit |
@@ -382,8 +380,8 @@ management) с аутентификацией `session`.
 curl -s -H "Authorization: Bearer $KEY" \
   'http://127.0.0.1:9081/api/policy?schema=1&instance_id=local'
 curl -s -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d '{"schema":1,"instance_id":"local","expected_revision":7,"note":{"reason":"обкатка"},"mode":"observe","ttl_seconds":3600}' \
-  http://127.0.0.1:9081/api/policy/mode
+  -d '{"schema":1,"instance_id":"local","expected_revision":7,"note":{"reason":"обкатка"},"profile_id":"audit-only"}' \
+  http://127.0.0.1:9081/api/policy/profile
 ```
 
 Scopes в manifest — необходимый минимум, а не обход проверок reveal, владения и
