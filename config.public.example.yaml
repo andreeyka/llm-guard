@@ -68,6 +68,7 @@ bootstrap:                      # seeds an empty policy.db; the console owns the
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
   provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body
+  # telemetry: mask             # mask (default) | drop (local 200 OK sinkhole) | block (HTTP 422 / gRPC error)
 ca_dir: .llm-guard-ca
 # One owner per proxy with a stable name, as in config.production.example.yaml:
 # continuations (previous_response_id, also inside a WebSocket session) need

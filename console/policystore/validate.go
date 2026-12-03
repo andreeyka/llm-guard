@@ -30,6 +30,11 @@ func validMode(m string) bool { return m == ModeMask || m == ModeRedact || m == 
 // ValidMaskMode reports whether m is token, alias or redact.
 func ValidMaskMode(m string) bool { return m == MaskToken || m == MaskAlias || m == MaskRedact }
 
+// ValidTelemetry reports whether v is mask, drop or block.
+func ValidTelemetry(v string) bool {
+	return v == TelemetryMask || v == TelemetryDrop || v == TelemetryBlock
+}
+
 // Validate checks the whole policy: enums, unique IDs, references between
 // sections, regexes, compiled custom rules and rule-set subscriptions.
 func Validate(p RuntimePolicy) error {
@@ -230,6 +235,22 @@ func validateSecurity(at string, s SecurityPolicy, bad func(string, ...any)) {
 	}
 	if s.FileOperations != Block && s.FileOperations != Allow {
 		bad("%s.file_operations %q is not block or allow", at, s.FileOperations)
+	}
+	if !ValidTelemetry(s.Telemetry) {
+		bad("%s.telemetry %q is not mask, drop or block", at, s.Telemetry)
+	}
+}
+
+// normalizeLegacySecurity fills in the default telemetry policy ("mask") for
+// stored revisions and backup imports created before security.telemetry existed.
+func normalizeLegacySecurity(p *RuntimePolicy) {
+	if p.Security.Telemetry == "" {
+		p.Security.Telemetry = TelemetryMask
+	}
+	for i := range p.Profiles {
+		if p.Profiles[i].Security != nil && p.Profiles[i].Security.Telemetry == "" {
+			p.Profiles[i].Security.Telemetry = TelemetryMask
+		}
 	}
 }
 

@@ -84,7 +84,7 @@ type BootstrapConfig struct {
 // cannot mask and every file operation.
 func (b BootstrapConfig) Security() policystore.SecurityPolicy {
 	return policystore.SecurityPolicy{ProviderCredentials: b.ProviderCredentials, ObserveStrict: b.ObserveStrict, AuditRequired: b.AuditRequired,
-		OnUnsupported: policystore.Block, FileOperations: policystore.Block}
+		OnUnsupported: policystore.Block, FileOperations: policystore.Block, Telemetry: policystore.TelemetryMask}
 }
 
 // removedKeys moved into the control plane; a configuration that still sets

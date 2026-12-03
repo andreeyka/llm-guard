@@ -396,3 +396,79 @@ func TestOTLPFormatsAndExampleFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestTelemetryCatalogValidationAndBuiltinScope(t *testing.T) {
+	// telemetry: true is valid for store and support: unsupported.
+	good := `endpoints:
+  - {id: t-store, url: 'https://t.test/v1/logs', format: otlp-logs, operation: store, telemetry: true}
+  - {id: t-unsup, url: 'https://t.test/log', support: unsupported, telemetry: true}
+`
+	if _, err := Load(nil, fstest.MapFS{"good.yaml": {Data: []byte(good)}}); err != nil {
+		t.Fatalf("valid telemetry endpoints rejected: %v", err)
+	}
+
+	// telemetry: true is rejected for generate, complete, files and websocket.
+	for name, bad := range map[string]string{
+		"default_generate": "endpoints:\n  - {id: x, url: 'https://t.test/v1/chat', format: openai-chat, telemetry: true}\n",
+		"explicit_gen":     "endpoints:\n  - {id: x, url: 'https://t.test/v1/chat', format: openai-chat, operation: generate, telemetry: true}\n",
+		"complete":         "endpoints:\n  - {id: x, url: 'https://t.test/v1/comp', format: openai-chat, operation: complete, telemetry: true}\n",
+		"files":            "endpoints:\n  - {id: x, url: 'https://t.test/v1/files', support: files, telemetry: true}\n",
+		"websocket":        "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask}}, end: [done]}\nendpoints:\n  - {id: x, url: 'https://t.test/v1/r', format: openai-responses, operation: store, websocket: p, telemetry: true}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("%s: accepted invalid telemetry endpoint", name)
+		}
+	}
+
+	// Verify exact set of telemetry: true endpoints in Builtin, and ensure functional store endpoints stay false.
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTelemetry := map[string]bool{
+		"chatgpt-codex-analytics":                 true,
+		"chatgpt-codex-turn-costs":                true,
+		"chatgpt-codex-otlp-metrics":              true,
+		"chatgpt-codex-otlp-traces":               true,
+		"chatgpt-codex-otlp-logs":                 true,
+		"anthropic-event-logging":                 true,
+		"anthropic-event-logging-v2":              true,
+		"anthropic-claude-code-metrics":           true,
+		"anthropic-claude-code-feedback":          true,
+		"anthropic-statsig":                       true,
+		"antigravity-record-metrics":              true,
+		"antigravity-record-client-event":         true,
+		"antigravity-daily-record-metrics":        true,
+		"antigravity-daily-record-client-event":   true,
+		"antigravity-sandbox-record-metrics":      true,
+		"antigravity-sandbox-record-client-event": true,
+		"google-telemetry-otlp-traces":            true,
+		"google-telemetry-otlp-metrics":           true,
+		"google-telemetry-otlp-logs":              true,
+		"google-telemetry-grpc-traces":            true,
+		"google-telemetry-grpc-metrics":           true,
+		"google-telemetry-grpc-logs":              true,
+	}
+	gotTelemetry := map[string]bool{}
+	for _, e := range c.Entries() {
+		if e.Telemetry {
+			gotTelemetry[e.ID] = true
+		}
+	}
+	if len(gotTelemetry) != len(wantTelemetry) {
+		t.Fatalf("telemetry count = %d, want %d (got=%v)", len(gotTelemetry), len(wantTelemetry), gotTelemetry)
+	}
+	for id := range wantTelemetry {
+		if !gotTelemetry[id] {
+			t.Errorf("expected %s to have telemetry: true", id)
+		}
+	}
+	for _, functional := range []string{
+		"chatgpt-codex-tasks", "openai-conversations", "anthropic-feature-flags",
+		"anthropic-feature-flags-authed", "antigravity-load-code-assist", "antigravity-onboard-user",
+	} {
+		if gotTelemetry[functional] {
+			t.Errorf("functional store endpoint %s must NOT be marked telemetry: true", functional)
+		}
+	}
+}

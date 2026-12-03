@@ -216,6 +216,7 @@ td.links, nav.links { display: flex; gap: .3rem 1rem; flex-wrap: wrap; align-ite
 .badge.accent { background: var(--accent-soft); color: var(--accent-text) }
 .badge.danger { background: var(--danger-soft); color: var(--danger) }
 .badge.warn { background: var(--warn-soft); color: var(--warn) }
+.badge.dropped { background: var(--surface-2); color: var(--muted); border: 1px dashed var(--border) }
 .badge.act-enforce { background: var(--mask-soft); color: var(--mask) }
 .badge.act-observe { background: var(--observe-soft); color: var(--observe) }
 .badge.act-disabled { background: var(--surface-3); color: var(--muted) }
@@ -372,6 +373,7 @@ details.body > summary { cursor: pointer; padding: .5rem 0; display: flex; justi
 .profile-card .check { display: inline-flex; width: 1.2rem; height: 1.2rem; margin-right: .4rem; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent); color: #fff; font-size: .75rem }
 .profile-meta { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center }
 .security-card.on { border-color: color-mix(in srgb, var(--ok) 45%, transparent) }
+.security-card .segmented { align-self: flex-start }
 .route-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem }
 .route-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 18rem) auto; gap: .8rem; align-items: center; padding: .65rem .85rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius) }
 .route-row.idle { opacity: .6 }

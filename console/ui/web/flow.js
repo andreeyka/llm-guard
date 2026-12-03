@@ -1,5 +1,5 @@
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useApi, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
+import { html, href, useApi, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, reasonLabel, Status, Masked, replacements, Notice, Loading } from './lib.js'
 import { Conversation } from './conversation.js'
 import { Findings } from './findings.js'
 
@@ -51,7 +51,7 @@ function Metrics({ flow }) {
 function Details({ flow }) {
   const t = formatTime(flow.finished)
   const rows = [['Эндпоинт', flow.endpoint], ['Формат', flow.format], ['Метод', flow.method], ['Путь', flow.path],
-    ['Статус', statusLabel(flow.status)], ['Причина', flow.reason], ['Режим', flow.mode], ['Версия правил', flow.revision],
+    ['Статус', statusLabel(flow.status)], ['Причина', reasonLabel(flow.reason)], ['Режим', flow.mode], ['Версия правил', flow.revision],
     ['Завершён', t.date + ' ' + t.time], ['ID', flow.id]]
   return html`<dl class="kv">${rows.filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`
 }
@@ -65,7 +65,7 @@ export function FlowCard({ id, tab, detail, query }) {
   const rule = query.get('rule')
   const close = href(['flows'], query)
   const f = flow.data
-  const activeTab = tab || (f?.bodies_omitted && f?.hits.length ? 'findings' : 'conversation')
+  const activeTab = tab || (f?.status === 'dropped' ? 'detail' : f?.bodies_omitted && f?.hits.length ? 'findings' : 'conversation')
   const tabs = [['conversation', 'Диалог'], ['request', 'Запрос'], ['response', 'Ответ'],
     ['findings', 'Находки' + (f?.hits.length ? ` (${f.hits.length})` : '')], ['detail', 'Сведения']]
   return html`<aside class="pane card" aria-label="Карточка обмена">
@@ -82,7 +82,9 @@ export function FlowCard({ id, tab, detail, query }) {
       ${flow.error ? html`<${Notice} tone="danger">${flow.error}<//>` : !f ? html`<${Loading}/>` : html`
         <${Metrics} flow=${f}/>
         ${f.partial && html`<${Notice} tone="warn" role="note">Поток получен не полностью<//>`}
-        ${f.bodies_omitted && html`<${Notice} role="note">Тексты обменов не сохраняются: журнал работает в режиме только метаданных.<//>`}
+        ${f.status === 'dropped'
+          ? html`<${Notice} role="note">Запрос телеметрии погашен локально (200 OK): наружу ничего не отправлялось, тело запроса не сохраняется.<//>`
+          : f.bodies_omitted && html`<${Notice} role="note">Тексты обменов не сохраняются: журнал работает в режиме только метаданных.<//>`}
         ${activeTab === 'conversation' && html`<${Conversation} flow=${f}/>`}
         ${activeTab === 'request' && ['original_request', 'sent_request'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}
         ${activeTab === 'response' && ['received_response', 'client_response'].map(k => html`<${RawBody} key=${k} id=${id} kind=${k} info=${f.bodies[k]} hits=${replacements(f, k)}/>`)}

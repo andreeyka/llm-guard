@@ -600,7 +600,7 @@ func TestConfig(t *testing.T) {
 	if c.Bootstrap.Mode != "mask" || c.Bootstrap.GroupMasks != nil || c.Bootstrap.ProviderCredentials != "allow" {
 		t.Fatalf("bootstrap defaults %+v", c.Bootstrap)
 	}
-	if sec := c.Bootstrap.Security(); sec.OnUnsupported != "block" || sec.FileOperations != "block" {
+	if sec := c.Bootstrap.Security(); sec.OnUnsupported != "block" || sec.FileOperations != "block" || sec.Telemetry != "mask" {
 		t.Fatalf("cliproxy security seed %+v", sec)
 	}
 	// Settings that moved into the control plane are refused, not ignored.
