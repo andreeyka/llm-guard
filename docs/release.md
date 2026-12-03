@@ -325,6 +325,46 @@ git push origin v0.1.0 release/v0.1.0
   `vcs.revision=1f9f629…`, `vcs.modified=false`; `engine v0.2.0`, `console v0.3.0`.
   Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
 
+## Выпуск v0.4.0 (3 декабря 2026)
+
+Маскирование по правилам вместо глобального стиля (PR #37, merge `f814b4e`): каждое правило маскирует по своему `mask` (`token`, `alias`, `redact`), схема каталога только v4 с YAML `datasets` и правилами `lexicon`; консоль наслаивает `group_masks`/`rule_masks` как действия (с TTL), глобальные `mask_style`/`alias_domain` удалены (замена — `bootstrap.group_masks`, например `{'*': alias}`); новые операции `rules.group_mask`, `rules.mask`, `rules.detail`, `rules.playground`. Изменились все три модуля.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.4.0` | `f814b4e` (слияние #37) | `h1:vAwnnDEKorO8i1mTmcXxNjQ3QbaAOcEYm89yK3qtNfw=` |
+| `console` | `console/v0.4.0` | `d7d799d` | `h1:a0fAv2eLTdmp8YWnZZuWSsioXOXa1PBI5Im5mddmOUg=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.4.0` | `2e9cd4f` | `h1:6AH6CewHncYu6eCsu8DEsfN7EUnwMauIX5K1YzCgFos=` |
+| корень `llm-guard` (прокси) | `v0.4.0` | `b8056bb` | — (приложение, зависимостью не подключается) |
+
+- `engine`, `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git до и
+  после публикации корневого тега `v0.4.0`; внешний модуль собирает
+  `console/...` от v0.4.0 без `replace`. `scripts/check-engine-module.sh` и все
+  проверки `GOWORK=off` (tidy, сборка, `vet`, `go test -p 1`, acceptance)
+  зелёные.
+- `scripts/check-engine-module.sh` запускается **без** `GOPRIVATE`: с ним Go
+  идёт мимо файлового `GOPROXY` скрипта прямо в git и подставляет
+  опубликованный `engine` вместо проверяемой ревизии (ошибки вида
+  `unknown field … in struct literal`).
+- Плагин (GitHub Release `plugins/cliproxy/v0.4.0`) собран workflow
+  `release-plugin.yml` (Go 1.26.10, `GOWORK=off`, двойная сборка в клонах по
+  разным путям): `llm-guard-v0.4.0.so` = `llm-guard-v0.4.0-linux-amd64.so`
+  SHA-256 `88f46a49eb7e5a13678b74631f34d72c421c3c7d88ac226c99df1a79655297a2`,
+  `llm-guard-v0.4.0-darwin-arm64.dylib`
+  `88e6dba9b510d88f23576f7194f827cc61cdaccd44d5232f5dcc60723a969bfa`,
+  `llm-guard-v0.4.0-darwin-amd64.dylib`
+  `dd338beda06c1cc5b1b815e100d545600880fe202f6133b8d9ad4b2b00676365`;
+  `vcs.revision=2e9cd4f…`, `vcs.modified=false`, `engine v0.4.0`, `console v0.4.0`.
+  Локальная сборка `scripts/build.sh` на `am` (gcc 15.2) дала другой, но тоже
+  воспроизводимый `.so` (SHA-256 `8d866814…2b9d4e6`, побайтно совпал в двух
+  клонах; экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0) с
+  идентичным buildinfo: разница только в C-коде SQLite от другой версии gcc.
+  В отличие от v0.3.0, в релизе лежит сборка CI.
+- Артефакт `llm-guard-v0.4.0-linux-amd64` (GitHub Release `v0.4.0`):
+  SHA-256 `86696e91f7b8f1e80d1dffe186a80a7d221646ce6efc38a27dba6c4314197fc7`;
+  Go 1.26.10 linux/amd64, `GOWORK=off`, `-trimpath`; `mod llm-guard v0.4.0`,
+  `vcs.revision=b8056bb…`, `vcs.modified=false`; `engine v0.4.0`, `console v0.4.0`.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
