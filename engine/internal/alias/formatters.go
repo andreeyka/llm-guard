@@ -14,6 +14,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
+	"github.com/andreeyka/llm-guard/engine/internal/phoneplan"
 )
 
 // Candidate contains only complete renderings. Register every form together so a
@@ -181,52 +182,12 @@ func uri(r request) string {
 	return u.String()
 }
 
-// phone keeps the layout and the country code and draws the other digits.
 func phone(r request) string {
-	digits := 0
-	for _, c := range r.original {
-		if c >= '0' && c <= '9' {
-			digits++
-		}
-	}
-	if digits < 5 {
+	plan, _, err := phoneplan.Parse(r.params)
+	if err != nil {
 		return ""
 	}
-	keep := 0
-	if rest, international := strings.CutPrefix(strings.TrimSpace(r.original), "+"); international {
-		for _, c := range rest {
-			if c < '0' || c > '9' || keep == 3 {
-				break
-			}
-			keep++
-		}
-		if keep == len(rest) {
-			keep = 1
-		}
-	} else if digits >= 11 {
-		keep = 1
-	}
-	seed := r.seed(domain.EntityTypePhone, r.original)
-	var b strings.Builder
-	seen := 0
-	for _, c := range r.original {
-		if c < '0' || c > '9' {
-			b.WriteRune(c)
-			continue
-		}
-		if seen < keep {
-			b.WriteRune(c)
-		} else {
-			d := seed[seen%len(seed)] % 10
-			if seen == keep && d == 0 {
-				d = 1 + seed[(seen+7)%len(seed)]%9
-			}
-			b.WriteByte('0' + d)
-			seed[seen%len(seed)] /= 10
-		}
-		seen++
-	}
-	return b.String()
+	return plan.Render(r.original, r.seed(domain.EntityTypePhone, r.original))
 }
 
 func timezoneAlias(r request) string {
