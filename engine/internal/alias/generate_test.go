@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,7 +133,7 @@ func TestFormats(t *testing.T) {
 		{"coordinates_dms", "coordinates", "55°45′10″N 37°36′50″E", "°"},
 		{"bare_domain", "domain_name", "internal.ru", ".example.invalid"}, {"timezone_iana", "timezone", "Europe/Moscow", "/"},
 		{"timezone_label", "timezone", "UTC+03:00", ":"}, {"ipv4_address", "ip_address", "10.1.2.3", "198.1"},
-		{"ipv6", "ip_address", "fe80::1", "2001:db8:"}, {"phone_e164", "phone", "+7 (912) 345-67-89", "+7 ("},
+		{"ipv6", "ip_address", "fe80::1", "2001:db8:"}, {"phone_e164", "phone", "+7 (912) 345-67-89", "+"},
 		{"username", "username", "ivan.petrov", ""},
 	} {
 		t.Run(s.text, func(t *testing.T) {
@@ -141,6 +142,27 @@ func TestFormats(t *testing.T) {
 				t.Errorf("bad generated representation: %#v", c)
 			}
 		})
+	}
+}
+
+func TestPhoneAliasesChangeCountry(t *testing.T) {
+	key := domain.NewSessionKey([32]byte{})
+	international := regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
+	for _, tc := range []struct {
+		rule           domain.RuleID
+		input, country string
+	}{
+		{"phone_domestic_trunk", "8 (495) 234-56-78", "+7"},
+		{"phone_formatted_ten_digit", "(415) 555-2671", "+1"},
+		{"phone_local_nine_digit", "612 345 678", "+34"},
+		{"phone_local_nine_digit", "0034 612345678", "+34"},
+		{"phone_e164", "+442079460958", "+44"},
+		{"phone_e164", "+33 1 42 68 53 00", "+33"},
+	} {
+		c, ok := generate(t, key, tc.rule, "phone", tc.input, "")
+		if !ok || !international.MatchString(c.Display) || strings.HasPrefix(c.Display, tc.country) || c.Forms[c.Display] != tc.input {
+			t.Errorf("%s: invalid foreign alias %#v", tc.input, c)
+		}
 	}
 }
 
@@ -153,9 +175,6 @@ func TestGeneratorsKeepTheirRanges(t *testing.T) {
 	}
 	if a := netip.MustParseAddr(ipv6(r("2a00:1450::1", nil))); !netip.MustParsePrefix("2001:db8::/32").Contains(a) {
 		t.Fatalf("ipv6 %s", a)
-	}
-	if got := phone(r("+7 (912) 345-67-89", nil)); len(got) != len("+7 (912) 345-67-89") || !strings.HasPrefix(got, "+7 (") || got[8] != ' ' {
-		t.Fatalf("phone %q", got)
 	}
 	if got := email(r("ivan@corp.ru", map[string]string{"domain_suffix": "corp.test"})); !strings.HasSuffix(got, ".corp.test") || !strings.Contains(got, "@") {
 		t.Fatalf("email %q", got)

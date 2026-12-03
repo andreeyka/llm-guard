@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
+	"github.com/andreeyka/llm-guard/engine/internal/phoneplan"
 )
 
 // MaskMode is how a rule replaces what it finds in mask mode.
@@ -78,7 +79,7 @@ func (g GeneratorID) Description() string {
 	case GeneratorURI:
 		return "The URI with a fictional user and host"
 	case GeneratorPhone:
-		return "Same layout and country code, other digits"
+		return "International number in a different calling plan"
 	case GeneratorTimezone:
 		return "Another offset, zone or abbreviation; a timestamp keeps its instant"
 	case GeneratorCoordinates:
@@ -93,6 +94,8 @@ func (g GeneratorID) Description() string {
 // Params lists the parameters a generator accepts.
 func (g GeneratorID) Params() []string {
 	switch g {
+	case GeneratorPhone:
+		return []string{phoneplan.Countries, phoneplan.DomesticCode}
 	case GeneratorDomain, GeneratorEmail, GeneratorURI:
 		return []string{"domain_suffix"}
 	default:
@@ -133,6 +136,11 @@ func (s AliasSource) problem() (string, string) {
 		}
 		if strings.TrimSpace(value) == "" || len(value) > 253 || !utf8.ValidString(value) {
 			return "params." + key, "invalid value"
+		}
+	}
+	if s.Generator == GeneratorPhone {
+		if _, field, err := phoneplan.Parse(s.Params); err != nil {
+			return "params." + field, err.Error()
 		}
 	}
 	return "", ""
