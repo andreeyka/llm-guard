@@ -338,6 +338,9 @@ button.icon:disabled { opacity: .3; cursor: default }
   flex-wrap: wrap;
 }
 .segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
   font: inherit;
   font-size: .84rem;
   border: 0;
@@ -348,6 +351,9 @@ button.icon:disabled { opacity: .3; cursor: default }
   font-weight: 500;
   white-space: nowrap;
 }
+.seg-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: currentColor }
+.seg-dot.enforce { background: var(--ok) }
+.seg-dot.observe { background: var(--warn) }
 .segmented.small button { padding: .24rem .6rem; font-size: .8rem }
 .segmented button + button { border-left: 1px solid var(--border) }
 .segmented button:hover:not(:disabled) { color: var(--text); background: var(--surface-2) }
@@ -439,6 +445,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: 
 .toolbar.flat { padding: 0; margin: 0 0 .75rem; background: none; border: 0; align-items: center }
 .toolbar label { display: flex; flex-direction: column; gap: .15rem; font-size: .78rem; color: var(--muted) }
 label.check, .toolbar label.check { display: inline-flex; flex-direction: row; align-items: center; gap: .4rem; font-size: .85rem; color: var(--text); cursor: pointer }
+.toolbar label.check { min-height: 34px }
 label.inline { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted) }
 .toolbar-title { margin: 0; font-size: 1rem }
 .check-row { display: flex; flex-wrap: wrap; gap: .3rem .9rem; padding: .2rem 0 }
@@ -537,7 +544,10 @@ td.links, nav.links { display: flex; gap: .3rem 1rem; flex-wrap: wrap; align-ite
 .sidebar-item .dot.act-disabled { background: var(--subtle) }
 .sidebar-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .sidebar-item .ratio { font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; flex: none }
+.sidebar-cta { width: 100%; margin-top: .2rem }
 .rules-main { min-width: 0; display: flex; flex-direction: column; gap: .85rem }
+.rules-subview { min-width: 0; display: flex; flex-direction: column; gap: .75rem }
+.rules-subview > .page-head { margin-bottom: 0 }
 
 .policy-strip {
   display: flex;
@@ -620,10 +630,14 @@ td.links, nav.links { display: flex; gap: .3rem 1rem; flex-wrap: wrap; align-ite
 }
 .dd-trigger:hover:not(:disabled) { background: var(--surface-2); border-color: var(--border); color: var(--text) }
 .dd-trigger:disabled { opacity: .55; cursor: default }
-.dd-trigger .dd-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: currentColor }
-.dd-trigger.act-enforce .dd-dot { background: var(--ok) }
-.dd-trigger.act-observe .dd-dot { background: var(--warn) }
-.dd-trigger.act-disabled .dd-dot { background: var(--subtle) }
+.dd-label { display: inline-flex; align-items: center; gap: .38rem; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.dd-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: currentColor }
+.dd-dot.act-enforce, .dd-trigger.act-enforce .dd-dot { background: var(--ok) }
+.dd-dot.act-observe, .dd-trigger.act-observe .dd-dot { background: var(--warn) }
+.dd-dot.act-disabled, .dd-trigger.act-disabled .dd-dot { background: var(--subtle) }
+.dd-dot.mask-token, .dd-trigger.mask-token .dd-dot { background: var(--ok) }
+.dd-dot.mask-alias, .dd-trigger.mask-alias .dd-dot { background: var(--info) }
+.dd-dot.mask-redact, .dd-trigger.mask-redact .dd-dot { background: var(--warn) }
 .dd-trigger.overridden.act-enforce { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); font-weight: 600 }
 .dd-trigger.overridden.act-observe { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); font-weight: 600 }
 .dd-trigger.overridden.act-disabled { background: var(--surface-2); color: var(--text); border-color: var(--border-2); font-weight: 600 }
@@ -759,10 +773,16 @@ mark.hit.observed { background: var(--observe-soft); color: var(--observe); bord
 
 /* KPIs */
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; margin: .5rem 0 1.25rem }
-.kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .85rem 1rem; display: flex; flex-direction: column; gap: .25rem; min-width: 0 }
+.kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .85rem 1rem; display: flex; flex-direction: column; gap: .3rem; min-width: 0 }
+.kpi-card.warn { border-color: var(--warn-border) }
 .kpi-card .kpi-label { font-size: .78rem; font-weight: 560; color: var(--muted) }
 .kpi-card .kpi-value { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em }
-.kpi-card .kpi-meta { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums }
+.kpi-card .kpi-meta { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem }
+.kpi-card .kpi-foot { margin-top: auto; padding-top: .25rem }
+.alert-list { list-style: none; margin: .5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .5rem }
+.alert-item { padding: .65rem .8rem; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-s) }
+.alert-item p { margin: .35rem 0 0; font-size: .88rem }
+.alert-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .84rem }
 
 .kpis, .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6rem; margin: .5rem 0 1rem }
 .kpi, .metrics > div, .metric { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .65rem .85rem; min-width: 0 }
@@ -1004,6 +1024,7 @@ code.sample { display: inline-block; max-width: 22rem; overflow: hidden; text-ov
   .r-head { display: none }
   .r-row { grid-template-columns: minmax(0, 1fr) auto; gap: .35rem .5rem; padding: .5rem .75rem }
   .r-row > :nth-child(2) { grid-column: 2; text-align: right }
+  .r-row > :nth-child(3) .dd-menu, .r-row > :nth-child(5) .dd-menu { left: 0; right: auto }
   .page { padding: 1rem }
 }
 .card-body .grid .truncate { max-width: 10rem }

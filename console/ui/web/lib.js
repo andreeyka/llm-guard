@@ -191,11 +191,11 @@ export function ErrorNotice({ error }) {
 }
 
 // Segmented is a single-choice button group. Options are [value, label,
-// tone, title]; label names the group for assistive technology.
+// tone, title, optDisabled]; label names the group for assistive technology.
 export function Segmented({ value, options, onChange, disabled, label, labelledBy, small }) {
   return html`<div class=${'segmented' + (small ? ' small' : '')} role="radiogroup" aria-label=${labelledBy ? null : label} aria-labelledby=${labelledBy}>
-    ${options.map(([v, l, tone, title]) => html`<button type="button" role="radio" aria-checked=${v === value} title=${title}
-      class=${tone ? 'tone-' + tone : ''} disabled=${disabled} onClick=${() => v !== value && onChange(v)}>${l}</button>`)}
+    ${options.map(([v, l, tone, title, optDisabled]) => html`<button type="button" role="radio" aria-checked=${v === value} title=${title}
+      class=${tone ? 'tone-' + tone : ''} disabled=${disabled || optDisabled} onClick=${() => !(disabled || optDisabled) && v !== value && onChange(v)}>${l}</button>`)}
   </div>`
 }
 

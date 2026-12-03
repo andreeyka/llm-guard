@@ -2,7 +2,7 @@
 // entity types, rules, endpoints and JSON paths. Policy exceptions are edited
 // in place; rule-set exceptions are read-only and come with their source.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useApi, useMutation, can, Chips, Field, Modal, Toggle, ReasonField, ErrorNotice, Notice, Loading, opts } from './lib.js'
+import { html, href, useApi, useMutation, can, Chips, Field, Modal, Toggle, ErrorNotice, Notice, Loading, opts } from './lib.js'
 
 const blank = () => ({ id: '', value: '', pattern: '', types: [], rules: [], endpoints: [], paths: [], note: '', enabled: true })
 
@@ -19,7 +19,6 @@ function useSuggestions() {
 
 function ExceptionForm({ initial, onSaved, onCancel }) {
   const [x, setX] = useState(() => ({ ...blank(), ...initial }))
-  const [reason, setReason] = useState('')
   const [usePattern, setUsePattern] = useState(!!initial?.pattern && !initial?.value)
   const s = useSuggestions()
   const m = useMutation()
@@ -28,7 +27,7 @@ function ExceptionForm({ initial, onSaved, onCancel }) {
   const save = async e => {
     e.preventDefault()
     const exception = { ...x, value: usePattern ? '' : x.value, pattern: usePattern ? x.pattern : '' }
-    try { await m.run('exceptions.save', { exception, reason }); onSaved(exception) } catch { /* shown */ }
+    try { await m.run('exceptions.save', { exception }); onSaved(exception) } catch { /* shown */ }
   }
   return html`<form class="form-grid exception-form" onSubmit=${save}>
     <div class="field wide"><span class="field-label">Что исключить</span>
@@ -46,7 +45,6 @@ function ExceptionForm({ initial, onSaved, onCancel }) {
     <${Field} label="JSON-пути" hint="Необязательно. Например /messages/*/content"><${Chips} value=${x.paths} onChange=${v => set('paths', v)} mono/><//>
     <${Field} label="Заметка" wide><input type="text" value=${x.note} placeholder="Зачем это исключение" onInput=${e => set('note', e.currentTarget.value)}/><//>
     <label class="check"><input type="checkbox" checked=${x.enabled} onChange=${e => set('enabled', e.currentTarget.checked)}/> Включено</label>
-    <div class="wide"><${ReasonField} value=${reason} onChange=${setReason}/></div>
     <div class="wide"><${ErrorNotice} error=${m.error}/></div>
     <div class="row-actions wide">
       <button type="submit" class="btn primary" disabled=${m.busy || !valid}>${x.id ? 'Сохранить' : 'Добавить исключение'}</button>
@@ -60,7 +58,7 @@ export function QuickException({ hit, flow, onClose }) {
   const [done, setDone] = useState(false)
   const initial = { value: hit.original || '', rules: hit.rule_id ? [hit.rule_id] : [], types: hit.type ? [hit.type] : [], endpoints: flow?.endpoint ? [flow.endpoint] : [], note: `Из обмена ${(flow?.id || '').slice(0, 8)}` }
   return html`<${Modal} title="Добавить в исключения" onClose=${onClose}>
-    ${done ? html`<${Notice} tone="ok">Исключение сохранено. <a href=${href(['exceptions'])}>Открыть исключения</a><//>
+    ${done ? html`<${Notice} tone="ok">Исключение сохранено. <a href=${href(['rules'], { view: 'exceptions' })}>Открыть исключения</a><//>
         <div class="row-actions"><button type="button" class="btn" onClick=${onClose}>Закрыть</button></div>`
       : html`${!hit.original && html`<${Notice} tone="warn">Исходное значение скрыто. Включите «Раскрыть значения» или задайте шаблон вручную.<//>`}
         <${ExceptionForm} initial=${initial} onSaved=${() => setDone(true)} onCancel=${onClose}/>`}
@@ -90,21 +88,20 @@ function Row({ item, editing, onEdit, onDone, control }) {
   </tr>`
 }
 
-export function Exceptions() {
+export function Exceptions({ embedded = false, onChanged }) {
   const [tick, setTick] = useState(0)
   const [editing, setEditing] = useState(null)
   const [search, setSearch] = useState('')
   const [source, setSource] = useState('')
   const result = useApi('exceptions.list', {}, tick)
   const control = can('exceptions.save')
-  const done = () => { setEditing(null); setTick(t => t + 1) }
+  const done = () => { setEditing(null); setTick(t => t + 1); onChanged?.() }
   const q = search.trim().toLowerCase()
   const items = (result.data?.items || []).filter(i => (!source || i.source === source) &&
     (!q || JSON.stringify(i.exception).toLowerCase().includes(q)))
-  return html`<section class="page wide">
+  const content = html`
     <header class="page-head"><div><h1>Исключения</h1>
-      <p class="muted">Значения и шаблоны, которые никогда не маскируются. Работают поверх всех правил и режимов.</p></div>
-      <span class="spacer"></span>
+      <p class="muted">Значения и шаблоны, которые никогда не маскируются. Работают поверх всех правил.</p></div>
       ${control && editing !== 'new' && html`<button type="button" class="btn primary" onClick=${() => setEditing('new')}>+ Добавить исключение</button>`}
     </header>
     ${editing === 'new' && html`<div class="panel"><h2>Новое исключение</h2><${ExceptionForm} onSaved=${done} onCancel=${() => setEditing(null)}/></div>`}
@@ -118,6 +115,6 @@ export function Exceptions() {
       <div class="table-scroll"><table class="grid compact static">
         <thead><tr><th></th><th>Значение</th><th>Область</th><th>Источник</th><th>ID</th><th></th></tr></thead>
         <tbody>${items.map(i => html`<${Row} key=${i.exception.id} item=${i} control=${control} editing=${editing === i.exception.id} onEdit=${setEditing} onDone=${done}/>`)}</tbody>
-      </table></div>`}
-  </section>`
+      </table></div>`}`
+  return embedded ? html`<div class="rules-subview">${content}</div>` : html`<section class="page wide">${content}</section>`
 }

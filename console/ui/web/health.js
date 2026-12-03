@@ -25,8 +25,7 @@ export const auditText = t => {
 const missingNames = { examples: 'примеры', group: 'группа', title: 'название', description: 'описание' }
 
 export const ruleLink = id => html`<a class="mono" href=${href(['rules', id])}>${id}</a>`
-// playgroundLink opens the catalog playground with the whole probe text and
-// the rules to inspect.
+// playgroundLink opens the Playground with the probe text and rules to inspect.
 export const playgroundLink = (sample, rules) => href(['playground'], { sample: sample || '', rules: (rules || []).filter(Boolean).join(',') })
 const Sample = ({ text }) => html`<code class="sample" title=${text}>${text || '—'}</code>`
 
@@ -53,7 +52,7 @@ export function AuditKpis({ audit, costs }) {
   </dl>`
 }
 
-// AuditTables lists every finding of a report; `playable` adds Playground links.
+// AuditTables lists every finding of a report; `playable` adds Проверка links.
 export function AuditTables({ audit, playable = can('rules.playground') }) {
   const conflicts = [...(audit.conflicts || [])].sort((a, b) => (b.critical ? 1 : 0) - (a.critical ? 1 : 0) || b.count - a.count)
   const fallbacks = audit.fallbacks || []
@@ -66,16 +65,16 @@ export function AuditTables({ audit, playable = can('rules.playground') }) {
         <td>${(c.rules || []).map((r, j) => html`${j ? html` <span class="muted">и</span> ` : ''}${ruleLink(r)}`)}</td>
         <td class="truncate"><${Sample} text=${c.sample}/></td>
         <td class="small">${auditText(c.detail)}</td><td class="num">${formatCount(c.count)}</td>
-        <td>${playable && html`<a class="btn small" href=${playgroundLink(c.sample, c.rules)}>Открыть в Playground</a>`}</td>
+        <td>${playable && html`<a class="btn small" href=${playgroundLink(c.sample, c.rules)}>Открыть в «Проверке»</a>`}</td>
       </tr>`)}
     <//>
     <${Table} title="Затенённые правила" rows=${(audit.shadowed || []).length} head=${['Правило', 'Уступает правилу', 'Тип / категория', 'Пример', 'Раз', '']}
       hint="Совпадения правила забирает другое правило, которое не является его штатным запасным уровнем.">
       ${(audit.shadowed || []).map((s, i) => html`<tr key=${i}>
-        <td>${ruleLink(s.rule_id)}${s.observe && html` <span class="badge info">observe</span>`}</td><td>${ruleLink(s.shadowed_by)}</td>
+        <td>${ruleLink(s.rule_id)}${s.observe && html` <span class="badge info">наблюдение</span>`}</td><td>${ruleLink(s.shadowed_by)}</td>
         <td>${s.same_type ? html`<span class="badge ok">тот же тип</span>` : html`<span class="badge warn">другой тип</span>`} ${!s.same_category && html`<span class="badge danger">другая категория</span>`}</td>
         <td class="truncate"><${Sample} text=${s.sample}/></td><td class="num">${formatCount(s.count)}</td>
-        <td>${playable && s.sample && html`<a class="btn small" href=${playgroundLink(s.sample, [s.rule_id, s.shadowed_by])}>Открыть в Playground</a>`}</td>
+        <td>${playable && s.sample && html`<a class="btn small" href=${playgroundLink(s.sample, [s.rule_id, s.shadowed_by])}>Открыть в «Проверке»</a>`}</td>
       </tr>`)}
     <//>
     <${Table} title="Мёртвые правила" rows=${(audit.dead_rules || []).length} head=${['Правило', 'Причина', 'Перекрыто']}
@@ -87,7 +86,7 @@ export function AuditTables({ audit, playable = can('rules.playground') }) {
       ${(audit.example_failures || []).map((f, i) => html`<tr key=${i}><td>${ruleLink(f.rule_id)}</td>
         <td>${f.want_match ? html`<span class="badge ok">Match</span>` : html`<span class="badge muted">Skip</span>`}</td>
         <td class="truncate"><${Sample} text=${f.example}/></td><td>${(f.got_rules || []).length ? f.got_rules.map(ruleLink) : html`<span class="muted">ничего</span>`}</td>
-        <td>${playable && html`<a class="btn small" href=${playgroundLink(f.example, [f.rule_id, ...(f.got_rules || [])].slice(0, 4))}>Открыть в Playground</a>`}</td></tr>`)}
+        <td>${playable && html`<a class="btn small" href=${playgroundLink(f.example, [f.rule_id, ...(f.got_rules || [])].slice(0, 4))}>Открыть в «Проверке»</a>`}</td></tr>`)}
     <//>
     <${Table} title="Неполные метаданные" rows=${(audit.missing_metadata || []).length} head=${['Правило', 'Не хватает']}>
       ${(audit.missing_metadata || []).map(m => html`<tr key=${m.rule_id}><td>${ruleLink(m.rule_id)}</td><td>${m.missing.map(x => html`<span class="tag">${missingNames[x] || x}</span>`)}</td></tr>`)}
@@ -97,7 +96,7 @@ export function AuditTables({ audit, playable = can('rules.playground') }) {
       <div class="table-scroll"><table class="grid compact static"><thead><tr><th>Правило</th><th>Уступает правилу</th><th>Пример</th><th>Раз</th><th></th></tr></thead>
         <tbody>${fallbacks.map((f, i) => html`<tr key=${i}><td>${ruleLink(f.rule_id)}</td><td>${ruleLink(f.shadowed_by)}</td>
           <td class="truncate"><${Sample} text=${f.sample}/></td><td class="num">${formatCount(f.count)}</td>
-          <td>${playable && f.sample && html`<a class="btn small" href=${playgroundLink(f.sample, [f.rule_id, f.shadowed_by])}>Открыть в Playground</a>`}</td></tr>`)}</tbody></table></div>
+          <td>${playable && f.sample && html`<a class="btn small" href=${playgroundLink(f.sample, [f.rule_id, f.shadowed_by])}>Открыть в «Проверке»</a>`}</td></tr>`)}</tbody></table></div>
     </details>`}
     ${(audit.costs || []).length > 0 && html`<${Table} title="Стоимость на пробах" rows=${audit.costs.length} head=${['Правило', 'Время', 'На КиБ', 'Кандидатов']}>
       ${[...audit.costs].sort((a, b) => b.ns - a.ns).slice(0, 25).map(c => html`<tr key=${c.rule_id}><td>${ruleLink(c.rule_id)}</td>
@@ -116,17 +115,18 @@ function JournalCosts({ costs }) {
   <//>`
 }
 
-export function HealthTab() {
+export function HealthTab({ embedded = false }) {
   const [opts, setOpts] = useState({ include_disabled: false, run_cost: false })
   const [tick, setTick] = useState(0)
   const audit = useApi('rules.health', { include_disabled: opts.include_disabled || undefined, run_cost: opts.run_cost || undefined }, tick)
   const costs = useApi('analytics.costs')
   const top = [...(costs.data?.rules || [])].sort((a, b) => b.ns - a.ns)
-  return html`<div class="health">
+  return html`<div class=${'health' + (embedded ? ' rules-subview' : '')}>
+    ${embedded && html`<header class="page-head"><div><h1>Диагностика</h1>
+      <p class="muted">Проверка конфликтов, перекрытий, примеров и стоимости правил.</p></div></header>`}
     <div class="toolbar flat">
       <label class="check"><input type="checkbox" checked=${opts.include_disabled} onChange=${e => setOpts({ ...opts, include_disabled: e.currentTarget.checked })}/> Включая выключенные</label>
       <label class="check"><input type="checkbox" checked=${opts.run_cost} onChange=${e => setOpts({ ...opts, run_cost: e.currentTarget.checked })}/> Замерить стоимость на пробах</label>
-      <span class="spacer"></span>
       <button type="button" class="btn" disabled=${audit.loading} onClick=${() => setTick(t => t + 1)}>${audit.loading ? 'Проверка…' : 'Перепроверить'}</button>
       <a class="btn" href=${href(['rule-report'])}>Анализ по журналу</a>
     </div>

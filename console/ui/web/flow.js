@@ -51,7 +51,7 @@ function Metrics({ flow }) {
 function Details({ flow }) {
   const t = formatTime(flow.finished)
   const rows = [['Эндпоинт', flow.endpoint], ['Формат', flow.format], ['Метод', flow.method], ['Путь', flow.path],
-    ['Статус', statusLabel(flow.status)], ['Причина', reasonLabel(flow.reason)], ['Режим', flow.mode], ['Версия правил', flow.revision],
+    ['Статус', statusLabel(flow.status)], ['Причина', reasonLabel(flow.reason)], ...(flow.mode ? [['Режим', flow.mode]] : []), ['Версия правил', flow.revision],
     ['Завершён', t.date + ' ' + t.time], ['ID', flow.id]]
   return html`<dl class="kv">${rows.filter(([, v]) => v).map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`
 }

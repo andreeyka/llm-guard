@@ -2,15 +2,14 @@
 // with the replacement from the selected mask mode or current policy,
 // the text the provider would receive and the text restored from
 // it, plus the rules named in ?rules= run alone to show where the catalog
-// shadows or merges them. Opened from Health, rule pages and the catalog
-// with the whole probe or example text in ?sample=.
+// shadows or merges them.
 import { useEffect, useState } from './vendor/preact-htm.js'
 import { html, href, apiMutate, useApi, useDebounced, can, Chips, ErrorNotice, Notice, Loading, Segmented, byteSlices, formatCount, maskLabels, maskModes, maskTitles,
   uniqueOpts, plural } from './lib.js'
 
 const maskOptions = [
-  ['', 'По каталогу', '', 'Текущая политика и настройки правил'],
-  ...maskModes.map(mode => [mode, maskLabels[mode], { token: 'mask', alias: 'mask-alias', redact: 'redact' }[mode], maskTitles[mode]]),
+  ['', 'Как настроено сейчас', '', 'Текущая политика и настройки правил'],
+  ...maskModes.map(mode => [mode, maskLabels[mode], { token: 'mask', alias: 'alias', redact: 'redact' }[mode], maskTitles[mode]]),
 ]
 
 // Highlighted marks findings (UTF-8 byte spans) in a sample.
@@ -47,10 +46,10 @@ const MaskBadge = ({ mode }) => mode ? html`<span class=${'badge mask-' + mode} 
 function Findings({ findings, inspected }) {
   if (!findings.length) return html`<p class="muted small">Каталог ничего не нашёл в этом тексте.</p>`
   return html`<div class="table-scroll"><table class="grid compact static playground-findings">
-    <thead><tr><th>Правило</th><th>Тип</th><th>Найдено</th><th>Маскирование</th><th>Замена</th><th></th></tr></thead>
+    <thead><tr><th>Правило</th><th>Тип</th><th>Найдено</th><th>Замена</th><th>Результат</th><th></th></tr></thead>
     <tbody>${findings.map((f, i) => html`<tr key=${i} class=${inspected.includes(f.rule_id) ? 'inspected' : ''}>
       <td><a class="mono" href=${href(['rules', f.rule_id])}>${f.rule_id}</a></td><td class="mono small">${f.entity_type}</td>
-      <td><code>${f.text}</code></td><td>${f.observed ? html`<span class="badge info">observe</span>` : html`<${MaskBadge} mode=${f.mask_mode}/>`}</td>
+      <td><code>${f.text}</code></td><td>${f.observed ? html`<span class="badge info">наблюдение</span>` : html`<${MaskBadge} mode=${f.mask_mode}/>`}</td>
       <td>${f.mask ? html`<span class=${'ph' + (f.mask_mode === 'alias' ? ' alias' : '')}>${f.mask}</span>` : html`<span class="muted">—</span>`}</td>
       <td class="small muted">${f.covered_by ? `уже скрыто правилом ${f.covered_by}` : f.observed ? 'только журнал' : ''}</td>
     </tr>`)}</tbody></table></div>`
@@ -58,13 +57,14 @@ function Findings({ findings, inspected }) {
 
 function RoundTrip({ sample, data }) {
   const masked = data.findings.filter(f => !f.observed && f.mask)
+  const observedOnly = data.findings.length > 0 && masked.length === 0
   const redacted = masked.some(f => f.mask_mode === 'redact')
   const restored = data.round_trip && data.restored === sample
   let verdict
-  if (data.mode === 'observe') verdict = html`<span class="badge info">Observe: текст уходит без изменений</span>`
+  if (observedOnly) verdict = html`<span class="badge info">Наблюдение: текст уходит без изменений</span>`
   else if (!data.round_trip) verdict = html`<span class="badge danger">Обмен не выполнен</span>`
   else if (restored) verdict = html`<span class="badge ok">✓ Ответ восстанавливается полностью</span>`
-  else if (redacted || data.mode === 'redact') verdict = html`<span class="badge warn">Redact не восстанавливается: вымаранные значения не вернутся</span>`
+  else if (redacted) verdict = html`<span class="badge warn">«Затереть» не восстанавливается: вымаранные значения не вернутся</span>`
   else verdict = html`<span class="badge danger">Восстановленный текст отличается от исходного</span>`
   return html`<div class="round-trip">
     <section><h3>Что получит провайдер <span class="muted small">· ${formatCount(masked.length)} ${plural(masked.length, 'замена', 'замены', 'замен')}</span></h3>
@@ -115,20 +115,20 @@ export function Playground({ query }) {
   const endpoints = uniqueOpts(meta.data?.endpoints)
   const ruleIDs = (catalog.data?.rules || []).map(r => r.id)
   const spans = (d?.findings || []).map(f => ({ ...f, tone: f.observed ? 'observed' : rules.includes(f.rule_id) ? 'mine' : 'other' }))
-  const first = rules[0]
+  const initialRule = (query.get('rules') || '').split(',').map(s => s.trim()).filter(Boolean)[0]
   return html`<section class="page wide playground-page">
-    <a class="back" href=${first ? href(['rules', first]) : '#/rules?tab=health'}>← ${first ? 'Правило ' + first : 'Здоровье правил'}</a>
-    <header class="page-head"><div><h1>Playground каталога</h1>
-      <p class="muted">Проверьте, как текущий каталог маскирует текст и что восстанавливается в ответе.</p></div>
+    ${initialRule && html`<a class="back" href=${href(['rules', initialRule])}>← Правило ${initialRule}</a>`}
+    <header class="page-head"><div><h1>Проверка</h1>
+      <p class="muted">Проверьте, как активные правила маскируют текст и что восстанавливается в ответе.</p></div>
       <span class="spacer"></span>
       ${can('builder.save') && html`<a class="btn" href=${href(['rules', 'builder'], { sample })}>Новое правило из текста</a>`}
     </header>
-    ${!can('rules.playground') ? html`<${Notice}>Нет доступа к Playground.<//>` : html`
+    ${!can('rules.playground') ? html`<${Notice}>Нет доступа к проверке.<//>` : html`
     <div class="playground-grid">
       <section class="builder-card">
         <label class="field"><span class="field-label">Текст / код / JSON</span>
           <textarea class="mono" rows="8" value=${sample} placeholder="Вставьте текст для проверки" onInput=${e => setSample(e.currentTarget.value)}></textarea></label>
-        <div class="field"><span class="field-label" id="playground-mask-mode">Режим маскирования в Playground</span>
+        <div class="field"><span class="field-label" id="playground-mask-mode">Способ замены:</span>
           <${Segmented} value=${maskMode} options=${maskOptions} onChange=${setMaskMode} labelledBy="playground-mask-mode"/>
           ${maskMode === 'alias' && html`<span class="muted small">Правила без источника псевдонимов используют текущий способ замены.</span>`}
           ${maskMode === 'token' && html`<span class="muted small">Структурные правила используют текущий способ замены.</span>`}
@@ -144,7 +144,7 @@ export function Playground({ query }) {
       </section>
       <${ErrorNotice} error=${error}/>
       ${!d && !error ? html`<${Loading}/>` : d && html`
-        <section class="builder-card"><h2>Находки каталога</h2>
+        <section class="builder-card"><h2>Находки</h2>
           <${Highlighted} text=${sample} spans=${spans} tone="other"/>
           ${sample && html`<${Findings} findings=${d.findings} inspected=${rules}/>`}
         </section>
