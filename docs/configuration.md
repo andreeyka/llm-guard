@@ -596,7 +596,7 @@ llm-guard rulesets verify rules/core-secrets.yaml        # проверка YAML
 `update` проверяет одну или все включённые remote-подписки и с `-apply` (по
 умолчанию) применяет найденное в кеше; работающий прокси подхватывает
 применённый набор при следующем запуске, а в консоли то же делается кнопками
-«Источников» без перезапуска.
+в «Правилах → Наборы правил» (`#/rules?view=rulesets`) без перезапуска.
 
 ### Публикация своего rule-set
 
@@ -970,9 +970,9 @@ llm-guard rules audit -file gitleaks-import.yaml
 
 API: `PUT rules/group-action` (`group`, `action`, `expected_version`),
 `PUT rules/action` (`rules` — список ID, `action`, `expected_version`),
-`PUT rules/group-mask` (`group`, `mask`, `expected_version`),
-`PUT rules/mask` (`rules` — список ID, `mask`, `expected_version`); пустой
-`action` или `mask` снимает переопределение.
+`PUT rules/group-mask` (`group`, `mask_mode`, `expected_version`),
+`PUT rules/mask` (`rules` — список ID, `mask_mode`, `expected_version`); пустой
+`action` или `mask_mode` снимает переопределение.
 
 Эффективное действие правила вычисляется по 3-уровневому приоритету:
 
@@ -992,7 +992,7 @@ API: `PUT rules/group-action` (`group`, `action`, `expected_version`),
 запускает аудит текущей политики: мёртвые и перекрытые правила, конфликты
 типов и категорий, частичные пересечения, дубли шаблонов, падающие примеры,
 недостающие метаданные и, по запросу, стоимость правил. Экран верхнего уровня
-«Проверка» (`#/playground`, `POST playground/evaluate`) проверяет правило и
+«Проверка» (`#/playground`, `POST playground`) проверяет правило и
 маскирование на вставленном тексте в четырёх режимах замены: «Как настроено
 сейчас», «Маркер», «Псевдоним» и «Затереть».
 
