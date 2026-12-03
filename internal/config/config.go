@@ -43,9 +43,9 @@ type EgressConfig struct {
 // console owns these settings (policy.db) and the file no longer changes
 // them: edit them in the console or with policy import.
 type Bootstrap struct {
-	// Profile optionally activates one of the built-in profiles
-	// (dev-code, corporate-pii, strict, audit-only) on seed.
-	Profile string `yaml:"profile"`
+	// GroupActions seeds the action overrides of groups, rule-sets or "*":
+	// enforce | observe | disabled. {"*": observe} caps every rule downward to observe.
+	GroupActions map[string]string `yaml:"group_actions"`
 	// GroupMasks seeds the mask mode of groups, rule-sets or "*":
 	// token | alias | redact. {"*": alias} masks every rule that has an
 	// alias source with fictional values of the same kind.
@@ -163,8 +163,16 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.validateExposure(); err != nil {
 		return c, err
 	}
-	if (b.Profile != "" && !policystore.IsBuiltInProfile(b.Profile)) || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
-		return c, errors.New("invalid bootstrap profile, size, ttl, ca_dir, data_dir or on_unsupported policy")
+	if c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
+		return c, errors.New("invalid size, ttl, ca_dir, data_dir or on_unsupported policy")
+	}
+	for group, action := range b.GroupActions {
+		if group == "" {
+			return c, errors.New("bootstrap.group_actions requires non-empty group, rule-set or '*'")
+		}
+		if !policystore.ValidAction(action) {
+			return c, fmt.Errorf("bootstrap.group_actions.%s must be enforce, observe or disabled", group)
+		}
 	}
 	for group, mode := range b.GroupMasks {
 		if !policystore.ValidMaskMode(mode) {

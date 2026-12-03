@@ -37,9 +37,17 @@ func (h hostEvents) Emit(ctx context.Context, ev engine.Event) error {
 	}
 	switch ev.Kind {
 	case engine.EventFinish:
-		// Observe mode: a request in which no rule found anything is clean.
-		if fl.status == statusObserved && ev.RequestFindings == 0 && ev.ObservedFindings == 0 {
-			fl.status = statusClean
+		if fl.status != statusBlocked && fl.status != statusDropped && fl.status != statusPassed {
+			switch {
+			case ev.RequestFindings > 0 && ev.RedactedFindings == ev.RequestFindings:
+				fl.status = statusRedacted
+			case ev.RequestFindings > 0:
+				fl.status = statusMasked
+			case ev.ObservedFindings > 0:
+				fl.status = statusObserved
+			default:
+				fl.status = statusClean
+			}
 		}
 		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)
 	}
@@ -66,7 +74,7 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 		return
 	}
 	p := fl.policy()
-	ev := engine.Event{Schema: engine.EventSchema, Revision: p.Revision(), Mode: p.Mode(),
+	ev := engine.Event{Schema: engine.EventSchema, Revision: p.Revision(),
 		At: time.Now(), Kind: engine.EventFinish, Stage: "admission", Reason: fl.reason, Partial: fl.partial, Delivery: d, Correlation: fl.corr}
 	ev.Timing.Processing = fl.processing
 	if fl.requestSize != nil {
