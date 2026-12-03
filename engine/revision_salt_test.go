@@ -42,12 +42,11 @@ func TestRevisionSaltEmptyMatchesLegacyRevision(t *testing.T) {
 		spec.IgnoreExceptions = ignore
 		legacy := struct {
 			IgnoreExceptions bool `json:",omitempty"`
-			Mode             engine.Mode
 			Failure          engine.FailurePolicy
 			Budget           engine.BudgetPolicy
 			Capture          engine.CapturePolicy
 			Creds            engine.CredentialPolicy
-		}{ignore, engine.MaskMode, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
+		}{ignore, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
 		base, err := ruleset.Compile(ruleset.Input{Builtins: spec.Builtins, Layers: []catalog.LayerFile{{Name: spec.Layers[0].Name, Data: spec.Layers[0].YAML}}, IgnoreExceptions: ignore, Bound: []any{legacy}})
 		if err != nil {
 			t.Fatal(err)

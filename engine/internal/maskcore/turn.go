@@ -266,16 +266,6 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 	t.Occurrences = append(t.Occurrences, hits...)
 }
 
-// Observe scans a private turn. Returned matches describe the proposed mask,
-// and leave the caller's pair ownership and applied occurrences untouched.
-func (t *Turn) Observe(ctx context.Context, engine *detect.Engine, format domain.WireFormat, body []byte) ([]domain.Occurrence, []domain.Shadowed, error) {
-	stage := *t
-	stage.Occurrences, stage.Shadowed = nil, nil
-	stage.Cache, stage.pending = nil, nil
-	_, err := stage.Mask(ctx, engine, domain.Mask, format, body)
-	return stage.Occurrences, stage.Shadowed, err
-}
-
 // ObserveRules runs the rules in observe mode over the original request. It
 // changes neither the request, nor the pairs, nor the applied occurrences, and
 // spends its own budget: a rule on trial can never reject or delay-fail traffic.

@@ -147,15 +147,16 @@ type Event struct {
 	InstanceID                        string
 	Correlation                       Correlation
 	Revision                          Revision
-	Mode                              Mode
-	RequestAction                     RequestAction // Distinguishes protected from explicitly observed traffic.
+	RequestAction                     RequestAction // Reject or ForwardProtected.
 	At                                time.Time
 	Kind, Stage, Reason               string
 	Coverage                          Coverage
 	Timing                            Timing
 	Findings                          []Finding
 	Shadowed                          []Shadowed // At most CapturePolicy.MaxFindings entries; counts remain untruncated.
-	RequestFindings, ObservedFindings uint64     // Totals before capture truncation.
+	RequestFindings                   uint64     // Totals before capture truncation.
+	RedactedFindings                  uint64     // Untruncated count of request occurrences whose rule redacts.
+	ObservedFindings                  uint64     // Totals before capture truncation.
 	ResponseFindings                  uint64     // Restorations before capture truncation and delivery filtering.
 	ShadowedTruncated                 bool
 	Capture                           *Capture
