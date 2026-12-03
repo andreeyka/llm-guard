@@ -389,7 +389,7 @@ func TestProxyRuleEditWaitsForEnginePublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ctl.Current() != before || a.bundle() != nil && a.bundle() != before || head.Policy.RuleOverrides["email"] == "disabled" {
+	if ctl.Current().DefaultPolicy != before.DefaultPolicy || ctl.Current().Version != head.Version || a.bundle() != nil && a.bundle() != before || head.Policy.RuleOverrides["email"] == "disabled" {
 		t.Fatal("failed publication advanced the policy")
 	}
 }
