@@ -37,7 +37,7 @@ var providerCredentials = map[domain.WireFormat][]credentialPath{
 // nestedRequests declares request envelopes once for both traversal and
 // credential discovery. True denotes a list of requests.
 var nestedRequests = map[domain.WireFormat]map[string]bool{
-	domain.WireFormatGemini: {"generateContentRequest|generate_content_request": false, "requests": true},
+	domain.WireFormatGemini: {"generateContentRequest|generate_content_request": false, "request": false, "requests": true},
 }
 
 func nestedMember(format domain.WireFormat, key string) (bool, bool) {

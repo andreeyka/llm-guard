@@ -1208,6 +1208,7 @@ HTTPS-вебхук может находиться и в частной сети
 | ChatGPT (вход в Codex через аккаунт, в том числе ChatGPT Gov) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/*`, `record`, `runtime`, `plugins`, memories, аналитика, `api.chatgpt.com` turn-costs, OTLP на `ab.chatgpt.com`) как JSON-документы; остальной веб ChatGPT — отказ |
 | Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики, отзывы и вызовы аккаунта Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`, `oauth/*`, onboarding, `privacy-consents`) как JSON-документы |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
+| Google Antigravity (AGY / Cloud Code `v1internal`: `cloudcode-pa`, `daily-cloudcode-pa`, `daily-cloudcode-pa.sandbox`) | `v1internal:generateContent`, `v1internal:streamGenerateContent`, `v1internal:countTokens` (в обёртках `request`/`response`); метрики (`recordCodeAssistMetrics`, `recordClientEvent`) и служебные RPC (`loadCodeAssist`, `onboardUser`, `fetchAvailableModels`, `*CodeAssistGlobalUserSetting`) как JSON-документы |
 | Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
 | DeepSeek | Chat Completions, FIM (`/beta/completions`), Anthropic-совместимый Messages |
@@ -1248,7 +1249,7 @@ JSON-объект или JSON-массив без протокола модел�
 Поле `stream: true` у записи `endpoints` или `compatible` объявляет потоковый
 ответ независимо от поля `stream` в JSON-запросе. По умолчанию оно равно
 `false`; тогда потоковый режим включает `"stream": true` в теле. Встроенные
-операции Gemini/Vertex `:streamGenerateContent` и Vertex Claude
+операции Gemini/Vertex/Antigravity `:streamGenerateContent` и Vertex Claude
 `:streamRawPredict` уже размечены. Для собственных потоковых операций
 добавьте `stream: true`: суффикс пути сам по себе потоковый режим не включает.
 

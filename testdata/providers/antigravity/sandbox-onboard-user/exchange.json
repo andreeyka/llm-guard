@@ -1,0 +1,20 @@
+{
+  "id": "antigravity-sandbox-onboard-user",
+  "url": "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:onboardUser",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "tierId": "standard",
+        "metadata": {
+          "email": "ada@lab.test"
+        }
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

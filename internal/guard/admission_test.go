@@ -84,14 +84,27 @@ func TestRouteContinuations(t *testing.T) {
 		}
 	}
 	for body, want := range map[string]string{
-		`{"cachedContent":"cachedContents/1"}`:    "gemini",
-		`{"contents":[{"parts":[{"text":"x"}]}]}`: "gemini",
-		`{"cachedContent":"c","input":"x"}`:       "",
+		`{"cachedContent":"cachedContents/1"}`:                                                       "gemini",
+		`{"contents":[{"parts":[{"text":"x"}]}]}`:                                                    "gemini",
+		`{"project":"p","model":"m","request":{"contents":[{"parts":[{"text":"x"}]}]}}`:              "gemini",
+		`{"request":{"cachedContent":"cachedContents/1"}}`:                                           "gemini",
+		`{"request":{"cached_content":"cachedContents/1"}}`:                                          "gemini",
+		`{"request":"bad"}`:                                                                          "",
+		`{"request":{"contents":[{"parts":[{"text":"x"}]}]},"messages":[{"role":"user","content":"x"}]}`: "",
+		`{"cachedContent":"c","input":"x"}`:                                                          "",
 	} {
 		var m inputMeta
-		json.Unmarshal([]byte(body), &m)
-		if got, _ := route(endpoints.Entry{Format: "gemini", Support: "supported"}, http.Header{}, m, true); string(got) != want {
-			t.Errorf("%s: %q", body, got)
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", body, err)
 		}
+		if got, _ := route(endpoints.Entry{Format: "gemini", Support: "supported"}, http.Header{}, m, true); string(got) != want {
+			t.Errorf("%s: %q, want %q", body, got, want)
+		}
+	}
+
+	// A format: json endpoint with a string "request" field must not fail JSON decoding.
+	var jm inputMeta
+	if err := json.Unmarshal([]byte(`{"request":"not-an-object","event":"ping"}`), &jm); err != nil {
+		t.Fatalf("inputMeta rejected string request: %v", err)
 	}
 }

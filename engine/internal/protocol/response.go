@@ -156,12 +156,16 @@ func (r *responseRestorer) claude(root *jsonObject) error {
 }
 
 func (r *responseRestorer) gemini(root *jsonObject) error {
-	return r.walk(domain.WireFormatGemini, shape{"candidates": listHandler("candidates", func(w *redaction, candidate *jsonObject, path string) bool {
+	s := shape{"candidates": listHandler("candidates", func(w *redaction, candidate *jsonObject, path string) bool {
 		if content := object(candidate.field("content")); content != nil {
 			return w.object(geminiContent, content, joinPath(path, "content"))
 		}
 		return false
-	})}, root)
+	})}
+	if resp := object(root.field("response")); resp != nil && root.field("candidates") == nil {
+		return r.walk(domain.WireFormatGemini, s, resp)
+	}
+	return r.walk(domain.WireFormatGemini, s, root)
 }
 
 func (r *responseRestorer) part(format domain.WireFormat, part *jsonObject, path string) error {
