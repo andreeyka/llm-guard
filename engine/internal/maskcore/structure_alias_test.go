@@ -12,7 +12,7 @@ import (
 
 func TestBoxSharingAnIssuedPointIsMaskedWhole(t *testing.T) {
 	eng := testEngine(t)
-	parent := Turn{}
+	parent := Turn{Masks: builtinMasks(t)}
 	out, err := parent.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIChat, []byte(`{"point":{"lat":55.7558,"lon":37.6173}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -32,14 +32,14 @@ func TestBoxSharingAnIssuedPointIsMaskedWhole(t *testing.T) {
 				west, south, east, north = lon-0.001, lat-0.001, lon, lat
 			}
 			body := []byte(fmt.Sprintf(`{"box":{"type":"Feature","bbox":[%g,%g,%g,%g]}}`, west, south, east, north))
-			child := Turn{Snapshot: parent.Snapshot}
+			child := Turn{Snapshot: parent.Snapshot, Masks: parent.Masks}
 			masked, err := child.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIChat, body)
 			if err != nil || len(child.Occurrences) != 4 {
 				t.Fatalf("box: %s, hits %d, %v", masked, len(child.Occurrences), err)
 			}
 		})
 	}
-	child := Turn{Snapshot: parent.Snapshot}
+	child := Turn{Snapshot: parent.Snapshot, Masks: parent.Masks}
 	unchanged, err := child.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIChat, out)
 	if err != nil || string(unchanged) != string(out) || len(child.Occurrences) != 0 {
 		t.Fatalf("issued point changed: %s, %v", unchanged, err)

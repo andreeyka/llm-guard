@@ -12,10 +12,7 @@ func expire(p *RuntimePolicy, now time.Time) []string {
 	g := &p.GlobalMode
 	if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
 		g.Mode = g.RestoreMode
-		if g.RestoreStyle != "" {
-			g.MaskStyle = g.RestoreStyle
-		}
-		g.ExpiresAt, g.RestoreMode, g.RestoreStyle = nil, "", ""
+		g.ExpiresAt, g.RestoreMode = nil, ""
 		reverted = append(reverted, "global_mode")
 	}
 	for _, o := range []struct {
@@ -35,6 +32,23 @@ func expire(p *RuntimePolicy, now time.Time) []string {
 			reverted = append(reverted, o.name+"."+key)
 		}
 	}
+	for _, o := range []struct {
+		name string
+		m    map[string]MaskOverride
+	}{{"group_masks", p.GroupMasks}, {"rule_masks", p.RuleMasks}} {
+		for _, key := range sortedKeys(o.m) {
+			ov := o.m[key]
+			if ov.ExpiresAt == nil || now.Before(*ov.ExpiresAt) {
+				continue
+			}
+			if ov.RestoreMaskMode == "" {
+				delete(o.m, key)
+			} else {
+				o.m[key] = MaskOverride{MaskMode: ov.RestoreMaskMode}
+			}
+			reverted = append(reverted, o.name+"."+key)
+		}
+	}
 	return reverted
 }
 
@@ -50,6 +64,11 @@ func NextExpiry(p RuntimePolicy) *time.Time {
 	}
 	consider(p.GlobalMode.ExpiresAt)
 	for _, m := range []map[string]ActionOverride{p.GroupOverrides, p.RuleOverrides} {
+		for _, ov := range m {
+			consider(ov.ExpiresAt)
+		}
+	}
+	for _, m := range []map[string]MaskOverride{p.GroupMasks, p.RuleMasks} {
 		for _, ov := range m {
 			consider(ov.ExpiresAt)
 		}

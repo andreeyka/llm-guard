@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/netip"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -44,9 +43,11 @@ type EgressConfig struct {
 // console owns these settings (policy.db) and the file no longer changes
 // them: edit them in the console or with policy import.
 type Bootstrap struct {
-	Mode        string `yaml:"mode"`         // mask (default) | redact | observe
-	MaskStyle   string `yaml:"mask_style"`   // classic (default) | aliases
-	AliasDomain string `yaml:"alias_domain"` // DNS suffix of fictional domains
+	Mode string `yaml:"mode"` // mask (default) | redact | observe
+	// GroupMasks seeds the mask mode of groups, rule-sets or "*":
+	// token | alias | redact. {"*": alias} masks every rule that has an
+	// alias source with fictional values of the same kind.
+	GroupMasks map[string]string `yaml:"group_masks"`
 	// OnUnsupported is block (default) or pass: whether a request that
 	// cannot be masked is refused or forwarded unmasked.
 	OnUnsupported string `yaml:"on_unsupported"`
@@ -104,18 +105,9 @@ const (
 	FileOperationsAllow = "allow"
 )
 
-// Values of mask_style. Classic replaces text with markers, aliases with
-// fictional values of the same kind where a generator exists.
-const (
-	MaskStyleClassic = policystore.StyleClassic
-	MaskStyleAliases = policystore.StyleAliases
-)
-
-var maskDomainPattern = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
-
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", MaxBodyBytes: 32 << 20, CADir: ".llm-guard-ca", DataDir: ".llm-guard",
-		Bootstrap: Bootstrap{Mode: "mask", MaskStyle: MaskStyleClassic, OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock}}
+		Bootstrap: Bootstrap{Mode: "mask", OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock}}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -144,16 +136,6 @@ func Read(r io.Reader) (Config, error) {
 		return c, err
 	}
 	b := &c.Bootstrap
-	if b.MaskStyle != MaskStyleClassic && b.MaskStyle != MaskStyleAliases {
-		return c, errors.New("bootstrap.mask_style must be classic or aliases")
-	}
-	if b.MaskStyle == MaskStyleAliases && b.Mode != "mask" {
-		return c, errors.New("bootstrap.mask_style aliases requires bootstrap.mode: mask")
-	}
-	b.AliasDomain = strings.ToLower(b.AliasDomain)
-	if b.AliasDomain != "" && (len(b.AliasDomain) > 200 || !maskDomainPattern.MatchString(b.AliasDomain)) {
-		return c, errors.New("bootstrap.alias_domain must be a DNS suffix such as aliases.example.am")
-	}
 	if err := c.Work.validate(); err != nil {
 		return c, err
 	}
@@ -171,6 +153,11 @@ func Read(r io.Reader) (Config, error) {
 	}
 	if b.Mode != "mask" && b.Mode != "redact" && b.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
 		return c, errors.New("invalid bootstrap mode, size, ttl, ca_dir, data_dir or on_unsupported policy")
+	}
+	for group, mode := range b.GroupMasks {
+		if !policystore.ValidMaskMode(mode) {
+			return c, fmt.Errorf("bootstrap.group_masks.%s must be token, alias or redact", group)
+		}
 	}
 	if b.ProviderCredentials != "allow" && b.ProviderCredentials != "block" {
 		return c, errors.New("bootstrap.provider_credentials must be allow or block")

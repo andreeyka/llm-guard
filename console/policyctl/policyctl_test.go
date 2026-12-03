@@ -18,7 +18,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-const fixture = `version: 3
+const fixture = `version: 4
 rules:
   - id: acme_token
     group: acme-keys
@@ -120,8 +120,8 @@ func TestOpenFailsClosed(t *testing.T) {
 func TestBootstrapAndCatalog(t *testing.T) {
 	ctl, _ := open(t, mitm)
 	b := ctl.Current()
-	if b.Revision != 1 || b.Mode != "mask" || b.MaskStyle != "classic" || len(b.Policy.RuleSets) != 1 {
-		t.Fatalf("bundle = rev %d mode %s/%s sets %d", b.Revision, b.Mode, b.MaskStyle, len(b.Policy.RuleSets))
+	if b.Revision != 1 || b.Mode != "mask" || len(b.Policy.RuleSets) != 1 {
+		t.Fatalf("bundle = rev %d mode %s sets %d", b.Revision, b.Mode, len(b.Policy.RuleSets))
 	}
 	cat := ctl.Catalog(map[string]int64{"acme_token": 3})
 	if len(cat.Rules) != 2 || len(cat.Groups) != 2 {
@@ -200,7 +200,7 @@ func TestModeTTLAndPublisher(t *testing.T) {
 		published = append(published, b)
 		return nil
 	})
-	v, err := ctl.SetMode(ctx, ch(ctl), "observe", "", "", 600)
+	v, err := ctl.SetMode(ctx, ch(ctl), "observe", 600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,13 +214,13 @@ func TestModeTTLAndPublisher(t *testing.T) {
 	if err := ctl.ExpireDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if b := ctl.Current(); b.Mode != "mask" || b.MaskStyle != "classic" || len(published) != 2 {
-		t.Fatalf("after expiry: %s/%s, %d publications", b.Mode, b.MaskStyle, len(published))
+	if b := ctl.Current(); b.Mode != "mask" || len(published) != 2 {
+		t.Fatalf("after expiry: %s, %d publications", b.Mode, len(published))
 	}
 	// A failing publisher keeps the bundle and reverts the store.
 	ctl.SetPublisher(func(context.Context, *policyctl.CompiledBundle) error { return errors.New("host refused") })
 	before := ctl.Current()
-	if _, err := ctl.SetMode(ctx, ch(ctl), "redact", "", "", 0); err == nil {
+	if _, err := ctl.SetMode(ctx, ch(ctl), "redact", 0); err == nil {
 		t.Fatal("a refused publication succeeded")
 	}
 	if ctl.Current() != before {
@@ -324,7 +324,8 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 	if !res.Valid || len(res.ExampleResults) != 2 || !res.ExampleResults[0].Passed || !res.ExampleResults[1].Passed {
 		t.Fatalf("preview = %+v", res)
 	}
-	if len(res.Playground.RuleFindings) != 1 || res.Playground.RuleFindings[0].Text != "zeta_ABCDEFGH12345678" || res.Playground.RuleFindings[0].ClassicMask == "" {
+	if len(res.Playground.RuleFindings) != 1 || res.Playground.RuleFindings[0].Text != "zeta_ABCDEFGH12345678" || res.Playground.RuleFindings[0].Mask == "" ||
+		res.Playground.RuleFindings[0].MaskMode != "token" {
 		t.Fatalf("rule findings = %+v", res.Playground.RuleFindings)
 	}
 	if len(res.Playground.CatalogFindings) != 2 {

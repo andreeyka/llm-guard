@@ -2,6 +2,7 @@ package maskcore
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"strings"
 	"testing"
 
@@ -35,8 +36,8 @@ func rulesFrom(t *testing.T, exceptions []catalog.Exception, keep func(*catalog.
 func TestArgumentFieldRules(t *testing.T) {
 	const args = `{"username":"ivan","city":"Сосновск","timezone":"PST","other":"ivan","metadata":{"comment":"PST" }}`
 	body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"ivan","input":` + args + `}]}]}`
-	for _, style := range []Style{{}, {Aliases: true}} {
-		tr := Turn{Style: style}
+	for _, style := range []*alias.Set{builtinMasks(t), aliasMasks(t)} {
+		tr := Turn{Masks: style}
 		out, err := tr.Mask(t.Context(), testEngine(t), domain.Mask, domain.WireFormatClaude, []byte(body))
 		if err != nil || len(tr.Occurrences) != 3 || !strings.Contains(string(out), `"name":"ivan"`) || !strings.Contains(string(out), `"other":"ivan","metadata":{"comment":"PST" }`) {
 			t.Fatalf("%+v masked: %s, %d hits, %v", style, out, len(tr.Occurrences), err)
@@ -59,7 +60,7 @@ func TestArgumentFieldRules(t *testing.T) {
 	}
 	// The member name is the only context: without the field rules the values pass.
 	withoutFields := rulesFrom(t, nil, func(r *catalog.Rule) bool { return r.Field == nil })
-	tr := Turn{Style: Style{Aliases: true}}
+	tr := Turn{Masks: aliasMasks(t)}
 	out, err := tr.Mask(t.Context(), withoutFields, domain.Mask, domain.WireFormatClaude, []byte(body))
 	if err != nil || string(out) != body {
 		t.Fatalf("a text rule read a field value: %s, %v", out, err)
@@ -70,7 +71,7 @@ func TestFieldRulesInEncodedToolArguments(t *testing.T) {
 	args := `{"nested":{"city":"New Castle","user":"log.in-7","tz":"PST"},"text":"PST"}`
 	quoted, _ := json.Marshal(args)
 	body := `{"input":[{"type":"function_call","arguments":` + string(quoted) + `}]}`
-	tr := Turn{Style: Style{Aliases: true}}
+	tr := Turn{Masks: aliasMasks(t)}
 	out, err := tr.Mask(t.Context(), testEngine(t), domain.Mask, domain.WireFormatOpenAIResponses, []byte(body))
 	if err != nil || len(tr.Occurrences) != 3 || strings.Contains(string(out), "New Castle") || strings.Contains(string(out), "log.in-7") {
 		t.Fatalf("masked: %s, %d hits, %v", out, len(tr.Occurrences), err)
@@ -137,7 +138,7 @@ func TestFieldRulePolicy(t *testing.T) {
 	})
 	const body = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"f","input":{"user":"ivan","tz":"PST","public":{"user":"GUEST","tz":"EST"},"excluded":{"user":"anna","tz":"CET"}}}]}]}`
 	for _, endpoint := range []string{"claude", "compatible"} {
-		tr := Turn{Style: Style{Aliases: true}, Endpoint: endpoint}
+		tr := Turn{Masks: aliasMasks(t), Endpoint: endpoint}
 		out, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatClaude, []byte(body))
 		if err != nil {
 			t.Fatal(err)
@@ -204,7 +205,7 @@ func TestObserveRulesSkipsInheritedAliasesInTextAndToolArguments(t *testing.T) {
 		r.ID, r.Action = "username_trial", domain.Observe
 		return true
 	})
-	parent := Turn{Style: Style{Aliases: true}}
+	parent := Turn{Masks: aliasMasks(t)}
 	format := domain.WireFormatClaude
 	_, err := parent.Mask(t.Context(), engine, domain.Mask, format, []byte(`{"messages":[{"role":"user","content":"username=ivan"}]}`))
 	if err != nil || len(parent.Occurrences) != 1 {
@@ -212,7 +213,7 @@ func TestObserveRulesSkipsInheritedAliasesInTextAndToolArguments(t *testing.T) {
 	}
 	name := string(parent.Occurrences[0].Replacement)
 	body := `{"messages":[{"role":"assistant","content":[{"type":"text","text":"username=` + name + `"},{"type":"tool_use","name":"f","input":{"user":"` + name + `","fresh":{"user":"anna"}}}]}]}`
-	child := Turn{Style: Style{Aliases: true}, Snapshot: parent.Snapshot}
+	child := Turn{Masks: aliasMasks(t), Snapshot: parent.Snapshot}
 	_, err = child.Mask(t.Context(), engine, domain.Mask, format, []byte(body))
 	if err != nil || len(child.Occurrences) != 1 || child.Occurrences[0].Original.Reveal() != "anna" {
 		t.Fatalf("follow-up mask: %+v, %v", child.Occurrences, err)

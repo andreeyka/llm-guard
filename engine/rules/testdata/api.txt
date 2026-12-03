@@ -17,26 +17,42 @@ const CategorySecrets Category = "SECRETS"
 const CheckAssignmentValue CheckID = "assignment_value"
 const ConfigErrorDuplicateRule ConfigErrorKind = "duplicate_rule"
 const ConfigErrorExample ConfigErrorKind = "example_failed"
+const ConfigErrorInvalidDataset ConfigErrorKind = "invalid_dataset"
 const ConfigErrorInvalidGroup ConfigErrorKind = "invalid_mask_group"
 const ConfigErrorInvalidLayout ConfigErrorKind = "invalid_layout"
+const ConfigErrorInvalidMask ConfigErrorKind = "invalid_mask"
 const ConfigErrorInvalidRegex ConfigErrorKind = "invalid_regex"
 const ConfigErrorInvalidRule ConfigErrorKind = "invalid_rule"
 const ConfigErrorInvalidScope ConfigErrorKind = "invalid_scope"
 const ConfigErrorInvalidVersion ConfigErrorKind = "invalid_version"
 const ConfigErrorInvalidYAML ConfigErrorKind = "invalid_yaml"
 const ConfigErrorMissingRule ConfigErrorKind = "missing_rule"
+const ConfigErrorUnknownDataset ConfigErrorKind = "unknown_dataset"
 const ConfigErrorUnknownFlag ConfigErrorKind = "unknown_regex_flag"
 const ConfigErrorUnknownValidator ConfigErrorKind = "unknown_validator"
 const ConfigErrorUnknownWordlist ConfigErrorKind = "unknown_wordlist"
 const ConsoleFile string = "console-rules.yaml"
 const Disabled RuleAction = "disabled"
 const Enforce RuleAction = "enforce"
+const GeneratorBBox GeneratorID = "bbox"
+const GeneratorCoordinates GeneratorID = "coordinates"
+const GeneratorDomain GeneratorID = "domain"
+const GeneratorEmail GeneratorID = "email"
+const GeneratorIPv4 GeneratorID = "ipv4"
+const GeneratorIPv6 GeneratorID = "ipv6"
+const GeneratorPhone GeneratorID = "phone"
+const GeneratorTimezone GeneratorID = "timezone"
+const GeneratorURI GeneratorID = "uri"
+const GeneratorUsername GeneratorID = "username"
 const GeoBox Structure = "geo_bbox"
 const GeoPoint Structure = "geo_point"
 const KeywordBoth KeywordBoundary = "both"
 const KeywordLeading KeywordBoundary = "leading"
 const KeywordNone KeywordBoundary = "none"
 const KeywordTrailing KeywordBoundary = "trailing"
+const MaskAlias MaskMode = "alias"
+const MaskRedact MaskMode = "redact"
+const MaskToken MaskMode = "token"
 const MaxPriority int = 1000
 const MergeAuto MergePolicy = "auto"
 const MergeDefault MergePolicy = ""
@@ -52,11 +68,18 @@ const TierGeneric PriorityTier = "generic"
 const TierInferred PriorityTier = ""
 const TierStructured PriorityTier = "structured"
 const TierVendor PriorityTier = "vendor"
-const Version int = 3
+const Version int = 4
+field AliasSource.Generator GeneratorID `yaml:"generator,omitempty" json:"generator,omitempty"`
+field AliasSource.Params map[string]string `yaml:"params,omitempty" json:"params,omitempty"`
+field AliasSource.Pool string `yaml:"pool,omitempty" json:"pool,omitempty"`
+field AliasSource.Source string `yaml:"source,omitempty" json:"source,omitempty"`
 field AssignmentValue.MaxWidth int `yaml:"max_width" json:"max_width"`
 field AssignmentValue.MinWidth int `yaml:"min_width" json:"min_width"`
+field Catalog.Datasets map[string]*Dataset
 field Catalog.Exceptions []Exception
 field Catalog.Expires map[RuleID]time.Time
+field Catalog.GroupExpires map[string]time.Time
+field Catalog.Groups map[string]GroupOverride
 field Catalog.Orphans []RuleID
 field Catalog.Rules []Rule
 field Catalog.Sources map[RuleID]Source
@@ -67,6 +90,20 @@ field ConfigError.Detail string
 field ConfigError.Field string
 field ConfigError.Kind ConfigErrorKind
 field ConfigError.RuleID RuleID
+field Dataset.Arity int `yaml:"arity" json:"arity"`
+field Dataset.CaseVariants bool `yaml:"case_variants,omitempty" json:"case_variants,omitempty"`
+field Dataset.Entries []DatasetEntry `yaml:"entries" json:"entries"`
+field Dataset.Guess []string `yaml:"guess,omitempty" json:"guess,omitempty"`
+field Dataset.SlotHints map[string]int `yaml:"slot_hints,omitempty" json:"slot_hints,omitempty"`
+field Dataset.Templates map[string][]string `yaml:"templates,omitempty" json:"templates,omitempty"`
+field Dataset.Translit map[string]string `yaml:"translit,omitempty" json:"translit,omitempty"`
+field DatasetEntry.Forms []string `yaml:"forms,omitempty" json:"forms,omitempty"`
+field DatasetEntry.Stem string `yaml:"stem,omitempty" json:"stem,omitempty"`
+field DatasetEntry.Stems []string `yaml:"stems,omitempty" json:"stems,omitempty"`
+field DatasetEntry.Template string `yaml:"template,omitempty" json:"template,omitempty"`
+field DatasetTable.Arity int
+field DatasetTable.ID string
+field Document.Datasets map[string]*Dataset `yaml:"datasets,omitempty" json:"datasets,omitempty"`
 field Document.Rules []Rule `yaml:"rules" json:"rules"`
 field Document.Version int `yaml:"version" json:"version"`
 field Document.Wordlists map[string][]string `yaml:"wordlists,omitempty" json:"wordlists,omitempty"`
@@ -81,6 +118,10 @@ field FieldPolicy.Allow []string `yaml:"allow,omitempty" json:"allow,omitempty"`
 field FieldPolicy.Type EntityType `yaml:"type" json:"type"`
 field FieldSelector.Keys []string `yaml:"keys,omitempty" json:"keys,omitempty"`
 field FieldSelector.Structure Structure `yaml:"structure,omitempty" json:"structure,omitempty"`
+field GroupOverride.Action RuleAction `json:"action,omitempty"`
+field GroupOverride.Expires *time.Time `json:"expires,omitempty"`
+field GroupOverride.ID string `json:"id"`
+field GroupOverride.MaskMode MaskMode `json:"mask_mode,omitempty"`
 field Hide.Capture Capture `yaml:"capture" json:"capture"`
 field Hide.Type EntityType `yaml:"type" json:"type"`
 field Input.Bound []any
@@ -106,6 +147,11 @@ field Layout.Value Capture `yaml:"value" json:"value"`
 field LayoutPart.Hide *Hide `yaml:"hide,omitempty" json:"hide,omitempty"`
 field LayoutPart.Keep *KeepCapture `yaml:"keep_capture,omitempty" json:"keep_capture,omitempty"`
 field LayoutPart.Literal *Literal `yaml:"literal,omitempty" json:"literal,omitempty"`
+field Lexeme.Entry uint32
+field Lexeme.Slot uint8
+field MaskSpec.AliasSource AliasSource `yaml:",inline"`
+field MaskSpec.Mode MaskMode `yaml:"mode,omitempty" json:"mode,omitempty"`
+field MaskSpec.Types map[EntityType]AliasSource `yaml:"types,omitempty" json:"types,omitempty"`
 field Rule.Action RuleAction `yaml:"action" json:"action"`
 field Rule.Allowlist []string `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
 field Rule.Banlist []string `yaml:"banlist,omitempty" json:"banlist,omitempty"`
@@ -122,12 +168,15 @@ field Rule.Group string `yaml:"group,omitempty" json:"group,omitempty"`
 field Rule.ID RuleID `yaml:"id" json:"id"`
 field Rule.Keywords []Keyword `yaml:"keywords,omitempty" json:"keywords,omitempty"`
 field Rule.Layout Layout `yaml:"layout" json:"layout"`
+field Rule.Lexicon string `yaml:"lexicon,omitempty" json:"lexicon,omitempty"`
+field Rule.Mask *MaskSpec `yaml:"mask,omitempty" json:"mask,omitempty"`
 field Rule.MaxInputRunes int `yaml:"max_input_runes,omitempty" json:"max_input_runes,omitempty"`
 field Rule.Merge MergePolicy `yaml:"merge,omitempty" json:"merge,omitempty"`
 field Rule.MinEntropy float64 `yaml:"min_entropy,omitempty" json:"min_entropy,omitempty"`
 field Rule.MinLength int `yaml:"min_length,omitempty" json:"min_length,omitempty"`
 field Rule.NegativeKeywords []string `yaml:"negative_keywords,omitempty" json:"negative_keywords,omitempty"`
-field Rule.Pattern string `yaml:"pattern" json:"pattern"`
+field Rule.NotPrecededBy string `yaml:"not_preceded_by,omitempty" json:"not_preceded_by,omitempty"`
+field Rule.Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 field Rule.Priority int `yaml:"priority,omitempty" json:"priority,omitempty"`
 field Rule.Scope Scope `yaml:"scope,omitempty" json:"scope,omitzero"`
 field Rule.Specificity Specificity `yaml:"specificity,omitempty" json:"specificity,omitempty"`
@@ -142,6 +191,7 @@ field Scope.Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 field Set.Below Catalog
 field Set.Catalog Catalog
 field Set.Configured map[RuleID]RuleAction
+field Set.ConfiguredMask map[RuleID]MaskMode
 field Set.ExceptionsYAML string
 field Set.Expires map[RuleID]time.Time
 field Set.Orphans []RuleID
@@ -160,8 +210,10 @@ func DecodeRule([]uint8) (Rule, error)
 func DecodeStrictDocument([]uint8, *T) error
 func Diff(Rule, Rule) (*yaml.Node, error)
 func ExpandWordlists(Rule, map[string][]string) (Rule, error)
+func Generators() []GeneratorID
 func Load() (Catalog, error)
 func LoadLayers(fs.FS, fs.FS) (Catalog, error)
+func MaskModes() []MaskMode
 func PreserveMultilineText(*yaml.Node)
 func ReadLayers(fs.FS, ...string) ([]LayerFile, error)
 func RuleVersion(string) string
@@ -169,14 +221,28 @@ func Validate(Catalog) error
 method (*Catalog) Apply(LayerFile) error
 method (*Check) UnmarshalYAML(*yaml.Node) error
 method (*ConfigError) Error() string
+method (*Dataset) Table() *DatasetTable
+method (*DatasetTable) CaseVariants() bool
+method (*DatasetTable) Entry(int) []string
+method (*DatasetTable) Forms(func(string, Lexeme) bool)
+method (*DatasetTable) Hint(string) (int, bool)
+method (*DatasetTable) Len() int
+method (*DatasetTable) Lookup(string) (Lexeme, bool)
+method (*DatasetTable) Paradigm(string) ([]string, int)
+method (*DatasetTable) Shape(int) string
+method (*DatasetTable) Transliterate(string) string
 method (*LayerError) Error() string
 method (*LayerError) Unwrap() error
+method (*MaskSpec) AliasCapable() bool
+method (*MaskSpec) General() (AliasSource, bool)
+method (*MaskSpec) SourceFor(EntityType) (AliasSource, bool)
 method (*Set) Base(RuleID) (Rule, bool)
 method (*Set) Rule(RuleID) (Rule, bool)
 method (Boundary) Description() string
 method (Catalog) Clone() Catalog
 method (Catalog) EffectiveYAML() (map[RuleID]string, error)
 method (Catalog) Index(RuleID) int
+method (Catalog) WithDatasets(Rule) (Rule, error)
 method (Category) Description() string
 method (Category) Validate() error
 method (Check) MarshalYAML() (any, error)
@@ -188,20 +254,30 @@ method (EntityType) Validate() error
 method (Examples) MarshalYAML() (any, error)
 method (Exception) Compile(int) (*regexp.Regexp, error)
 method (Exception) MarshalYAML() (any, error)
+method (GeneratorID) Description() string
+method (GeneratorID) Params() []string
 method (KeywordBoundary) Description() string
+method (Lexeme) Found() bool
+method (MaskMode) Description() string
 method (MergePolicy) Description() string
 method (PriorityTier) Description() string
 method (PriorityTier) Rank() int
 method (RegexFlag) Description() string
+method (Rule) AcceptsMaskMode(MaskMode) bool
+method (Rule) Dataset(string) *DatasetTable
+method (Rule) DatasetRefs() []string
 method (Rule) EffectiveTier() PriorityTier
 method (Rule) EntityTypes() []EntityType
 method (Rule) HasWordlistRefs() bool
+method (Rule) MaskMode() MaskMode
 method (Rule) Validate() error
+method (Rule) WithMaskMode(MaskMode) Rule
 method (RuleAction) Description() string
 method (RuleAction) Validate() error
 method (Scope) IsZero() bool
 method (Specificity) Description() string
 method (Structure) Description() string
+type AliasSource struct
 type AssignmentValue struct
 type Boundary string
 type Capture string
@@ -212,12 +288,25 @@ type Check struct
 type CheckID string
 type ConfigError struct
 type ConfigErrorKind string
+type Dataset has unexported fields
+type Dataset struct
+type DatasetEntry struct
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable has unexported fields
+type DatasetTable struct
 type Document struct
 type EntityType string
 type Examples struct
 type Exception struct
 type FieldPolicy struct
 type FieldSelector struct
+type GeneratorID string
+type GroupOverride struct
 type Hide struct
 type Input struct
 type KeepCapture struct
@@ -227,10 +316,14 @@ type LayerError struct
 type LayerFile struct
 type Layout struct
 type LayoutPart struct
+type Lexeme struct
 type Literal string
+type MaskMode string
+type MaskSpec struct
 type MergePolicy string
 type PriorityTier string
 type RegexFlag string
+type Rule has unexported fields
 type Rule struct
 type RuleAction string
 type RuleID string

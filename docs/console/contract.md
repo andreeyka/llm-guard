@@ -95,10 +95,11 @@
 
 | Поле | Что |
 |---|---|
-| `global_mode` | `mode` (`mask`/`redact`/`observe`), `mask_style` (`classic`/`aliases`), `alias_domain`; временное переключение — `expires_at` с `restore_mode`/`restore_style` |
+| `global_mode` | `mode` (`mask`/`redact`/`observe`); временное переключение — `expires_at` с `restore_mode` |
+| `group_masks`, `rule_masks` | `{id: {mask_mode: token\|alias\|redact, expires_at?, restore_mask_mode?}}`; ключ `group_masks` — группа, rule-set или `*`. Слои: режим правила < `group_masks` профиля < политики < маршрута < `rule_masks`; `alias` группы достаётся только правилам с источником псевдонима |
 | `security` | `provider_credentials` (`allow`/`block`), `on_unsupported` (`block`/`pass`), `file_operations` (`block`/`allow`), `observe_strict`, `audit_required` |
 | `active_profile_id`, `profiles` | профили; четыре встроенных только для чтения: `dev-code` (секреты в enforce, шумный PII прозы в observe), `corporate-pii` (всё в enforce, стиль `aliases`), `strict` (всё в enforce, `aliases`, блок учётных данных провайдера, строгий observe и обязательный аудит), `audit-only` (режим `observe`, всё в observe). Активация профиля применяет его режим, стиль и безопасность |
-| `routes` | `RoutePolicy{id, name, enabled, priority, match{endpoints, hosts, providers, models, operations, callers}, mode, mask_style, profile_id, group_actions}`; больший `priority` проверяется раньше |
+| `routes` | `RoutePolicy{id, name, enabled, priority, match{endpoints, hosts, providers, models, operations, callers}, mode, profile_id, group_actions, group_masks}`; больший `priority` проверяется раньше |
 | `group_overrides`, `rule_overrides` | `ActionOverride{action, expires_at, restore_action}` по ID группы (или `*`) и правила |
 | `custom_rules` | правила конструктора: метаданные (`id`, `group`, `title`, `category`, `action`, `tier`, `priority`, `tags`) и типизированный `recipe` одного из шести видов: `token_prefix`, `key_value`, `phrase_value`, `json_field`, `dictionary`, `custom_regex`. `CompileRecipe` детерминированно строит правило `version: 3` |
 | `exceptions` | `PolicyException{id, value | pattern, types, rules, endpoints, paths, note, enabled}` |
@@ -227,12 +228,25 @@ SQLite и атомарной публикацией бандла. Останов
 
 **Каталог и здоровье.** `rules.catalog` отдаёт группы
 (`CatalogGroup{id, title, category, ruleset_id, default_action,
-effective_action, override, counts, hits}`) и правила
+effective_action, override, counts, mask_mode, mask_override, mask_counts{token,
+alias, redact, alias_capable}, hits}`) и правила
 (`CatalogRule{…, tier, priority, ruleset_id, custom, default_action,
-effective_action, override, entity_types, has_examples, hits}`).
+effective_action, override, default_mask_mode, mask_mode, mask_modes,
+alias_capable, mask_override, entity_types, has_examples, hits}`).
 `rules.group_action` и `rules.action` ставят или снимают (`action: ""`)
-переопределение с необязательным TTL. `rules.health` — `engine.AuditCatalog`
-текущей политики по умолчанию (`include_disabled`, `run_cost`).
+переопределение с необязательным TTL; `rules.group_mask` и `rules.mask` — то же
+для режима маскирования (`mask_mode: token|alias|redact|""`); правило
+отклоняет режим, которого не поддерживает (`alias` без источника псевдонима).
+`rules.detail` (`rule`) — `RuleDetail`: запись каталога, группа, шаблон или
+`lexicon`, флаги, граница, проверки, `mask`, наборы данных (`DatasetInfo{name,
+use, arity, entries, preview}`) и словари, примеры и YAML правила.
+`rules.playground` (`sample`, `endpoint_id`, `path`, `key`, до четырёх `rules`)
+прогоняет текст через текущий каталог: находки с заменой в режиме своего
+правила, `masked` (что получит провайдер), `restored` (восстановленный ответ) и
+разбор названных правил отдельно (`shadowed`/`merged`/`type_mismatch`).
+`rules.health` — `engine.AuditCatalog` текущей политики по умолчанию
+(`include_disabled`, `run_cost`); ожидаемые уступки уровней — в `fallbacks` и
+`summary.fallback_count`, отдельно от предупреждений; `sample` — проба целиком.
 
 **Конструктор.** `builder.meta` — реестры (виды рецептов, категории, уровни,
 действия, границы, типы сущностей, проверки, флаги, наборы символов,
@@ -343,6 +357,10 @@ management) с аутентификацией `session`.
 | `GET rules` | `rules.catalog` | `PolicyService.Catalog` | — | read |
 | `PUT rules/group-action` | `rules.group_action` | `PolicyService.SetGroupAction` | — | read,edit |
 | `PUT rules/action` | `rules.action` | `PolicyService.SetRuleAction` | — | read,edit |
+| `PUT rules/group-mask` | `rules.group_mask` | `PolicyService.SetGroupMask` | — | read,edit |
+| `PUT rules/mask` | `rules.mask` | `PolicyService.SetRuleMask` | — | read,edit |
+| `GET rule-detail` | `rules.detail` | `PolicyService.RuleDetail` | `rule` | read |
+| `POST playground` | `rules.playground` | `PolicyService.Playground` | — | read |
 | `GET rules/health` | `rules.health` | `PolicyService.RulesHealth` | `include_disabled`, `run_cost` | read |
 | `GET builder/meta` | `builder.meta` | `PolicyService.BuilderMeta` | — | read |
 | `GET custom-rules` | `builder.list` | `PolicyService.CustomRules` | — | read |

@@ -143,9 +143,9 @@ func TestQuotedAxisMembersRoundTrip(t *testing.T) {
 }
 
 func TestCoordinatesBothProfilesAndSSE(t *testing.T) {
-	for _, style := range []string{"classic", "aliases"} {
-		t.Run(style, func(t *testing.T) {
-			a, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.MaskStyle = style })
+	for _, mode := range []string{"token", "alias"} {
+		t.Run(mode, func(t *testing.T) {
+			a, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.GroupMasks = map[string]string{"*": mode} })
 			const original = "N55°45.348′ E37°37.038′"
 			request, _ := json.Marshal(map[string]any{"stream": true, "messages": []map[string]string{{"role": "user", "content": original}}})
 			f := startTurn(a, "/v1/chat/completions", string(request))
@@ -154,7 +154,7 @@ func TestCoordinatesBothProfilesAndSSE(t *testing.T) {
 				t.Fatal(string(f.Request.Body), err)
 			}
 			input := masked.Messages[0].Content
-			if strings.HasPrefix(input, "[dlp:coordinates:") != (style == "classic") {
+			if strings.HasPrefix(input, "[dlp:coordinates:") != (mode == "token") {
 				t.Fatal(input)
 			}
 			runes := []rune(input)

@@ -38,8 +38,14 @@ type AuditReport struct {
 	Audited int `json:"audited"`
 	Probes  int `json:"probes"`
 
-	DeadRules       []AuditDeadRule        `json:"dead_rules"`
-	Shadowed        []AuditShadowed        `json:"shadowed"`
+	DeadRules []AuditDeadRule `json:"dead_rules"`
+	// Shadowed are values a rule loses to a rule that is not simply its
+	// higher-tier fallback: they are warnings.
+	Shadowed []AuditShadowed `json:"shadowed"`
+	// Fallbacks are values a rule loses, as designed, to a rule of the same
+	// category and a higher tier, such as a generic key rule to a vendor
+	// rule. They are expected and never warnings.
+	Fallbacks       []AuditShadowed        `json:"fallbacks"`
 	Conflicts       []AuditConflict        `json:"conflicts"`
 	ExampleFailures []AuditExampleFailure  `json:"example_failures"`
 	MissingMetadata []AuditMissingMetadata `json:"missing_metadata"`
@@ -113,10 +119,29 @@ type AuditRuleCost struct {
 }
 
 // AuditSummary counts the problems of a report. Critical problems are dead
-// rules, failing examples and critical conflicts; the rest are warnings.
+// rules, failing examples and critical conflicts; shadowing, other conflicts
+// and missing metadata are warnings. Expected fallbacks are counted apart.
 type AuditSummary struct {
 	CriticalCount int `json:"critical_count"`
 	WarningCount  int `json:"warning_count"`
+	FallbackCount int `json:"fallback_count"`
+}
+
+// Summarize recounts the summary from the lists of the report. AuditCatalog
+// calls it; a caller that filters the lists calls it again.
+func (r *AuditReport) Summarize() {
+	r.Summary = AuditSummary{
+		CriticalCount: len(r.DeadRules) + len(r.ExampleFailures),
+		WarningCount:  len(r.Shadowed) + len(r.MissingMetadata),
+		FallbackCount: len(r.Fallbacks),
+	}
+	for _, conflict := range r.Conflicts {
+		if conflict.Critical {
+			r.Summary.CriticalCount++
+		} else {
+			r.Summary.WarningCount++
+		}
+	}
 }
 
 // HasCritical reports whether the audit found a critical problem.
@@ -186,7 +211,17 @@ type auditStats struct {
 	conflicts  map[string]*AuditConflict
 	order      []string // conflict keys in first-seen order
 	shadowKeys [][2]string
+	fallback   map[[2]string]*AuditShadowed
+	fallKeys   [][2]string
 	observe    map[string]bool
+	rules      map[string]catalog.Rule
+}
+
+// expectedFallback reports whether a rule losing to winner is the designed
+// precedence of tiers: the same category, and a winner of a higher tier.
+func (st *auditStats) expectedFallback(loser, winner string) bool {
+	l, w := st.rules[loser], st.rules[winner]
+	return l.Category == w.Category && w.EffectiveTier().Rank() > l.EffectiveTier().Rank()
 }
 
 // fullPass is what the full catalog finds in one text: the enforced
@@ -263,9 +298,11 @@ func AuditCatalog(ctx context.Context, pol *Policy, opts AuditOptions) (AuditRep
 		return AuditReport{}, &Fault{Code: CodeInvalidPolicy, Stage: StageEvaluate, Diagnostics: diagnostics(err)}
 	}
 	st := &auditStats{found: map[string]int{}, won: map[string]int{}, shadowedBy: map[string]map[string]bool{},
-		shadowed: map[[2]string]*AuditShadowed{}, conflicts: map[string]*AuditConflict{}, observe: map[string]bool{}}
+		shadowed: map[[2]string]*AuditShadowed{}, fallback: map[[2]string]*AuditShadowed{}, conflicts: map[string]*AuditConflict{},
+		observe: map[string]bool{}, rules: map[string]catalog.Rule{}}
 	for _, r := range rules {
 		st.observe[string(r.rule.ID)] = r.observe
+		st.rules[string(r.rule.ID)] = r.rule
 	}
 
 	// Each rule's own examples, read the way the rule reads them.
@@ -342,13 +379,8 @@ func AuditCatalog(ctx context.Context, pol *Policy, opts AuditOptions) (AuditRep
 	for _, k := range st.order {
 		report.Conflicts = append(report.Conflicts, *st.conflicts[k])
 	}
-	report.Shadowed = make([]AuditShadowed, 0, len(st.shadowKeys))
-	for _, k := range st.shadowKeys {
-		report.Shadowed = append(report.Shadowed, *st.shadowed[k])
-	}
-	slices.SortStableFunc(report.Shadowed, func(a, b AuditShadowed) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.ShadowedBy, b.ShadowedBy))
-	})
+	report.Shadowed = shadowList(st.shadowKeys, st.shadowed)
+	report.Fallbacks = shadowList(st.fallKeys, st.fallback)
 
 	// Dead rules: no match example survives, or every value found is lost.
 	failedMatch := map[string]int{}
@@ -363,7 +395,7 @@ func AuditCatalog(ctx context.Context, pol *Policy, opts AuditOptions) (AuditRep
 		switch {
 		case r.rule.Examples != nil && len(r.rule.Examples.Match) > 0 && failedMatch[id] == len(r.rule.Examples.Match):
 			report.DeadRules = append(report.DeadRules, AuditDeadRule{RuleID: id, Reason: "wins none of its own match examples", ShadowedBy: by})
-		case st.found[id] > 0 && st.won[id] == 0:
+		case st.found[id] > 0 && st.won[id] == 0 && len(by) > 0:
 			report.DeadRules = append(report.DeadRules, AuditDeadRule{RuleID: id, Reason: "every value it finds is shadowed", ShadowedBy: by})
 		}
 	}
@@ -390,15 +422,7 @@ func AuditCatalog(ctx context.Context, pol *Policy, opts AuditOptions) (AuditRep
 		}
 	}
 
-	report.Summary.CriticalCount = len(report.DeadRules) + len(report.ExampleFailures)
-	report.Summary.WarningCount = len(report.Shadowed) + len(report.MissingMetadata)
-	for _, conflict := range report.Conflicts {
-		if conflict.Critical {
-			report.Summary.CriticalCount++
-		} else {
-			report.Summary.WarningCount++
-		}
-	}
+	report.Summarize()
 	if report.DeadRules == nil {
 		report.DeadRules = []AuditDeadRule{}
 	}
@@ -455,20 +479,39 @@ func resolvedBy(id string, span domain.Span, final []domain.Finding) (bool, *dom
 	return false, winner
 }
 
+// shadow records a value a rule lost. A loss to a higher-tier fallback is
+// expected and kept apart; only other losses can make a rule dead.
 func (st *auditStats) shadow(id string, f, winner domain.Finding, text string, observe bool) {
 	by := string(winner.RuleID)
-	if st.shadowedBy[id] == nil {
-		st.shadowedBy[id] = map[string]bool{}
+	list, keys := st.shadowed, &st.shadowKeys
+	if st.expectedFallback(id, by) {
+		list, keys = st.fallback, &st.fallKeys
+	} else {
+		if st.shadowedBy[id] == nil {
+			st.shadowedBy[id] = map[string]bool{}
+		}
+		st.shadowedBy[id][by] = true
 	}
-	st.shadowedBy[id][by] = true
 	key := [2]string{id, by}
-	if s := st.shadowed[key]; s != nil {
+	if s := list[key]; s != nil {
 		s.Count++
 		return
 	}
-	st.shadowKeys = append(st.shadowKeys, key)
-	st.shadowed[key] = &AuditShadowed{RuleID: id, ShadowedBy: by, Sample: sample(text), Count: 1,
+	*keys = append(*keys, key)
+	list[key] = &AuditShadowed{RuleID: id, ShadowedBy: by, Sample: sample(text), Count: 1,
 		SameType: f.Type == winner.Type, SameCategory: f.Category == winner.Category, Observe: observe}
+}
+
+// shadowList orders recorded losses by count, then by rule.
+func shadowList(keys [][2]string, recorded map[[2]string]*AuditShadowed) []AuditShadowed {
+	out := make([]AuditShadowed, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, *recorded[k])
+	}
+	slices.SortStableFunc(out, func(a, b AuditShadowed) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.ShadowedBy, b.ShadowedBy))
+	})
+	return out
 }
 
 // overlaps records raw conflicts between the solo findings of two rules.
@@ -508,7 +551,7 @@ func (st *auditStats) duplicates(rules []auditRule) {
 	var keys []string
 	for _, r := range rules {
 		where, _ := json.Marshal([]any{r.rule.Field, r.rule.Scope, r.rule.Context})
-		key := strings.Join(slices.Sorted(slices.Values(flagNames(r.rule.Flags))), ",") + "\x00" + string(where) + "\x00" + r.rule.Pattern
+		key := strings.Join(slices.Sorted(slices.Values(flagNames(r.rule.Flags))), ",") + "\x00" + string(where) + "\x00" + r.rule.Pattern + "\x00" + r.rule.Lexicon
 		if byPattern[key] == nil {
 			keys = append(keys, key)
 		}
@@ -534,10 +577,10 @@ func (st *auditStats) duplicates(rules []auditRule) {
 	}
 }
 
-// detection is the part of a rule that decides what it finds and how it
-// masks it, without identity, metadata, action or precedence.
+// detection is the part of a rule that decides what it finds and where,
+// without identity, metadata, action, precedence or replacement.
 func detection(r catalog.Rule) string {
-	r.ID, r.Title, r.Description, r.Tags, r.Group = "", "", "", nil, ""
+	r.ID, r.Title, r.Description, r.Tags, r.Group, r.Mask = "", "", "", nil, "", nil
 	r.Action, r.Tier, r.Priority, r.Merge, r.Examples = "", "", 0, "", nil
 	data, _ := json.Marshal(r)
 	return string(data)
@@ -620,15 +663,20 @@ func flagNames(flags []catalog.RegexFlag) []string {
 	return out
 }
 
-// sample shortens a probe text for the report.
+// maxAuditSample bounds the probe text a report carries. Probes and rule
+// examples are short; the report keeps them whole so a host can replay the
+// exact text (a long token cut short would no longer match).
+const maxAuditSample = 4096
+
+// sample is the probe text of a report entry, cut at maxAuditSample bytes
+// on a rune boundary.
 func sample(text string) string {
-	const limit = 160
-	if len(text) <= limit {
+	if len(text) <= maxAuditSample {
 		return text
 	}
-	cut := limit
+	cut := maxAuditSample
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
 		cut--
 	}
-	return text[:cut] + "…"
+	return text[:cut]
 }

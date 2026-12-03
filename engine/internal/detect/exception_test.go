@@ -8,7 +8,7 @@ import (
 
 func TestExceptionsAcrossEngines(t *testing.T) {
 	var c catalog.Catalog
-	err := c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 2
+	err := c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 4
 rules:
   - id: active
     category: PII
@@ -45,7 +45,7 @@ func TestExceptionUsesLayoutValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Rules = []catalog.Rule{c.Rules[c.Index("email")]}
-	err = c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 2
+	err = c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 4
 exceptions:
   - {value: ada@lab.test}
   - {value: leo@lab.test, types: [domain_name]}
@@ -63,7 +63,7 @@ exceptions:
 
 func TestExceptionHonorsStructuredTypesAndIndependentFindings(t *testing.T) {
 	var c catalog.Catalog
-	err := c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 2
+	err := c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 4
 rules:
   - id: endpoint
     category: PII

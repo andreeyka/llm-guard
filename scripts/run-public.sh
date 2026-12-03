@@ -24,10 +24,10 @@
 #   ACME_EMAIL    контакт для аккаунта ACME
 #   BYPASS        хосты через запятую, которые прокси пропускает без расшифровки,
 #                 например 'github.com,*.github.com,registry.npmjs.org'
-#   MASK_STYLE    classic (по умолчанию) или aliases: начальный стиль новой политики
-#   MASK_DOMAIN   собственная DNS-зона для доменных псевдонимов (по умолчанию example.invalid)
+#   MASK_MODE     token (по умолчанию) или alias: начальный режим маскирования всех
+#                 групп новой политики; alias достаётся правилам с источником псевдонима
 #   LLM_GUARD_RULES_TOKEN  токен чтения приватного репозитория наборов правил
-#                 (example/llm-rules); режим, стиль и правила затем
+#                 (example/llm-rules); режимы и правила затем
 #                 меняются в консоли (policy.db в data_dir), а не здесь.
 #   TRUSTED_CLIENT  стабильное имя владельца прокси (по умолчанию owner): к нему привязана
 #                 история продолжений (previous_response_id, в том числе внутри
@@ -107,11 +107,6 @@ valid_run_dir() {
     [[ $1 == /* && $1 != *\\* && $1 != *$'\n'* && $1 != *$'\r'* && $1 != *"'"* ]]
 }
 
-valid_mask_domain() {
-    local LC_ALL=C
-    [[ ${#1} -le 200 && $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$ ]]
-}
-
 valid_trusted_client() {
     local LC_ALL=C
     [[ $1 =~ ^[A-Za-z0-9._-]{1,64}$ ]]
@@ -186,15 +181,12 @@ prepare() {
         [[ -n $host ]] && bypass+="${bypass:+, }'$host'"
     done
 
-    local mask_style=${MASK_STYLE:-} mask_domain=${MASK_DOMAIN:-}
-    if [[ -f $run_dir/config.yaml ]]; then
-        [[ -n $mask_style ]] || mask_style=$(conf mask_style)
-        [[ -n $mask_domain ]] || mask_domain=$(conf alias_domain)
+    local mask_mode=${MASK_MODE:-}
+    if [[ -z $mask_mode && -f $run_dir/config.yaml ]]; then
+        mask_mode=$(sed -n "s/^ *group_masks: {'\\*': \([a-z]*\)}$/\1/p" "$run_dir/config.yaml" | head -1)
     fi
-    mask_style=${mask_style:-classic}
-    mask_domain=${mask_domain:-example.invalid}
-    [[ $mask_style == classic || $mask_style == aliases ]] || fail "MASK_STYLE должен быть classic или aliases."
-    valid_mask_domain "$mask_domain" || fail "Укажите DNS-зону в MASK_DOMAIN."
+    mask_mode=${mask_mode:-token}
+    [[ $mask_mode == token || $mask_mode == alias ]] || fail "MASK_MODE должен быть token или alias."
 
     # Один владелец на прокси со стабильным именем, как в профиле продакшна:
     # без trusted_client продолжения получают missing_parent (HTTP 422, WebSocket 1008).
@@ -226,8 +218,7 @@ rulesets:
 bootstrap:
   mode: mask
   provider_credentials: block
-  mask_style: $mask_style
-  alias_domain: '$mask_domain'
+  group_masks: {'*': $mask_mode}
 ca_dir: .llm-guard-ca
 trusted_client: '$trusted_client'
 journal: {enabled: true, dir: .llm-guard-journal, ttl: 30d, store_originals: true, store_bodies: true}
@@ -380,7 +371,7 @@ PY
 selftest() (
     local value work variable script
     B='' D='' C='' G='' Y='' R='' N=''
-    unset PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL BYPASS MASK_STYLE MASK_DOMAIN TRUSTED_CLIENT
+    unset PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL BYPASS MASK_MODE TRUSTED_CLIENT
     work=$(mktemp -d "${GOTMPDIR:-${TMPDIR:-/tmp}}/public-selftest.XXXXXX")
     trap 'rm -rf "$work"' EXIT
     for value in 0.0.0.0 127.0.0.1 255.255.255.255 ::1 2001:db8::1 ::ffff:192.0.2.1; do
@@ -416,8 +407,6 @@ selftest() (
         LC_ALL=$value valid_ipv4 '123.1.2.3' || fail "ASCII IPv4 rejected under $value"
         if LC_ALL=$value valid_ip '::٣'; then fail "non-ASCII IPv6 accepted under $value"; fi
         if LC_ALL=$value valid_listen '127.0.0.1:٨٠'; then fail "non-ASCII listen port accepted under $value"; fi
-        if LC_ALL=$value valid_mask_domain 'é.example.invalid'; then fail "non-ASCII mask domain accepted under $value"; fi
-        LC_ALL=$value valid_mask_domain 'example.invalid' || fail "ASCII mask domain rejected under $value"
         if LC_ALL=$value valid_trusted_client 'owneré'; then fail "non-ASCII trusted client accepted under $value"; fi
         LC_ALL=$value valid_trusted_client 'owner-1.ok_2' || fail "ASCII trusted client rejected under $value"
     done

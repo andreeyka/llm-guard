@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/placeholder"
 )
@@ -35,4 +37,37 @@ func markerIn(t *testing.T, text string, kind domain.EntityType) string {
 	}
 	t.Fatalf("missing %s marker in %q", kind, text)
 	return ""
+}
+
+// aliasMasks masks every built-in rule that can alias with aliases.
+func aliasMasks(t testing.TB) *alias.Set {
+	t.Helper()
+	c, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range c.Rules {
+		if r.AcceptsMaskMode(catalog.MaskAlias) {
+			c.Rules[i] = r.WithMaskMode(catalog.MaskAlias)
+		}
+	}
+	set, err := alias.Compile(c.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+// builtinMasks masks as the built-in rules declare.
+func builtinMasks(t testing.TB) *alias.Set {
+	t.Helper()
+	c, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := alias.Compile(c.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return set
 }

@@ -753,7 +753,7 @@ func coverageUnknownFields(t *testing.T) {
 	}
 }
 
-const observerCatalog = `version: 2
+const observerCatalog = `version: 4
 rules:
   - id: inventory
     category: PII
@@ -1033,13 +1033,23 @@ func evaluatePrivateCopy(t *testing.T) {
 func evaluateEditor(t *testing.T) {
 	w := newWorld(t)
 	res := evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{
-		RuleYAML: []byte("id: city\ncategory: PII\naction: enforce\npattern: '(?P<value>{{known_city}})'\nlayout: {value: value, parts: [{hide: {capture: value, type: city}}]}\n"), IncludeRegistries: true}})
+		RuleYAML: []byte("id: cell\ncategory: PII\naction: enforce\npattern: '(?P<value>{{geohash}})'\nlayout: {value: value, parts: [{hide: {capture: value, type: coordinates}}]}\n"), IncludeRegistries: true}})
 	e := res.Editor
 	if !e.Valid || strings.Contains(e.ExpandedPattern, "{{") || len(e.Macros) == 0 || len(e.Templates) == 0 {
 		t.Fatalf("editor: valid=%v diag=%+v", e.Valid, e.Diagnostics)
 	}
 	if !strings.Contains(e.Macros[0].Pattern, "{{") || e.Macros[0].Name == "" {
 		t.Fatalf("macro metadata: %+v", e.Macros[0])
+	}
+	// A lexicon rule reads the datasets of the running catalog.
+	town := "id: town\ncategory: PII\naction: enforce\nlexicon: cities\nboundary: identifier\nlayout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}\nmask: {mode: alias, pool: city_aliases}\nexamples: {match: [из Москвы]}\n"
+	res = evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(town)}})
+	if !res.Editor.Valid || res.Editor.ExpandedPattern != "" {
+		t.Fatalf("lexicon editor: %+v", res.Editor)
+	}
+	res = evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{RuleYAML: []byte(strings.Replace(town, "lexicon: cities", "lexicon: nowhere", 1))}})
+	if res.Editor.Valid || res.Editor.Diagnostics[0].Code != "unknown_dataset" {
+		t.Fatalf("unknown dataset: %+v", res.Editor)
 	}
 }
 
@@ -1485,7 +1495,7 @@ func keyLength(t *testing.T) {
 	}
 }
 
-const scopedRule = `version: 2
+const scopedRule = `version: 4
 rules:
   - id: inventory
     category: PII
@@ -1721,7 +1731,7 @@ func controlPolicyRevision(t *testing.T) {
 	if rev == "" || rev != w.pol.Revision() {
 		t.Fatal("status revision")
 	}
-	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: []engine.Layer{{Name: "x.yaml", YAML: []byte("version: 2\nrules: [{id: ''}]")}}}); err == nil {
+	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: []engine.Layer{{Name: "x.yaml", YAML: []byte("version: 4\nrules: [{id: ''}]")}}}); err == nil {
 		t.Fatal("invalid candidate compiled")
 	}
 	if w.eng.Reload(bg, &engine.Policy{}) == nil || w.eng.Reload(bg, nil) == nil {

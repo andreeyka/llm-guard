@@ -133,7 +133,7 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal("snippet without reveal:", err)
 	}
 	h, err := f.svc.Status(read, console.Request{Meta: meta})
-	if err != nil || h.HostKind != "mitmproxy" || !h.Capture.StoreOriginals || h.PolicyRevision != 1 || h.Mode != "mask" || h.MaskStyle != "classic" ||
+	if err != nil || h.HostKind != "mitmproxy" || !h.Capture.StoreOriginals || h.PolicyRevision != 1 || h.Mode != "mask" ||
 		h.RuleControl || !h.HostCapabilities.SupportsOnUnsupported || h.CompiledRevision != "" || h.Meta != meta {
 		t.Fatalf("%+v %v", h, err)
 	}
@@ -174,8 +174,8 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 	if _, err := f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(7), Mode: "observe"}); !errors.Is(err, console.ErrConflict) {
 		t.Fatal("stale revision:", err)
 	}
-	v, err = f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(1), Mode: "mask", MaskStyle: "aliases", TTLSeconds: 600})
-	if err != nil || v.Revision != 2 || v.Policy.GlobalMode.MaskStyle != "aliases" || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
+	v, err = f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(1), Mode: "redact", TTLSeconds: 600})
+	if err != nil || v.Revision != 2 || v.Policy.GlobalMode.Mode != "redact" || v.Policy.GlobalMode.RestoreMode != "mask" || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
 		t.Fatalf("set mode %+v %v", v, err)
 	}
 	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.ModeExpiresAt == "" || h.PolicyRevision != 2 {
@@ -199,7 +199,7 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 	if err != nil || page.Total != 3 || page.CurrentRevision != 3 || page.Items[0].Actor != "L:tester" {
 		t.Fatalf("revisions %+v %v", page, err)
 	}
-	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.GlobalMode.MaskStyle != "classic" {
+	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.GlobalMode.Mode != "mask" {
 		t.Fatalf("rollback %+v %v", v, err)
 	}
 	health, err := f.svc.RulesHealth(as(t, console.ScopeRead), console.RulesHealthRequest{Meta: meta})

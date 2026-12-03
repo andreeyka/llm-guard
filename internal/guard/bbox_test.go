@@ -6,11 +6,10 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine"
-	"llm-guard/internal/config"
 )
 
 func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
-	a, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.MaskStyle = "aliases" })
+	a, _ := fixtureAddon(t, enhanced)
 	for _, box := range []string{"[160,-45,-170,10]", "[-120.10,15.1,123,-81.50,44.80,321]"} {
 		args := `{"type":"FeatureCollection","features":[],"bbox":` + box + `}`
 		body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"c","input":` + args + ` }]}]}`

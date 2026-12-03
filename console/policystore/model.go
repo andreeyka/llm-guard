@@ -24,10 +24,12 @@ const (
 	ModeObserve = "observe"
 )
 
-// Mask styles.
+// Mask modes of rules and groups: how a rule in mask mode replaces what it
+// finds (engine/rules.MaskMode).
 const (
-	StyleClassic = "classic"
-	StyleAliases = "aliases"
+	MaskToken  = "token"
+	MaskAlias  = "alias"
+	MaskRedact = "redact"
 )
 
 // Rule and group actions.
@@ -56,16 +58,13 @@ const (
 	ProfileAuditOnly    = "audit-only"
 )
 
-// GlobalMode is the process-wide masking mode. A temporary switch sets
-// ExpiresAt with RestoreMode (and optionally RestoreStyle); ExpireDue
-// restores them when it expires.
+// GlobalMode is the gateway-wide mode: mask (every rule masks as its own
+// mask mode says), redact or observe. A temporary switch sets ExpiresAt with
+// RestoreMode; ExpireDue restores it when it expires.
 type GlobalMode struct {
-	Mode         string     `json:"mode" yaml:"mode"`
-	MaskStyle    string     `json:"mask_style,omitempty" yaml:"mask_style,omitempty"`
-	AliasDomain  string     `json:"alias_domain,omitempty" yaml:"alias_domain,omitempty"`
-	ExpiresAt    *time.Time `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
-	RestoreMode  string     `json:"restore_mode,omitempty" yaml:"restore_mode,omitempty"`
-	RestoreStyle string     `json:"restore_style,omitempty" yaml:"restore_style,omitempty"`
+	Mode        string     `json:"mode" yaml:"mode"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
+	RestoreMode string     `json:"restore_mode,omitempty" yaml:"restore_mode,omitempty"`
 }
 
 // SecurityPolicy holds the request-level security switches.
@@ -77,17 +76,18 @@ type SecurityPolicy struct {
 	FileOperations      string `json:"file_operations" yaml:"file_operations"` // "block" | "allow"
 }
 
-// Profile is a named bundle of mode, style, security overrides and group
-// actions. GroupActions keys are group IDs or GroupWildcard.
+// Profile is a named bundle of mode, security overrides, group actions and
+// group mask modes. GroupActions and GroupMasks keys are group IDs,
+// rule-set IDs or GroupWildcard.
 type Profile struct {
 	ID           string            `json:"id" yaml:"id"`
 	Name         string            `json:"name" yaml:"name"`
 	Description  string            `json:"description,omitempty" yaml:"description,omitempty"`
 	BuiltIn      bool              `json:"built_in,omitempty" yaml:"built_in,omitempty"`
 	Mode         string            `json:"mode,omitempty" yaml:"mode,omitempty"`
-	MaskStyle    string            `json:"mask_style,omitempty" yaml:"mask_style,omitempty"`
 	Security     *SecurityPolicy   `json:"security,omitempty" yaml:"security,omitempty"`
 	GroupActions map[string]string `json:"group_actions,omitempty" yaml:"group_actions,omitempty"`
+	GroupMasks   map[string]string `json:"group_masks,omitempty" yaml:"group_masks,omitempty"`
 }
 
 // RouteMatch selects requests. Empty lists match everything; within a list
@@ -101,8 +101,8 @@ type RouteMatch struct {
 	Callers    []string `json:"callers,omitempty" yaml:"callers,omitempty"`
 }
 
-// RoutePolicy overrides mode, style, profile and group actions for matching
-// requests. Higher Priority wins.
+// RoutePolicy overrides mode, profile, group actions and group mask modes
+// for matching requests. Higher Priority wins.
 type RoutePolicy struct {
 	ID           string            `json:"id" yaml:"id"`
 	Name         string            `json:"name" yaml:"name"`
@@ -110,9 +110,9 @@ type RoutePolicy struct {
 	Priority     int               `json:"priority" yaml:"priority"`
 	Match        RouteMatch        `json:"match" yaml:"match"`
 	Mode         string            `json:"mode,omitempty" yaml:"mode,omitempty"`
-	MaskStyle    string            `json:"mask_style,omitempty" yaml:"mask_style,omitempty"`
 	ProfileID    string            `json:"profile_id,omitempty" yaml:"profile_id,omitempty"`
 	GroupActions map[string]string `json:"group_actions,omitempty" yaml:"group_actions,omitempty"`
+	GroupMasks   map[string]string `json:"group_masks,omitempty" yaml:"group_masks,omitempty"`
 }
 
 // ActionOverride sets a group or rule action, optionally until ExpiresAt.
@@ -122,6 +122,17 @@ type ActionOverride struct {
 	Action        string     `json:"action" yaml:"action"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
 	RestoreAction string     `json:"restore_action,omitempty" yaml:"restore_action,omitempty"`
+}
+
+// MaskOverride sets the mask mode of a group (a group ID, a rule-set ID or
+// GroupWildcard) or of a rule, optionally until
+// ExpiresAt. On expiry the override becomes RestoreMaskMode, or is removed
+// when RestoreMaskMode is empty. A group's alias mode reaches only the rules
+// that have an alias source; the others keep their own mode.
+type MaskOverride struct {
+	MaskMode        string     `json:"mask_mode" yaml:"mask_mode"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
+	RestoreMaskMode string     `json:"restore_mask_mode,omitempty" yaml:"restore_mask_mode,omitempty"`
 }
 
 // PolicyException skips a value (exact Value or regex Pattern) for the
@@ -148,6 +159,8 @@ type RuntimePolicy struct {
 	Routes          []RoutePolicy             `json:"routes,omitempty" yaml:"routes,omitempty"`
 	GroupOverrides  map[string]ActionOverride `json:"group_overrides,omitempty" yaml:"group_overrides,omitempty"`
 	RuleOverrides   map[string]ActionOverride `json:"rule_overrides,omitempty" yaml:"rule_overrides,omitempty"`
+	GroupMasks      map[string]MaskOverride   `json:"group_masks,omitempty" yaml:"group_masks,omitempty"`
+	RuleMasks       map[string]MaskOverride   `json:"rule_masks,omitempty" yaml:"rule_masks,omitempty"`
 	CustomRules     []CustomRule              `json:"custom_rules,omitempty" yaml:"custom_rules,omitempty"`
 	Exceptions      []PolicyException         `json:"exceptions,omitempty" yaml:"exceptions,omitempty"`
 	RuleSets        []ruleset.Subscription    `json:"rulesets,omitempty" yaml:"rulesets,omitempty"`
@@ -162,7 +175,6 @@ func BuiltInProfiles() []Profile {
 			Description: "Secrets are enforced; noisy prose PII is observed so source code and logs stay readable.",
 			BuiltIn:     true,
 			Mode:        ModeMask,
-			MaskStyle:   StyleClassic,
 			GroupActions: map[string]string{
 				GroupWildcard:   ActionEnforce,
 				"names-global":  ActionObserve,
@@ -174,14 +186,14 @@ func BuiltInProfiles() []Profile {
 		{
 			ID:          ProfileCorporatePII,
 			Name:        "Corporate PII (RU + Global)",
-			Description: "Core secrets, RU and global PII, infrastructure and geolocation are enforced with stable aliases.",
+			Description: "Core secrets, RU and global PII, infrastructure and geolocation are enforced; every rule with an alias source masks with stable aliases.",
 			BuiltIn:     true,
 			Mode:        ModeMask,
-			MaskStyle:   StyleAliases,
 			GroupActions: map[string]string{
 				GroupWildcard:   ActionEnforce,
 				"saas-gitleaks": ActionDisabled,
 			},
+			GroupMasks: map[string]string{GroupWildcard: MaskAlias},
 		},
 		{
 			ID:          ProfileStrict,
@@ -189,7 +201,6 @@ func BuiltInProfiles() []Profile {
 			Description: "Every enabled rule-set and group is enforced; provider credentials are blocked and observe mode stays strict.",
 			BuiltIn:     true,
 			Mode:        ModeMask,
-			MaskStyle:   StyleAliases,
 			Security: &SecurityPolicy{
 				ProviderCredentials: Block,
 				ObserveStrict:       true,
@@ -198,6 +209,7 @@ func BuiltInProfiles() []Profile {
 				FileOperations:      Block,
 			},
 			GroupActions: map[string]string{GroupWildcard: ActionEnforce},
+			GroupMasks:   map[string]string{GroupWildcard: MaskAlias},
 		},
 		{
 			ID:           ProfileAuditOnly,
@@ -215,12 +227,12 @@ func DefaultSecurity() SecurityPolicy {
 	return SecurityPolicy{ProviderCredentials: Allow, OnUnsupported: Block, FileOperations: Block}
 }
 
-// DefaultPolicy is revision 1 of a fresh store: mask/classic, default
+// DefaultPolicy is revision 1 of a fresh store: mask mode, default
 // security, the built-in profiles (none active) and nothing else.
 func DefaultPolicy() RuntimePolicy {
 	return RuntimePolicy{
 		SchemaVersion: SchemaVersion,
-		GlobalMode:    GlobalMode{Mode: ModeMask, MaskStyle: StyleClassic},
+		GlobalMode:    GlobalMode{Mode: ModeMask},
 		Security:      DefaultSecurity(),
 		Profiles:      BuiltInProfiles(),
 	}

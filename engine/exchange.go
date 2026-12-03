@@ -330,17 +330,6 @@ func (x *Exchange) Revision() Revision {
 	return x.p.revision
 }
 
-// MaskStyle reports the replacement style pinned by Begin in mask mode.
-func (x *Exchange) MaskStyle() string {
-	if !x.usable() || x.p.mode != MaskMode {
-		return ""
-	}
-	if x.p.style.Aliases {
-		return "enhanced"
-	}
-	return "classic"
-}
-
 // RequestResult requires complete coverage and no fault. ForwardObserved requires
 // explicit ObserveMode and does not claim protection; all failures still Reject.
 type RequestResult struct {
@@ -461,7 +450,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		x.responsesJSON = x.format == OpenAIResponses && doc.ResponsesJSONOutput()
 	}
 	turn := maskcore.Turn{ExchangeID: x.corr.ExchangeID, RuleVersion: string(p.revision), Key: x.key, Endpoint: x.endpoint,
-		Style: maskcore.Style{Aliases: p.style.Aliases, AliasDomain: p.style.AliasDomain}}
+		Masks: p.set.Masks}
 	if p.mode == MaskMode && meta.parent != "" {
 		if f := x.loadParent(ctx, &turn); f != nil {
 			return f

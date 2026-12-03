@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
@@ -829,6 +830,13 @@ func (ev evaluation) editor(r EditorRequest) (*EditorResult, *Fault) {
 		return out, nil
 	}
 	rule, err := catalog.DecodeRule(r.RuleYAML)
+	if err == nil {
+		// Datasets come from the running catalog.
+		rule, err = ev.primary.set.Catalog.WithDatasets(rule)
+	}
+	if err == nil {
+		_, err = alias.Compile([]catalog.Rule{rule})
+	}
 	if err == nil {
 		if re, perr := detect.CompilePattern(rule); perr == nil {
 			out.ExpandedPattern = re.String()

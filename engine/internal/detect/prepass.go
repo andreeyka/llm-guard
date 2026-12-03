@@ -56,6 +56,7 @@ type scratch struct {
 	runeCount   int
 	selected    []int
 	windows     []searchWindow
+	lexemes     []domain.Lexeme
 	runeStarts  []runeHit
 	reader      matchReader
 	side        sideMachine
@@ -99,6 +100,17 @@ func (e *Engine) compilePrepass() {
 	}
 	for i := range e.rules {
 		rule := &e.rules[i]
+		if rule.lexicon != nil {
+			rule.lexicon.literals = rule.lexicon.literals[:0]
+			for _, form := range rule.lexicon.forms {
+				id := patternID(form)
+				e.prefilter.patterns[id].literal = true
+				rule.lexicon.literals = append(rule.lexicon.literals, id)
+			}
+			rule.keywords = indexKeywords(rule.rule.Keywords)
+			rule.negativeIDs = indexKeywords(rule.negative)
+			continue
+		}
 		rule.anchorPlan = e.buildAnchor(rule.pattern, rule, patternID, false)
 		if rule.opaquePattern != nil {
 			rule.opaqueAnchor = e.buildAnchor(rule.opaquePattern, rule, patternID, true)
@@ -271,6 +283,14 @@ func markKeywords(s *scratch, text string, pattern *indexedPattern, start, end i
 			s.keywords[keyword.id] = true
 		}
 	}
+}
+
+// possible reports whether the rule can match text at all.
+func (r *compiledRule) possible(text string, s *scratch) bool {
+	if r.lexicon != nil {
+		return r.lexicon.possible(s)
+	}
+	return r.matcher.possible(text, s)
 }
 
 func (r *compiledRule) acceptsInput(s *scratch) bool {

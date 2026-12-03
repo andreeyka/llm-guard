@@ -159,8 +159,6 @@ type HealthStatus struct {
 	CompiledRevision string `json:"compiled_revision,omitempty"`
 	PolicyRevision   int64  `json:"policy_revision"`
 	Mode             string `json:"mode,omitempty"`
-	MaskStyle        string `json:"mask_style,omitempty"`
-	AliasDomain      string `json:"alias_domain,omitempty"`
 	// ModeExpiresAt is set while a temporary global mode switch is active.
 	ModeExpiresAt            string           `json:"mode_expires_at,omitempty"`
 	ActiveProfileID          string           `json:"active_profile_id,omitempty"`

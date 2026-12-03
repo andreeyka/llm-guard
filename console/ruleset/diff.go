@@ -23,6 +23,7 @@ type UpdateDiff struct {
 	RemovedGroups     []GroupMeta   `json:"removed_groups,omitempty"`
 	ChangedGroups     []GroupMeta   `json:"changed_groups,omitempty"`
 	WordlistsChanged  bool          `json:"wordlists_changed,omitempty"`
+	DatasetsChanged   bool          `json:"datasets_changed,omitempty"`
 	ExceptionsChanged bool          `json:"exceptions_changed,omitempty"`
 	Downgrade         bool          `json:"downgrade,omitempty"`
 }
@@ -72,6 +73,11 @@ func DiffArtifacts(from, to Artifact) UpdateDiff {
 		}
 	}
 	d.WordlistsChanged = !maps.EqualFunc(from.Wordlists, to.Wordlists, slices.Equal)
+	d.DatasetsChanged = !maps.EqualFunc(from.Datasets, to.Datasets, func(a, b json.RawMessage) bool {
+		ca, errA := canonicalJSON(a)
+		cb, errB := canonicalJSON(b)
+		return errA == nil && errB == nil && bytes.Equal(ca, cb)
+	})
 	d.ExceptionsChanged = !reflect.DeepEqual(canonicalList(from.Exceptions), canonicalList(to.Exceptions))
 	return d
 }

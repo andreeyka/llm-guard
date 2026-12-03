@@ -11,7 +11,7 @@
 //
 // Rule entries are kept internally as canonical JSON objects so the package
 // does not pin the engine's rule schema: ToEngineLayerYAML renders them
-// unchanged into a `version: 3` rule layer that the engine compiles into
+// unchanged into a `version: 4` rule layer that the engine compiles into
 // memory.
 package ruleset
 
@@ -45,7 +45,7 @@ const (
 )
 
 // EngineRuleVersion is the rule-file schema version of rendered layers.
-const EngineRuleVersion = 3
+const EngineRuleVersion = 4
 
 // Group categories and default actions.
 const (
@@ -61,6 +61,7 @@ const (
 var (
 	idPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	wordlistPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	datasetPattern  = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 )
 
 // ValidID reports whether id is a valid rule-set, group or subscription ID.
@@ -85,9 +86,12 @@ type Artifact struct {
 	Description      string              `json:"description,omitempty" yaml:"description,omitempty"`
 	MinEngineVersion string              `json:"min_engine_version,omitempty" yaml:"min_engine_version,omitempty"`
 	Wordlists        map[string][]string `json:"wordlists,omitempty" yaml:"wordlists,omitempty"`
-	Groups           []GroupMeta         `json:"groups,omitempty" yaml:"groups,omitempty"`
-	Rules            []json.RawMessage   `json:"rules" yaml:"rules"`
-	Exceptions       []json.RawMessage   `json:"exceptions,omitempty" yaml:"exceptions,omitempty"`
+	// Datasets are the named tables of lexicon rules and alias pools
+	// (engine/rules.Dataset), kept as JSON objects like rules.
+	Datasets   map[string]json.RawMessage `json:"datasets,omitempty" yaml:"datasets,omitempty"`
+	Groups     []GroupMeta                `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Rules      []json.RawMessage          `json:"rules" yaml:"rules"`
+	Exceptions []json.RawMessage          `json:"exceptions,omitempty" yaml:"exceptions,omitempty"`
 }
 
 // RuleSummary is the display metadata of one rule entry.
@@ -127,7 +131,7 @@ func Decode(data []byte) (Artifact, error) {
 }
 
 // DecodeDocument reads either a rule-set YAML envelope (`format: 1`) or a
-// plain engine rule YAML (`version: 2` or `3`, wrapping it under defaultID).
+// plain engine rule YAML (`version: 4`, wrapping it under defaultID).
 func DecodeDocument(defaultID string, data []byte) (Artifact, error) {
 	root, err := parseYAMLMapping(data)
 	if err != nil {
@@ -144,7 +148,7 @@ func DecodeDocument(defaultID string, data []byte) (Artifact, error) {
 //
 // When path is a directory:
 //   - If `ruleset.yaml` exists in path, its envelope (id, name, version,
-//     description, min_engine_version, wordlists, groups, files) seeds the
+//     description, min_engine_version, wordlists, datasets, groups, files) seeds the
 //     rule-set, and rule entries are merged from the listed `files` (or all
 //     other `*.yaml`/`*.yml` files in sorted order if `files` is omitted).
 //   - Otherwise all `*.yaml`/`*.yml` files in path are merged in sorted order
@@ -185,6 +189,7 @@ type dirManifest struct {
 	MinEngineVersion string              `yaml:"min_engine_version"`
 	DefaultEnabled   bool                `yaml:"default_enabled"`
 	Wordlists        map[string][]string `yaml:"wordlists"`
+	Datasets         yaml.Node           `yaml:"datasets"`
 	Groups           []GroupMeta         `yaml:"groups"`
 	Files            []string            `yaml:"files"`
 }
@@ -248,6 +253,11 @@ func loadDir(defaultID, dir string) (Artifact, error) {
 		for k, v := range meta.Wordlists {
 			a.Wordlists[k] = append([]string(nil), v...)
 		}
+		if meta.Datasets.Kind != 0 {
+			if a.Datasets, err = decodeRawMapping(&meta.Datasets); err != nil {
+				return Artifact{}, invalidf("ruleset.yaml: datasets: %v", err)
+			}
+		}
 		a.Groups = append(a.Groups, meta.Groups...)
 		if len(meta.Files) > 0 {
 			for _, f := range meta.Files {
@@ -292,6 +302,15 @@ func loadDir(defaultID, dir string) (Artifact, error) {
 			}
 			a.Wordlists[k] = append([]string(nil), v...)
 		}
+		for k, v := range part.Datasets {
+			if _, exists := a.Datasets[k]; exists {
+				return Artifact{}, invalidf("%s: duplicate dataset %q", name, k)
+			}
+			if a.Datasets == nil {
+				a.Datasets = map[string]json.RawMessage{}
+			}
+			a.Datasets[k] = v
+		}
 		for _, g := range part.Groups {
 			if !seenGroups[g.ID] {
 				a.Groups = append(a.Groups, g)
@@ -311,8 +330,8 @@ func loadDir(defaultID, dir string) (Artifact, error) {
 }
 
 // decodeFragment decodes one YAML file inside a rule-set directory. It accepts
-// a full rule-set envelope (format: 1), a versioned rule file (version: 2/3),
-// or a rule fragment (rules/exceptions/wordlists/groups without version).
+// a full rule-set envelope (format: 1), a versioned rule file (version: 4),
+// or a rule fragment (rules/exceptions/wordlists/datasets/groups without version).
 func decodeFragment(defaultID string, data []byte) (Artifact, error) {
 	root, err := parseYAMLMapping(data)
 	if err != nil {
@@ -362,7 +381,7 @@ func decodeEnvelopeNode(root *yaml.Node) (Artifact, error) {
 	allowed := map[string]bool{
 		"format": true, "id": true, "name": true, "version": true,
 		"description": true, "min_engine_version": true,
-		"wordlists": true, "groups": true, "rules": true, "exceptions": true,
+		"wordlists": true, "datasets": true, "groups": true, "rules": true, "exceptions": true,
 	}
 	fields, err := mappingFields(root, allowed)
 	if err != nil {
@@ -389,6 +408,11 @@ func decodeEnvelopeNode(root *yaml.Node) (Artifact, error) {
 			return Artifact{}, invalidf("wordlists: %v", err)
 		}
 	}
+	if n := fields["datasets"]; n != nil {
+		if a.Datasets, err = decodeRawMapping(n); err != nil {
+			return Artifact{}, invalidf("datasets: %v", err)
+		}
+	}
 	if n := fields["groups"]; n != nil {
 		if err := decodeStrictSubnode(n, &a.Groups); err != nil {
 			return Artifact{}, invalidf("groups: %v", err)
@@ -412,7 +436,7 @@ func decodeEnvelopeNode(root *yaml.Node) (Artifact, error) {
 
 func decodePlainRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 	allowed := map[string]bool{
-		"version": true, "wordlists": true, "rules": true, "exceptions": true,
+		"version": true, "wordlists": true, "datasets": true, "rules": true, "exceptions": true,
 	}
 	fields, err := mappingFields(root, allowed)
 	if err != nil {
@@ -423,8 +447,8 @@ func decodePlainRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 		return Artifact{}, invalidf("format or version is required")
 	}
 	var ver int
-	if err := vNode.Decode(&ver); err != nil || (ver != 2 && ver != 3) {
-		return Artifact{}, invalidf("version must be 2 or 3 for plain rule YAML")
+	if err := vNode.Decode(&ver); err != nil || ver != EngineRuleVersion {
+		return Artifact{}, invalidf("version must be %d for plain rule YAML", EngineRuleVersion)
 	}
 	a := Artifact{
 		Format:  FormatVersion,
@@ -436,6 +460,11 @@ func decodePlainRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 	if n := fields["wordlists"]; n != nil {
 		if err := n.Decode(&a.Wordlists); err != nil {
 			return Artifact{}, invalidf("wordlists: %v", err)
+		}
+	}
+	if n := fields["datasets"]; n != nil {
+		if a.Datasets, err = decodeRawMapping(n); err != nil {
+			return Artifact{}, invalidf("datasets: %v", err)
 		}
 	}
 	if n := fields["rules"]; n != nil {
@@ -456,7 +485,7 @@ func decodePlainRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 
 func decodeLooseRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 	allowed := map[string]bool{
-		"version": true, "wordlists": true, "groups": true, "rules": true, "exceptions": true,
+		"version": true, "wordlists": true, "datasets": true, "groups": true, "rules": true, "exceptions": true,
 	}
 	fields, err := mappingFields(root, allowed)
 	if err != nil {
@@ -464,8 +493,8 @@ func decodeLooseRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 	}
 	if vNode := fields["version"]; vNode != nil {
 		var ver int
-		if err := vNode.Decode(&ver); err != nil || (ver != 2 && ver != 3) {
-			return Artifact{}, invalidf("version must be 2 or 3")
+		if err := vNode.Decode(&ver); err != nil || ver != EngineRuleVersion {
+			return Artifact{}, invalidf("version must be %d", EngineRuleVersion)
 		}
 	}
 	a := Artifact{
@@ -478,6 +507,11 @@ func decodeLooseRuleNode(defaultID string, root *yaml.Node) (Artifact, error) {
 	if n := fields["wordlists"]; n != nil {
 		if err := n.Decode(&a.Wordlists); err != nil {
 			return Artifact{}, invalidf("wordlists: %v", err)
+		}
+	}
+	if n := fields["datasets"]; n != nil {
+		if a.Datasets, err = decodeRawMapping(n); err != nil {
+			return Artifact{}, invalidf("datasets: %v", err)
 		}
 	}
 	if n := fields["groups"]; n != nil {
@@ -541,6 +575,41 @@ func decodeStrictSubnode(n *yaml.Node, out any) error {
 		return err
 	}
 	return strictYAML(buf.Bytes(), out)
+}
+
+// decodeRawMapping reads a mapping of named JSON objects (datasets).
+func decodeRawMapping(n *yaml.Node) (map[string]json.RawMessage, error) {
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" {
+		return nil, nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil, errors.New("must be a mapping")
+	}
+	out := make(map[string]json.RawMessage, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i]
+		if k.Kind != yaml.ScalarNode {
+			return nil, errors.New("mapping key must be a string")
+		}
+		if _, dup := out[k.Value]; dup {
+			return nil, fmt.Errorf("duplicate key %q", k.Value)
+		}
+		v, err := yamlNodeToValue(n.Content[i+1], 0)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", k.Value, err)
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err != nil {
+			return nil, fmt.Errorf("%s: %v", k.Value, err)
+		}
+		out[k.Value] = json.RawMessage(bytes.TrimRight(buf.Bytes(), "\n"))
+	}
+	return out, nil
 }
 
 func decodeRawSequence(n *yaml.Node) ([]json.RawMessage, error) {
@@ -687,6 +756,13 @@ func Encode(a Artifact) ([]byte, error) {
 		}
 		add("wordlists", lists)
 	}
+	if len(a.Datasets) > 0 {
+		datasets, err := rawMapNode(a.Datasets)
+		if err != nil {
+			return nil, invalidf("datasets: %v", err)
+		}
+		add("datasets", datasets)
+	}
 	if len(a.Groups) > 0 {
 		groups, err := encodeNode(a.Groups)
 		if err != nil {
@@ -760,6 +836,15 @@ func (a Artifact) Validate() error {
 			if strings.TrimSpace(w) == "" {
 				return invalidf("wordlists.%s[%d] is blank", name, i)
 			}
+		}
+	}
+	for name, raw := range a.Datasets {
+		var fields map[string]json.RawMessage
+		switch {
+		case !datasetPattern.MatchString(name):
+			return invalidf("dataset name %q must match %s", name, datasetPattern)
+		case json.Unmarshal(raw, &fields) != nil || fields == nil:
+			return invalidf("datasets.%s must be a mapping", name)
 		}
 	}
 	groups := make(map[string]bool, len(a.Groups))
@@ -896,8 +981,8 @@ func (a Artifact) Summaries() []RuleSummary {
 // LayerName is the engine layer name of an artifact: "<id>@<version>.yaml".
 func LayerName(a Artifact) string { return a.ID + "@" + a.Version + ".yaml" }
 
-// ToEngineLayerYAML renders the artifact as a `version: 3` rule document
-// (version, wordlists, rules, exceptions) for
+// ToEngineLayerYAML renders the artifact as a `version: 4` rule document
+// (version, wordlists, datasets, rules, exceptions) for
 // engine.Layer{Name: LayerName(a), YAML: ...}. Rule keys keep a stable order:
 // id first, then the descriptive keys, then the remaining keys sorted.
 func ToEngineLayerYAML(a Artifact) ([]byte, error) {
@@ -919,6 +1004,13 @@ func ToEngineLayerYAML(a Artifact) ([]byte, error) {
 			return nil, err
 		}
 		add("wordlists", lists)
+	}
+	if len(a.Datasets) > 0 {
+		datasets, err := rawMapNode(a.Datasets)
+		if err != nil {
+			return nil, invalidf("datasets: %v", err)
+		}
+		add("datasets", datasets)
 	}
 	rules, err := rawListNode(a.Rules)
 	if err != nil {
@@ -950,6 +1042,23 @@ func wordlistsNode(wordlists map[string][]string) (*yaml.Node, error) {
 		lists.Content = append(lists.Content, scalarNode(name), words)
 	}
 	return lists, nil
+}
+
+func rawMapNode(items map[string]json.RawMessage) (*yaml.Node, error) {
+	names := make([]string, 0, len(items))
+	for name := range items {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, name := range names {
+		list, err := rawListNode([]json.RawMessage{items[name]})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", name, err)
+		}
+		out.Content = append(out.Content, scalarNode(name), list.Content[0])
+	}
+	return out, nil
 }
 
 func marshalYAMLDoc(doc *yaml.Node) ([]byte, error) {

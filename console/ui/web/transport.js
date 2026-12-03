@@ -106,6 +106,10 @@ export const routes = {
   'rules.catalog': R('GET', 'rules', 'read'),
   'rules.group_action': R('PUT', 'rules/group-action', 'policy'),
   'rules.action': R('PUT', 'rules/action', 'policy'),
+  'rules.group_mask': R('PUT', 'rules/group-mask', 'policy'),
+  'rules.mask': R('PUT', 'rules/mask', 'policy'),
+  'rules.detail': R('GET', 'rule-detail', 'read'),
+  'rules.playground': R('POST', 'playground', 'query'),
   'rules.health': R('GET', 'rules/health', 'read'),
 
   'builder.meta': R('GET', 'builder/meta', 'read'),

@@ -213,9 +213,6 @@ func (c *Controller) Costs() console.Costs {
 	rc := b.DefaultPolicy.Costs()
 	out := console.Costs{Since: b.CompiledAt.UTC(), SampleRate: rc.SampleRate, Calls: rc.Calls, ObserveCalls: rc.ObserveCalls, Rules: []console.RuleCost{}}
 	for _, r := range rc.Rules {
-		if r.Rule == placeholderRule {
-			continue
-		}
 		mode := policystore.ActionEnforce
 		if r.Observe {
 			mode = policystore.ActionObserve

@@ -209,21 +209,19 @@ type ExchangeState struct {
 	Partial     bool
 	Rejected    bool
 	Reason      string
-	MaskStyle   string
 	RuleSources map[string]string
 }
 
 // ExchangeInfo is what the host knows about an exchange beyond the engine
 // event (transport fields and dynamic outcome for the journal record).
 type ExchangeInfo struct {
-	Started   time.Time
-	Method    string
-	Path      string
-	Endpoint  string
-	Format    string
-	Stream    bool
-	MaskStyle string
-	State     func() ExchangeState
+	Started  time.Time
+	Method   string
+	Path     string
+	Endpoint string
+	Format   string
+	Stream   bool
+	State    func() ExchangeState
 }
 
 // exchangeNote tracks mutable host decisions for one exchange's journal context.
@@ -232,14 +230,7 @@ type exchangeNote struct {
 	partial  bool
 	rejected bool
 	reason   string
-	style    string
 	sources  map[string]string
-}
-
-func (n *exchangeNote) setMaskStyle(style string) {
-	n.mu.Lock()
-	n.style = style
-	n.mu.Unlock()
 }
 
 func (n *exchangeNote) setSources(s map[string]string) {
@@ -278,5 +269,5 @@ func (n *exchangeNote) snapshot() ExchangeState {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return ExchangeState{Partial: n.partial, Rejected: n.rejected, Reason: n.reason, MaskStyle: n.style, RuleSources: n.sources}
+	return ExchangeState{Partial: n.partial, Rejected: n.rejected, Reason: n.reason, RuleSources: n.sources}
 }

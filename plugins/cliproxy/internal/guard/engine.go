@@ -193,9 +193,8 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	}
 	sec := cfg.Bootstrap.Security()
 	ctl, err := policyctl.Open(ctx, policyctl.Config{
-		DataDir: cfg.DataDir,
-		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Mode: cfg.Bootstrap.Mode, MaskStyle: cfg.Bootstrap.MaskStyle,
-			AliasDomain: cfg.Bootstrap.AliasDomain, Security: &sec},
+		DataDir:   cfg.DataDir,
+		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Mode: cfg.Bootstrap.Mode, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Host:      hostCapabilities,
 		Endpoints: endpointInfos(),
 		Budget:    cfg.budget(),
@@ -361,15 +360,7 @@ func (r *realEngine) Begin(ctx context.Context, rc engine.RouteContext, req engi
 	if f != nil || adm.Exchange == nil {
 		return nil, faultOr(f, "begin_refused")
 	}
-	return realExchange{x: adm.Exchange, sources: adm.Bundle.RuleSources(), mode: adm.Policy.Mode(),
-		style: maskStyleOf(adm)}, nil
-}
-
-func maskStyleOf(adm policyctl.Admission) string {
-	if adm.Policy.Mode() != engine.MaskMode {
-		return ""
-	}
-	return adm.Bundle.RouteMaskStyle(adm.RouteID)
+	return realExchange{x: adm.Exchange, sources: adm.Bundle.RuleSources(), mode: adm.Policy.Mode()}, nil
 }
 
 func (r *realEngine) Status() engine.Status { return r.engines.Status() }
@@ -388,15 +379,12 @@ type realExchange struct {
 	x       *engine.Exchange
 	sources map[string]string
 	mode    engine.Mode
-	style   string
 }
 
 func (r realExchange) RuleSources() map[string]string { return r.sources }
 
 // Mode is the mode of the policy the exchange pinned.
 func (r realExchange) Mode() engine.Mode { return r.mode }
-
-func (r realExchange) MaskStyle() string { return r.style }
 
 func (r realExchange) BindBackend(ctx context.Context, b string) engine.BindingResult {
 	return r.x.BindBackend(ctx, b)

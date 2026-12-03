@@ -65,16 +65,19 @@ const (
 // CustomRule is a rule authored in the visual builder: metadata plus a typed
 // recipe, compiled deterministically into an engine rule by CompileRecipe.
 type CustomRule struct {
-	ID          string     `json:"id" yaml:"id"`
-	Group       string     `json:"group,omitempty" yaml:"group,omitempty"`
-	Title       string     `json:"title,omitempty" yaml:"title,omitempty"`
-	Description string     `json:"description,omitempty" yaml:"description,omitempty"`
-	Category    string     `json:"category" yaml:"category"` // "SECRETS" | "PII"
-	Action      string     `json:"action" yaml:"action"`     // "enforce" | "observe" | "disabled"
-	Tier        string     `json:"tier,omitempty" yaml:"tier,omitempty"`
-	Priority    int        `json:"priority,omitempty" yaml:"priority,omitempty"`
-	Tags        []string   `json:"tags,omitempty" yaml:"tags,omitempty"`
-	Recipe      RuleRecipe `json:"recipe" yaml:"recipe"`
+	ID          string   `json:"id" yaml:"id"`
+	Group       string   `json:"group,omitempty" yaml:"group,omitempty"`
+	Title       string   `json:"title,omitempty" yaml:"title,omitempty"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Category    string   `json:"category" yaml:"category"` // "SECRETS" | "PII"
+	Action      string   `json:"action" yaml:"action"`     // "enforce" | "observe" | "disabled"
+	Tier        string   `json:"tier,omitempty" yaml:"tier,omitempty"`
+	Priority    int      `json:"priority,omitempty" yaml:"priority,omitempty"`
+	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	// MaskMode is how the rule masks in mask mode: token (empty, the
+	// default) or redact. Custom rules have no alias source.
+	MaskMode string     `json:"mask_mode,omitempty" yaml:"mask_mode,omitempty"`
+	Recipe   RuleRecipe `json:"recipe" yaml:"recipe"`
 }
 
 // RuleRecipe is the typed definition of a custom rule. Exactly the parameter
@@ -194,7 +197,7 @@ type compiled struct {
 	field    []string
 }
 
-// CompileRecipe compiles a custom rule into a `version: 3` rule object with
+// CompileRecipe compiles a custom rule into a `version: 4` rule object with
 // a properly escaped RE2 pattern, flags, boundary, layout, guards, checks,
 // scope and examples. The output is deterministic (encoders sort map keys)
 // and the generated pattern is verified with regexp.Compile and against the
@@ -259,6 +262,15 @@ func CompileRecipe(r CustomRule) (map[string]any, error) {
 	}
 	if len(r.Tags) > 0 {
 		out["tags"] = slices.Clone(r.Tags)
+	}
+	switch r.MaskMode {
+	case "", MaskToken:
+	case MaskRedact:
+		out["mask"] = map[string]any{"mode": MaskRedact}
+	case MaskAlias:
+		return nil, bad("mask_mode alias needs an alias source, and custom rules have none")
+	default:
+		return nil, bad("mask_mode %q is not token or redact", r.MaskMode)
 	}
 	if len(c.flags) > 0 {
 		out["flags"] = c.flags

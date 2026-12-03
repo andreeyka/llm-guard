@@ -12,7 +12,7 @@ import (
 
 func fieldEngine(t *testing.T) *Engine {
 	t.Helper()
-	rules, err := catalog.Decode("fixture", []byte(`version: 2
+	rules, err := catalog.Decode("fixture", []byte(`version: 4
 rules:
 - id: login_field
   action: enforce
@@ -26,6 +26,7 @@ rules:
   field: {structure: geo_point}
   pattern: '.+'
   layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+  mask: {mode: alias, generator: coordinates}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestFieldSelectorValidation(t *testing.T) {
 		`field: {structure: geo_line}`,
 		`field: {keys: [" "]}`,
 	} {
-		_, err := catalog.Decode("fixture", []byte(`version: 2
+		_, err := catalog.Decode("fixture", []byte(`version: 4
 rules:
 - id: bad
   action: enforce

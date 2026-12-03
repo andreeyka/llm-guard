@@ -81,7 +81,7 @@ func TestAuditReviewEvaluateRespectsImmutable(t *testing.T) {
 	// A compound secret rule that hides two components of the URL query, so
 	// its sample widens over the email it also covers.
 	w := newWorld(t, withSpec(func(s *engine.PolicySpec) {
-		s.Layers = []engine.Layer{{Name: "compound.yaml", YAML: []byte(`version: 3
+		s.Layers = []engine.Layer{{Name: "compound.yaml", YAML: []byte(`version: 4
 rules:
   - id: test_query_credentials
     category: SECRETS

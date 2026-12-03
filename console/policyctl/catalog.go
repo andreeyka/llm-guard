@@ -37,17 +37,11 @@ func (c *Controller) Catalog(hits map[string]int64) console.RulesCatalog {
 		}
 		groupIndex[g.ID] = len(out.Groups)
 		out.Groups = append(out.Groups, console.CatalogGroup{ID: g.ID, Title: g.Title, Description: g.Description, Category: g.Category,
-			RuleSetID: g.RuleSetID, DefaultAction: def, EffectiveAction: eff, Override: overrideView(b.Policy.GroupOverrides, g.ID)})
+			RuleSetID: g.RuleSetID, DefaultAction: def, EffectiveAction: eff, Override: overrideView(b.Policy.GroupOverrides, g.ID),
+			MaskMode: res.groupMask(g.ID, g.RuleSetID), MaskOverride: maskOverrideView(b.Policy.GroupMasks, g.ID)})
 	}
 	for _, r := range m.Rules {
-		tags := r.Tags
-		if tags == nil {
-			tags = []string{}
-		}
-		out.Rules = append(out.Rules, console.CatalogRule{ID: r.ID, Group: r.Group, Title: r.Title, Description: r.Description, Tags: tags,
-			Category: r.Category, Tier: r.Tier, Priority: r.Priority, RuleSetID: r.RuleSetID, Custom: r.Custom, DefaultAction: r.DefaultAction,
-			EffectiveAction: r.EffectiveAction, Override: overrideView(b.Policy.RuleOverrides, r.ID), EntityTypes: r.EntityTypes,
-			HasExamples: r.HasExamples, Hits: hits[r.ID]})
+		out.Rules = append(out.Rules, catalogRule(b.Policy, r, hits[r.ID]))
 		if i, ok := groupIndex[r.Group]; ok {
 			g := &out.Groups[i]
 			g.Counts.Total++
@@ -58,6 +52,17 @@ func (c *Controller) Catalog(hits map[string]int64) console.RulesCatalog {
 				g.Counts.Observe++
 			default:
 				g.Counts.Disabled++
+			}
+			switch r.EffectiveMask {
+			case policystore.MaskAlias:
+				g.MaskCounts.Alias++
+			case policystore.MaskRedact:
+				g.MaskCounts.Redact++
+			default:
+				g.MaskCounts.Token++
+			}
+			if r.Mask.AliasCapable {
+				g.MaskCounts.AliasCapable++
 			}
 			g.Hits += hits[r.ID]
 		}
@@ -104,8 +109,6 @@ type Status struct {
 	Revision          int64
 	CompiledRevision  string
 	Mode              string
-	MaskStyle         string
-	AliasDomain       string
 	ModeExpiresAt     string
 	ActiveProfileID   string
 	ActiveProfileName string
@@ -117,8 +120,8 @@ type Status struct {
 // Status summarizes the current bundle for the health status.
 func (c *Controller) Status() Status {
 	b := c.Current()
-	s := Status{Revision: b.Revision, CompiledRevision: string(b.DefaultPolicy.Revision()), Mode: b.Mode, MaskStyle: b.MaskStyle,
-		AliasDomain: b.AliasDomain, ActiveProfileID: b.Policy.ActiveProfileID, UpdatesAvailable: c.UpdatesAvailable(), Host: c.cfg.Host, LastError: c.LastError()}
+	s := Status{Revision: b.Revision, CompiledRevision: string(b.DefaultPolicy.Revision()), Mode: b.Mode,
+		ActiveProfileID: b.Policy.ActiveProfileID, UpdatesAvailable: c.UpdatesAvailable(), Host: c.cfg.Host, LastError: c.LastError()}
 	if t := b.Policy.GlobalMode.ExpiresAt; t != nil {
 		s.ModeExpiresAt = t.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}

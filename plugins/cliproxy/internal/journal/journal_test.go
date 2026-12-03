@@ -118,7 +118,7 @@ func testEncryptedExchanges(t *testing.T, audit bool) {
 	if !strings.Contains(full.OriginalRequest.Text, secret) || len(full.Hits) == 0 || full.Hits[0].Original == "" {
 		t.Fatalf("original capture did not roundtrip: request=%q hits=%+v", full.OriginalRequest.Text, full.Hits)
 	}
-	if r.Endpoint != "openai-chat" || r.Format != "openai-chat" || r.Status != "masked" || r.MaskStyle != "classic" || r.Partial || r.RequestFindings == nil || *r.RequestFindings == 0 || r.Started.IsZero() {
+	if r.Endpoint != "openai-chat" || r.Format != "openai-chat" || r.Status != "masked" || r.Partial || r.RequestFindings == nil || *r.RequestFindings == 0 || r.Started.IsZero() {
 		t.Fatalf("record: %+v", r)
 	}
 	if yaml, e := store.RuleVersion(console.WithOriginals(context.Background()), full.Hits[0].RuleID, r.Revision); e != nil || yaml == "" {
@@ -316,7 +316,7 @@ func TestDefaultMetadataJournalKeepsFindingsStatusesAndNoPlaintext(t *testing.T)
 		byReq[item.RequestID] = item
 	}
 	m1 := byReq["m1"]
-	if m1.Status != "masked" || m1.MaskStyle != "classic" || m1.Partial || m1.HitsTruncated || !m1.BodiesOmitted {
+	if m1.Status != "masked" || m1.Partial || m1.HitsTruncated || !m1.BodiesOmitted {
 		t.Fatalf("m1 summary: %+v", m1)
 	}
 	hidden, err := store.Flow(console.WithoutOriginals(context.Background()), m1.ID)

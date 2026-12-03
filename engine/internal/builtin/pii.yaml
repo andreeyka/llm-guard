@@ -1,8 +1,84 @@
-version: 2
+version: 4
+datasets:
+    # Place names the city rules search for and look values up in. Each
+    # entry has six forms: nominative, genitive, dative, accusative,
+    # instrumental and prepositional. The engine reads them as plain tables.
+    cities:
+      arity: 6
+      templates:
+        f_a: [а, ы, е, у, ой, е]
+        f_ga: [а, и, е, у, ой, е]
+        f_soft: [ь, и, и, ь, ью, и]
+        m_soft: [ь, я, ю, ь, ем, е]
+        m_0: ['', а, у, '', ом, е]
+        inv: ['', '', '', '', '', '']
+        m_sk: [ск, ска, ску, ск, ском, ске]
+      entries:
+        - {template: f_a, stems: [Москв, Самар, Тул, Уф, Астан, Варшав, Вологд, Одесс]}
+        - {template: f_ga, stems: [Праг, Риг]}
+        - {template: f_soft, stems: [Казан, Твер, Перм, Тюмен]}
+        - {template: m_soft, stem: Ярославл}
+        - {forms: [Нижний Новгород, Нижнего Новгорода, Нижнему Новгороду, Нижний Новгород, Нижним Новгородом, Нижнем Новгороде]}
+        - {forms: [Ростов-на-Дону, Ростова-на-Дону, Ростову-на-Дону, Ростов-на-Дону, Ростовом-на-Дону, Ростове-на-Дону]}
+        - {forms: [Великий Новгород, Великого Новгорода, Великому Новгороду, Великий Новгород, Великим Новгородом, Великом Новгороде]}
+        - template: m_0
+          stems: [Санкт-Петербург, Петербург, Новосибирск, Екатеринбург, Омск, Томск, Иркутск, Красноярск,
+                  Владивосток, Волгоград, Краснодар, Воронеж, Челябинск, Хабаровск, Калининград, Минск, Ереван,
+                  Берлин, Лондон, Париж, Таллин, Ташкент, Бишкек]
+        - template: inv
+          stems: [Сочи, Тбилиси, Гюмри, Баку, Алматы, Токио, Moscow, Yerevan, Berlin, London, Paris,
+                  Novosibirsk, Kazan, Tbilisi, Gyumri]
+      # A name missing from the table that ends like these is declined by them.
+      guess: [m_sk]
+      # A preposition before an ambiguous form chooses its case.
+      slot_hints: {из: 1, от: 1, до: 1, около: 1, вокруг: 1, для: 1, близ: 1, возле: 1, к: 2, ко: 2, по: 2, через: 3, про: 3,
+        над: 4, перед: 4, между: 4, в: 5, во: 5, на: 5, о: 5, об: 5, при: 5}
+    # Invented place names that replace the cities above. Masculine names
+    # keep the nominative equal to the accusative and feminine ones do not,
+    # so every source paradigm finds replacements of a compatible shape.
+    city_aliases:
+      arity: 6
+      templates:
+        m_0: ['', а, у, '', ом, е]
+        f_a: [а, ы, е, у, ой, е]
+      entries:
+        - template: m_0
+          stems: [Веларск, Велардорск, Веларленск, Веларвенск, Велармарск, Нивелск, Нивелдорск, Нивелленск,
+                  Нивелвенск, Нивелмарск, Тарвенск, Тарвендорск, Тарвенленск, Тарвенвенск, Тарвенмарск,
+                  Лорвилск, Лорвилдорск, Лорвилленск, Лорвилвенск, Лорвилмарск, Мелварск, Мелвардорск,
+                  Мелварленск, Мелварвенск, Мелвармарск, Ранвелск, Ранвелдорск, Ранвелленск, Ранвелвенск,
+                  Ранвелмарск, Фелвинск, Фелвиндорск, Фелвинленск, Фелвинвенск, Фелвинмарск, Саврелск,
+                  Саврелдорск, Саврелленск, Саврелвенск, Саврелмарск, Ярвелск, Ярвелдорск, Ярвелленск,
+                  Ярвелвенск, Ярвелмарск, Далвинск, Далвиндорск, Далвинленск, Далвинвенск, Далвинмарск,
+                  Кавренск, Каврендорск, Кавренленск, Кавренвенск, Кавренмарск, Зорилск, Зорилдорск,
+                  Зорилленск, Зорилвенск, Зорилмарск, Верланск, Верландорск, Верланленск, Верланвенск,
+                  Верланмарск, Талвирск, Талвирдорск, Талвирленск, Талвирвенск, Талвирмарск, Шавенск,
+                  Шавендорск, Шавенленск, Шавенвенск, Шавенмарск, Келмарск, Келмардорск, Келмарленск,
+                  Келмарвенск, Келмармарск, Ливренск, Ливрендорск, Ливренленск, Ливренвенск, Ливренмарск,
+                  Бравилск, Бравилдорск, Бравилленск, Бравилвенск, Бравилмарск, Орвинск, Орвиндорск,
+                  Орвинленск, Орвинвенск, Орвинмарск, Лирвалск, Лирвалдорск, Лирвалленск, Лирвалвенск,
+                  Лирвалмарск]
+        - template: f_a
+          stems: [Велардор, Велармен, Веларвен, Веларрин, Веларлир, Нивелдор, Нивелмен, Нивелвен, Нивелрин,
+                  Нивеллир, Тарвендор, Тарвенмен, Тарвенвен, Тарвенрин, Тарвенлир, Лорвилдор, Лорвилмен,
+                  Лорвилвен, Лорвилрин, Лорвиллир, Мелвардор, Мелвармен, Мелварвен, Мелваррин, Мелварлир,
+                  Ранвелдор, Ранвелмен, Ранвелвен, Ранвелрин, Ранвеллир, Фелвиндор, Фелвинмен, Фелвинвен,
+                  Фелвинрин, Фелвинлир, Саврелдор, Саврелмен, Саврелвен, Саврелрин, Савреллир, Ярвелдор,
+                  Ярвелмен, Ярвелвен, Ярвелрин, Ярвеллир, Далвиндор, Далвинмен, Далвинвен, Далвинрин,
+                  Далвинлир, Каврендор, Кавренмен, Кавренвен, Кавренрин, Кавренлир, Зорилдор, Зорилмен,
+                  Зорилвен, Зорилрин, Зориллир, Верландор, Верланмен, Верланвен, Верланрин, Верланлир,
+                  Талвирдор, Талвирмен, Талвирвен, Талвиррин, Талвирлир, Шавендор, Шавенмен, Шавенвен,
+                  Шавенрин, Шавенлир, Келмардор, Келмармен, Келмарвен, Келмаррин, Келмарлир, Ливрендор,
+                  Ливренмен, Ливренвен, Ливренрин, Ливренлир, Бравилдор, Бравилмен, Бравилвен, Бравилрин,
+                  Бравиллир, Орвиндор, Орвинмен, Орвинвен, Орвинрин, Орвинлир, Лирвалдор, Лирвалмен, Лирвалвен,
+                  Лирвалрин, Лирваллир]
+      case_variants: true
+      translit: {Б: B, О: O, К: K, З: Z, Ш: Sh, В: V, Н: N, Т: T, Л: L, М: M, Р: R, Ф: F, С: S, Я: Ya, Д: D, а: a, в: v, д: d, е: e, и: i, к: k, л: l, м: m, н: n, о: o, р: r, с: s, ы: y, у: u, й: y}
 rules:
     - id: email
       category: PII
       action: enforce
+      mask: {types: {email_local_part: {generator: username}, domain_name: {generator: domain}}}
       pattern: (?P<value>(?P<local>[A-Z0-9._%+-]{1,128})@(?P<domain>[A-Z0-9.-]{1,255}\.[A-Z]{2,24}))
       flags:
         - IGNORECASE
@@ -25,8 +101,11 @@ rules:
     - id: shell_user_dns
       category: PII
       action: enforce
+      mask: {types: {username: {generator: username}, domain_name: {generator: domain}}}
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))(?::[0-9]{1,5})?
       boundary: user_host
+      # An @ inside a password value is not a user and host.
+      not_preceded_by: '(?i)(?:pass(?:word|wd|phrase)?|pwd|secret|пароль)[\w.-]*["'']?[ \t]*(?::=|=>|[:=])[ \t]*["'']?[^\s"'']*'
       layout:
         value: value
         parts:
@@ -41,6 +120,7 @@ rules:
     - id: shell_user_dns_prompt
       category: PII
       action: enforce
+      mask: {types: {username: {generator: username}, domain_name: {generator: domain}}}
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*))(?::[0-9]{1,5})?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]
       boundary: user_host
       layout:
@@ -60,6 +140,7 @@ rules:
     - id: shell_user_ipv4
       category: PII
       action: enforce
+      mask: {types: {username: {generator: username}, ip_address: {generator: ipv4}}}
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@(?P<host>(?:[0-9]{1,3}\.){3}[0-9]{1,3}))(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
       boundary: user_host
       layout:
@@ -78,6 +159,7 @@ rules:
     - id: shell_user_ipv6
       category: PII
       action: enforce
+      mask: {types: {username: {generator: username}, ip_address: {generator: ipv6}}}
       pattern: (?P<value>(?P<user>[A-Za-z_][A-Za-z0-9_.-]{0,31})@\[(?P<host>[0-9A-Fa-f:.]{2,45})\])(?::[0-9]{1,5})?(?:(?::[~/][^\s#$%<>]*)?[ \t]*[#$%])?
       boundary: user_host
       layout:
@@ -97,6 +179,7 @@ rules:
     - id: phone_domestic_trunk
       category: PII
       action: enforce
+      mask: {generator: phone}
       pattern: (?:\+7|8)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\(?\d{3}\)?[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{3}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}\-]*\d{2}
       boundary: phone
       layout:
@@ -175,6 +258,7 @@ rules:
     - id: phone_international
       category: PII
       action: enforce
+      mask: {generator: phone}
       pattern: \+[1-9]\d{6,14}
       boundary: phone
       layout:
@@ -1016,6 +1100,7 @@ rules:
     - id: ipv4_address
       category: PII
       action: enforce
+      mask: {generator: ipv4}
       pattern: (?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)
       boundary: ip
       layout:
@@ -1063,6 +1148,7 @@ rules:
     - id: username
       category: PII
       action: enforce
+      mask: {generator: username}
       pattern: (?:(?:логин|аккаунт|профил[ьея]|пользовател[ьяей]+|клиент|курьер|арендатор)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+)(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
       flags:
         - IGNORECASE
@@ -1091,6 +1177,7 @@ rules:
     - id: username_greeting
       category: PII
       action: enforce
+      mask: {generator: username}
       pattern: (?:Здравствуйте|Добрый день|Привет),[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})[!.\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]
       boundary: word
       layout:
@@ -1109,6 +1196,7 @@ rules:
     - id: username_in_system
       category: PII
       action: enforce
+      mask: {generator: username}
       pattern: (?:логин|аккаунт)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?:в[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[^\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]+[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*)?(?:–|—|-|:)[\p{Z}\x{0009}-\x{000D}\x{001C}-\x{001F}\x{0085}]*(?P<value>[a-zA-Z][a-zA-Z0-9_]{2,30})
       flags:
         - IGNORECASE
@@ -1166,6 +1254,7 @@ rules:
     - id: ipv6
       category: PII
       action: enforce
+      mask: {generator: ipv6}
       pattern: '[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*'
       boundary: alnum
       layout:
@@ -1179,6 +1268,7 @@ rules:
     - id: phone_local_nine_digit
       category: PII
       action: enforce
+      mask: {generator: phone}
       pattern: (?:(?:\+|00)34[\s.-]?)?[6789](?:[\s-]?[0-9]){8}
       boundary: digits
       layout:
@@ -1190,6 +1280,7 @@ rules:
     - id: phone_formatted_ten_digit
       category: PII
       action: enforce
+      mask: {generator: phone}
       pattern: (?:\+?1[\s.-]?)?(?:\([2-9][0-9]{2}\)|[2-9][0-9]{2})[\s.-]?[2-9][0-9]{2}[\s.-]?[0-9]{4}
       boundary: digits
       layout:
@@ -1203,6 +1294,7 @@ rules:
     - id: phone_e164
       category: PII
       action: enforce
+      mask: {generator: phone}
       pattern: \+[1-9][0-9]{0,3}(?:[\s.-]?\(?[0-9]{1,4}\)?){2,6}
       boundary: digits
       layout:
@@ -1256,6 +1348,7 @@ rules:
     - id: shell_prompt_components
       category: PII
       action: enforce
+      mask: {types: {username: {generator: username}, domain_name: {generator: domain}}}
       pattern: '(?:[\w.-]+|~[\w-]+~|\[[\w:-]+\])@(?:\[\[?[\w:%.~-]+\]\]?|[\w.~-]+)(?::(?:[0-9]{1,5}|~[\w-]+~|\[[\w:-]+\]))?(?::[~/][^\s#$%<>]*)?[ \t]*[#$%]'
       layout:
         value: $match
@@ -1264,6 +1357,7 @@ rules:
     - id: explicit_host_port
       category: PII
       action: enforce
+      mask: {types: {domain_name: {generator: domain}}}
       pattern: '(?:\[\[?[\w:%.~-]+\]\]?|[A-Za-z0-9_][A-Za-z0-9._-]*|~[\w-]+~):(?:[0-9]{1,5}\b|~[\w-]+~|\[[\w:-]+\])'
       boundary: authority
       allowlist:
@@ -1289,6 +1383,7 @@ rules:
       # code is a candidate. Emails, URLs and host:port pairs are covered by
       # their own rules; promote this one only for prose-heavy traffic.
       action: observe
+      mask: {generator: domain}
       pattern: '(?:[\p{L}0-9][\p{L}0-9-]*\.)+(?:xn--[a-z0-9-]{2,59}|[\p{L}]{2,63})'
       flags: [IGNORECASE]
       boundary: dns
@@ -1304,12 +1399,14 @@ rules:
       # Decorators, annotations, at-rules and scoped packages share this
       # notation (@dataclass, @param, @media, @types/node).
       action: observe
+      mask: {generator: username}
       pattern: '(?:^|[^\p{L}\p{N}_@.+/\-])@(?P<user>[a-zA-Z_][a-zA-Z0-9_]{1,31})'
       boundary: identifier
       layout: {value: user, parts: [{hide: {capture: $value, type: username}}]}
     - id: username_label
       category: PII
       action: enforce
+      mask: {generator: username}
       # A capitalized "User:" opens a turn in chat transcripts, so the bare key
       # is matched only as written in configuration: user or USER.
       pattern: >-
@@ -1322,6 +1419,7 @@ rules:
     - id: city_label
       category: PII
       action: enforce
+      mask: {pool: city_aliases, source: cities}
       # Quotes delimit a whole field. In unquoted prose a recognized first
       # component such as Великий or New can introduce a two-word place name.
       pattern: >-
@@ -1334,14 +1432,15 @@ rules:
     - id: city_dictionary
       category: PII
       action: enforce
-      # Expands to escaped, longest-first alternatives from the city inflection dictionary.
-      pattern: '{{known_city}}'
-      flags: [IGNORECASE]
+      mask: {pool: city_aliases}
+      # Every form of the cities dataset, matched without case, longest first.
+      lexicon: cities
       boundary: identifier
       layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
     - id: timezone_iana
       category: PII
       action: enforce
+      mask: {generator: timezone}
       pattern: '(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc|US|Canada|Brazil|Mexico|Chile)/(?:[A-Za-z0-9_+\-]+/)?[A-Za-z0-9_+\-]+'
       boundary: identifier
       checks: [iana_timezone]
@@ -1349,6 +1448,7 @@ rules:
     - id: timezone_label
       category: PII
       action: enforce
+      mask: {generator: timezone}
       # Consume the offset as one unit. A bare UTC or GMT is the common
       # reference rather than somebody's zone, so it needs an offset.
       pattern: '(?:(?:UTC|GMT)[+-](?:14(?::?00)?|(?:1[0-3]|0?[0-9])(?::?[0-5][0-9])?)|МСК|MSK)'
@@ -1361,12 +1461,14 @@ rules:
     - id: timezone_named_abbreviation
       category: PII
       action: enforce
+      mask: {generator: timezone}
       pattern: '(?:^|[^\p{L}\p{N}_])(?i:time[ _-]?zone|tz|часовой пояс)["'']?[ \t]*[:=]?[ \t]*["'']?(?P<zone>EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST|CET|CEST|EET|EEST|WET|WEST|BST|IST|JST|KST|AEST|AEDT|AWST|NZST|NZDT)'
       boundary: identifier
       layout: {value: zone, parts: [{hide: {capture: $value, type: timezone}}]}
     - id: timezone_iso_offset
       category: PII
       action: enforce
+      mask: {generator: timezone}
       pattern: '\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)'
       boundary: word
       checks: [iso_offset_timestamp]
@@ -1374,6 +1476,7 @@ rules:
     - id: coordinates_decimal
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Decimal commas are unambiguous with a semicolon between the axes.
       # Three fractional digits on both axes keep prices, ratios and style
       # values out; a coarser pair needs a label (coordinates_labeled).
@@ -1384,6 +1487,7 @@ rules:
     - id: coordinates_precise_pair
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Without a label a pair must stand alone, not inside a row of numbers.
       pattern: '{{precise_pair}}'
       boundary: coordinate
@@ -1392,6 +1496,7 @@ rules:
     - id: coordinates_dms
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Unit/hemisphere markers distinguish angular notation from arbitrary numbers.
       # Case sensitive on purpose: hemispheres are capital N, S, E, W and the
       # degree unit is a sign or "deg". Lower-case letters and a bare "d"
@@ -1406,6 +1511,7 @@ rules:
     - id: coordinates_labeled
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Integer pairs, mixed precision and whitespace-separated axes need a label.
       pattern: >-
         (?:^|[^\p{L}\p{N}_])(?:GPS(?:[ \t]+coordinates)?|coordinates?|coords|lat[ /,-]?lon[g]?|координат[ыа]|геопозиция|геолокация)["']?[ \t]*(?:[:=][ \t]*)?["'(\[]?(?P<point>{{plain_coordinates}})
@@ -1417,6 +1523,7 @@ rules:
     - id: coordinates_map
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Decimal points and a comma are fixed in map URLs and geo URIs; stop
       # before the optional altitude, zoom or uncertainty parameter.
       pattern: '(?:\bgeo:|/@|[?&](?:center|q|query|destination|origin|location)=)(?P<point>{{map_pair}})'
@@ -1428,6 +1535,7 @@ rules:
     - id: coordinates_map_ll
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # Map services use different axis orders for ll. The key disambiguates
       # this notation from a plain latitude-first pair.
       pattern: '[?&](?P<point>s?ll={{map_pair}})'
@@ -1439,6 +1547,7 @@ rules:
     - id: coordinates_google_data
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: '{{google_point}}'
       boundary: coordinate
       checks: [coordinates]
@@ -1447,6 +1556,7 @@ rules:
     - id: coordinates_map_fragment
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: '#map=[0-9]{1,2}(?:\.[0-9]+)?/(?P<point>{{slippy_pair}})'
       boundary: coordinate
       checks: [coordinates]
@@ -1455,6 +1565,7 @@ rules:
     - id: coordinates_named_axes
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: '{{labeled_angles}}'
       flags: [IGNORECASE]
       boundary: coordinate
@@ -1464,6 +1575,7 @@ rules:
     - id: coordinates_iso6709
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: '{{iso_coordinates}}'
       boundary: coordinate
       checks: [coordinates]
@@ -1471,6 +1583,7 @@ rules:
     - id: coordinates_grid
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # UTM, MGRS and Plus Codes are written in capitals. Without case folding
       # hexadecimal strings stop being candidates.
       pattern: '{{grid_coordinates}}'
@@ -1483,6 +1596,7 @@ rules:
     - id: coordinates_short_plus
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: >-
         (?:^|[^\p{L}\p{N}_])plus[ _-]?code["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{short_plus_code}})
       flags: [IGNORECASE]
@@ -1492,6 +1606,7 @@ rules:
     - id: coordinates_geohash
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: >-
         (?:^|[^\p{L}\p{N}_])geohash["']?[ \t]*(?:[:=][ \t]*|[ \t]+)["']?(?P<code>{{geohash}})
       flags: [IGNORECASE]
@@ -1501,6 +1616,7 @@ rules:
     - id: coordinates_record
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       pattern: '{{coordinate_record}}'
       boundary: word
       checks: [coordinates]
@@ -1510,6 +1626,7 @@ rules:
     - id: coordinates_geojson_position
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       # GeoJSON Point pasted into a message. Hiding the position together
       # keeps longitude first and preserves optional altitude in enhanced mode.
       pattern: '"coordinates"[ \t\r\n]*:[ \t\r\n]*(?P<point>{{geojson_position}})'
@@ -1522,6 +1639,7 @@ rules:
     - id: username_field
       category: PII
       action: enforce
+      mask: {generator: username}
       field: {keys: [username, user, login, user_name, логин]}
       pattern: '[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}'
       layout: {value: $match, parts: [{hide: {capture: $value, type: username}}]}
@@ -1531,6 +1649,7 @@ rules:
     - id: city_field
       category: PII
       action: enforce
+      mask: {pool: city_aliases, source: cities}
       field: {keys: [city, город]}
       pattern: '\p{L}[\p{L}\p{M} ’''\-]{0,95}'
       layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
@@ -1540,6 +1659,7 @@ rules:
     - id: timezone_field
       category: PII
       action: enforce
+      mask: {generator: timezone}
       field: {keys: [timezone, time_zone, time-zone, tz, часовой пояс]}
       pattern: '(?:[A-Za-z]+/[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)?|(?:UTC|GMT)(?:[+-](?:1[0-4]|0?[0-9])(?::?[0-5][0-9])?)?|[A-Z]{2,5}|МСК)'
       layout: {value: $match, parts: [{hide: {capture: $value, type: timezone}}]}
@@ -1549,6 +1669,7 @@ rules:
     - id: coordinates_field
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       field: {keys: [coordinates, coords, gps]}
       pattern: '{{plain_coordinates}}'
       checks: [coordinates]
@@ -1559,6 +1680,7 @@ rules:
     - id: geohash_field
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       field: {keys: [geohash]}
       pattern: '{{geohash}}'
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
@@ -1568,6 +1690,7 @@ rules:
     - id: plus_code_field
       category: PII
       action: enforce
+      mask: {generator: coordinates}
       field: {keys: [plus_code, pluscode, plus-code, plus code]}
       pattern: '(?:{{short_plus_code}}|{{grid_coordinates}})'
       flags: [IGNORECASE]
@@ -1584,6 +1707,7 @@ rules:
       field: {structure: geo_point}
       pattern: '.+'
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      mask: {mode: alias, generator: coordinates}
       examples:
         match: ['55.7558, 37.6173']
     - id: coordinates_bbox
@@ -1592,5 +1716,6 @@ rules:
       field: {structure: geo_bbox}
       pattern: '.+'
       layout: {value: $match, parts: [{hide: {capture: $value, type: coordinates}}]}
+      mask: {mode: alias, generator: bbox}
       examples:
         match: ['55.5, 37.3; 55.9, 37.9']

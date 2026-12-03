@@ -20,37 +20,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultAliasDomain is the DNS suffix of fictional domain names when the
-// policy names none.
-const DefaultAliasDomain = "example.invalid"
-
-// placeholderRule is the only rule of the engine's built-in layer: every
-// rule comes from rule-sets and custom rules, and the engine needs a
-// non-empty base catalog. It is disabled and can never match; catalogs,
-// counts and audits never show it.
-const placeholderRule = "policyctl_placeholder"
-
-var placeholderBuiltins = fstest.MapFS{"policyctl-placeholder.yaml": {Data: []byte(`version: 3
-rules:
-  - id: ` + placeholderRule + `
-    category: SECRETS
-    action: disabled
-    pattern: 'a\Ab'
-    layout:
-      value: $match
-      parts:
-        - hide:
-            capture: $value
-            type: secret
-`)}}
+// emptyBuiltins is the engine's base catalog: every rule comes from
+// rule-sets and custom rules.
+var emptyBuiltins = fstest.MapFS{}
 
 // EmptyBuiltins is the engine's base catalog for policies built only from
-// rule-set layers: one disabled placeholder rule that never matches. Use
-// FilterAudit on audits of such policies.
-func EmptyBuiltins() fs.FS { return placeholderBuiltins }
-
-// FilterAudit removes the placeholder rule of EmptyBuiltins from a report.
-func FilterAudit(r *engine.AuditReport) { filterAudit(r) }
+// rule-set layers.
+func EmptyBuiltins() fs.FS { return emptyBuiltins }
 
 // CompiledRoute is one enabled route policy of a bundle.
 type CompiledRoute struct {
@@ -58,7 +34,6 @@ type CompiledRoute struct {
 	Name        string
 	Priority    int
 	Mode        string
-	MaskStyle   string
 	ProfileID   string
 	Match       engine.RouteMatcher
 	Policy      *engine.Policy
@@ -77,11 +52,9 @@ type CompiledBundle struct {
 	Router        *engine.PolicyRouter
 	DefaultPolicy *engine.Policy
 	Routes        []CompiledRoute
-	// Mode, MaskStyle and AliasDomain are the effective settings of the
-	// default policy; Security the effective security settings.
+	// Mode is the effective mode of the default policy; Security the
+	// effective security settings.
 	Mode        string
-	MaskStyle   string
-	AliasDomain string
 	Security    policystore.SecurityPolicy
 	CatalogMeta CatalogMeta
 	CompiledAt  time.Time
@@ -89,6 +62,7 @@ type CompiledBundle struct {
 	ruleSets []ruleset.LoadedRuleSet
 	layers   []engine.Layer // the default policy's rule layers
 	sources  func() map[string]string
+	preview  preview // the default policy compiled for previews
 }
 
 // RouteMode is the mode of a route ("" selects the default policy).
@@ -97,14 +71,6 @@ func (b *CompiledBundle) RouteMode(routeID string) string {
 		return r.Mode
 	}
 	return b.Mode
-}
-
-// RouteMaskStyle is the mask style of a route ("" selects the default).
-func (b *CompiledBundle) RouteMaskStyle(routeID string) string {
-	if r := b.route(routeID); r != nil {
-		return r.MaskStyle
-	}
-	return b.MaskStyle
 }
 
 func (b *CompiledBundle) route(id string) *CompiledRoute {
@@ -157,7 +123,7 @@ type GroupMeta struct {
 	RuleSetID string
 }
 
-// RuleMeta is one rule with its provenance and effective action.
+// RuleMeta is one rule with its provenance, effective action and mask mode.
 type RuleMeta struct {
 	ruleset.RuleSummary
 	Priority        int
@@ -167,6 +133,9 @@ type RuleMeta struct {
 	EffectiveAction string
 	EntityTypes     []string
 	HasExamples     bool
+	Mask            maskInfo
+	EffectiveMask   string
+	Raw             json.RawMessage // the rule as its rule-set (or the builder) defines it
 }
 
 // RuleSetMeta is a loaded rule-set.
@@ -200,7 +169,7 @@ func (c *Controller) compileWith(ctx context.Context, rec policystore.RevisionRe
 		return nil, err
 	}
 	b := &CompiledBundle{Revision: rec.Rev, Record: rec.RevisionSummary, Policy: p.Clone(), ruleSets: loaded, CompiledAt: c.cfg.Now()}
-	b.Mode, b.MaskStyle, b.AliasDomain = effectiveMode(p)
+	b.Mode = effectiveMode(p)
 	b.Security = p.Security
 	profile := profileByID(p, p.ActiveProfileID)
 	def := newResolver(p, loaded, profile, nil)
@@ -209,7 +178,7 @@ func (c *Controller) compileWith(ctx context.Context, rec policystore.RevisionRe
 		return nil, err
 	}
 	b.layers = layers
-	if b.DefaultPolicy, err = c.compileSpecWith(ctx, p, layers, b.Mode, b.MaskStyle, b.AliasDomain, hs); err != nil {
+	if b.DefaultPolicy, err = c.compileSpecWith(ctx, p, layers, b.Mode, hs); err != nil {
 		return nil, err
 	}
 	routes := enabledRoutes(p.Routes)
@@ -219,38 +188,25 @@ func (c *Controller) compileWith(ctx context.Context, rec policystore.RevisionRe
 		if r.ProfileID != "" {
 			rp = profileByID(p, r.ProfileID)
 		}
-		res := newResolver(p, loaded, rp, r.GroupActions)
-		mode, style := b.Mode, b.MaskStyle
-		if rp != nil && r.ProfileID != "" {
-			if rp.Mode != "" {
-				mode = rp.Mode
-			}
-			if rp.MaskStyle != "" {
-				style = rp.MaskStyle
-			}
+		res := newResolver(p, loaded, rp, &r)
+		mode := b.Mode
+		if rp != nil && r.ProfileID != "" && rp.Mode != "" {
+			mode = rp.Mode
 		}
 		if r.Mode != "" {
 			mode = r.Mode
-		}
-		if r.MaskStyle != "" {
-			style = r.MaskStyle
-		}
-		if mode != policystore.ModeMask {
-			style = ""
-		} else if style == "" {
-			style = policystore.StyleClassic
 		}
 		rl, err := renderLayers(p, loaded, res)
 		if err != nil {
 			return nil, err
 		}
-		pol, err := c.compileSpecWith(ctx, p, rl, mode, style, b.AliasDomain, hs)
+		pol, err := c.compileSpecWith(ctx, p, rl, mode, hs)
 		if err != nil {
 			return nil, fmt.Errorf("route %q: %w", r.ID, err)
 		}
 		m := engine.RouteMatcher{Endpoints: r.Match.Endpoints, Hosts: r.Match.Hosts, Providers: r.Match.Providers,
 			Models: r.Match.Models, Operations: r.Match.Operations, Callers: r.Match.Callers}
-		b.Routes = append(b.Routes, CompiledRoute{ID: r.ID, Name: r.Name, Priority: r.Priority, Mode: mode, MaskStyle: style,
+		b.Routes = append(b.Routes, CompiledRoute{ID: r.ID, Name: r.Name, Priority: r.Priority, Mode: mode,
 			ProfileID: r.ProfileID, Match: m, Policy: pol, ruleActions: res.actions})
 		entries = append(entries, engine.RouteEntry{ID: r.ID, Name: r.Name, Match: m, Policy: pol})
 	}
@@ -289,23 +245,12 @@ func (c *Controller) checkHost(p policystore.RuntimePolicy) error {
 	return nil
 }
 
-// effectiveMode is the global mode, style and alias domain.
-func effectiveMode(p policystore.RuntimePolicy) (mode, style, domain string) {
-	mode = p.GlobalMode.Mode
-	if mode == "" {
-		mode = policystore.ModeMask
+// effectiveMode is the global mode.
+func effectiveMode(p policystore.RuntimePolicy) string {
+	if p.GlobalMode.Mode == "" {
+		return policystore.ModeMask
 	}
-	style = p.GlobalMode.MaskStyle
-	if mode != policystore.ModeMask {
-		style = ""
-	} else if style == "" {
-		style = policystore.StyleClassic
-	}
-	domain = p.GlobalMode.AliasDomain
-	if domain == "" {
-		domain = DefaultAliasDomain
-	}
-	return mode, style, domain
+	return p.GlobalMode.Mode
 }
 
 func profileByID(p policystore.RuntimePolicy, id string) *policystore.Profile {
@@ -332,17 +277,16 @@ func enabledRoutes(routes []policystore.RoutePolicy) []policystore.RoutePolicy {
 	return out
 }
 
-func (c *Controller) compileSpec(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode, style, domain string) (*engine.Policy, error) {
-	return c.compileSpecWith(ctx, p, layers, mode, style, domain, *c.settings.Load())
+func (c *Controller) compileSpec(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode string) (*engine.Policy, error) {
+	return c.compileSpecWith(ctx, p, layers, mode, *c.settings.Load())
 }
 
-func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode, style, domain string, hs HostSettings) (*engine.Policy, error) {
+func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode string, hs HostSettings) (*engine.Policy, error) {
 	spec := engine.PolicySpec{
 		RevisionSalt: c.cfg.RevisionSalt,
 		Layers:       layers,
-		Builtins:     placeholderBuiltins,
+		Builtins:     emptyBuiltins,
 		Mode:         engine.Mode(mode),
-		Style:        engine.Style{Aliases: style == policystore.StyleAliases, AliasDomain: domain},
 		Failure:      engine.FailurePolicy{ObserveStrict: p.Security.ObserveStrict, AuditRequired: p.Security.AuditRequired},
 		Budget:       hs.Budget,
 		Capture:      hs.Capture,
@@ -354,19 +298,26 @@ func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimeP
 	return engine.Compile(ctx, spec)
 }
 
-// resolver computes effective rule actions for one policy context.
+// resolver computes effective rule actions and mask modes for one policy
+// context.
 type resolver struct {
 	groupDefault map[string]string    // group -> artifact default_action
 	caps         []map[string]string  // group action layers, later wins
 	ruleOverride map[string]string    // rule -> exact action
+	maskLayers   []map[string]string  // group mask mode layers, later wins
+	ruleMask     map[string]string    // rule -> exact mask mode
 	ruleGroup    map[string][2]string // rule -> {group, ruleset}
 	actions      map[string]string    // computed: rule -> effective action
+	masks        map[string]string    // computed: rule -> effective mask mode
 }
 
 var actionRank = map[string]int{policystore.ActionDisabled: 0, policystore.ActionObserve: 1, policystore.ActionEnforce: 2}
 
-func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, profile *policystore.Profile, routeActions map[string]string) *resolver {
-	r := &resolver{groupDefault: map[string]string{}, ruleOverride: map[string]string{}, ruleGroup: map[string][2]string{}, actions: map[string]string{}}
+// newResolver layers the rule-set defaults, the profile, the policy's
+// overrides and the route (nil for the default policy).
+func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, profile *policystore.Profile, route *policystore.RoutePolicy) *resolver {
+	r := &resolver{groupDefault: map[string]string{}, ruleOverride: map[string]string{}, ruleMask: map[string]string{},
+		ruleGroup: map[string][2]string{}, actions: map[string]string{}, masks: map[string]string{}}
 	for _, l := range loaded {
 		for _, g := range l.Artifact.Groups {
 			if g.DefaultAction != "" {
@@ -374,42 +325,66 @@ func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, pr
 			}
 		}
 	}
-	if profile != nil && len(profile.GroupActions) > 0 {
-		r.caps = append(r.caps, profile.GroupActions)
-	}
-	if len(p.GroupOverrides) > 0 {
-		m := make(map[string]string, len(p.GroupOverrides))
-		for k, v := range p.GroupOverrides {
-			m[k] = v.Action
+	add := func(layers *[]map[string]string, m map[string]string) {
+		if len(m) > 0 {
+			*layers = append(*layers, m)
 		}
-		r.caps = append(r.caps, m)
 	}
-	if len(routeActions) > 0 {
-		r.caps = append(r.caps, routeActions)
+	if profile != nil {
+		add(&r.caps, profile.GroupActions)
+		add(&r.maskLayers, profile.GroupMasks)
+	}
+	groupActions := make(map[string]string, len(p.GroupOverrides))
+	for k, v := range p.GroupOverrides {
+		groupActions[k] = v.Action
+	}
+	add(&r.caps, groupActions)
+	groupMasks := make(map[string]string, len(p.GroupMasks))
+	for k, v := range p.GroupMasks {
+		groupMasks[k] = v.MaskMode
+	}
+	add(&r.maskLayers, groupMasks)
+	if route != nil {
+		add(&r.caps, route.GroupActions)
+		add(&r.maskLayers, route.GroupMasks)
 	}
 	for k, v := range p.RuleOverrides {
 		r.ruleOverride[k] = v.Action
 	}
+	for k, v := range p.RuleMasks {
+		r.ruleMask[k] = v.MaskMode
+	}
 	return r
 }
 
-// groupCap is the action a group's rules may at most have: the last layer
-// that names the group, its rule-set or the wildcard; "" without a cap.
-func (r *resolver) groupCap(group, set string) string {
-	cap := r.groupDefault[group]
-	for _, layer := range r.caps {
+// lastNamed is the value of the last layer that names the group, its
+// rule-set or the wildcard; "" when none does.
+func lastNamed(layers []map[string]string, group, set string) string {
+	out := ""
+	for _, layer := range layers {
 		for _, key := range []string{group, set, policystore.GroupWildcard} {
 			if key == "" {
 				continue
 			}
 			if a, ok := layer[key]; ok {
-				cap = a
+				out = a
 				break
 			}
 		}
 	}
-	return cap
+	return out
 }
+
+// groupCap is the action a group's rules may at most have; "" without a cap.
+func (r *resolver) groupCap(group, set string) string {
+	if cap := lastNamed(r.caps, group, set); cap != "" {
+		return cap
+	}
+	return r.groupDefault[group]
+}
+
+// groupMask is the mask mode the layers set for a group; "" when none does.
+func (r *resolver) groupMask(group, set string) string { return lastNamed(r.maskLayers, group, set) }
 
 // action is the effective action of a rule whose own action is base.
 func (r *resolver) action(id, group, set, base string) string {
@@ -427,24 +402,115 @@ func (r *resolver) action(id, group, set, base string) string {
 	return out
 }
 
-// renderLayers renders every rule-set with its effective actions, then the
-// policy's custom rules and exceptions.
+// mask is the effective mask mode of a rule: its own override, else its
+// group's mode when the rule supports it, else the mode the rule declares.
+func (r *resolver) mask(id, group, set string, info maskInfo) string {
+	out := info.Base
+	if m, ok := r.ruleMask[id]; ok && info.Allows(m) {
+		out = m
+	} else if g := r.groupMask(group, set); g != "" && info.Allows(g) {
+		out = g
+	}
+	r.masks[id] = out
+	return out
+}
+
+// maskInfo is what a rule declares about masking.
+type maskInfo struct {
+	Base         string // the declared mode: token, alias or redact
+	AliasCapable bool   // the rule names an alias source
+	Structure    bool   // a structure rule never masks with a marker
+	Source       json.RawMessage
+}
+
+// Allows reports whether the rule can mask in mode m.
+func (i maskInfo) Allows(m string) bool {
+	switch m {
+	case policystore.MaskToken:
+		return !i.Structure
+	case policystore.MaskAlias:
+		return i.AliasCapable
+	case policystore.MaskRedact:
+		return true
+	}
+	return false
+}
+
+// Modes lists the modes the rule can mask in.
+func (i maskInfo) Modes() []string {
+	out := []string{}
+	for _, m := range []string{policystore.MaskToken, policystore.MaskAlias, policystore.MaskRedact} {
+		if i.Allows(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// readMask reads the mask declaration of a raw rule.
+func readMask(raw json.RawMessage) maskInfo {
+	var r struct {
+		Mask  json.RawMessage `json:"mask"`
+		Field *struct {
+			Structure string `json:"structure"`
+		} `json:"field"`
+	}
+	info := maskInfo{Base: policystore.MaskToken}
+	if json.Unmarshal(raw, &r) != nil {
+		return info
+	}
+	info.Structure = r.Field != nil && r.Field.Structure != ""
+	var m struct {
+		Mode      string          `json:"mode"`
+		Pool      string          `json:"pool"`
+		Generator string          `json:"generator"`
+		Types     json.RawMessage `json:"types"`
+	}
+	if len(r.Mask) > 0 && json.Unmarshal(r.Mask, &m) == nil {
+		if m.Mode != "" {
+			info.Base = m.Mode
+		}
+		types := bytes.TrimSpace(m.Types)
+		info.AliasCapable = m.Pool != "" || m.Generator != "" || len(types) > 0 && !bytes.Equal(types, []byte("null")) && !bytes.Equal(types, []byte("{}"))
+		info.Source = r.Mask
+	}
+	return info
+}
+
+// customMask is the mask declaration of a custom rule.
+func customMask(r policystore.CustomRule) maskInfo {
+	if r.MaskMode == "" {
+		return maskInfo{Base: policystore.MaskToken}
+	}
+	return maskInfo{Base: r.MaskMode}
+}
+
+// effectiveRaw renders a rule-set rule with its effective action and mask
+// mode, unchanged when both are the declared ones.
+func (r *resolver) effectiveRaw(raw json.RawMessage, set string) (json.RawMessage, error) {
+	meta, err := ruleset.ExtractRuleMeta(raw)
+	if err != nil {
+		return nil, err
+	}
+	info := readMask(raw)
+	action := r.action(meta.ID, meta.Group, set, meta.Action)
+	mode := r.mask(meta.ID, meta.Group, set, info)
+	if action == meta.Action && mode == info.Base {
+		return raw, nil
+	}
+	return withOverrides(raw, action, mode)
+}
+
+// renderLayers renders every rule-set with its effective actions and mask
+// modes, then the policy's custom rules and exceptions.
 func renderLayers(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, res *resolver) ([]engine.Layer, error) {
 	layers := make([]engine.Layer, 0, len(loaded)+1)
 	for _, l := range loaded {
 		a := l.Artifact
 		a.Rules = make([]json.RawMessage, len(l.Artifact.Rules))
 		for i, raw := range l.Artifact.Rules {
-			meta, err := ruleset.ExtractRuleMeta(raw)
-			if err != nil {
-				return nil, err
-			}
-			action := res.action(meta.ID, meta.Group, a.ID, meta.Action)
-			if action == meta.Action {
-				a.Rules[i] = raw
-				continue
-			}
-			if a.Rules[i], err = withAction(raw, action); err != nil {
+			var err error
+			if a.Rules[i], err = res.effectiveRaw(raw, a.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -464,8 +530,18 @@ func renderLayers(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, r
 	return layers, nil
 }
 
-// customLayer renders custom rules (with effective actions) and enabled
-// exceptions; nil when the policy has neither.
+// effectiveCustom is a custom rule with its effective action and mask mode.
+func (r *resolver) effectiveCustom(c policystore.CustomRule) policystore.CustomRule {
+	c.Action = r.action(c.ID, c.Group, "", c.Action)
+	c.MaskMode = r.mask(c.ID, c.Group, "", customMask(c))
+	if c.MaskMode == policystore.MaskToken {
+		c.MaskMode = ""
+	}
+	return c
+}
+
+// customLayer renders custom rules (with effective actions and mask modes)
+// and enabled exceptions; nil when the policy has neither.
 func customLayer(p policystore.RuntimePolicy, res *resolver) (*engine.Layer, error) {
 	enabled := 0
 	for _, e := range p.Exceptions {
@@ -478,7 +554,7 @@ func customLayer(p policystore.RuntimePolicy, res *resolver) (*engine.Layer, err
 	}
 	q := p.Clone()
 	for i, r := range q.CustomRules {
-		q.CustomRules[i].Action = res.action(r.ID, r.Group, "", r.Action)
+		q.CustomRules[i] = res.effectiveCustom(r)
 	}
 	data, err := policystore.CustomLayerYAML(q)
 	if err != nil {
@@ -487,14 +563,25 @@ func customLayer(p policystore.RuntimePolicy, res *resolver) (*engine.Layer, err
 	return &engine.Layer{Name: policystore.CustomLayerName, YAML: data}, nil
 }
 
-// withAction replaces the action of a raw rule.
-func withAction(raw json.RawMessage, action string) (json.RawMessage, error) {
+// withOverrides replaces the action and the mask mode of a raw rule,
+// keeping its alias sources.
+func withOverrides(raw json.RawMessage, action, mode string) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
 	a, _ := json.Marshal(action)
 	fields["action"] = a
+	mask := map[string]json.RawMessage{}
+	if m := fields["mask"]; len(m) > 0 && !bytes.Equal(bytes.TrimSpace(m), []byte("null")) {
+		if err := json.Unmarshal(m, &mask); err != nil {
+			return nil, err
+		}
+	}
+	mask["mode"], _ = json.Marshal(mode)
+	if fields["mask"], _ = json.Marshal(mask); mode == policystore.MaskToken && len(mask) == 1 {
+		delete(fields, "mask")
+	}
 	return json.Marshal(fields)
 }
 
@@ -552,7 +639,8 @@ func catalogMeta(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 			}
 			prio, types, examples := readRuleInfo(raw)
 			m.Rules = append(m.Rules, RuleMeta{RuleSummary: s, Priority: prio, RuleSetID: a.ID, DefaultAction: defaultAction(s.Action),
-				EffectiveAction: res.actions[s.ID], EntityTypes: types, HasExamples: examples})
+				EffectiveAction: res.actions[s.ID], EntityTypes: types, HasExamples: examples,
+				Mask: readMask(raw), EffectiveMask: res.masks[s.ID], Raw: raw})
 		}
 		for i, raw := range a.Exceptions {
 			m.Exceptions = append(m.Exceptions, console.ExceptionItem{Exception: rulesetException(a.ID, i, raw), Source: console.ExceptionSourceRuleSet, RuleSetID: a.ID})
@@ -561,9 +649,11 @@ func catalogMeta(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 	for _, r := range p.CustomRules {
 		compiled, err := policystore.CompileRecipe(r)
 		types := []string{}
+		var raw json.RawMessage
 		if err == nil {
 			if data, err := json.Marshal(compiled); err == nil {
 				_, types, _ = readRuleInfo(data)
+				raw = data
 			}
 		}
 		if r.Group != "" && !groups[r.Group] {
@@ -573,7 +663,8 @@ func catalogMeta(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 		examples := r.Recipe.Examples != nil && (len(r.Recipe.Examples.Match) > 0 || len(r.Recipe.Examples.Skip) > 0)
 		m.Rules = append(m.Rules, RuleMeta{RuleSummary: ruleset.RuleSummary{ID: r.ID, Group: r.Group, Title: r.Title, Description: r.Description,
 			Category: r.Category, Action: r.Action, Tier: r.Tier, Tags: r.Tags}, Priority: r.Priority, Custom: true,
-			DefaultAction: defaultAction(r.Action), EffectiveAction: res.actions[r.ID], EntityTypes: types, HasExamples: examples})
+			DefaultAction: defaultAction(r.Action), EffectiveAction: res.actions[r.ID], EntityTypes: types, HasExamples: examples,
+			Mask: customMask(r), EffectiveMask: res.masks[r.ID], Raw: raw})
 	}
 	// A custom rule replaces a rule-set rule of the same ID.
 	seen := map[string]int{}
@@ -638,8 +729,8 @@ func ruleSources(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 			if err != nil {
 				continue
 			}
-			if a := res.actions[s.ID]; a != "" && a != s.Action {
-				if raw, err = withAction(raw, a); err != nil {
+			if a, m := res.actions[s.ID], res.masks[s.ID]; a != "" && (a != s.Action || m != readMask(raw).Base) {
+				if raw, err = withOverrides(raw, a, m); err != nil {
 					continue
 				}
 			}
@@ -650,6 +741,9 @@ func ruleSources(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, re
 	}
 	for _, r := range p.CustomRules {
 		r.Action = res.actions[r.ID]
+		if r.MaskMode = res.masks[r.ID]; r.MaskMode == policystore.MaskToken {
+			r.MaskMode = ""
+		}
 		compiled, err := policystore.CompileRecipe(r)
 		if err != nil {
 			continue
