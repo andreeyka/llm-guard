@@ -3,6 +3,8 @@ package policyctl_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -442,6 +444,97 @@ func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
 	}
 	if ctl.Current().Revision != rev || len(ctl.RuleSets().Current()) != 1+len(subs) {
 		t.Fatal("a refused subscription changed the policy")
+	}
+}
+
+func TestRuleSetUpsertDerivesID(t *testing.T) {
+	ctx := context.Background()
+	first := fixtureSet(t)
+	newFixture := strings.NewReplacer("acme", "team", "noise_", "team_noise_").Replace(fixture)
+	artifact, err := policyctltest.ArtifactFromYAML("team", "Team", "1.0.0", []byte(newFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yaml, err := ruleset.Encode(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan string, 8)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Header.Get("Authorization")
+		_, _ = w.Write(yaml)
+	}))
+	defer server.Close()
+	t.Setenv("TEAM_RULESET_TOKEN", "test-token")
+	dir := dataDir(t)
+	ctl, err := policyctl.Open(ctx, policyctl.Config{
+		DataDir: dir, Host: mitm, Bootstrap: policyctl.Bootstrap{RuleSets: []ruleset.Subscription{first}},
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ctl.Close() })
+	sub := ruleset.Subscription{Type: ruleset.SourceRemote, URL: server.URL + "/different-name.yaml", TokenEnv: "TEAM_RULESET_TOKEN", Enabled: true}
+	list, err := ctl.UpsertRuleSet(ctx, ch(ctl), sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 2 || list.Items[1].Subscription.ID != "team" || !list.Items[1].Status.Loaded {
+		t.Fatalf("rule-sets = %+v", list.Items)
+	}
+	if len(requests) != 1 || <-requests != "Bearer test-token" {
+		t.Fatal("expected a single authenticated fetch")
+	}
+	other := sub
+	other.URL = server.URL + "/other.yaml"
+	if _, err := ctl.UpsertRuleSet(ctx, ch(ctl), other); !errors.Is(err, console.ErrInvalid) {
+		t.Fatalf("duplicate artifact ID: %v", err)
+	}
+	if current := ctl.RuleSetList(); current.Revision != list.Revision || current.Items[1].Subscription.URL != sub.URL {
+		t.Fatalf("a duplicate ID changed the subscription: %+v", current)
+	}
+
+	path := filepath.Join(t.TempDir(), "Plain Rules.yml")
+	localYAML := []byte(strings.ReplaceAll(newFixture, "team", "local"))
+	if err := os.WriteFile(path, localYAML, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local := ruleset.Subscription{Type: ruleset.SourceLocal, Path: path, Enabled: true}
+	list, err = ctl.UpsertRuleSet(ctx, ch(ctl), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 3 || !strings.HasPrefix(list.Items[2].Subscription.ID, "plain-rules-") || !list.Items[2].Status.Loaded {
+		t.Fatalf("rule-sets = %+v", list.Items)
+	}
+	retry, err := ctl.UpsertRuleSet(ctx, ch(ctl), local)
+	if err != nil || retry.Revision != list.Revision {
+		t.Fatalf("retry = %+v, %v", retry, err)
+	}
+
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "ruleset.yaml"), []byte("id: folder-rules\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folderYAML := []byte(strings.ReplaceAll(newFixture, "team", "folder"))
+	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), folderYAML, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err = ctl.UpsertRuleSet(ctx, ch(ctl), ruleset.Subscription{Type: ruleset.SourceLocal, Path: folder, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := list.Items[3]
+	if item.Subscription.ID != "folder-rules" || item.Status.Name != "folder-rules" {
+		t.Fatalf("rule-set without an explicit name = %+v", item)
+	}
+	loaded, err := ctl.RuleSets().Load(ctx, ctl.Current().Policy.RuleSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded[3].Digest != item.Status.CurrentDigest {
+		t.Fatal("reloading the same folder changed its digest")
 	}
 }
 
