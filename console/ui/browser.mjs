@@ -14,7 +14,7 @@ console.log('L cookie survives reload PASS');
 // Every Web UI v2 screen renders without JS errors or stale-route notices.
 const screens = {
   'policy': 'Политика и режимы', 'rules': 'Группы и правила', 'rules?tab=health': 'Здоровье и конфликты',
-  'rulesets': 'Источники правил', 'rules/builder': 'Live Playground', 'exceptions': 'Исключения',
+  'rulesets': 'Наборы правил', 'rules/builder': 'Live Playground', 'exceptions': 'Исключения',
   'rule-report': 'Анализ правил по журналу', 'stats': 'Обработка запросов', 'playground?sample=mail%20ada%40lab.example.com&rules=email': 'Playground каталога',
 };
 for (const [route, heading] of Object.entries(screens)) {

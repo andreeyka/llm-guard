@@ -220,7 +220,7 @@ func (c *Controller) start(ctx context.Context) error {
 	} else if rec != nil {
 		head = *rec
 	}
-	loaded, err := c.loadRuleSets(ctx, head.Policy.RuleSets)
+	loaded, err := c.loadRuleSets(ctx, head.Policy.RuleSets, nil)
 	if err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func (c *Controller) start(ctx context.Context) error {
 }
 
 // loadRuleSets loads the enabled subscriptions, failing closed.
-func (c *Controller) loadRuleSets(ctx context.Context, subs []ruleset.Subscription) ([]ruleset.LoadedRuleSet, error) {
+func (c *Controller) loadRuleSets(ctx context.Context, subs []ruleset.Subscription, resolved *ruleset.ResolvedSubscription) ([]ruleset.LoadedRuleSet, error) {
 	enabled := 0
 	for _, s := range subs {
 		if s.Enabled {
@@ -243,7 +243,7 @@ func (c *Controller) loadRuleSets(ctx context.Context, subs []ruleset.Subscripti
 	if enabled == 0 {
 		return nil, ErrNoRuleSets
 	}
-	loaded, err := c.sets.Load(ctx, subs)
+	loaded, err := c.sets.LoadWithResolved(ctx, subs, resolved)
 	if err != nil {
 		return nil, fmt.Errorf("policyctl: %w", err)
 	}

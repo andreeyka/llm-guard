@@ -47,7 +47,7 @@ func (r *compiledRule) findMatches(text string, opaque bool, s *scratch, limit i
 	return r.matcher.find(text, s, limit, budget)
 }
 
-func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch, exceptions *exceptions) ([]candidate, error) {
+func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, budget *domain.WorkBudget, candidates []candidate, s *scratch, exceptions *exceptions, field *FieldContext) ([]candidate, error) {
 	remaining, err := budget.RemainingCandidates()
 	if err != nil {
 		return nil, err
@@ -100,7 +100,7 @@ func (r *compiledRule) scan(ctx context.Context, boundaries *textBoundaries, bud
 			return nil, err
 		}
 		if exceptions != nil && len(candidates) > first {
-			kept, err := exceptions.filter(text[value.Start:value.End], r.rule.ID, candidates[first:], budget)
+			kept, err := exceptions.filter(text[value.Start:value.End], r.rule.ID, candidates[first:], budget, field)
 			if err != nil {
 				return nil, err
 			}
