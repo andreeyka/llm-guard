@@ -29,6 +29,20 @@ for (const [route, heading] of Object.entries(screens)) {
 assert.deepEqual(errors, []);
 console.log('L Web UI v2 screens PASS');
 
+const maskOptions = page.getByRole('radiogroup', { name: 'Режим маскирования в Playground' });
+const emailFinding = page.locator('.playground-findings tbody tr').filter({ has: page.getByRole('link', { name: 'email', exact: true }) });
+for (const mode of ['Alias', 'Redact', 'Token', 'По каталогу']) {
+  await maskOptions.getByRole('radio', { name: mode, exact: true }).click();
+  await emailFinding.getByText(mode === 'По каталогу' ? 'Token' : mode, { exact: true }).first().waitFor();
+  const masked = await page.locator('.masked-output').innerText();
+  const restored = await page.locator('.restored-output').innerText();
+  assert(!masked.includes('ada@lab.example.com'));
+  assert.equal(masked.includes('[dlp:'), mode === 'Token' || mode === 'По каталогу');
+  if (mode === 'Redact') assert.equal(restored, masked);
+  else assert.equal(restored, 'mail ada@lab.example.com');
+}
+console.log('L Playground mask modes PASS');
+
 // Gateway mode: the header has no mask style selector; #/policy switches
 // the gateway to Observe for an hour, the header warns, and a rollback to
 // revision #1 clears it.

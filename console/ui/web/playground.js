@@ -1,12 +1,17 @@
 // #/playground — a sample run through the current catalog: every finding
-// with the replacement its rule's own mask mode (Token, Alias or Redact)
-// gives it, the text the provider would receive and the text restored from
+// with the replacement from the selected mask mode or current policy,
+// the text the provider would receive and the text restored from
 // it, plus the rules named in ?rules= run alone to show where the catalog
 // shadows or merges them. Opened from Health, rule pages and the catalog
 // with the whole probe or example text in ?sample=.
-import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, apiMutate, useApi, useDebounced, can, Chips, ErrorNotice, Notice, Loading, byteSlices, formatCount, maskLabels, maskTitles, modeLabel,
+import { useEffect, useState } from './vendor/preact-htm.js'
+import { html, href, apiMutate, useApi, useDebounced, can, Chips, ErrorNotice, Notice, Loading, Segmented, byteSlices, formatCount, maskLabels, maskModes, maskTitles, modeLabel,
   uniqueOpts, plural } from './lib.js'
+
+const maskOptions = [
+  ['', 'По каталогу', '', 'Текущий режим шлюза и настройки правил'],
+  ...maskModes.map(mode => [mode, maskLabels[mode], { token: 'mask', alias: 'mask-alias', redact: 'redact' }[mode], maskTitles[mode]]),
+]
 
 // Highlighted marks findings (UTF-8 byte spans) in a sample.
 export function Highlighted({ text, spans, tone }) {
@@ -65,7 +70,7 @@ function RoundTrip({ sample, data }) {
     <section><h3>Что получит провайдер <span class="muted small">· ${formatCount(masked.length)} ${plural(masked.length, 'замена', 'замены', 'замен')}</span></h3>
       <pre class="code playground-text masked-output">${data.masked || sample}</pre></section>
     <section><h3>Что вернётся клиенту ${verdict}</h3>
-      <p class="muted small">Провайдер отвечает тем же замаскированным текстом; шлюз восстанавливает маркеры и псевдонимы.</p>
+      <p class="muted small">В симуляции провайдер возвращает тот же текст. Шлюз восстанавливает маркеры и псевдонимы.</p>
       <pre class="code playground-text restored-output">${data.restored}</pre></section>
   </div>`
 }
@@ -93,20 +98,20 @@ export function Playground({ query }) {
   const [sample, setSample] = useState(query.get('sample') || '')
   const [rules, setRules] = useState(() => (query.get('rules') || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 4))
   const [ctx, setCtx] = useState({ endpoint_id: query.get('endpoint') || '', path: query.get('path') || '', key: '' })
+  const [maskMode, setMaskMode] = useState('')
   const [state, setState] = useState({})
   const meta = useApi(can('builder.meta') ? 'builder.meta' : null)
   const catalog = useApi('rules.catalog')
-  const seq = useRef(0)
-  const payload = JSON.stringify({ sample, rules, ...ctx })
+  const payload = JSON.stringify({ sample, rules, ...ctx, mask_mode: maskMode })
   const debounced = useDebounced(payload, 250)
   useEffect(() => {
     if (!can('rules.playground')) return
-    const n = ++seq.current
-    setState(s => ({ ...s, pending: true }))
-    apiMutate('rules.playground', JSON.parse(debounced)).then(data => n === seq.current && setState({ data }),
-      error => n === seq.current && setState({ error }))
+    let active = true
+    apiMutate('rules.playground', JSON.parse(debounced)).then(data => active && setState({ payload: debounced, data }),
+      error => active && setState({ payload: debounced, error }))
+    return () => { active = false }
   }, [debounced])
-  const d = state.data
+  const { data: d, error } = state.payload === payload ? state : {}
   const endpoints = uniqueOpts(meta.data?.endpoints)
   const ruleIDs = (catalog.data?.rules || []).map(r => r.id)
   const spans = (d?.findings || []).map(f => ({ ...f, tone: f.observed ? 'observed' : rules.includes(f.rule_id) ? 'mine' : 'other' }))
@@ -114,9 +119,9 @@ export function Playground({ query }) {
   return html`<section class="page wide playground-page">
     <a class="back" href=${first ? href(['rules', first]) : '#/rules?tab=health'}>← ${first ? 'Правило ' + first : 'Здоровье правил'}</a>
     <header class="page-head"><div><h1>Playground каталога</h1>
-      <p class="muted">Текст проходит через текущий каталог так же, как запрос: каждое правило маскирует в своём режиме (Token, Alias или Redact), затем ответ восстанавливается.</p></div>
+      <p class="muted">Проверьте, как текущий каталог маскирует текст и что восстанавливается в ответе.</p></div>
       <span class="spacer"></span>
-      ${d && html`<span class="chip" title="Режим шлюза">Режим шлюза: ${modeLabel(d.mode)}</span>`}
+      ${d && !maskMode && html`<span class="chip" title="Режим шлюза">Режим шлюза: ${modeLabel(d.mode)}</span>`}
       ${can('builder.save') && html`<a class="btn" href=${href(['rules', 'builder'], { sample })}>Новое правило из текста</a>`}
     </header>
     ${!can('rules.playground') ? html`<${Notice}>Нет доступа к Playground.<//>` : html`
@@ -124,6 +129,11 @@ export function Playground({ query }) {
       <section class="builder-card">
         <label class="field"><span class="field-label">Текст / код / JSON</span>
           <textarea class="mono" rows="8" value=${sample} placeholder="Вставьте текст для проверки" onInput=${e => setSample(e.currentTarget.value)}></textarea></label>
+        <div class="field"><span class="field-label" id="playground-mask-mode">Режим маскирования в Playground</span>
+          <${Segmented} value=${maskMode} options=${maskOptions} onChange=${setMaskMode} labelledBy="playground-mask-mode"/>
+          ${maskMode === 'alias' && html`<span class="muted small">Правила без источника псевдонимов используют текущий способ замены.</span>`}
+          ${maskMode === 'token' && html`<span class="muted small">Структурные правила используют текущий способ замены.</span>`}
+        </div>
         <div class="inline-trio">
           <select value=${ctx.endpoint_id} onChange=${e => setCtx({ ...ctx, endpoint_id: e.currentTarget.value })} aria-label="Эндпоинт">
             <option value="">Эндпоинт: любой</option>${endpoints.map(e => html`<option value=${e.id}>${e.label}</option>`)}</select>
@@ -133,9 +143,9 @@ export function Playground({ query }) {
         <div class="field"><span class="field-label" id="playground-rules">Разобрать правила отдельно (до 4)</span>
           <${Chips} value=${rules} onChange=${v => setRules(v.slice(0, 4))} suggestions=${ruleIDs} placeholder="id правила" mono/></div>
       </section>
-      <${ErrorNotice} error=${state.error}/>
-      ${!d && !state.error ? html`<${Loading}/>` : d && html`
-        <section class="builder-card"><h2>Находки каталога ${state.pending && html`<span class="muted small">· обновление…</span>`}</h2>
+      <${ErrorNotice} error=${error}/>
+      ${!d && !error ? html`<${Loading}/>` : d && html`
+        <section class="builder-card"><h2>Находки каталога</h2>
           <${Highlighted} text=${sample} spans=${spans} tone="other"/>
           ${sample && html`<${Findings} findings=${d.findings} inspected=${rules}/>`}
         </section>
