@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/console/ruleset"
@@ -21,11 +20,10 @@ var (
 	overridePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$`)
 )
 
-func validAction(a string) bool {
+// ValidAction reports whether a is enforce, observe or disabled.
+func ValidAction(a string) bool {
 	return a == ActionEnforce || a == ActionObserve || a == ActionDisabled
 }
-
-func validMode(m string) bool { return m == ModeMask || m == ModeRedact || m == ModeObserve }
 
 // ValidMaskMode reports whether m is token, alias or redact.
 func ValidMaskMode(m string) bool { return m == MaskToken || m == MaskAlias || m == MaskRedact }
@@ -35,13 +33,8 @@ func ValidTelemetry(v string) bool {
 	return v == TelemetryMask || v == TelemetryDrop || v == TelemetryBlock
 }
 
-// IsBuiltInProfile reports whether id names one of the built-in profiles.
-func IsBuiltInProfile(id string) bool {
-	return id == ProfileDevCode || id == ProfileCorporatePII || id == ProfileStrict || id == ProfileAuditOnly
-}
-
-// Validate checks the whole policy: enums, unique IDs, references between
-// sections, regexes, compiled custom rules and rule-set subscriptions.
+// Validate checks the whole policy: schema version, enums, unique IDs,
+// overrides, regexes, compiled custom rules and rule-set subscriptions.
 func Validate(p RuntimePolicy) error {
 	var errs []error
 	bad := func(format string, args ...any) {
@@ -52,107 +45,10 @@ func Validate(p RuntimePolicy) error {
 	}
 	validateSecurity("security", p.Security, bad)
 
-	profiles := map[string]bool{}
-	for i, pr := range p.Profiles {
-		at := fmt.Sprintf("profiles[%d]", i)
-		switch {
-		case !slugPattern.MatchString(pr.ID):
-			bad("%s.id %q must match %s", at, pr.ID, slugPattern)
-		case profiles[pr.ID]:
-			bad("%s.id %q is duplicated", at, pr.ID)
-		}
-		profiles[pr.ID] = true
-		if strings.TrimSpace(pr.Name) == "" {
-			bad("%s.name is empty", at)
-		}
-		if pr.Mode != "" && !validMode(pr.Mode) {
-			bad("%s.mode %q is not mask, redact or observe", at, pr.Mode)
-		}
-		if pr.Security != nil {
-			validateSecurity(at+".security", *pr.Security, bad)
-		}
-		validateGroupActions(at+".group_actions", pr.GroupActions, bad)
-		validateGroupMasks(at+".group_masks", pr.GroupMasks, bad)
-	}
-	if p.ActiveProfileID != "" && !profiles[p.ActiveProfileID] {
-		bad("active_profile_id %q names no profile", p.ActiveProfileID)
-	}
-
-	routes := map[string]bool{}
-	for i, r := range p.Routes {
-		at := fmt.Sprintf("routes[%d]", i)
-		switch {
-		case !slugPattern.MatchString(r.ID):
-			bad("%s.id %q must match %s", at, r.ID, slugPattern)
-		case routes[r.ID]:
-			bad("%s.id %q is duplicated", at, r.ID)
-		}
-		routes[r.ID] = true
-		if strings.TrimSpace(r.Name) == "" {
-			bad("%s.name is empty", at)
-		}
-		if r.Mode != "" && !validMode(r.Mode) {
-			bad("%s.mode %q is not mask, redact or observe", at, r.Mode)
-		}
-		if r.ProfileID != "" && !profiles[r.ProfileID] {
-			bad("%s.profile_id %q names no profile", at, r.ProfileID)
-		}
-		m := r.Match
-		for _, l := range []struct {
-			name   string
-			values []string
-		}{{"endpoints", m.Endpoints}, {"hosts", m.Hosts}, {"providers", m.Providers}, {"models", m.Models}, {"operations", m.Operations}, {"callers", m.Callers}} {
-			if err := checkList(at+".match."+l.name, l.values, false); err != nil {
-				bad("%v", err)
-			}
-		}
-		validateGroupActions(at+".group_actions", r.GroupActions, bad)
-		validateGroupMasks(at+".group_masks", r.GroupMasks, bad)
-	}
-
-	for _, o := range []struct {
-		name string
-		m    map[string]ActionOverride
-	}{{"group_overrides", p.GroupOverrides}, {"rule_overrides", p.RuleOverrides}} {
-		for _, key := range sortedKeys(o.m) {
-			ov := o.m[key]
-			at := o.name + "." + key
-			if !overridePattern.MatchString(key) {
-				bad("%s: key must match %s", at, overridePattern)
-			}
-			if !validAction(ov.Action) {
-				bad("%s.action %q is not enforce, observe or disabled", at, ov.Action)
-			}
-			if ov.RestoreAction != "" && !validAction(ov.RestoreAction) {
-				bad("%s.restore_action %q is not enforce, observe or disabled", at, ov.RestoreAction)
-			}
-			if ov.RestoreAction != "" && ov.ExpiresAt == nil {
-				bad("%s.restore_action requires expires_at", at)
-			}
-		}
-	}
-
-	for _, o := range []struct {
-		name string
-		m    map[string]MaskOverride
-	}{{"group_masks", p.GroupMasks}, {"rule_masks", p.RuleMasks}} {
-		for _, key := range sortedKeys(o.m) {
-			ov := o.m[key]
-			at := o.name + "." + key
-			if !overridePattern.MatchString(key) && (o.name != "group_masks" || key != GroupWildcard) {
-				bad("%s: key must match %s", at, overridePattern)
-			}
-			if !ValidMaskMode(ov.MaskMode) {
-				bad("%s.mask_mode %q is not token, alias or redact", at, ov.MaskMode)
-			}
-			if ov.RestoreMaskMode != "" && !ValidMaskMode(ov.RestoreMaskMode) {
-				bad("%s.restore_mask_mode %q is not token, alias or redact", at, ov.RestoreMaskMode)
-			}
-			if ov.RestoreMaskMode != "" && ov.ExpiresAt == nil {
-				bad("%s.restore_mask_mode requires expires_at", at)
-			}
-		}
-	}
+	validateOverrideMap("group_overrides", p.GroupOverrides, true, ValidAction, "enforce, observe or disabled", bad)
+	validateOverrideMap("rule_overrides", p.RuleOverrides, false, ValidAction, "enforce, observe or disabled", bad)
+	validateOverrideMap("group_masks", p.GroupMasks, true, ValidMaskMode, "token, alias or redact", bad)
+	validateOverrideMap("rule_masks", p.RuleMasks, false, ValidMaskMode, "token, alias or redact", bad)
 
 	ruleIDs := map[string]bool{}
 	for i, r := range p.CustomRules {
@@ -218,6 +114,19 @@ func Validate(p RuntimePolicy) error {
 	return fmt.Errorf("%w: %w", ErrInvalidPolicy, errors.Join(errs...))
 }
 
+func validateOverrideMap(name string, m map[string]string, allowWildcard bool, valid func(string) bool, allowedValues string, bad func(string, ...any)) {
+	for _, key := range sortedKeys(m) {
+		val := m[key]
+		at := name + "." + key
+		if !overridePattern.MatchString(key) && (!allowWildcard || key != GroupWildcard) {
+			bad("%s: key must match %s", at, overridePattern)
+		}
+		if !valid(val) {
+			bad("%s %q is not %s", at, val, allowedValues)
+		}
+	}
+}
+
 func validateSecurity(at string, s SecurityPolicy, bad func(string, ...any)) {
 	if s.ProviderCredentials != Allow && s.ProviderCredentials != Block {
 		bad("%s.provider_credentials %q is not allow or block", at, s.ProviderCredentials)
@@ -233,41 +142,6 @@ func validateSecurity(at string, s SecurityPolicy, bad func(string, ...any)) {
 	}
 }
 
-// normalizeLegacySecurity fills in the default telemetry policy ("mask") for
-// stored revisions and backup imports created before security.telemetry existed.
-func normalizeLegacySecurity(p *RuntimePolicy) {
-	if p.Security.Telemetry == "" {
-		p.Security.Telemetry = TelemetryMask
-	}
-	for i := range p.Profiles {
-		if p.Profiles[i].Security != nil && p.Profiles[i].Security.Telemetry == "" {
-			p.Profiles[i].Security.Telemetry = TelemetryMask
-		}
-	}
-}
-
-func validateGroupActions(at string, m map[string]string, bad func(string, ...any)) {
-	for _, key := range sortedKeys(m) {
-		if key != GroupWildcard && !slugPattern.MatchString(key) {
-			bad("%s: group %q must be %q or match %s", at, key, GroupWildcard, slugPattern)
-		}
-		if !validAction(m[key]) {
-			bad("%s.%s %q is not enforce, observe or disabled", at, key, m[key])
-		}
-	}
-}
-
-func validateGroupMasks(at string, m map[string]string, bad func(string, ...any)) {
-	for _, key := range sortedKeys(m) {
-		if key != GroupWildcard && !slugPattern.MatchString(key) {
-			bad("%s: group %q must be %q or match %s", at, key, GroupWildcard, slugPattern)
-		}
-		if !ValidMaskMode(m[key]) {
-			bad("%s.%s %q is not token, alias or redact", at, key, m[key])
-		}
-	}
-}
-
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -277,27 +151,8 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// normalize puts times in UTC so equal policies encode to equal bytes.
+// normalize drops empty override maps so equal policies encode to equal bytes.
 func normalize(p *RuntimePolicy) {
-	utc := func(t *time.Time) *time.Time {
-		if t == nil {
-			return nil
-		}
-		u := t.UTC()
-		return &u
-	}
-	for _, m := range []map[string]ActionOverride{p.GroupOverrides, p.RuleOverrides} {
-		for k, ov := range m {
-			ov.ExpiresAt = utc(ov.ExpiresAt)
-			m[k] = ov
-		}
-	}
-	for _, m := range []map[string]MaskOverride{p.GroupMasks, p.RuleMasks} {
-		for k, ov := range m {
-			ov.ExpiresAt = utc(ov.ExpiresAt)
-			m[k] = ov
-		}
-	}
 	if len(p.GroupOverrides) == 0 {
 		p.GroupOverrides = nil
 	}
