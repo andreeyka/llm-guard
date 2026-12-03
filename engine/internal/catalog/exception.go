@@ -15,23 +15,27 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Exception skips a validated value for the selected rules and entity types.
+// Exception skips a validated value for the selected rules, types and fields.
 type Exception struct {
-	Value   string              `yaml:"value,omitempty" json:"value,omitempty"`
-	Pattern string              `yaml:"pattern,omitempty" json:"pattern,omitempty"`
-	Types   []domain.EntityType `yaml:"types,omitempty" json:"types,omitempty"`
-	Rules   []domain.RuleID     `yaml:"rules,omitempty" json:"rules,omitempty"`
-	Note    string              `yaml:"note,omitempty" json:"note,omitempty"`
+	Value     string              `yaml:"value,omitempty" json:"value,omitempty"`
+	Pattern   string              `yaml:"pattern,omitempty" json:"pattern,omitempty"`
+	Types     []domain.EntityType `yaml:"types,omitempty" json:"types,omitempty"`
+	Rules     []domain.RuleID     `yaml:"rules,omitempty" json:"rules,omitempty"`
+	Endpoints []string            `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	Paths     []string            `yaml:"paths,omitempty" json:"paths,omitempty"`
+	Note      string              `yaml:"note,omitempty" json:"note,omitempty"`
 }
 
 func (e Exception) MarshalYAML() (any, error) {
 	return struct {
-		Value   yamlText            `yaml:"value,omitempty"`
-		Pattern yamlText            `yaml:"pattern,omitempty"`
-		Types   []domain.EntityType `yaml:"types,omitempty"`
-		Rules   []yamlText          `yaml:"rules,omitempty"`
-		Note    yamlText            `yaml:"note,omitempty"`
-	}{yamlText(e.Value), yamlText(e.Pattern), e.Types, yamlTexts(e.Rules), yamlText(e.Note)}, nil
+		Value     yamlText            `yaml:"value,omitempty"`
+		Pattern   yamlText            `yaml:"pattern,omitempty"`
+		Types     []domain.EntityType `yaml:"types,omitempty"`
+		Rules     []yamlText          `yaml:"rules,omitempty"`
+		Endpoints []yamlText          `yaml:"endpoints,omitempty"`
+		Paths     []yamlText          `yaml:"paths,omitempty"`
+		Note      yamlText            `yaml:"note,omitempty"`
+	}{yamlText(e.Value), yamlText(e.Pattern), e.Types, yamlTexts(e.Rules), yamlTexts(e.Endpoints), yamlTexts(e.Paths), yamlText(e.Note)}, nil
 }
 
 // Compile validates the entry and prepares its optional regular expression.
@@ -52,6 +56,9 @@ func (e Exception) Compile(index int) (*regexp.Regexp, error) {
 		if strings.TrimSpace(string(id)) == "" || !utf8.ValidString(string(id)) {
 			return nil, invalid(fmt.Sprintf(".rules[%d]", i))
 		}
+	}
+	if field := (Scope{Endpoints: e.Endpoints, Paths: e.Paths}).invalidPattern(); field != "" {
+		return nil, invalid("." + field)
 	}
 	if e.Value != "" {
 		if strings.TrimSpace(e.Value) == "" || !utf8.ValidString(e.Value) {
