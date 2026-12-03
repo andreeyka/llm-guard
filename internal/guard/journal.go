@@ -38,15 +38,19 @@ func (h hostEvents) Emit(ctx context.Context, ev engine.Event) error {
 	switch ev.Kind {
 	case engine.EventFinish:
 		if fl.status != statusBlocked && fl.status != statusDropped && fl.status != statusPassed {
-			switch {
-			case ev.RequestFindings > 0 && ev.RedactedFindings == ev.RequestFindings:
-				fl.status = statusRedacted
-			case ev.RequestFindings > 0:
-				fl.status = statusMasked
-			case ev.ObservedFindings > 0:
-				fl.status = statusObserved
-			default:
-				fl.status = statusClean
+			if ev.RequestAction == engine.ForwardProtected {
+				switch {
+				case ev.RequestFindings > 0 && ev.RedactedFindings == ev.RequestFindings:
+					fl.status = statusRedacted
+				case ev.RequestFindings > 0:
+					fl.status = statusMasked
+				case ev.ObservedFindings > 0:
+					fl.status = statusObserved
+				default:
+					fl.status = statusClean
+				}
+			} else {
+				fl.status = statusBlocked
 			}
 		}
 		return h.a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)

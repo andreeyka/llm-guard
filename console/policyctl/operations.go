@@ -117,11 +117,25 @@ func (c *Controller) mutateLocked(ctx context.Context, expectedVersion int64, fn
 	candidate.Version, candidate.UpdatedAt, candidate.Policy = state.Version, state.UpdatedAt, state.Policy.Clone()
 	if err := c.install(ctx, candidate); err != nil {
 		c.lastErr.Store(err.Error())
-		if _, rerr := c.store.Update(context.WithoutCancel(ctx), state.Version, func(p *policystore.RuntimePolicy) error {
+		if reverted, rerr := c.store.Update(context.WithoutCancel(ctx), state.Version, func(p *policystore.RuntimePolicy) error {
 			*p = head.Policy.Clone()
 			return nil
 		}); rerr != nil {
 			err = errors.Join(err, rerr)
+		} else if cur := c.current.Load(); cur != nil {
+			updated := &CompiledBundle{
+				Version:       reverted.Version,
+				UpdatedAt:     reverted.UpdatedAt,
+				Policy:        cur.Policy,
+				DefaultPolicy: cur.DefaultPolicy,
+				Security:      cur.Security,
+				CatalogMeta:   cur.CatalogMeta,
+				CompiledAt:    cur.CompiledAt,
+				ruleSets:      cur.ruleSets,
+				layers:        cur.layers,
+				sources:       cur.sources,
+			}
+			c.current.Store(updated)
 		}
 		if setsChanged {
 			c.restoreRuleSets(ctx, head.Policy.RuleSets)

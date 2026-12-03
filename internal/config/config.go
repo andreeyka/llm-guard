@@ -84,9 +84,9 @@ type Config struct {
 	Listen       string        `yaml:"listen"`
 	MaxBodyBytes int64         `yaml:"max_body_bytes"`
 	CADir        string        `yaml:"ca_dir"`
-	// DataDir holds the control plane: policy.db (the runtime policy and its
-	// revisions), the verified rule-set cache (rulesets/) and the generated
-	// marker key when LLM_GUARD_PROJECT_KEY is not set.
+	// DataDir holds the control plane: policy.db (the runtime policy), the
+	// verified rule-set cache (rulesets/) and the generated marker key when
+	// LLM_GUARD_PROJECT_KEY is not set.
 	DataDir       string      `yaml:"data_dir"`
 	TrustedClient string      `yaml:"trusted_client"`
 	State         StateConfig `yaml:"state"`

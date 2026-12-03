@@ -219,8 +219,11 @@ function BackupSection({ data, reload }) {
   const pickFile = e => {
     const f = e.currentTarget.files?.[0]
     if (!f) return
+    setExportError(null)
     setImported(false)
-    f.text().then(text => setImporting({ name: f.name, text }))
+    f.text()
+      .then(text => setImporting({ name: f.name, text }))
+      .catch(err => setExportError(err))
     e.currentTarget.value = ''
   }
 

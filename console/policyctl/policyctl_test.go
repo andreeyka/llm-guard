@@ -314,21 +314,42 @@ func TestBootstrapGroupActionsAndPublisher(t *testing.T) {
 		t.Fatalf("override = %+v, published = %d", v.Policy.RuleOverrides, len(published))
 	}
 
-	// A failing publisher keeps the bundle and reverts the store.
+	// A failing publisher keeps the active bundle and reverts the store while
+	// syncing the bundle version with SQLite so future edits can proceed.
 	ctl.SetPublisher(func(context.Context, *policyctl.CompiledBundle) error { return errors.New("host refused") })
 	before := ctl.Current()
 	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "acme-keys", policystore.ActionEnforce); err == nil {
 		t.Fatal("a refused publication succeeded")
 	}
-	if ctl.Current() != before {
-		t.Fatal("the bundle changed after a refused publication")
-	}
 	head, err := ctl.Store().Current(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	cur := ctl.Current()
+	if cur.DefaultPolicy != before.DefaultPolicy || cur.Policy.GroupOverrides["acme-keys"] != "" || cur.Policy.RuleOverrides["acme_token"] != policystore.ActionDisabled {
+		t.Fatalf("the active policy changed after a refused publication: %+v", cur.Policy)
+	}
+	if cur.Version != head.Version || cur.Version != before.Version+2 {
+		t.Fatalf("bundle version = %d, store head version = %d, want %d", cur.Version, head.Version, before.Version+2)
+	}
 	if head.Policy.GroupOverrides["acme-keys"] != "" || head.Policy.RuleOverrides["acme_token"] != policystore.ActionDisabled || ctl.LastError() == "" {
 		t.Fatalf("store head after refused publication: %+v, last error %q", head.Policy, ctl.LastError())
+	}
+
+	// Re-enabling the publisher allows a follow-up mutation using ctl.Current().Version.
+	ctl.SetPublisher(func(_ context.Context, b *policyctl.CompiledBundle) error {
+		published = append(published, b)
+		return nil
+	})
+	v2, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "acme-keys", policystore.ActionEnforce)
+	if err != nil {
+		t.Fatalf("follow-up mutation after publisher recovery failed: %v", err)
+	}
+	if v2.Version != cur.Version+1 || ctl.Current().Version != cur.Version+1 {
+		t.Fatalf("follow-up version = %d / %d, want %d", v2.Version, ctl.Current().Version, cur.Version+1)
+	}
+	if v2.Policy.GroupOverrides["acme-keys"] != policystore.ActionEnforce || ctl.LastError() != "" || len(published) != 2 {
+		t.Fatalf("follow-up view = %+v, lastErr=%q, published=%d", v2.Policy, ctl.LastError(), len(published))
 	}
 }
 

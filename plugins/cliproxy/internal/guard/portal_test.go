@@ -294,7 +294,8 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 		t.Fatalf("unexpected policy view: %s (%v)", out.Body, err)
 	}
 	// A publication the engines refuse is not acknowledged and leaves the
-	// policy as it was.
+	// active policy as it was while syncing the reverted store version.
+	prevRev := ctl.Current().DefaultPolicy.Revision()
 	ver := ctl.Current().Version
 	re := h.p.runtime().eng.(*realEngine)
 	if err := re.engines.Close(context.Background()); err != nil {
@@ -302,7 +303,7 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	}
 	failed, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "PUT", Path: "/v0/management/llm-guard/rules/action", Headers: http.Header{"Content-Type": {"application/json"}},
 		Body: mutation(ver, map[string]any{"rules": []string{"github_token"}, "action": "enforce"})})
-	if !ok || failed.StatusCode < 400 || ctl.Current().Version != ver {
+	if !ok || failed.StatusCode < 400 || ctl.Current().DefaultPolicy.Revision() != prevRev || ctl.Current().Version != ver+2 {
 		t.Fatal("failed publication acknowledged", failed)
 	}
 	if r, _ := ctl.Current().CatalogMeta.Rule("github_token"); r.EffectiveAction != "disabled" {
