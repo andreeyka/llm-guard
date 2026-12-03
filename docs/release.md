@@ -365,6 +365,36 @@ git push origin v0.1.0 release/v0.1.0
   `vcs.revision=b8056bb…`, `vcs.modified=false`; `engine v0.4.0`, `console v0.4.0`.
   Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
 
+## Выпуск v0.5.0 (3 декабря 2026)
+
+Защита телеметрии агентов (zero-dep OTLP v1 Protobuf/gRPC, флаг `telemetry: true`, политика `telemetry: mask | drop | block`, тихий sinkhole и статус `dropped`), поддержка Google Antigravity (`v1internal`), JSON-массивы верхнего уровня в `WireFormatJSON`, проброс HTTP/2 Trailers в `go-mitmproxy`, переключение режимов в Playground, упрощённое подключение rule-sets, исправление scoped-исключений и настраиваемые телефонные алиасы (PR #39–#43, merge `b04ace9`). Изменились все три модуля и прокси.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.5.0` | `b04ace9` (слияние #43) | `h1:J9rpOUu5/iLC3PB3nm1XZZrIEwES86gDozNBqz1FSqY=` |
+| `console` | `console/v0.5.0` | `7c09206` | `h1:zEhwV72HwG8EMR9gS4g+Ht/nuAT0gsylgAWbsp/JLWk=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.5.0` | `1abc552` | `h1:dECZQeYoHANBNHa8e0cIgdl+F5NJ7x/XglkLiM7jxqg=` |
+| корень `llm-guard` (прокси) | `v0.5.0` | `9c54c1d` | — (приложение, зависимостью не подключается) |
+
+- `engine`, `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git; внешний
+  модуль собирает `console/...` от v0.5.0 без `replace`. `scripts/check-engine-module.sh`
+  (без `GOPRIVATE`) и все проверки `GOWORK=off` (tidy, сборка, `vet`, `go test -p 1`,
+  acceptance) зелёные.
+- Плагин (GitHub Release `plugins/cliproxy/v0.5.0`) собран workflow
+  `release-plugin.yml` (Go 1.26.10, `GOWORK=off`, двойная сборка в клонах по
+  разным путям): `llm-guard-v0.5.0.so` = `llm-guard-v0.5.0-linux-amd64.so`
+  SHA-256 `68cd647d201057ac15d1a69654503ea35e14e05455e0f7454e430d552382c5a1`,
+  `llm-guard-v0.5.0-darwin-arm64.dylib`
+  `2405c2b457a796645d94b30d47ec7f63becb10eef96dcb061074bba5405b3dac`,
+  `llm-guard-v0.5.0-darwin-amd64.dylib`
+  `ac63d0de8f72e28b5a2000074badccd04a3af82123eb01a7d971838c5bf05d8e`;
+  `vcs.revision=1abc552…`, `vcs.modified=false`, `engine v0.5.0`, `console v0.5.0`.
+- Артефакт `llm-guard-v0.5.0-linux-amd64` (GitHub Release `v0.5.0`):
+  SHA-256 `fc824f183844909786dfa2687fb080219e617be39c6c8d12b33dec0463dca371`;
+  Go 1.26.10 linux/amd64, `GOWORK=off`, `-trimpath`; `mod llm-guard v0.5.0`,
+  `vcs.revision=9c54c1d…`, `vcs.modified=false`; `engine v0.5.0`, `console v0.5.0`.
+  Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
