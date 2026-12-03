@@ -82,7 +82,7 @@ func openPolicy(ctx context.Context, cfg config.Config, catalog *endpoints.Catal
 	}
 	ctl, err := policyctl.Open(ctx, policyctl.Config{
 		DataDir:   cfg.DataDir,
-		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Mode: cfg.Bootstrap.Mode, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
+		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Profile: cfg.Bootstrap.Profile, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Host:      hostCapabilities,
 		Endpoints: infos,
 		Budget:    cfg.Budget(),

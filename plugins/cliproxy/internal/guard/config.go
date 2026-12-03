@@ -64,7 +64,9 @@ type Config struct {
 
 // BootstrapConfig seeds an empty policy.db.
 type BootstrapConfig struct {
-	Mode string `yaml:"mode"` // mask (default) | redact | observe
+	// Profile optionally activates one of the built-in profiles
+	// (dev-code, corporate-pii, strict, audit-only) on seed.
+	Profile string `yaml:"profile"`
 	// GroupMasks seeds the mask mode of groups, rule-sets or "*":
 	// token | alias | redact. {"*": alias} masks every rule that has an
 	// alias source with fictional values of the same kind.
@@ -87,12 +89,22 @@ func (b BootstrapConfig) Security() policystore.SecurityPolicy {
 		OnUnsupported: policystore.Block, FileOperations: policystore.Block, Telemetry: policystore.TelemetryMask}
 }
 
+// defaultMode is the mode implied by the bootstrap profile before a compiled
+// policy is available.
+func (b BootstrapConfig) defaultMode() string {
+	if b.Profile == policystore.ProfileAuditOnly {
+		return policystore.ModeObserve
+	}
+	return policystore.ModeMask
+}
+
 // removedKeys moved into the control plane; a configuration that still sets
 // them is refused rather than silently running another policy.
 var removedKeys = map[string]string{
-	"mode": "bootstrap.mode (seed) or the console", "style": "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
+	"mode": "bootstrap.profile (seed) or profiles and routes in the console", "style": "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
 	"rules": "rulesets (subscriptions) and console custom rules", "failure": "bootstrap.observe_strict/audit_required (seed) or the console",
 	"provider_credentials":   "bootstrap.provider_credentials (seed) or the console",
+	"bootstrap.mode":         "bootstrap.profile (seed) or profiles and routes in the console",
 	"bootstrap.mask_style":   "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
 	"bootstrap.alias_domain": "the domain_suffix parameter of the rules' alias generators",
 }
@@ -303,7 +315,6 @@ func (c *Config) applyDefaults() {
 	if c.Tenant == "" {
 		c.Tenant = defaultTenant
 	}
-	setDefault(&c.Bootstrap.Mode, policystore.ModeMask)
 	setDefault(&c.Bootstrap.ProviderCredentials, policystore.Allow)
 	if c.Strict == "" {
 		c.Strict = StrictAuto
@@ -356,10 +367,8 @@ func setDefault[T comparable](v *T, def T) {
 func (c Config) validate() error {
 	var errs []error
 	b := c.Bootstrap
-	switch b.Mode {
-	case policystore.ModeMask, policystore.ModeRedact, policystore.ModeObserve:
-	default:
-		errs = append(errs, fmt.Errorf("config: bootstrap.mode %q is not mask, redact or observe", b.Mode))
+	if b.Profile != "" && !policystore.IsBuiltInProfile(b.Profile) {
+		errs = append(errs, fmt.Errorf("config: bootstrap.profile %q is not a built-in profile", b.Profile))
 	}
 	for group, mode := range b.GroupMasks {
 		if !policystore.ValidMaskMode(mode) {

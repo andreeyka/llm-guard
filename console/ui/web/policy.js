@@ -3,7 +3,7 @@
 // through Portal API v2 with compare-and-set on the policy revision.
 import { useState } from './vendor/preact-htm.js'
 import { html, href, apiGet, useApi, useMutation, can, Chips, Field, Modal, Toggle, TriSwitch, Segmented, ReasonField, ErrorNotice, Notice, Loading, Kpi,
-  formatStamp, formatCount, formatLeft, useNow, modeLabel, modeTone, actionLabels, maskLabels, ttlOptions, download, slug } from './lib.js'
+  formatStamp, formatCount, modeLabel, modeTone, actionLabels, maskLabels, download, slug } from './lib.js'
 
 const sections = [['profiles', 'Профили'], ['routes', 'Маршрутные режимы'], ['security', 'Безопасность хоста'], ['revisions', 'Ревизии и бэкап']]
 const operations = ['generate', 'complete', 'embed', 'count_tokens']
@@ -37,43 +37,6 @@ const maskOptions = [['', 'Как в правилах'], ['token', maskLabels.to
 function AllMasks({ value = {}, onChange, labelId }) {
   const set = v => { const n = { ...value }; if (v) n['*'] = v; else delete n['*']; onChange(Object.keys(n).length ? n : undefined) }
   return html`<${Segmented} value=${value['*'] || ''} onChange=${set} options=${maskOptions} labelledBy=${labelId} small/>`
-}
-
-// The gateway mode applies to every rule at once: Mask lets each rule mask
-// as its own mode says; Redact and Observe are emergency switches.
-const gatewayModes = [
-  ['mask', 'Mask', 'mask', 'Каждое правило маскирует по своему режиму (Token, Alias или Redact)'],
-  ['redact', 'Redact', 'redact', 'Все правила вымарывают значения без восстановления'],
-  ['observe', 'Observe', 'observe', 'Только журнал, трафик не меняется'],
-]
-
-function GatewayMode({ data, reload }) {
-  const g = data.policy.global_mode || {}
-  const [open, setOpen] = useState(false)
-  const [mode, setMode] = useState(g.mode || 'mask')
-  const [ttl, setTTL] = useState(0)
-  const [reason, setReason] = useState('')
-  const now = useNow(1000, !!g.expires_at)
-  const m = useMutation()
-  const apply = async e => {
-    e.preventDefault()
-    try { await m.run('policy.mode_set', { mode, ttl_seconds: ttl || undefined, reason }); setOpen(false); reload() } catch { /* shown */ }
-  }
-  return html`<div class="kpi gateway-mode"><dt>Режим шлюза</dt>
-    <dd><span class=${'mode-tag tone-' + modeTone(g.mode)}>${modeLabel(g.mode)}</span>
-      ${can('policy.mode_set') && html` <button type="button" class="btn small" aria-expanded=${open} onClick=${() => setOpen(!open)}>Сменить</button>`}</dd>
-    <small class="muted">${g.expires_at ? `ещё ${formatLeft(g.expires_at, now)}, затем ${modeLabel(g.restore_mode)}` : 'постоянно'}</small>
-    ${open && html`<form class="mode-switcher" onSubmit=${apply} aria-label="Смена режима шлюза">
-      <${Segmented} label="Режим шлюза" value=${mode} onChange=${setMode} options=${gatewayModes}/>
-      <p class="muted small">${gatewayModes.find(x => x[0] === mode)?.[3]}</p>
-      <label class="field"><span class="field-label">Срок действия</span>
-        <select value=${ttl} onChange=${e => setTTL(Number(e.currentTarget.value))}>${ttlOptions.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></label>
-      <${ReasonField} value=${reason} onChange=${setReason}/>
-      <${ErrorNotice} error=${m.error}/>
-      <div class="row-actions"><button type="submit" class="btn primary" disabled=${m.busy}>Применить</button>
-        <button type="button" class="btn" onClick=${() => setOpen(false)}>Отмена</button></div>
-    </form>`}
-  </div>`
 }
 
 // --- A. Profiles ----------------------------------------------------------------
@@ -219,7 +182,7 @@ function Routes({ data, groups, reload }) {
     <div class="section-head"><p class="muted">Маршруты меняют режим для части трафика. Сверху — выше приоритет; срабатывает первый подходящий.
       Хост: <code>${data.host_kind || '—'}</code>.</p><span class="spacer"></span>
       ${control && html`<button class="btn" type="button" onClick=${() => setEditing({})}>+ Добавить маршрут</button>`}</div>
-    ${!draft.length ? html`<${Notice}>Маршрутов нет: весь трафик идёт в глобальном режиме.<//>` : html`
+    ${!draft.length ? html`<${Notice}>Маршрутов нет: весь трафик идёт по общей политике.<//>` : html`
     <ol class="route-list">${draft.map((r, i) => html`<li class=${'route-row' + (r.enabled ? '' : ' idle')} key=${r.id}>
       <div class="order">${control && html`<button type="button" class="icon" disabled=${i === 0} aria-label="Выше" onClick=${() => move(i, -1)}>▲</button>
         <button type="button" class="icon" disabled=${i === draft.length - 1} aria-label="Ниже" onClick=${() => move(i, 1)}>▼</button>`}</div>
@@ -286,7 +249,7 @@ function Security({ data, reload }) {
 
 // --- D. Revisions, rollback, backup ---------------------------------------------------
 
-const sectionNames = { global_mode: 'Режим', security: 'Безопасность', active_profile: 'Активный профиль', profiles: 'Профили', routes: 'Маршруты', rulesets: 'Наборы правил', group_overrides: 'Группы', rule_overrides: 'Правила', group_masks: 'Маскирование групп', rule_masks: 'Маскирование правил', custom_rules: 'Свои правила', exceptions: 'Исключения' }
+const sectionNames = { security: 'Безопасность', active_profile: 'Активный профиль', profiles: 'Профили', routes: 'Маршруты', rulesets: 'Наборы правил', group_overrides: 'Группы', rule_overrides: 'Правила', group_masks: 'Маскирование групп', rule_masks: 'Маскирование правил', custom_rules: 'Свои правила', exceptions: 'Исключения' }
 const kindNames = { mode: 'режим', security: 'безопасность', profile: 'профиль', routes: 'маршруты', rollback: 'откат', import: 'импорт', rules: 'правила', ruleset: 'набор правил', exception: 'исключения', custom_rule: 'своё правило', bootstrap: 'начальная' }
 const show = v => v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
 
@@ -383,7 +346,6 @@ export function Policy({ query, onChanged }) {
     <header class="page-head"><div><h1>Политика и режимы</h1>
       ${d && html`<p class="muted">Ревизия <strong>#${d.revision}</strong> · ${formatStamp(d.created_at)}${d.actor ? ' · ' + d.actor : ''}${d.reason ? ' · «' + d.reason + '»' : ''}</p>`}</div></header>
     ${d && html`<dl class="kpis">
-      <${GatewayMode} key=${d.revision} data=${d} reload=${reload}/>
       <${Kpi} label="Правил в каталоге" value=${formatCount(d.compiled_rule_count)} note=${`${formatCount(d.active_rule_count)} enforce · ${formatCount(d.observe_rule_count)} observe · ${formatCount(d.disabled_rule_count)} off`}/>
       <${Kpi} label="Маршрутов" value=${formatCount((d.policy.routes || []).filter(r => r.enabled).length)} note=${`из ${formatCount((d.policy.routes || []).length)}`}/>
       <${Kpi} label="Скомпилировано" value=${html`<code class="small">${(d.compiled_revision || '—').slice(0, 19)}</code>`} tone=${d.last_error ? 'danger' : ''} note=${d.last_error || ''}/>

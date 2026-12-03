@@ -65,15 +65,6 @@ const (
 	ProfileAuditOnly    = "audit-only"
 )
 
-// GlobalMode is the gateway-wide mode: mask (every rule masks as its own
-// mask mode says), redact or observe. A temporary switch sets ExpiresAt with
-// RestoreMode; ExpireDue restores it when it expires.
-type GlobalMode struct {
-	Mode        string     `json:"mode" yaml:"mode"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
-	RestoreMode string     `json:"restore_mode,omitempty" yaml:"restore_mode,omitempty"`
-}
-
 // SecurityPolicy holds the request-level security switches.
 type SecurityPolicy struct {
 	ProviderCredentials string `json:"provider_credentials" yaml:"provider_credentials"` // "allow" | "block"
@@ -160,7 +151,6 @@ type PolicyException struct {
 // RuntimePolicy is the whole console-managed policy document.
 type RuntimePolicy struct {
 	SchemaVersion   int                       `json:"schema_version" yaml:"schema_version"`
-	GlobalMode      GlobalMode                `json:"global_mode" yaml:"global_mode"`
 	Security        SecurityPolicy            `json:"security" yaml:"security"`
 	ActiveProfileID string                    `json:"active_profile_id,omitempty" yaml:"active_profile_id,omitempty"`
 	Profiles        []Profile                 `json:"profiles,omitempty" yaml:"profiles,omitempty"`
@@ -236,12 +226,11 @@ func DefaultSecurity() SecurityPolicy {
 	return SecurityPolicy{ProviderCredentials: Allow, OnUnsupported: Block, FileOperations: Block, Telemetry: TelemetryMask}
 }
 
-// DefaultPolicy is revision 1 of a fresh store: mask mode, default
-// security, the built-in profiles (none active) and nothing else.
+// DefaultPolicy is revision 1 of a fresh store: default security, the
+// built-in profiles (none active) and nothing else.
 func DefaultPolicy() RuntimePolicy {
 	return RuntimePolicy{
 		SchemaVersion: SchemaVersion,
-		GlobalMode:    GlobalMode{Mode: ModeMask},
 		Security:      DefaultSecurity(),
 		Profiles:      BuiltInProfiles(),
 	}

@@ -57,7 +57,7 @@ func TestOpenSeedsDefaultPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cur.Rev != 1 || cur.Kind != KindSeed || cur.Actor != ActorSeed || cur.Policy.GlobalMode.Mode != ModeMask {
+	if cur.Rev != 1 || cur.Kind != KindSeed || cur.Actor != ActorSeed || cur.Policy.ActiveProfileID != "" {
 		t.Fatalf("seed = %+v", cur.RevisionSummary)
 	}
 	ids := []string{}
@@ -96,7 +96,7 @@ func TestOpenSeedsDefaultPolicy(t *testing.T) {
 	}
 
 	// Reopening does not reseed.
-	if _, err := s.Update(ctx, 1, "alice", "observe", func(p *RuntimePolicy) error { p.GlobalMode.Mode = ModeObserve; return nil }); err != nil {
+	if _, err := s.Update(ctx, 1, "alice", "observe", func(p *RuntimePolicy) error { p.ActiveProfileID = ProfileAuditOnly; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -106,7 +106,7 @@ func TestOpenSeedsDefaultPolicy(t *testing.T) {
 	}
 	defer s2.Close()
 	cur, err = s2.Current(ctx)
-	if err != nil || cur.Rev != 2 || cur.Policy.GlobalMode.Mode != ModeObserve {
+	if err != nil || cur.Rev != 2 || cur.Policy.ActiveProfileID != ProfileAuditOnly {
 		t.Fatalf("after reopen: %+v, %v", cur.RevisionSummary, err)
 	}
 }
@@ -126,7 +126,7 @@ func TestUpdateCASAndValidation(t *testing.T) {
 	}
 
 	// Stale expected revision.
-	_, err = s.Update(ctx, 1, "bob", "", func(p *RuntimePolicy) error { p.GlobalMode.Mode = ModeRedact; return nil })
+	_, err = s.Update(ctx, 1, "bob", "", func(p *RuntimePolicy) error { p.ActiveProfileID = ProfileAuditOnly; return nil })
 	var conflict *ConflictError
 	if !errors.Is(err, ErrConflict) || !errors.As(err, &conflict) || conflict.Expected != 1 || conflict.Current != 2 {
 		t.Fatalf("got %v, want conflict 1 vs 2", err)
@@ -134,15 +134,15 @@ func TestUpdateCASAndValidation(t *testing.T) {
 
 	// Invalid policies are rejected and create nothing.
 	invalid := map[string]func(p *RuntimePolicy){
-		"mode":           func(p *RuntimePolicy) { p.GlobalMode.Mode = "yolo" },
+		"profile mode":   func(p *RuntimePolicy) { p.Profiles[0].Mode = "yolo" },
+		"route mode":     func(p *RuntimePolicy) { p.Routes[0].Mode = "yolo" },
 		"rule mask mode": func(p *RuntimePolicy) { p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: "fancy"}} },
 		"group mask key": func(p *RuntimePolicy) { p.GroupMasks = map[string]MaskOverride{"a b": {MaskMode: MaskAlias}} },
 		"mask restore": func(p *RuntimePolicy) {
 			p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: MaskAlias, RestoreMaskMode: MaskToken}}
 		},
-		"profile masks":    func(p *RuntimePolicy) { p.Profiles[0].GroupMasks = map[string]string{"*": "classic"} },
-		"ttl without mode": func(p *RuntimePolicy) { p.GlobalMode.ExpiresAt = ptr(time.Now()) },
-		"security":         func(p *RuntimePolicy) { p.Security.ProviderCredentials = "maybe" },
+		"profile masks":  func(p *RuntimePolicy) { p.Profiles[0].GroupMasks = map[string]string{"*": "classic"} },
+		"security":       func(p *RuntimePolicy) { p.Security.ProviderCredentials = "maybe" },
 		"active profile":   func(p *RuntimePolicy) { p.ActiveProfileID = "ghost" },
 		"duplicate profile": func(p *RuntimePolicy) {
 			p.Profiles = append(p.Profiles, p.Profiles[0])
@@ -240,8 +240,8 @@ func TestRollbackHistoryAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r3, err := s.Update(ctx, r2.Rev, "bob", "edit exception, switch mode", func(p *RuntimePolicy) error {
-		p.GlobalMode.Mode = ModeObserve
+	r3, err := s.Update(ctx, r2.Rev, "bob", "edit exception, switch profile", func(p *RuntimePolicy) error {
+		p.ActiveProfileID = ProfileAuditOnly
 		p.Exceptions[0].Note = "edited in place"
 		p.Exceptions = append(p.Exceptions, PolicyException{ID: "second", Pattern: `^test-\d+$`, Enabled: true})
 		delete(p.GroupOverrides, "geolocation")
@@ -257,11 +257,11 @@ func TestRollbackHistoryAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(d.Sections, ",") != "global_mode,rulesets,group_overrides,rule_overrides,exceptions" {
+	if strings.Join(d.Sections, ",") != "active_profile,rulesets,group_overrides,rule_overrides,exceptions" {
 		t.Fatalf("sections = %v", d.Sections)
 	}
 	if d.Exceptions.Changed[0] != "fixture" || d.Exceptions.Added[0] != "second" || d.GroupOverrides.Removed[0] != "geolocation" ||
-		d.RuleOverrides.Added[0] != "email" || d.RuleSets.Added[0] != "acme" || d.GlobalMode.To.(GlobalMode).Mode != ModeObserve {
+		d.RuleOverrides.Added[0] != "email" || d.RuleSets.Added[0] != "acme" || d.ActiveProfile.To != ProfileAuditOnly {
 		t.Fatalf("diff = %+v", d)
 	}
 	if d.CustomRules != nil || d.Profiles != nil {
@@ -279,7 +279,7 @@ func TestRollbackHistoryAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r4.Rev != 4 || r4.Kind != KindRollback || r4.SourceRev != r2.Rev || r4.Digest != r2.Digest || r4.Policy.GlobalMode.Mode != ModeMask {
+	if r4.Rev != 4 || r4.Kind != KindRollback || r4.SourceRev != r2.Rev || r4.Digest != r2.Digest || r4.Policy.ActiveProfileID != "" {
 		t.Fatalf("rollback = %+v", r4.RevisionSummary)
 	}
 	if d, _ := s.DiffRevisions(ctx, r2.Rev, r4.Rev); len(d.Sections) != 0 {
@@ -360,7 +360,6 @@ func TestExportImport(t *testing.T) {
 	// A hand-written YAML policy (bare, without the envelope).
 	yamlDoc := `
 schema_version: 1
-global_mode: {mode: redact}
 group_masks:
   "*": {mask_mode: alias}
 security: {provider_credentials: block, on_unsupported: pass, file_operations: allow}
@@ -373,19 +372,19 @@ rulesets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Policy.GlobalMode.Mode != ModeRedact || rec.Policy.GroupMasks["*"].MaskMode != MaskAlias || rec.Policy.RuleSets[0].UpdateInterval != time.Hour || rec.Policy.GroupOverrides["ru-identity"].RestoreAction != ActionEnforce {
+	if rec.Policy.GroupMasks["*"].MaskMode != MaskAlias || rec.Policy.RuleSets[0].UpdateInterval != time.Hour || rec.Policy.GroupOverrides["ru-identity"].RestoreAction != ActionEnforce {
 		t.Fatalf("yaml import = %+v", rec.Policy)
 	}
 
 	for name, doc := range map[string]string{
-		"unknown field":   `{"schema_version":1,"global_mode":{"mode":"mask"},"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"},"surprise":1}`,
-		"wrong format":    `{"format":"other","schema_version":1,"policy":{}}`,
-		"invalid policy":  `{"schema_version":1,"global_mode":{"mode":"nope"},"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"}}`,
-		"unknown yaml":    "schema_version: 1\nextra: true\n",
-		"legacy style":    "schema_version: 1\nglobal_mode: {mode: mask, mask_style: aliases}\n",
-		"empty":           "  ",
-		"trailing json":   `{"schema_version":1} {}`,
-		"bad schema vers": `{"format":"llm-guard-policy","schema_version":2,"policy":{}}`,
+		"unknown field":      `{"schema_version":1,"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"},"surprise":1}`,
+		"wrong format":       `{"format":"other","schema_version":1,"policy":{}}`,
+		"invalid policy":     `{"schema_version":1,"security":{"provider_credentials":"nope","on_unsupported":"block","file_operations":"block"}}`,
+		"unknown yaml":       "schema_version: 1\nextra: true\n",
+		"legacy global_mode": "schema_version: 1\nglobal_mode: {mode: redact}\nsecurity: {provider_credentials: allow, on_unsupported: block, file_operations: block}\n",
+		"empty":              "  ",
+		"trailing json":      `{"schema_version":1} {}`,
+		"bad schema vers":    `{"format":"llm-guard-policy","schema_version":2,"policy":{}}`,
 	} {
 		if _, err := other.Import(ctx, rec.Rev, []byte(doc), "ops", name); !errors.Is(err, ErrInvalidPolicy) {
 			t.Errorf("%s: got %v, want ErrInvalidPolicy", name, err)
@@ -398,7 +397,6 @@ func TestExpireDue(t *testing.T) {
 	now := c.Now()
 	soon, later := now.Add(time.Hour), now.Add(3*time.Hour)
 	r2, err := s.Update(ctx, 1, "alice", "temporary audit", func(p *RuntimePolicy) error {
-		p.GlobalMode = GlobalMode{Mode: ModeObserve, ExpiresAt: &soon, RestoreMode: ModeMask}
 		p.GroupOverrides = map[string]ActionOverride{
 			"geolocation": {Action: ActionDisabled, ExpiresAt: &soon},                               // removed on expiry
 			"ru-identity": {Action: ActionObserve, ExpiresAt: &soon, RestoreAction: ActionEnforce},  // restored
@@ -425,13 +423,10 @@ func TestExpireDue(t *testing.T) {
 		t.Fatalf("expiry: %v, %v", rec, err)
 	}
 	if rec.Actor != ActorTTL || rec.Kind != KindTTL || rec.ParentRev != r2.Rev ||
-		rec.Reason != "expired: global_mode, group_overrides.geolocation, group_overrides.ru-identity, rule_overrides.email, group_masks.geolocation, rule_masks.phone" {
+		rec.Reason != "expired: group_overrides.geolocation, group_overrides.ru-identity, rule_overrides.email, group_masks.geolocation, rule_masks.phone" {
 		t.Fatalf("ttl revision = %+v", rec.RevisionSummary)
 	}
 	p := rec.Policy
-	if p.GlobalMode.Mode != ModeMask || p.GlobalMode.ExpiresAt != nil || p.GlobalMode.RestoreMode != "" {
-		t.Fatalf("global mode = %+v", p.GlobalMode)
-	}
 	if g, r := p.GroupMasks["geolocation"], p.RuleMasks; g.MaskMode != MaskRedact || g.ExpiresAt != nil || len(r) != 1 || r["kept"].MaskMode != MaskAlias {
 		t.Fatalf("masks = %+v %+v", p.GroupMasks, p.RuleMasks)
 	}
@@ -468,7 +463,7 @@ func TestRunAutoReverter(t *testing.T) {
 	s, _, c := openStore(t)
 	expires := c.Now().Add(time.Minute)
 	if _, err := s.Update(ctx, 1, "alice", "", func(p *RuntimePolicy) error {
-		p.GlobalMode = GlobalMode{Mode: ModeObserve, ExpiresAt: &expires, RestoreMode: ModeMask}
+		p.GroupOverrides = map[string]ActionOverride{"geolocation": {Action: ActionObserve, ExpiresAt: &expires, RestoreAction: ActionEnforce}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -482,7 +477,7 @@ func TestRunAutoReverter(t *testing.T) {
 	}()
 	select {
 	case r := <-reverted:
-		if r.Policy.GlobalMode.Mode != ModeMask || r.Actor != ActorTTL {
+		if r.Policy.GroupOverrides["geolocation"].Action != ActionEnforce || r.Actor != ActorTTL {
 			t.Fatalf("reverted = %+v", r.RevisionSummary)
 		}
 	case <-time.After(5 * time.Second):
@@ -516,13 +511,13 @@ func TestWithSeedPolicy(t *testing.T) {
 	}
 	path := dir + "/policy.db"
 	seed := DefaultPolicy()
-	seed.GlobalMode = GlobalMode{Mode: ModeObserve}
+	seed.ActiveProfileID = ProfileAuditOnly
 	s, err := Open(path, WithSeedPolicy(seed))
 	if err != nil {
 		t.Fatal(err)
 	}
 	head, err := s.Current(context.Background())
-	if err != nil || head.Rev != 1 || head.Kind != KindSeed || head.Policy.GlobalMode.Mode != ModeObserve {
+	if err != nil || head.Rev != 1 || head.Kind != KindSeed || head.Policy.ActiveProfileID != ProfileAuditOnly {
 		t.Fatalf("head = %+v, %v", head.RevisionSummary, err)
 	}
 	s.Close()
@@ -532,11 +527,11 @@ func TestWithSeedPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if head, _ := s.Current(context.Background()); head.Policy.GlobalMode.Mode != ModeObserve {
+	if head, _ := s.Current(context.Background()); head.Policy.ActiveProfileID != ProfileAuditOnly {
 		t.Fatal("seed replaced an existing database")
 	}
 	bad := DefaultPolicy()
-	bad.GlobalMode.Mode = "nope"
+	bad.ActiveProfileID = "nope"
 	if _, err := Open(dir+"/p.db", WithSeedPolicy(bad)); err == nil {
 		t.Fatal("invalid seed accepted")
 	}
@@ -582,9 +577,9 @@ func TestTelemetryValidationAndLegacyMigration(t *testing.T) {
 		t.Fatalf("legacy strict profile telemetry = %+v, want mask", head.Policy.Profiles[0].Security)
 	}
 
-	// Update changing only mode (leaving telemetry at "mask") must not report a spurious security diff.
-	r3, err := s.Update(ctx, 2, "alice", "switch mode", func(p *RuntimePolicy) error {
-		p.GlobalMode.Mode = ModeObserve
+	// Update changing only active profile (leaving telemetry at "mask") must not report a spurious security diff.
+	r3, err := s.Update(ctx, 2, "alice", "switch profile", func(p *RuntimePolicy) error {
+		p.ActiveProfileID = "strict"
 		return nil
 	})
 	if err != nil {
@@ -606,8 +601,8 @@ func TestTelemetryValidationAndLegacyMigration(t *testing.T) {
 
 	// 3. DecodeImport normalizes legacy JSON & YAML without telemetry field.
 	for name, raw := range map[string]string{
-		"json": legacyJSON,
-		"yaml": "schema_version: 1\nglobal_mode: {mode: mask}\nsecurity: {provider_credentials: allow, on_unsupported: block, file_operations: block}\n",
+		"json": `{"schema_version":1,"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"},"profiles":[{"id":"strict","name":"Strict","built_in":true,"mode":"mask","security":{"provider_credentials":"block","observe_strict":true,"audit_required":true,"on_unsupported":"block","file_operations":"block"}}]}`,
+		"yaml": "schema_version: 1\nsecurity: {provider_credentials: allow, on_unsupported: block, file_operations: block}\n",
 	} {
 		p, err := DecodeImport([]byte(raw))
 		if err != nil || p.Security.Telemetry != TelemetryMask {

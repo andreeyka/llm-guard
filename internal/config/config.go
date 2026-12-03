@@ -43,7 +43,9 @@ type EgressConfig struct {
 // console owns these settings (policy.db) and the file no longer changes
 // them: edit them in the console or with policy import.
 type Bootstrap struct {
-	Mode string `yaml:"mode"` // mask (default) | redact | observe
+	// Profile optionally activates one of the built-in profiles
+	// (dev-code, corporate-pii, strict, audit-only) on seed.
+	Profile string `yaml:"profile"`
 	// GroupMasks seeds the mask mode of groups, rule-sets or "*":
 	// token | alias | redact. {"*": alias} masks every rule that has an
 	// alias source with fictional values of the same kind.
@@ -117,7 +119,7 @@ const (
 
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", MaxBodyBytes: 32 << 20, CADir: ".llm-guard-ca", DataDir: ".llm-guard",
-		Bootstrap: Bootstrap{Mode: "mask", OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock, Telemetry: TelemetryMask}}
+		Bootstrap: Bootstrap{OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock, Telemetry: TelemetryMask}}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -161,8 +163,8 @@ func Read(r io.Reader) (Config, error) {
 	if err := c.validateExposure(); err != nil {
 		return c, err
 	}
-	if b.Mode != "mask" && b.Mode != "redact" && b.Mode != "observe" || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
-		return c, errors.New("invalid bootstrap mode, size, ttl, ca_dir, data_dir or on_unsupported policy")
+	if (b.Profile != "" && !policystore.IsBuiltInProfile(b.Profile)) || c.MaxBodyBytes <= 0 || c.MaxBodyBytes >= math.MaxInt32 || c.State.TTL <= 0 || (b.OnUnsupported != UnsupportedPass && b.OnUnsupported != UnsupportedBlock) || c.CADir == "" || c.DataDir == "" {
+		return c, errors.New("invalid bootstrap profile, size, ttl, ca_dir, data_dir or on_unsupported policy")
 	}
 	for group, mode := range b.GroupMasks {
 		if !policystore.ValidMaskMode(mode) {

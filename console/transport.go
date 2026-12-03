@@ -36,7 +36,6 @@ const (
 
 	// Policy control plane (Portal API v2).
 	OpPolicyGet             Operation = "policy.get"
-	OpPolicyModeSet         Operation = "policy.mode_set"
 	OpPolicySecuritySet     Operation = "policy.security_set"
 	OpPolicyProfileActivate Operation = "policy.profile_activate"
 	OpPolicyProfileSave     Operation = "policy.profile_save"
@@ -160,7 +159,6 @@ func routeTable() []Route {
 		{Surfaces: both, Authentication: AuthSessionOrManagement, Operation: OpTicketRevoke, Method: "POST", Path: "ticket/revoke", Query: []string{}, Service: "TicketBroker.Revoke", RequiredScopes: read},
 
 		get(OpPolicyGet, "policy", "PolicyService.Policy", q(), read),
-		mut("PUT", OpPolicyModeSet, "policy/mode", "PolicyService.SetMode", nil, edit),
 		mut("PUT", OpPolicySecuritySet, "policy/security", "PolicyService.SetSecurity", nil, edit),
 		mut("PUT", OpPolicyProfileActivate, "policy/profile", "PolicyService.ActivateProfile", nil, edit),
 		mut("POST", OpPolicyProfileSave, "policy/profiles", "PolicyService.SaveProfile", nil, edit),

@@ -35,6 +35,11 @@ func ValidTelemetry(v string) bool {
 	return v == TelemetryMask || v == TelemetryDrop || v == TelemetryBlock
 }
 
+// IsBuiltInProfile reports whether id names one of the built-in profiles.
+func IsBuiltInProfile(id string) bool {
+	return id == ProfileDevCode || id == ProfileCorporatePII || id == ProfileStrict || id == ProfileAuditOnly
+}
+
 // Validate checks the whole policy: enums, unique IDs, references between
 // sections, regexes, compiled custom rules and rule-set subscriptions.
 func Validate(p RuntimePolicy) error {
@@ -45,7 +50,6 @@ func Validate(p RuntimePolicy) error {
 	if p.SchemaVersion != SchemaVersion {
 		bad("schema_version %d is not supported (want %d)", p.SchemaVersion, SchemaVersion)
 	}
-	validateGlobalMode(p.GlobalMode, bad)
 	validateSecurity("security", p.Security, bad)
 
 	profiles := map[string]bool{}
@@ -214,18 +218,6 @@ func Validate(p RuntimePolicy) error {
 	return fmt.Errorf("%w: %w", ErrInvalidPolicy, errors.Join(errs...))
 }
 
-func validateGlobalMode(g GlobalMode, bad func(string, ...any)) {
-	if !validMode(g.Mode) {
-		bad("global_mode.mode %q is not mask, redact or observe", g.Mode)
-	}
-	switch {
-	case g.ExpiresAt == nil && g.RestoreMode != "":
-		bad("global_mode.restore_mode requires expires_at")
-	case g.ExpiresAt != nil && !validMode(g.RestoreMode):
-		bad("global_mode.restore_mode %q is not mask, redact or observe", g.RestoreMode)
-	}
-}
-
 func validateSecurity(at string, s SecurityPolicy, bad func(string, ...any)) {
 	if s.ProviderCredentials != Allow && s.ProviderCredentials != Block {
 		bad("%s.provider_credentials %q is not allow or block", at, s.ProviderCredentials)
@@ -294,7 +286,6 @@ func normalize(p *RuntimePolicy) {
 		u := t.UTC()
 		return &u
 	}
-	p.GlobalMode.ExpiresAt = utc(p.GlobalMode.ExpiresAt)
 	for _, m := range []map[string]ActionOverride{p.GroupOverrides, p.RuleOverrides} {
 		for k, ov := range m {
 			ov.ExpiresAt = utc(ov.ExpiresAt)

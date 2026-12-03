@@ -239,7 +239,7 @@ func TestStreamResultsCheckedAtHostBoundary(t *testing.T) {
 // action that matches the configured mode.
 func TestMaskResultsCheckedAtHostBoundary(t *testing.T) {
 	mask, _ := fixtureAddon(t)
-	observe, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.Mode = "observe" })
+	observe, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.Profile = "audit-only" })
 	complete := engine.Coverage{Complete: true}
 	for _, tc := range []struct {
 		name string
@@ -271,7 +271,7 @@ func TestObserveWithoutFindingsIsClean(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode = "observe" })
+	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Profile = "audit-only" })
 	clean := startTurn(a, "/v1/responses", `{"input":"hello"}`)
 	finishJSON(t, a, clean, `{"id":"A","status":"completed","output":[]}`)
 	found := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)

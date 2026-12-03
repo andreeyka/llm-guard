@@ -209,11 +209,11 @@ func jsonResponse(status int, v any) pluginapi.ManagementResponse {
 	return pluginapi.ManagementResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}, Body: body}
 }
 
-// policyMode is the mode of the running default policy, or the bootstrap
-// mode before a policy runs.
+// policyMode is the mode of the running default policy, or the mode implied by
+// the bootstrap profile before a policy runs.
 func (p *Plugin) policyMode(rt *runtime) string {
 	if c, ok := rt.eng.(controlled); ok {
 		return c.Controller().Current().Mode
 	}
-	return rt.cfg.Bootstrap.Mode
+	return rt.cfg.Bootstrap.defaultMode()
 }

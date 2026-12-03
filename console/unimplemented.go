@@ -101,10 +101,6 @@ func (UnimplementedServices) Policy(context.Context, Request) (PolicyView, error
 	return PolicyView{}, ErrNotImplemented
 }
 
-func (UnimplementedServices) SetMode(context.Context, ModeRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
 func (UnimplementedServices) SetSecurity(context.Context, SecurityRequest) (PolicyView, error) {
 	return PolicyView{}, ErrNotImplemented
 }

@@ -64,7 +64,7 @@ rulesets:
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false
 bootstrap:                      # seeds an empty policy.db; the console owns these afterwards
-  mode: mask
+  # profile: corporate-pii     # optional built-in profile: dev-code | corporate-pii | strict | audit-only
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
   provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body

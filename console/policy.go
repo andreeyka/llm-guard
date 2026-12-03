@@ -63,12 +63,6 @@ type PolicyView struct {
 	LastError         string                    `json:"last_error"`
 }
 
-type ModeRequest struct {
-	PolicyMutation
-	Mode       string `json:"mode"`
-	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
-}
-
 type SecurityRequest struct {
 	PolicyMutation
 	Security policystore.SecurityPolicy `json:"security"`
@@ -575,7 +569,6 @@ type ExceptionSaveRequest struct {
 // principal of ctx against the scopes of its operation.
 type PolicyService interface {
 	Policy(context.Context, Request) (PolicyView, error)
-	SetMode(context.Context, ModeRequest) (PolicyView, error)
 	SetSecurity(context.Context, SecurityRequest) (PolicyView, error)
 	ActivateProfile(context.Context, ProfileActivateRequest) (PolicyView, error)
 	SaveProfile(context.Context, ProfileSaveRequest) (PolicyView, error)

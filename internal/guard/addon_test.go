@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/config"
 )
@@ -264,7 +265,12 @@ func TestUnsupportedDecision(t *testing.T) {
 			if strings.HasSuffix(tc.name, "media") {
 				f.Request.Header.Set("Content-Type", "text/plain")
 			}
-			a := newAddon(t, fixtureConfig(t, func(c *config.Config) { c.Bootstrap.OnUnsupported, c.Bootstrap.Mode = tc.policy, tc.mode }), rules, Services{})
+			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
+				c.Bootstrap.OnUnsupported = tc.policy
+				if tc.mode == "observe" {
+					c.Bootstrap.Profile = policystore.ProfileAuditOnly
+				}
+			}), rules, Services{})
 			a.Requestheaders(f)
 			if tc.stream {
 				f.Stream = true
@@ -339,9 +345,21 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 	for _, mode := range []string{"mask", "redact", "observe"} {
 		for _, policy := range []string{"pass", "block"} {
 			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
-				c.Bootstrap.Mode, c.Bootstrap.OnUnsupported = mode, policy
+				c.Bootstrap.OnUnsupported = policy
+				if mode == "observe" {
+					c.Bootstrap.Profile = policystore.ProfileAuditOnly
+				}
 				c.Work.ScanBytes = config.ScalingLimit{Base: 3, HardCap: 3}
 			}), rules, Services{})
+			if mode == "redact" {
+				ctl := controllerOf(t, a)
+				if _, err := ctl.SaveProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, policystore.Profile{ID: "redact-all", Name: "Redact", Mode: policystore.ModeRedact}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, "redact-all"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			raw := []byte(`{"input":"ada@lab.test"}`)
 			wire, e := encode(raw, []string{"gzip"})
 			if e != nil {
