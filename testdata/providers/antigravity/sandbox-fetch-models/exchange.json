@@ -1,0 +1,18 @@
+{
+  "id": "antigravity-sandbox-fetch-models",
+  "url": "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "project": "p",
+        "note": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

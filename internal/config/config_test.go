@@ -222,3 +222,21 @@ func TestStateConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapTelemetry(t *testing.T) {
+	c, err := Read(strings.NewReader("{}"))
+	if err != nil || c.Bootstrap.Telemetry != TelemetryMask || c.Bootstrap.Security().Telemetry != TelemetryMask {
+		t.Fatalf("default telemetry = %q (sec=%+v), err=%v", c.Bootstrap.Telemetry, c.Bootstrap.Security(), err)
+	}
+	for _, valid := range []string{TelemetryMask, TelemetryDrop, TelemetryBlock} {
+		cfg, err := Read(strings.NewReader("bootstrap: {telemetry: " + valid + "}"))
+		if err != nil || cfg.Bootstrap.Telemetry != valid || cfg.Bootstrap.Security().Telemetry != valid {
+			t.Fatalf("telemetry=%s: got %q err=%v", valid, cfg.Bootstrap.Telemetry, err)
+		}
+	}
+	for _, bad := range []string{"bootstrap: {telemetry: ''}", "bootstrap: {telemetry: sinkhole}", "bootstrap: {telemetry: pass}"} {
+		if _, err := Read(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted invalid %s", bad)
+		}
+	}
+}

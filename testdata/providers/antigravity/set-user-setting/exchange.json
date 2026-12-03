@@ -1,0 +1,18 @@
+{
+  "id": "antigravity-set-user-setting",
+  "url": "https://cloudcode-pa.googleapis.com/v1internal:setCodeAssistGlobalUserSetting",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "user": "ada@lab.test",
+        "telemetryEnabled": false
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

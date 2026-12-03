@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"io"
+	"log/slog"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -10,6 +11,10 @@ import (
 	"github.com/andreeyka/llm-guard/console/journal"
 	"github.com/andreeyka/llm-guard/engine"
 )
+
+type durableSink interface {
+	EmitDurable(context.Context, engine.Event) error
+}
 
 type flowKey struct{}
 
@@ -73,7 +78,16 @@ func (a *Addon) refusal(ctx context.Context, fl *flow, d engine.Delivery) {
 	}
 	c.BodiesOmitted = c.OriginalRequest.TotalBytes > 0 && !c.OriginalRequest.Available
 	ev.Capture = c
-	_ = a.journal.Emit(journal.WithExchange(ctx, fl.journalRecord()), ev)
+	jctx := journal.WithExchange(ctx, fl.journalRecord())
+	if fl.bundle != nil && fl.bundle.Security.AuditRequired {
+		if ds, ok := a.journal.(durableSink); ok {
+			if err := ds.EmitDurable(jctx, ev); err != nil {
+				slog.Warn("durable audit write failed", "status", fl.status, "reason", fl.reason, "error", err)
+			}
+			return
+		}
+	}
+	_ = a.journal.Emit(jctx, ev)
 }
 
 // captured keeps a request body under the capture policy, as the engine keeps

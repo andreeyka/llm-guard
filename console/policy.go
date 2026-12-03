@@ -27,13 +27,14 @@ type PolicyMutation struct {
 // HostCapabilities describe which policy settings the host enforces. A
 // setting the host cannot enforce is refused rather than silently ignored.
 type HostCapabilities struct {
-	HostKind               string `json:"host_kind"`
-	SupportsOnUnsupported  bool   `json:"supports_on_unsupported"`
-	SupportsFileOperations bool   `json:"supports_file_operations"`
-	SupportsHostRoutes     bool   `json:"supports_host_routes"`
-	SupportsProviderRoutes bool   `json:"supports_provider_routes"`
-	SupportsModelRoutes    bool   `json:"supports_model_routes"`
-	SupportsCallerRoutes   bool   `json:"supports_caller_routes"`
+	HostKind                string `json:"host_kind"`
+	SupportsOnUnsupported   bool   `json:"supports_on_unsupported"`
+	SupportsFileOperations  bool   `json:"supports_file_operations"`
+	SupportsTelemetryPolicy bool   `json:"supports_telemetry_policy"`
+	SupportsHostRoutes      bool   `json:"supports_host_routes"`
+	SupportsProviderRoutes  bool   `json:"supports_provider_routes"`
+	SupportsModelRoutes     bool   `json:"supports_model_routes"`
+	SupportsCallerRoutes    bool   `json:"supports_caller_routes"`
 }
 
 // EndpointInfo is one endpoint routes may select.

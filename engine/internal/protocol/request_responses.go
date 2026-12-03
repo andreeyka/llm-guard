@@ -241,6 +241,9 @@ func responsesJSONOutput(root *jsonObject) bool {
 
 // ResponsesJSONOutput reports whether output_text carries a JSON object.
 func (d RequestDocument) ResponsesJSONOutput() bool {
+	if d.object == nil {
+		return false
+	}
 	return responsesJSONOutput(d.object)
 }
 

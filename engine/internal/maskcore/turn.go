@@ -49,6 +49,8 @@ type Turn struct {
 	// Fields counts the request fields the rules read, fields of fragments
 	// replayed from the cache included.
 	Fields int
+	// Protobuf selects binary OTLP protobuf parsing/rewriting instead of JSON.
+	Protobuf bool
 
 	// issued matches the aliases the conversation had issued before this
 	// request. They are the proxy's own output and never count as findings.
@@ -162,6 +164,11 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 // so scoped rules need the whole document. Fragments hold markers only, so a
 // policy with a rule that aliases or redacts masks each request as one document.
 func (t *Turn) maskBody(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, *Turn, error) {
+	if t.Protobuf {
+		stage := t.stage()
+		out, hits, err := stage.maskProtoDocument(ctx, engine, mode, format, body, budget)
+		return out, hits, stage, err
+	}
 	if t.Cache != nil && mode == domain.Mask && !engine.HasScope() && t.Masks.TokensOnly() && t.issued == nil {
 		stage := t.stage()
 		out, hits, handled, err := t.maskFragments(ctx, engine, stage, format, body, budget)
@@ -198,6 +205,24 @@ func (t *Turn) maskDocument(ctx context.Context, engine *detect.Engine, mode dom
 	return out, p.hits, err
 }
 
+func (t *Turn) maskProtoDocument(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, error) {
+	t.literals = &literalIndex{fill: func(l *literalIndex) error { return l.readProto(ctx, format, body, budget) }}
+	p := &pass{engine: engine, mode: mode, budget: budget}
+	result, err := protocol.RedactOTLPProtobuf(format, body, budget, t.visitor(ctx, p))
+	if err != nil {
+		return nil, nil, err
+	}
+	mergeShadowed(&t.Shadowed, p.shadowed)
+	if len(result.Spans) != len(p.hits) {
+		return nil, nil, errors.New("mismatched masked protobuf spans and occurrences")
+	}
+	for i, s := range result.Spans {
+		p.hits[i].Source = s.Source
+		p.hits[i].Result = s.Result
+	}
+	return result.Body, p.hits, nil
+}
+
 // maskedBytes checks the size before allocating the changed wire buffer. prior
 // is already processed output in other, disjoint fragments of the request.
 func maskedBytes(body []byte, edits []domain.BodyEdit, hits []domain.Occurrence, prior int, budget *domain.WorkBudget) ([]byte, error) {
@@ -229,9 +254,11 @@ func (t *Turn) finishOccurrences(stage *Turn, mode domain.Mode, hits []domain.Oc
 	for i := range hits {
 		o := &hits[i]
 		o.ID = "q" + strconv.Itoa(len(t.Occurrences)+i+1)
-		o.Result.Start = o.Source.Start + shift
-		o.Result.End += o.Result.Start
-		shift = o.Result.End - o.Source.End
+		if !t.Protobuf {
+			o.Result.Start = o.Source.Start + shift
+			o.Result.End += o.Result.Start
+			shift = o.Result.End - o.Source.End
+		}
 		if mode == domain.Mask {
 			stage.Snapshot.Pairs.Attribute(cmp.Or(o.PairKey, o.Replacement), state.PairSource{Origin: domain.Origin{ExchangeID: t.ExchangeID, OccurrenceID: o.ID, RuleVersion: t.RuleVersion}, RuleID: o.RuleID, Type: o.Type})
 		}
@@ -340,6 +367,16 @@ func (r *literalIndex) read(ctx context.Context, doc protocol.RequestDocument, f
 		return nil, ctx.Err()
 	})
 	return err
+}
+
+func (r *literalIndex) readProto(ctx context.Context, format domain.WireFormat, body []byte, budget *domain.WorkBudget) error {
+	return protocol.VisitOTLPProtobuf(format, body, func(f protocol.Field) error {
+		if err := budget.ChargeVerification(len(f.Text), 1); err != nil {
+			return err
+		}
+		r.add(f.Text)
+		return ctx.Err()
+	})
 }
 
 func (r *literalIndex) add(text string) {

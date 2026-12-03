@@ -7,10 +7,26 @@ const MaxTextStreamChannels = 256
 // MaskedStreamSupport reports whether reversible streaming is supported and
 // whether the request needs the format's tool or reasoning events.
 func (d RequestDocument) MaskedStreamSupport(format domain.WireFormat) (supported, extended bool) {
+	if d.object == nil {
+		return false, false
+	}
 	if format == domain.WireFormatOpenAIResponses {
 		return responsesStreamSupport(d.object)
 	}
-	return supportsMaskedTextStream(format, d.object), validStreamFunctionTools(format, d.object.field("tools"))
+	root := d.object
+	if format == domain.WireFormatGemini && root.field("request") != nil {
+		inner, ok := root.field("request").(*jsonObject)
+		if !ok {
+			return false, false
+		}
+		for _, key := range []string{"tools", "functions", "function_call", "tool_choice", "contents"} {
+			if root.field(key) != nil {
+				return false, false
+			}
+		}
+		root = inner
+	}
+	return supportsMaskedTextStream(format, root), validStreamFunctionTools(format, root.field("tools"))
 }
 
 func supportsMaskedTextStream(format domain.WireFormat, root *jsonObject) bool {
@@ -26,8 +42,10 @@ func supportsMaskedTextStream(format domain.WireFormat, root *jsonObject) bool {
 		}
 	}
 	tools := root.field("tools")
-	if tools != nil && !validStreamFunctionTools(format, tools) {
-		return false
+	if tools != nil {
+		if list, ok := jsonArrayItems(tools); !ok || (len(list) > 0 && !validStreamFunctionTools(format, tools)) {
+			return false
+		}
 	}
 	switch format {
 	case domain.WireFormatOpenAIChat:
@@ -74,7 +92,7 @@ func validStreamFunctionTools(format domain.WireFormat, value any) bool {
 					return false
 				}
 				for _, d := range definitions {
-					name, ok := streamToolName(object(d).field("name"))
+					name, ok := geminiStreamToolName(object(d).field("name"))
 					if !ok {
 						return false
 					}
@@ -125,6 +143,19 @@ func streamToolName(value any) (string, bool) {
 	return name, true
 }
 
+func geminiStreamToolName(value any) (string, bool) {
+	name, ok := stringValue(value)
+	if !ok || len(name) == 0 || len(name) > 128 {
+		return "", false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':') {
+			return "", false
+		}
+	}
+	return name, true
+}
+
 func supportsGeminiTextRequest(root *jsonObject) bool {
 	for _, key := range []string{"cachedContent", "cached_content", "messages", "request"} {
 		if root.field(key) != nil {
@@ -144,7 +175,13 @@ func supportsGeminiTextRequest(root *jsonObject) bool {
 					if count, ok := option.(*jsonNumber); !ok || count.String() != "1" {
 						return false
 					}
-				case "temperature", "topP", "top_p", "topK", "top_k", "maxOutputTokens", "max_output_tokens", "stopSequences", "stop_sequences":
+				case "temperature", "topP", "top_p", "topK", "top_k", "maxOutputTokens", "max_output_tokens",
+					"stopSequences", "stop_sequences", "thinkingConfig", "thinking_config",
+					"presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty",
+					"seed", "responseModalities", "response_modalities",
+					"responseMimeType", "response_mime_type",
+					"responseSchema", "response_schema", "responseJsonSchema", "response_json_schema", "_responseJsonSchema",
+					"mediaResolution", "media_resolution", "responseLogprobs", "response_logprobs", "logprobs":
 				default:
 					return false
 				}
@@ -161,7 +198,7 @@ func supportsGeminiTextRequest(root *jsonObject) bool {
 			return false
 		}
 		role, _ := stringValue(content.field("role"))
-		if content.field("role") != nil && role != "user" && role != "model" {
+		if content.field("role") != nil && role != "user" && role != "model" && role != "function" {
 			return false
 		}
 	}
@@ -189,14 +226,18 @@ func isPlainGeminiContent(content *jsonObject) bool {
 		if _, ok := stringValue(part.field("text")); ok {
 			continue
 		}
-		tool := false
-		for _, key := range []string{"functionCall", "functionResponse", "function_call", "function_response"} {
+		known := false
+		for _, key := range []string{
+			"functionCall", "functionResponse", "function_call", "function_response",
+			"inlineData", "inline_data", "fileData", "file_data",
+			"executableCode", "executable_code", "codeExecutionResult", "code_execution_result",
+		} {
 			if object(part.field(key)) != nil {
-				tool = true
+				known = true
 				break
 			}
 		}
-		if !tool {
+		if !known {
 			return false
 		}
 	}

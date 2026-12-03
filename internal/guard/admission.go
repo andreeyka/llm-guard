@@ -29,11 +29,14 @@ type inputMeta struct {
 	Stream    bool            `json:"stream"`
 	Previous  string          `json:"previous_response_id"`
 	// A Responses turn may continue a stored response, conversation or
-	// prompt without new input; a Gemini turn may rest on cached content.
-	Prompt        json.RawMessage `json:"prompt"`
-	Conversation  json.RawMessage `json:"conversation"`
-	CachedContent string          `json:"cachedContent"`
-	Store         *bool           `json:"store"`
+	// prompt without new input; a Gemini turn may rest on cached content
+	// or wrap its payload in a Cloud Code / Antigravity request envelope.
+	Prompt             json.RawMessage `json:"prompt"`
+	Conversation       json.RawMessage `json:"conversation"`
+	CachedContent      string          `json:"cachedContent"`
+	CachedContentSnake string          `json:"cached_content"`
+	Request            json.RawMessage `json:"request"`
+	Store              *bool           `json:"store"`
 	Thread        struct {
 		Type     string
 		Previous string `json:"previous_message_id"`
@@ -69,8 +72,22 @@ func route(entry endpoints.Entry, h http.Header, m inputMeta, sniff bool) (engin
 		case engine.OpenAIChat, engine.Claude:
 			consistent = hasMessages && !hasInput && !hasContents
 		case engine.Gemini:
-			cached := len(m.Contents) == 0 && m.CachedContent != ""
-			consistent = (hasContents || cached) && !hasMessages && !hasInput
+			cached := len(m.Contents) == 0 && (m.CachedContent != "" || m.CachedContentSnake != "")
+			var hasWrappedContents, wrappedCached bool
+			if len(m.Request) > 0 && m.Request[0] == '{' {
+				var wrapped struct {
+					Contents []struct {
+						Parts []json.RawMessage `json:"parts"`
+					} `json:"contents"`
+					CachedContent      string `json:"cachedContent"`
+					CachedContentSnake string `json:"cached_content"`
+				}
+				if json.Unmarshal(m.Request, &wrapped) == nil {
+					hasWrappedContents = len(wrapped.Contents) > 0 && len(wrapped.Contents[0].Parts) > 0
+					wrappedCached = len(wrapped.Contents) == 0 && (wrapped.CachedContent != "" || wrapped.CachedContentSnake != "")
+				}
+			}
+			consistent = (hasContents || cached || hasWrappedContents || wrappedCached) && !hasMessages && !hasInput
 		}
 		if consistent {
 			return format, ""

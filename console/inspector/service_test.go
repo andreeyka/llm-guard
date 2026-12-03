@@ -61,7 +61,7 @@ func newController(t *testing.T) *policyctl.Controller {
 		t.Fatal(err)
 	}
 	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir, Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t)},
-		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

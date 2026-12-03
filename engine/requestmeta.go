@@ -21,6 +21,20 @@ var errMeta = errors.New("invalid request members")
 // The masking walker still parses and validates the whole document; this
 // scan only rejects what it cannot read unambiguously, duplicates included.
 func readMeta(format Format, body []byte) (requestMeta, error) {
+	if format == JSON {
+		i := space(body, 0)
+		if i >= len(body) || (body[i] != '{' && body[i] != '[') || !json.Valid(body) {
+			return requestMeta{}, errMeta
+		}
+		return requestMeta{}, nil
+	}
+	if format.isOTLP() {
+		i := space(body, 0)
+		if i >= len(body) || body[i] != '{' || !json.Valid(body) {
+			return requestMeta{}, errMeta
+		}
+		return requestMeta{}, nil
+	}
 	members, err := topLevel(body, "stream", "previous_response_id", "store", "thread")
 	if err != nil {
 		return requestMeta{}, err

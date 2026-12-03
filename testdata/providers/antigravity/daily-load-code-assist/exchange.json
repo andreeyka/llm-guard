@@ -1,0 +1,20 @@
+{
+  "id": "antigravity-daily-load-code-assist",
+  "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "metadata": {
+          "ideType": "ANTIGRAVITY",
+          "user": "ada@lab.test"
+        }
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

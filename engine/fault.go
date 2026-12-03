@@ -102,7 +102,7 @@ func coreFault(stage string, err error) *Fault {
 		switch de.Code {
 		case domain.ErrorCodeWorkBudgetExceeded:
 			return fault(CodeWorkBudget, stage)
-		case domain.ErrorCodeInvalidInput, domain.ErrorCodeInvalidWireFormat:
+		case domain.ErrorCodeInvalidInput, domain.ErrorCodeInvalidWireFormat, domain.ErrorCodeUnsupportedInput:
 			return &Fault{Code: CodeUnsupported, Stage: stage, Reason: string(de.Code)}
 		}
 		return &Fault{Code: CodeInvalidInput, Stage: stage, Reason: string(de.Code)}

@@ -227,6 +227,9 @@ func (c *Controller) checkHost(p policystore.RuntimePolicy) error {
 	if !h.SupportsFileOperations && p.Security.FileOperations == policystore.Allow {
 		return invalidf("security.file_operations: %s always blocks file operations", h.HostKind)
 	}
+	if !h.SupportsTelemetryPolicy && p.Security.Telemetry != "" && p.Security.Telemetry != policystore.TelemetryMask {
+		return invalidf("security.telemetry: %s does not handle telemetry endpoints", h.HostKind)
+	}
 	for _, r := range p.Routes {
 		for _, f := range []struct {
 			name      string
