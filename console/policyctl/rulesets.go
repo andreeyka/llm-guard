@@ -51,6 +51,9 @@ func (c *Controller) UpdatesAvailable() int {
 
 // UpsertRuleSet adds or replaces a subscription and loads it (fail-closed).
 func (c *Controller) UpsertRuleSet(ctx context.Context, ch Change, sub ruleset.Subscription) (console.RuleSetList, error) {
+	if sub.ID == "" {
+		return c.connectRuleSet(ctx, ch, sub)
+	}
 	if err := sub.Validate(); err != nil {
 		return console.RuleSetList{}, mapError(err)
 	}
@@ -64,6 +67,37 @@ func (c *Controller) UpsertRuleSet(ctx context.Context, ch Change, sub ruleset.S
 		p.RuleSets = append(p.RuleSets, sub)
 		return nil
 	}); err != nil {
+		return console.RuleSetList{}, err
+	}
+	return c.RuleSetList(), nil
+}
+
+// connectRuleSet resolves a new subscription's ID without replacing an
+// existing subscription. The revision check runs before reading the source.
+func (c *Controller) connectRuleSet(ctx context.Context, ch Change, sub ruleset.Subscription) (console.RuleSetList, error) {
+	var resolved ruleset.ResolvedSubscription
+	if _, err := c.mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+		for _, existing := range p.RuleSets {
+			if existing.Type == sub.Type && existing.URL == sub.URL && existing.Path == sub.Path {
+				sub.ID = existing.ID
+				if existing == sub {
+					return nil
+				}
+				return console.Fail(console.ErrInvalid, "Этот источник уже подключён. Его параметры можно изменить в настройках набора.")
+			}
+		}
+		var err error
+		resolved, err = c.sets.ResolveSubscription(ctx, sub)
+		if err != nil {
+			return err
+		}
+		sub = resolved.Subscription()
+		if slices.ContainsFunc(p.RuleSets, func(existing ruleset.Subscription) bool { return existing.ID == sub.ID }) {
+			return console.Fail(console.ErrInvalid, "Уже подключён набор с идентификатором «"+sub.ID+"».")
+		}
+		p.RuleSets = append(p.RuleSets, sub)
+		return nil
+	}, &resolved); err != nil {
 		return console.RuleSetList{}, err
 	}
 	return c.RuleSetList(), nil

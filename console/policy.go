@@ -166,6 +166,7 @@ type RuleSetList struct {
 
 type RuleSetUpsertRequest struct {
 	PolicyMutation
+	// An empty ID connects a new source using its declared or generated ID.
 	Subscription ruleset.Subscription `json:"subscription"`
 }
 

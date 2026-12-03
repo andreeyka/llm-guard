@@ -87,9 +87,9 @@ func pathPattern(pattern string) string {
 	return b.String()
 }
 
-func compileScope(rule catalog.Rule) (*compiledScope, error) {
-	if len(rule.Scope.Endpoints) == 0 && len(rule.Scope.Paths) == 0 && len(rule.Scope.ExcludePaths) == 0 {
-		return nil, nil
+func compileScope(scope catalog.Scope) (*compiledScope, string) {
+	if len(scope.Endpoints) == 0 && len(scope.Paths) == 0 && len(scope.ExcludePaths) == 0 {
+		return nil, ""
 	}
 	var s compiledScope
 	for _, list := range []struct {
@@ -98,19 +98,19 @@ func compileScope(rule catalog.Rule) (*compiledScope, error) {
 		expression func(string) string
 		dest       *[]*regexp.Regexp
 	}{
-		{"endpoints", rule.Scope.Endpoints, endpointPattern, &s.endpoints},
-		{"paths", rule.Scope.Paths, pathPattern, &s.paths},
-		{"exclude_paths", rule.Scope.ExcludePaths, pathPattern, &s.excludePaths},
+		{"endpoints", scope.Endpoints, endpointPattern, &s.endpoints},
+		{"paths", scope.Paths, pathPattern, &s.paths},
+		{"exclude_paths", scope.ExcludePaths, pathPattern, &s.excludePaths},
 	} {
 		for i, p := range list.patterns {
 			re, err := regexp.Compile(list.expression(p))
 			if err != nil {
-				return nil, &catalog.ConfigError{Kind: catalog.ConfigErrorInvalidScope, RuleID: rule.ID, Field: fmt.Sprintf("scope.%s[%d]", list.name, i)}
+				return nil, fmt.Sprintf("%s[%d]", list.name, i)
 			}
 			*list.dest = append(*list.dest, re)
 		}
 	}
-	return &s, nil
+	return &s, ""
 }
 
 func matchesAny(patterns []*regexp.Regexp, value string) bool {

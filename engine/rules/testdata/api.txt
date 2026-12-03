@@ -109,7 +109,9 @@ field Document.Version int `yaml:"version" json:"version"`
 field Document.Wordlists map[string][]string `yaml:"wordlists,omitempty" json:"wordlists,omitempty"`
 field Examples.Match []string `yaml:"match,omitempty" json:"match,omitempty"`
 field Examples.Skip []string `yaml:"skip,omitempty" json:"skip,omitempty"`
+field Exception.Endpoints []string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 field Exception.Note string `yaml:"note,omitempty" json:"note,omitempty"`
+field Exception.Paths []string `yaml:"paths,omitempty" json:"paths,omitempty"`
 field Exception.Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 field Exception.Rules []RuleID `yaml:"rules,omitempty" json:"rules,omitempty"`
 field Exception.Types []EntityType `yaml:"types,omitempty" json:"types,omitempty"`
