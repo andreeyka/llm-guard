@@ -15,7 +15,8 @@ export function parseRoute() {
 }
 
 export function href(parts, query) {
-  const q = query ? new URLSearchParams(query) : new URLSearchParams()
+  const q = query instanceof URLSearchParams ? new URLSearchParams(query)
+    : new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''))
   for (const [k, v] of [...q]) if (!v) q.delete(k)
   const s = q.toString()
   return '#/' + parts.map(encodeURIComponent).join('/') + (s ? '?' + s : '')

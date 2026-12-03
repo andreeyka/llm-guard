@@ -5,17 +5,22 @@ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,ar
 const context=await browser.newContext({ignoreHTTPSErrors:true});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
 try{
 await page.goto(urls.l);await page.locator('#console-key').fill('fixture-console-key');await page.getByRole('button',{name:'Войти',exact:true}).click({noWaitAfter:true});await page.waitForSelector('.brand');
-if(await page.getByRole('button',{name:'Пропустить',exact:true}).count())await page.getByRole('button',{name:'Пропустить',exact:true}).click();
 await page.goto(urls.l+'#/flows/fixture/request');await page.waitForTimeout(350);assert(!(await page.locator('body').innerText()).includes('ada@lab.test'));
-await page.getByRole('checkbox',{name:'Раскрыть значения'}).check();await page.waitForFunction(()=>document.body.innerText.includes('ada@lab.test'));console.log('L reveal opt-in PASS');
+await page.locator('.toolbar').getByRole('checkbox',{name:'Раскрыть значения'}).check();await page.waitForFunction(()=>document.body.innerText.includes('ada@lab.test'));console.log('L reveal opt-in PASS');
 await page.reload();await page.waitForSelector('.brand');assert.equal(await page.locator('#console-key').count(),0);
 const cookies=await context.cookies(urls.l);assert(cookies.some(c=>c.name==='__Host-llmguard'&&c.httpOnly&&c.secure));
 console.log('L cookie survives reload PASS');
-// Every Web UI v2 screen renders without JS errors or stale-route notices.
+// Every Zinc Web UI screen renders without JS errors or stale-route notices.
 const screens = {
-  'policy': 'Политика и режимы', 'rules': 'Группы и правила', 'rules?tab=health': 'Здоровье и конфликты',
-  'rulesets': 'Наборы правил', 'rules/builder': 'Live Playground', 'exceptions': 'Исключения',
-  'rule-report': 'Анализ правил по журналу', 'stats': 'Обработка запросов', 'playground?sample=mail%20ada%40lab.example.com&rules=email': 'Playground каталога',
+  'flows': 'Только с находками',
+  'rules': 'Без группы',
+  'rules?view=exceptions': 'Исключения',
+  'rules?view=rulesets': 'Наборы правил',
+  'rules?view=health': 'Диагностика',
+  'rules/builder': 'Live Playground',
+  'rule-report': 'Анализ правил по журналу',
+  'settings': 'Настройки',
+  'playground?sample=mail%20ada%40lab.example.com&rules=email': 'Проверка',
 };
 for (const [route, heading] of Object.entries(screens)) {
   await page.goto(urls.l + '#/' + route);
@@ -27,49 +32,51 @@ for (const [route, heading] of Object.entries(screens)) {
   console.log(route, content.slice(0, 200).replace(/\s+/g, ' '));
 }
 assert.deepEqual(errors, []);
-console.log('L Web UI v2 screens PASS');
+console.log('L Zinc Web UI screens PASS');
 
-const maskOptions = page.getByRole('radiogroup', { name: 'Режим маскирования в Playground' });
+const maskOptions = page.getByRole('radiogroup', { name: 'Способ замены:' });
 const emailFinding = page.locator('.playground-findings tbody tr').filter({ has: page.getByRole('link', { name: 'email', exact: true }) });
-for (const mode of ['Alias', 'Redact', 'Token', 'По каталогу']) {
+for (const mode of ['Псевдоним', 'Затереть', 'Маркер', 'Как настроено сейчас']) {
   await maskOptions.getByRole('radio', { name: mode, exact: true }).click();
-  await emailFinding.getByText(mode === 'По каталогу' ? 'Token' : mode, { exact: true }).first().waitFor();
+  await emailFinding.getByText(mode === 'Как настроено сейчас' ? 'Маркер' : mode, { exact: true }).first().waitFor();
   const masked = await page.locator('.masked-output').innerText();
   const restored = await page.locator('.restored-output').innerText();
   assert(!masked.includes('ada@lab.example.com'));
-  assert.equal(masked.includes('[dlp:'), mode === 'Token' || mode === 'По каталогу');
-  if (mode === 'Redact') assert.equal(restored, masked);
+  assert.equal(masked.includes('[dlp:'), mode === 'Маркер' || mode === 'Как настроено сейчас');
+  if (mode === 'Затереть') assert.equal(restored, masked);
   else assert.equal(restored, 'mail ada@lab.example.com');
 }
 console.log('L Playground mask modes PASS');
 
-// Policy profiles: the header has no global mode pill or mask style selector,
-// and #/policy has no gateway mode switcher; activating Audit Only sets the
-// header profile chip, and a rollback to revision #1 clears it.
-const header = page.locator('header.top'), pill = header.locator('.mode-pill'), profileChip = header.locator('.chip.profile');
-await page.goto(urls.l + '#/policy');
-await header.getByRole('link', { name: 'rev #1', exact: true }).waitFor();
-assert.equal(await pill.count(), 0);
-assert.equal(await page.locator('.gateway-mode').count(), 0);
+// Standalone header has 4 tabs + Выйти and no mode/profile/revision chips.
+const header = page.locator('header.top');
+await header.locator('.tabs.main-nav a').nth(3).waitFor();
+assert.deepEqual(await header.locator('.tabs.main-nav a').allInnerTexts(), ['Обмены', 'Правила', 'Проверка', 'Настройки']);
+assert.equal(await header.locator('.mode-pill, .chip.profile').count(), 0);
 assert(!(await header.innerText()).includes('Classic'));
-await page.getByLabel('Причина активации / удаления').fill('browser e2e audit profile');
-await page.locator('.profile-card', { hasText: 'Audit Only' }).getByRole('button', { name: 'Активировать', exact: true }).click();
-await profileChip.filter({ hasText: 'Audit Only' }).waitFor();
-await header.getByRole('link', { name: 'rev #2', exact: true }).waitFor();
-assert.equal(await pill.count(), 0);
-console.log('L profile Audit Only activation PASS');
-await page.goto(urls.l + '#/policy?section=revisions');
-const revisions = page.locator('main table tbody');
-await revisions.locator('tr', { hasText: 'текущая' }).filter({ hasText: '#2' }).waitFor();
-await revisions.getByRole('button', { name: 'Откатить к #1', exact: true }).click();
-await page.getByLabel('Причина отката').fill('browser e2e rollback');
-await revisions.getByRole('button', { name: 'Откатить к #1?', exact: true }).click();
-await header.getByRole('link', { name: 'rev #3', exact: true }).waitFor();
-await profileChip.waitFor({ state: 'detached' });
-const rollbackRow = revisions.locator('tr', { hasText: 'текущая' });
-await rollbackRow.filter({ hasText: 'browser e2e rollback' }).waitFor();
-assert.match(await rollbackRow.innerText(), /^#3/);
-console.log('L policy rollback to rev #1 PASS');
+assert(!(await header.innerText()).includes('rev #'));
+await header.getByRole('button', { name: 'Выйти', exact: true }).waitFor();
+assert(!(await header.evaluate(el => el.classList.contains('embedded'))));
+
+// #/settings toggles security switches and exports YAML v2 backup.
+await page.goto(urls.l + '#/settings');
+const providerCard = page.locator('.security-card', { hasText: 'Запретить передачу токенов удалённых MCP-серверов' });
+await providerCard.waitFor();
+const providerSwitch = providerCard.getByRole('switch');
+const wasChecked = (await providerSwitch.getAttribute('aria-checked')) === 'true';
+await providerSwitch.click();
+await providerCard.locator(`button[aria-checked="${!wasChecked}"]`).waitFor();
+await page.reload();
+await providerCard.locator(`button[aria-checked="${!wasChecked}"]`).waitFor();
+await providerCard.getByRole('switch').click();
+await providerCard.locator(`button[aria-checked="${wasChecked}"]`).waitFor();
+const [dl] = await Promise.all([
+  page.waitForEvent('download'),
+  page.getByRole('button', { name: 'Экспорт YAML', exact: true }).click(),
+]);
+const yamlExport = fs.readFileSync(await dl.path(), 'utf8');
+assert(yamlExport.includes('schema_version: 2'), 'export missing schema_version: 2');
+console.log('L settings security toggle and YAML v2 export PASS');
 
 // Visual Rule Builder: a token_prefix rule with passing examples is saved,
 // reopens after reload and joins the catalog.
@@ -104,7 +111,6 @@ await page.waitForFunction(() => [...document.querySelectorAll('.savebar button'
 await create.click();
 await page.waitForURL(new RegExp('#/rules/builder\\?id=' + ruleID));
 await builder.getByText('сохранено и применено').or(builder.getByRole('heading', { name: 'Правило ACME browser token' })).first().waitFor();
-await header.getByRole('link', { name: 'rev #4', exact: true }).waitFor();
 await page.reload();
 await builder.getByRole('heading', { name: 'Правило ACME browser token', exact: true }).waitFor();
 assert.equal(await field('ID').inputValue(), ruleID);
@@ -112,13 +118,16 @@ await builder.locator('.chip-item', { hasText: 'acme_live_' }).waitFor();
 assert.equal(await builder.locator('.examples-col').nth(0).locator('.example-row input').inputValue(), token);
 console.log('L rule builder save and reload PASS');
 await page.goto(urls.l + '#/rules?custom=1&q=' + ruleID);
-await page.locator('main .rule-list').getByText(ruleID).first().waitFor();
-assert((await page.locator('main .rule-list').innerText()).includes('ACME browser token'));
+await page.locator('main .r-table').getByText(ruleID).first().waitFor();
+assert((await page.locator('main .r-table').innerText()).includes('ACME browser token'));
 console.log('L custom rule in catalog PASS');
 await page.screenshot({path:process.env.PORTAL_BROWSER_DIR + '/deep.png',fullPage:true});
 await page.goto(urls.m);await page.locator('#console-key').fill('fixture-management-key');await page.getByRole('button',{name:'Войти',exact:true}).click({noWaitAfter:true});await page.waitForSelector('.brand');assert(!(await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}))).includes('fixture-management-key'));await page.reload();await page.waitForSelector('#console-key');console.log('M reload and storage PASS');
 await page.goto(urls.mc);await page.waitForFunction(()=>document.querySelector('#status').textContent==='ready');let frame=page.frames().find(f=>f.url().startsWith(urls.s));assert(frame);await frame.waitForSelector('.brand');
+await frame.waitForSelector('header.top.embedded');
+assert.equal(await frame.getByRole('button',{name:'Выйти'}).count(),0);
+console.log('S embedded header omits Выйти PASS');
 await page.evaluate(async()=>{const r=await fetch('/v0/management/llm-guard/ticket/revoke',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer fixture-management-key'},body:JSON.stringify({schema:1,instance_id:'fixture',ticket_id:lastTicket.id})});if(!r.ok)throw Error('revoke '+r.status)});
-await frame.evaluate(()=>location.hash='#/stats');await frame.waitForSelector('.login');console.log('S ticket cascade browser PASS');
+await frame.evaluate(()=>location.hash='#/settings');await frame.waitForSelector('.login');console.log('S ticket cascade browser PASS');
 assert.deepEqual(errors,[]);console.log('No JS errors PASS');
 }finally{await browser.close()}

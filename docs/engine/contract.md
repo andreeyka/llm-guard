@@ -18,7 +18,7 @@
 
 | Пакет | Назначение |
 |---|---|
-| `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`), выбор политики по маршруту (`PolicyRouter`) |
+| `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`) |
 | `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v4, словари, наборы данных, маскирование правил, слои, control-снимок `Set` |
 | `engine/internal/…` | ядро (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); из других модулей импортировать нельзя |
 
@@ -67,7 +67,7 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
   публикации. После Finish `Body()` возвращает nil.
 - `Close` идемпотентен: останавливает приём, сбрасывает кеш; начатые обмены
   доживают без кеша. Host-owned зависимости Close не закрывает.
-- `New`/`Reload` отказывают, если зависимости не обслуживают политику: mask без
+- `New`/`Reload` отказывают, если зависимости не обслуживают политику: нет
   `Keys`, `AuditRequired` без `Events`, кеш без положительного TTL.
 
 ## Действия
@@ -77,15 +77,13 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 | Направление | Действие | Правило |
 |---|---|---|
 | Запрос | `Reject` = 0 | не отправлять байты |
-| Запрос | `ForwardProtected` | Coverage.Complete, nil Fault; отправить ровно `Body` |
-| Запрос | `ForwardObserved` | только при явном `ObserveMode` и успешной проверке; защиты не обещает, `FieldsProtected` = 0 |
+| Запрос | `ForwardProtected` | Coverage.Complete, nil Fault; отправить ровно `Body` (если активны только observe-правила — тело не меняется, `FieldsProtected` = 0) |
 | Ответ | `Abort` = 0 | не отдавать байты, завершить транспорт |
 | Ответ | `Deliver` | отдать результат; Fault nil |
 | Поток | `Hold` | пустой вывод, ждать следующий chunk |
 | Ответ/поток | `PassUpstream` | отдать ровно возвращённые байты апстрима; `Partial` = true; Fault может быть диагностическим |
 
-`ForwardObserved` — осознанный режим наблюдения, а не fail-open: при любой ошибке
-запроса остаётся `Reject`. `ForwardUnprotected` в движке нет.
+`ForwardUnprotected` в движке нет: при любой ошибке запроса остаётся `Reject`.
 
 ## Политика
 
@@ -97,7 +95,6 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 | `Layers []Layer` | YAML-слои поверх базового каталога `Builtins`, в порядке применения; `Layer.Name` обязателен (это File в диагностике) |
 | `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог, в том числе пустой (`fstest.MapFS{}`): тогда все правила приходят слоями rule-sets и консоли, правило-заглушка не нужно |
 | `IgnoreExceptions bool` | true — компиляция без исключений каталога для превью без права видеть исключения; false сохраняет прежнее поведение |
-| `Mode` | `MaskMode` — каждое правило маскирует по своему `mask` (маркер, псевдоним или вымарывание); `RedactMode` и `ObserveMode` — аварийные режимы шлюза для всех правил сразу |
 | `Failure` | `ObserveStrict` (по умолчанию observe best-effort), `AuditRequired` |
 | `Budget` | см. «Бюджет»; нулевые и неполные бюджеты отклоняются |
 | `Capture` | см. «События и захват» |
@@ -112,9 +109,9 @@ Compile никогда не читает рабочий каталог и не �
 при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
 правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
 `Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
-политики (Mode, Failure, Budget, Capture, ProviderCredentials, IgnoreExceptions) и наборы данных, с добавлением непустой RevisionSalt. Это
-ревизия политики данных. Ревизия документа политики консоли — целое число
-`policy.db`, см. «Две ревизии». `Policy.Mode()` — режим; `Policy.Costs()` — выборочная
+политики (`IgnoreExceptions`, `Failure`, `Budget`, `Capture`, `ProviderCredentials`) и наборов данных, с добавлением непустой RevisionSalt. Это
+ревизия политики данных. Версия документа политики консоли — целое число
+`policy.db`, см. «Две ревизии». `Policy.Costs()` — выборочная
 стоимость правил этой политики (`RuleCosts`: только ID правил и измерения).
 
 `RevisionSalt` добавляется в Bound только при ненулевой длине. Соль не хранится
@@ -199,7 +196,7 @@ rules:
 Остальные поля правила (`scope`, `field`, `pattern`, `flags`, `boundary`,
 `layout`, `context`, `specificity`, `keywords`, `min_length`, `min_entropy`,
 `max_input_runes`, `checks`, `examples`, `title`, `description`, `tags`) не
-изменились; их описание — [configuration, «Схема правил»](../configuration.md#схема-правил-v3).
+изменились; их описание — [configuration, «Схема правил v4»](../configuration.md#схема-правил-v4).
 Неизвестные поля правила, в том числе прежний `origin`, отклоняются.
 
 **Разрешение перекрытий детерминировано** и не зависит ни от порядка правил в
@@ -251,39 +248,6 @@ YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`).
 проблеме), операция консоли `rules.health` (`GET rules/health`) и предпросмотр
 обновления rule-set (`rulesets.preview`), который аудирует каталог с
 обновлением до его применения.
-
-## Маршрутизация политик
-
-`engine.PolicyRouter` выбирает политику обмена. Он неизменяем и безопасен для
-конкурентного использования; чтобы поменять маршруты, хост публикует новый
-роутер.
-
-```go
-router, err := engine.NewPolicyRouter(defaultPolicy, []engine.RouteEntry{
-    {ID: "gpt-observe", Match: engine.RouteMatcher{Models: []string{"gpt-*"}}, Policy: observePolicy},
-})
-pol, routeID := router.Select(engine.RouteContext{EndpointID: "openai-chat", Model: "gpt-5"})
-```
-
-- `RouteContext{EndpointID, Host, Provider, Model, Operation, Caller}` — что
-  хост знает об обмене; любое поле может быть пустым.
-- `RouteMatcher{Endpoints, Hosts, Providers, Models, Operations, Callers}` —
-  списки шаблонов без учёта регистра, `*` — любая последовательность символов.
-  Пустой список подходит к любому значению; каждый непустой список должен
-  совпасть со своим полем.
-- `Select` возвращает политику **первого** подходящего маршрута в порядке
-  `routes` и его ID, иначе политику по умолчанию и `""`. nil-роутер ничего не
-  выбирает. `Default()` и `Routes()` (копия в порядке приоритета) — для статуса.
-- `NewPolicyRouter` проверяет уникальность и непустоту ID, непустые шаблоны и
-  скомпилированную политику каждого маршрута; ошибка — `invalid_policy` с
-  диагностикой `invalid_route`.
-
-Control plane `console/policyctl` строит из включённых маршрутных политик
-`policy.db` по одной скомпилированной политике на маршрут, упорядочивает их по
-убыванию `priority` и публикует роутер вместе с политикой по умолчанию.
-Хосты заполняют то, что знают: прокси — `EndpointID`, `Host`, `Operation`;
-плагин CLIProxyAPI — `EndpointID`, `Provider` (исходный формат), `Model`,
-`Operation`, `Caller` (область API-ключа клиента).
 
 ## Бюджет
 
@@ -523,9 +487,9 @@ union Gemini также даёт отказ. Подписанные части (
   сохранённый. `BeginRequest.Continues` — ID родителя для тела, которое его не
   называет; собственный `previous_response_id` тела важнее.
 - Поток заявлен, если `BeginRequest.Streaming` или `"stream": true`. Для
-  заявленного потока в mask-режиме Mask проверяет, что ответ можно восстановить
+  заявленного потока с восстановлением Mask проверяет, что ответ можно восстановить
   (`unsupported_stream`). StartStream на незаявленном потоке отказывает.
-- Кеш замен работает только в mask-режиме и только при привязанном Backend; ключ
+- Кеш замен работает при привязанном Backend; ключ
   записи включает ревизию, Tenant, Client, Backend и ID ключа маркеров; части
   кодируются с длинами, поэтому встроенный NUL не смешивает пространства кэша.
 
@@ -590,8 +554,8 @@ Claude; Responses `output_text`, `refusal`, `reasoning_text`,
 нарушение порядка, отмена и сбой обязательного аудита дают `Abort`.
 `FramingInvalid` = 0; `Auto` — явный opt-in. Движок не переводит форматы.
 
-- **Без восстановления.** `count_tokens` и прочие не-`generate`, redact и observe
-  — для 2xx `Deliver` без изменений при любом media type в обоих путях.
+- **Без восстановления.** `count_tokens` и прочие не-`generate` — для 2xx
+  `Deliver` без изменений при любом media type в обоих путях.
   Non-2xx, а при восстановлении также media type вне JSON/SSE — `PassUpstream`
   без Fault; пустой MediaType считается non-JSON. Тело больше `MaxBodyBytes` —
   `PassUpstream` с `body_limit`.
@@ -768,16 +732,18 @@ data; `MemoryStore` кодека не требует.
 | `response` | после Restore или Stream.Finish | восстановления, тела ответа, Partial |
 | `finish` | после Exchange.Finish | Delivery; при WrittenBytesKnown — только подтверждённые восстановления и ConfirmedThrough |
 
-- `Event` несёт Mode/RequestAction, счётчики `RequestFindings`,
-  `ObservedFindings`, `ResponseFindings` до усечения, `Shadowed{Rule,By,Count}`
-  и признак усечения. Списки ограничены `Capture.MaxFindings`; `ShadowedTruncated`
-  ставится и при пределе ядра (64 пары).
+- `Event` несёт `RequestAction`, счётчики `RequestFindings`,
+  `RedactedFindings` (неусечённое число находок запроса от правил с
+  `mask.mode == redact`), `ObservedFindings`, `ResponseFindings` до усечения,
+  `Shadowed{Rule,By,Count}` и признак усечения. Списки ограничены
+  `Capture.MaxFindings`; `ShadowedTruncated` ставится и при пределе ядра (64 пары).
 - `Finding.ID` уникален в обмене: `q<n>` запрос, `o<n>` observe, `r<n>` ответ.
-  Spans: Source — вход, Output — выход движка (в ObserveMode для запроса равен
+  Spans: Source — вход, Output — выход движка (для observe-находок равен
   Source), Decoded — внутри текста поля; nil — координаты нет.
 - **Захват.** `CaptureMetadata` (0) не хранит ничего чувствительного.
   `CaptureRedacted` сохраняет только тела, прошедшие проверку всех JSON-членов
-  (PrivateCopy), без значений находок; ошибка проверки опускает тело.
+  на отсутствие нераскрытых находок, без значений находок; ошибка проверки
+  опускает тело.
   `CaptureOriginals` с `IncludeFindingValues` разрешают оригиналы и замены.
   `MaxBodyBytes` ограничивает **каждое** из четырёх тел; нулевые лимиты не
   захватывают ничего. Лимиты применяются до копирования и очереди.
@@ -803,7 +769,7 @@ data; `MemoryStore` кодека не требует.
 
 ## Evaluate
 
-`Engine.Evaluate(ctx, policy, EvaluationRequest)` — пять изолированных операций
+`Engine.Evaluate(ctx, policy, EvaluationRequest)` — три изолированные операции
 портала; `policy == nil` — текущая политика. Evaluate не делает Reload и не
 трогает историю. Ровно один вариант (`EvaluationKind`), нулевой — отказ.
 
@@ -811,8 +777,6 @@ data; `MemoryStore` кодека не требует.
 |---|---|---|
 | `EvaluateReplay` | Document, EndpointID, политика Against, IncludeObserve | обе ревизии и находки по полям |
 | `EvaluateExamples` | Cases (Document/EndpointID или FieldSample, WantMatch) либо HitExampleRequest | совпадения; сниппет находки с контекстом без чужих находок |
-| `EvaluateDraft` | скомпилированный Draft, Cases | сравнение с текущей политикой |
-| `EvaluatePrivateCopy` | Document | содержит ли тело секреты по всем JSON-членам; чистое тело целиком либо только ответ |
 | `EvaluateEditor` | RuleYAML, IncludeRegistries | валидация, развёрнутый pattern, имена captures, `Diagnostics`; реестры templates/macros/checks/boundaries/layouts/structures/categories/actions/specificities/flags/keywords/entity types |
 
 - Поля извлекает движок; `EvaluationField` — только вывод (Path, Key, Structure,
@@ -823,10 +787,10 @@ data; `MemoryStore` кодека не требует.
   `SampleSelector{Keys,Structure}` правила, scope не применяется. Смешение
   Document и Sample — `invalid_input`. Образцы тратят бюджет политики.
 - `RuleYAML` в Editor и HitExampleRequest ограничен `Budget.MaxBodyBytes`;
-  превышение — `invalid_input`. Examples и Draft проверяют отмену контекста
+  превышение — `invalid_input`. Examples проверяет отмену контекста
   перед каждым кейсом. Поиск составного совпадения для сниппета ограничен
   окном вокруг находки, размер которого определяется лимитом контекста.
-- PrivateCopy и проверка захвата без оригиналов тратят бюджет политики,
+- Проверка захвата без оригиналов тратит бюджет политики,
   рассчитанный по размеру тела; основной детектор и наблюдатель получают
   независимые бюджеты, каждый общий для всех JSON-полей тела.
 - Поле, чей бюджет кончился, получает `Coverage{Complete:false}`; в Examples это
@@ -891,7 +855,7 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 
 | Группа | Имена |
 |---|---|
-| Эталонный каталог | `FS fs.FS` (каталог модуля; рабочие политики `policyctl` его не используют); `Version` = 3; `ConsoleFile` (зарезервированное имя последнего слоя, см. «Политика») |
+| Эталонный каталог | `FS fs.FS` (каталог модуля; рабочие политики `policyctl` его не используют); `Version` = 4; `ConsoleFile` (зарезервированное имя последнего слоя, см. «Политика») |
 | Идентификаторы | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` |
 | Файл и каталог | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
 | Правило | `Rule`, `PriorityTier` (`TierInferred`, `TierStructured`, `TierVendor`, `TierContextual`, `TierGeneric`), `MergePolicy` (`MergeDefault`, `MergeAuto`, `MergeNone`), `MinPriority`/`MaxPriority`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
@@ -963,10 +927,10 @@ Orphans, Catalog, Below}` — каждый Compile возвращает свеж
 
 ## Две ревизии
 
-| Ревизия | Где | Что покрывает | Для чего |
+| Ревизия / Версия | Где | Что покрывает | Для чего |
 |---|---|---|---|
-| ревизия политики движка | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал; в статусе консоли `compiled_revision` | правила, исключения и все настройки скомпилированной политики (своя у каждой маршрутной политики) | аудит обменов: какой политикой маскировался запрос |
-| ревизия `policy.db` | `console/policystore`, в статусе консоли `policy_revision`, в Portal API v2 `revision`/`expected_revision` | весь документ политики времени работы (целое число, растёт с каждой правкой) | CAS-мутации консоли, история ревизий, откат |
+| ревизия политики движка | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал; в статусе консоли `compiled_revision` | правила, исключения и все настройки скомпилированной политики | аудит обменов: какой политикой маскировался запрос |
+| версия `policy.db` | `console/policystore` (`PolicyState.Version`), в статусе консоли `policy_version`, в Portal API v2 `version`/`expected_version` | текущее состояние политики времени работы в таблице `policy_state` (целое число, растёт с каждой правкой) | CAS-мутации консоли |
 
 Строки не взаимозаменяемы: одна ревизия `policy.db` при разных настройках
 хоста (бюджет, захват) или разных версиях rule-sets даёт разные ревизии

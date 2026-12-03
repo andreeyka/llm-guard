@@ -29,7 +29,7 @@ tls:
     ip: 203.0.113.10            # public IP for the certificate
 # Rule-sets: every rule comes from external YAML rule-sets (and custom rules
 # made in the console). They seed an empty policy.db; afterwards manage them
-# in the console (Источники) or with `llm-guard rulesets`. Without an enabled
+# in the console (Правила → Наборы правил) or with `llm-guard rulesets`. Without an enabled
 # rule-set that loads and compiles the proxy refuses to start: there is no
 # built-in fallback.
 # The repository is private: export a GitHub token with read access as
@@ -67,8 +67,8 @@ rulesets:
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false
-bootstrap:                      # seeds an empty policy.db; the console owns these afterwards
-  # profile: corporate-pii     # optional built-in profile: dev-code | corporate-pii | strict | audit-only
+bootstrap:                      # seeds an empty policy.db (schema v2); the console owns these afterwards
+  # group_actions: {'*': observe}  # enforce | observe | disabled per group, rule-set or '*' (wildcard caps downward)
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
   provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body
