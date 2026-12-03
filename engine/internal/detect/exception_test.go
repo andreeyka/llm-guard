@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 )
 
 func TestExceptionsAcrossEngines(t *testing.T) {
@@ -37,6 +38,47 @@ exceptions:
 	text := "INV-40 INV-41 INV-42 INV-43 INV-44"
 	checkParts(t, e, text, "asset_id=INV-42", "asset_id=INV-43")
 	checkParts(t, e.Observer(), text, "asset_id=INV-41", "asset_id=INV-43")
+}
+
+func TestScopedExceptions(t *testing.T) {
+	var c catalog.Catalog
+	err := c.Apply(catalog.LayerFile{Name: "local.yaml", Data: []byte(`version: 4
+rules:
+  - id: inventory
+    category: PII
+    action: enforce
+    pattern: INV-[0-9]+
+    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}
+exceptions:
+  - {value: INV-41, endpoints: [team-*], paths: ['/messages/*/content']}
+  - {pattern: '^INV-42$', types: [asset_id], rules: [inventory], endpoints: [team-*]}
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.HasScope() {
+		t.Fatal("scan cache must account for scoped exceptions")
+	}
+	const sample = "INV-41 INV-42"
+	for _, tc := range []struct {
+		endpoint, path string
+		findings       int
+	}{
+		{"team-us", "/messages/0/content", 0},
+		{"team-us", "/messages/0/name", 1},
+		{"compatible", "/messages/0/content", 2},
+		{"", "", 2},
+	} {
+		res, err := e.DetectField(t.Context(), sample, &domain.WorkBudget{}, FieldContext{Endpoint: tc.endpoint, Path: tc.path})
+		if err != nil || len(res.Findings) != tc.findings {
+			t.Errorf("endpoint %q, path %q: got %v, %v", tc.endpoint, tc.path, res.Findings, err)
+		}
+	}
+	checkParts(t, e, sample, "asset_id=INV-41", "asset_id=INV-42")
 }
 
 func TestExceptionUsesLayoutValue(t *testing.T) {

@@ -40,6 +40,8 @@ func TestExceptionLayerErrors(t *testing.T) {
 		{"[{value: 123}]", "exceptions[0].value"},
 		{"[{value: fixture, types: [PRIVATE]}]", "exceptions[0].types[0]"},
 		{"[{value: fixture, rules: [' ']}]", "exceptions[0].rules[0]"},
+		{"[{value: fixture, endpoints: [' ']}]", "exceptions[0].endpoints[0]"},
+		{"[{value: fixture, paths: ['$.messages[*].content']}]", "exceptions[0].paths[0]"},
 		{"[{value: fixture, typo: PRIVATE}]", "exceptions[0]"},
 		{"[{value: fixture, value: PRIVATE}]", "exceptions[0].value"},
 		{"[{value: fixture, note: 123}]", "exceptions[0].note"},

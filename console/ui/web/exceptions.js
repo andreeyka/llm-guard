@@ -17,7 +17,7 @@ function useSuggestions() {
   }
 }
 
-function ExceptionForm({ initial, onSaved, onCancel, compact }) {
+function ExceptionForm({ initial, onSaved, onCancel }) {
   const [x, setX] = useState(() => ({ ...blank(), ...initial }))
   const [reason, setReason] = useState('')
   const [usePattern, setUsePattern] = useState(!!initial?.pattern && !initial?.value)
@@ -42,8 +42,8 @@ function ExceptionForm({ initial, onSaved, onCancel, compact }) {
     </div>
     <${Field} label="Типы сущностей" hint="Пусто — любые"><${Chips} value=${x.types} onChange=${v => set('types', v)} suggestions=${s.types} mono/><//>
     <${Field} label="Правила" hint="Пусто — все правила"><${Chips} value=${x.rules} onChange=${v => set('rules', v)} suggestions=${s.rules} mono/><//>
-    ${!compact && html`<${Field} label="Эндпоинты" hint="Пусто — все"><${Chips} value=${x.endpoints} onChange=${v => set('endpoints', v)} suggestions=${s.endpoints} mono/><//>`}
-    <${Field} label="JSON-пути" hint="Например $.messages[*].content"><${Chips} value=${x.paths} onChange=${v => set('paths', v)} mono/><//>
+    <${Field} label="Эндпоинты" hint="Пусто — все"><${Chips} value=${x.endpoints} onChange=${v => set('endpoints', v)} suggestions=${s.endpoints} mono/><//>
+    <${Field} label="JSON-пути" hint="Необязательно. Например /messages/*/content"><${Chips} value=${x.paths} onChange=${v => set('paths', v)} mono/><//>
     <${Field} label="Заметка" wide><input type="text" value=${x.note} placeholder="Зачем это исключение" onInput=${e => set('note', e.currentTarget.value)}/><//>
     <label class="check"><input type="checkbox" checked=${x.enabled} onChange=${e => set('enabled', e.currentTarget.checked)}/> Включено</label>
     <div class="wide"><${ReasonField} value=${reason} onChange=${setReason}/></div>
@@ -58,12 +58,12 @@ function ExceptionForm({ initial, onSaved, onCancel, compact }) {
 // QuickException is the one-click "add to exceptions" from a flow finding.
 export function QuickException({ hit, flow, onClose }) {
   const [done, setDone] = useState(false)
-  const initial = { value: hit.original || '', rules: hit.rule_id ? [hit.rule_id] : [], types: hit.type ? [hit.type] : [], paths: hit.path ? [hit.path] : [], endpoints: flow?.endpoint ? [flow.endpoint] : [], note: `Из обмена ${(flow?.id || '').slice(0, 8)}` }
+  const initial = { value: hit.original || '', rules: hit.rule_id ? [hit.rule_id] : [], types: hit.type ? [hit.type] : [], endpoints: flow?.endpoint ? [flow.endpoint] : [], note: `Из обмена ${(flow?.id || '').slice(0, 8)}` }
   return html`<${Modal} title="Добавить в исключения" onClose=${onClose}>
     ${done ? html`<${Notice} tone="ok">Исключение сохранено. <a href=${href(['exceptions'])}>Открыть исключения</a><//>
         <div class="row-actions"><button type="button" class="btn" onClick=${onClose}>Закрыть</button></div>`
       : html`${!hit.original && html`<${Notice} tone="warn">Исходное значение скрыто. Включите «Раскрыть значения» или задайте шаблон вручную.<//>`}
-        <${ExceptionForm} initial=${initial} compact onSaved=${() => setDone(true)} onCancel=${onClose}/>`}
+        <${ExceptionForm} initial=${initial} onSaved=${() => setDone(true)} onCancel=${onClose}/>`}
   <//>`
 }
 

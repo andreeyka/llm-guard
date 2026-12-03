@@ -371,7 +371,12 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 func TestExceptionsRevisionsRollbackImportExport(t *testing.T) {
 	ctl, _ := open(t, mitm)
 	ctx := context.Background()
-	if _, err := ctl.SaveException(ctx, ch(ctl), policystore.PolicyException{Value: "acme_ABCDEFGH12345678", Note: "test key", Enabled: true}); err != nil {
+	exception := policystore.PolicyException{
+		Value: "acme_ABCDEFGH12345678", Note: "test key", Enabled: true,
+		Types: []string{"secret"}, Rules: []string{"acme_token"},
+		Endpoints: []string{"openai-chat"}, Paths: []string{"/messages/*/content"},
+	}
+	if _, err := ctl.SaveException(ctx, ch(ctl), exception); err != nil {
 		t.Fatal(err)
 	}
 	list := ctl.Exceptions()

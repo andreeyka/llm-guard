@@ -873,7 +873,7 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 | Файл и каталог | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
 | Правило | `Rule`, `PriorityTier` (`TierInferred`, `TierStructured`, `TierVendor`, `TierContextual`, `TierGeneric`), `MergePolicy` (`MergeDefault`, `MergeAuto`, `MergeNone`), `MinPriority`/`MaxPriority`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
 | Раскладка | `Layout`, `LayoutPart`, `FieldPolicy`, `KeepCapture`, `Hide`, `Literal`, `Capture` (`CaptureMatch`, `CaptureValue`) |
-| Исключения | `Exception` |
+| Исключения | `Exception{Value, Pattern, Types, Rules, Endpoints, Paths, Note}` |
 | Ошибки | `ConfigError`, `ConfigErrorKind` (все 13 видов `ConfigError*`, включая `ConfigErrorUnknownWordlist`), `LayerError` |
 | Control-снимок | `Input`, `Set` |
 
@@ -881,6 +881,11 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 (`CheckID("luhn")`); реестр проверок с группами отдаёт `Evaluate(EvaluateEditor)`.
 Закрытые реестры типов сущностей (`EntityType`) и структур расширяются только
 кодом движка.
+
+Поля `Exception.Endpoints` и `Exception.Paths` используют тот же синтаксис,
+что и `Scope.Endpoints` и `Scope.Paths`. Пустой список означает отсутствие
+ограничения. Если заданы оба списка, должны совпасть эндпоинт и путь.
+Исключения с этими ограничениями применяются при проверке полей с контекстом.
 
 **Функции.**
 
