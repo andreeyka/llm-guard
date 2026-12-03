@@ -81,13 +81,17 @@ func cmpOr(a, b string) string {
 // compiles the result (loading changed rule-sets) and only then stores and
 // publishes it. A change that alters nothing returns the head unchanged.
 func (c *Controller) Mutate(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error) (*CompiledBundle, error) {
+	return c.mutate(ctx, ch, fn, nil)
+}
+
+func (c *Controller) mutate(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b, err := c.mutateLocked(ctx, ch, fn)
+	b, err := c.mutateLocked(ctx, ch, fn, resolved)
 	return b, mapError(err)
 }
 
-func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error) (*CompiledBundle, error) {
+func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
 	if strings.TrimSpace(ch.Actor) == "" {
 		return nil, console.Fail(console.ErrForbidden, "an authenticated actor is required")
 	}
@@ -108,7 +112,7 @@ func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*polic
 	loaded := c.sets.Current()
 	setsChanged := !reflect.DeepEqual(head.Policy.RuleSets, next.RuleSets)
 	if setsChanged {
-		if loaded, err = c.loadRuleSets(ctx, next.RuleSets); err != nil {
+		if loaded, err = c.loadRuleSets(ctx, next.RuleSets, resolved); err != nil {
 			c.restoreRuleSets(ctx, head.Policy.RuleSets)
 			return nil, err
 		}

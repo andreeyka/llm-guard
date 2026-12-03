@@ -241,6 +241,7 @@ func loadDir(defaultID, dir string) (Artifact, error) {
 		}
 		if meta.ID != "" {
 			a.ID = meta.ID
+			a.Name = meta.ID
 		}
 		if meta.Name != "" {
 			a.Name = meta.Name

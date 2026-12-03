@@ -10,10 +10,11 @@ const HOUR = 3600e9
 const intervals = [[0, 'Вручную'], [HOUR, 'Каждый час'], [6 * HOUR, 'Каждые 6 часов'], [24 * HOUR, 'Раз в сутки'], [168 * HOUR, 'Раз в неделю']]
 const intervalLabel = ns => intervals.find(([v]) => v === ns)?.[1] || (ns ? Math.round(ns / HOUR) + ' ч' : 'Вручную')
 const manifestPlaceholder = 'https://rules.example.com/manifest.yaml'
+const tokenHint = 'Для закрытого репозитория укажите имя переменной окружения сервера с токеном.'
 const short = d => d ? d.replace(/^sha256:/, '').slice(0, 12) : '—'
 
 function SubscriptionForm({ initial, onClose, onSaved }) {
-  const [s, setS] = useState(() => ({ id: '', type: 'remote', url: '', path: '', token_env: '', update_interval: 24 * HOUR, auto_apply: false, enabled: true, ...initial }))
+  const [s, setS] = useState(() => ({ type: 'remote', url: '', path: '', token_env: '', update_interval: 24 * HOUR, auto_apply: false, enabled: true, ...initial }))
   const [reason, setReason] = useState('')
   const [tab, setTab] = useState(initial?.id ? s.type : 'remote')
   const m = useMutation()
@@ -21,20 +22,21 @@ function SubscriptionForm({ initial, onClose, onSaved }) {
   const save = async e => {
     e.preventDefault()
     const sub = { ...s, type: tab }
+    if (sub.url) sub.url = sub.url.trim()
+    if (sub.token_env) sub.token_env = sub.token_env.trim()
     for (const k of ['url', 'path', 'token_env']) if (!sub[k]) delete sub[k]
     if (tab === 'local') { delete sub.url; delete sub.token_env; sub.update_interval = 0 } else delete sub.path
     try { await m.run('rulesets.upsert', { subscription: sub, reason }); onSaved() } catch { /* shown */ }
   }
-  return html`<form class="form-grid" onSubmit=${save}>
-    ${!initial?.id && html`<div class="segmented wide" role="radiogroup">${[['remote', 'Удалённый (URL)'], ['local', 'Локальный файл / папка'], ['manifest', 'Выбрать из манифеста']].map(([k, l]) =>
+  return html`<div class="form-grid">
+    ${!initial?.id && html`<div class="segmented wide" role="radiogroup" aria-label="Способ подключения">${[['remote', 'По ссылке'], ['local', 'Файл или папка на сервере'], ['manifest', 'Из каталога']].map(([k, l]) =>
       html`<button type="button" role="radio" aria-checked=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>`}
-    ${tab === 'manifest' ? html`<div class="wide"><${ManifestBrowser} onSubscribed=${onSaved}/></div>` : html`
-      <${Field} label="ID" hint="Строчные буквы, цифры, - и _"><input class="mono" type="text" required value=${s.id} disabled=${!!initial?.id} onInput=${e => set('id', e.currentTarget.value)} placeholder="core-secrets"/><//>
+    ${tab === 'manifest' ? html`<div class="wide"><${ManifestBrowser} onSubscribed=${onSaved}/></div>` : html`<form class="form-grid wide" onSubmit=${save}>
       ${tab === 'remote' ? html`
-        <${Field} label="URL YAML-набора" wide><input class="mono" type="url" required value=${s.url} onInput=${e => set('url', e.currentTarget.value)} placeholder="https://…/rules/core-secrets.yaml"/><//>
-        <${Field} label="Token Env" hint="Имя переменной окружения сервера с токеном Git-репозитория. Сам токен в браузере не хранится.">
+        <${Field} label="Ссылка на YAML-файл с правилами" wide><input class="mono" type="url" required value=${s.url} onInput=${e => set('url', e.currentTarget.value)} placeholder="https://…/rules/core-secrets.yaml"/><//>
+        <${Field} label="Переменная с токеном" hint=${tokenHint}>
           <input class="mono" type="text" value=${s.token_env} placeholder="LLM_GUARD_RULES_TOKEN" pattern="[A-Za-z_][A-Za-z0-9_]*" onInput=${e => set('token_env', e.currentTarget.value)}/><//>
-        <${Field} label="Проверять обновления"><select value=${s.update_interval} onChange=${e => set('update_interval', Number(e.currentTarget.value))}>
+        <${Field} label="Проверка обновлений"><select value=${s.update_interval} onChange=${e => set('update_interval', Number(e.currentTarget.value))}>
           ${intervals.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
         <label class="check"><input type="checkbox" checked=${s.auto_apply} onChange=${e => set('auto_apply', e.currentTarget.checked)}/> Применять обновления автоматически</label>`
       : html`<${Field} label="Путь к YAML-файлу или папке на сервере" wide><input class="mono" type="text" required value=${s.path} onInput=${e => set('path', e.currentTarget.value)} placeholder="/etc/llm-guard/rules/team.yaml"/><//>`}
@@ -42,8 +44,8 @@ function SubscriptionForm({ initial, onClose, onSaved }) {
       <div class="wide"><${ReasonField} value=${reason} onChange=${setReason}/></div>
       <div class="wide"><${ErrorNotice} error=${m.error}/></div>
       <div class="row-actions wide"><button type="submit" class="btn primary" disabled=${m.busy}>${m.busy ? 'Загрузка…' : initial?.id ? 'Сохранить' : 'Подключить'}</button>
-        <button type="button" class="btn" onClick=${onClose}>Отмена</button></div>`}
-  </form>`
+        <button type="button" class="btn" onClick=${onClose}>Отмена</button></div>
+    </form>`}</div>`
 }
 
 function ManifestBrowser({ onSubscribed }) {
@@ -65,13 +67,13 @@ function ManifestBrowser({ onSubscribed }) {
     setState({ busy: entry.id })
     const subscription = { id: entry.id, type: 'remote', url: entry.url, update_interval: 24 * HOUR, auto_apply: false, enabled: true }
     if (tokenEnv.trim()) subscription.token_env = tokenEnv.trim()
-    try { await apiMutate('rulesets.upsert', { subscription, reason: 'Подписка из манифеста' }); setDone(new Set([...done, entry.id])); setState({}); onSubscribed?.(false) } catch (err) { setState({ error: err }) }
+    try { await apiMutate('rulesets.upsert', { subscription, reason: 'Подключение из каталога' }); setDone(new Set([...done, entry.id])); setState({}); onSubscribed?.(false) } catch (err) { setState({ error: err }) }
   }
   return html`<div class="manifest">
     <form class="form-grid" onSubmit=${fetchManifest}>
-      <${Field} label="URL манифеста" wide><input class="mono" type="url" required value=${url} placeholder=${manifestPlaceholder} onInput=${e => setURL(e.currentTarget.value)}/><//>
-      <${Field} label="Token Env" hint="Для приватных репозиториев: имя переменной окружения сервера"><input class="mono" type="text" value=${tokenEnv} placeholder="LLM_GUARD_RULES_TOKEN" onInput=${e => setTokenEnv(e.currentTarget.value)}/><//>
-      <div class="row-actions wide"><button type="submit" class="btn primary" disabled=${state.busy === true || !url}>Загрузить манифест</button></div>
+      <${Field} label="Ссылка на каталог (manifest.yaml)" wide><input class="mono" type="url" required value=${url} placeholder=${manifestPlaceholder} onInput=${e => setURL(e.currentTarget.value)}/><//>
+      <${Field} label="Переменная с токеном" hint=${tokenHint}><input class="mono" type="text" value=${tokenEnv} placeholder="LLM_GUARD_RULES_TOKEN" onInput=${e => setTokenEnv(e.currentTarget.value)}/><//>
+      <div class="row-actions wide"><button type="submit" class="btn primary" disabled=${state.busy === true || !url}>Загрузить каталог</button></div>
     </form>
     <${ErrorNotice} error=${state.error}/>
     ${manifest && html`<p class="muted small">${manifest.updated_at ? `Обновлён ${formatStamp(manifest.updated_at)} · ` : ''}наборов: ${formatCount(manifest.rulesets?.length || 0)}</p>
@@ -137,7 +139,7 @@ function Card({ item, reload }) {
       ${control && html`<${Toggle} checked=${sub.enabled} disabled=${m.busy} label="Включён" onChange=${v => run('rulesets.upsert', { subscription: { ...sub, enabled: v } })}/>`}
     </header>
     <div class="badges">
-      <span class="badge">${sub.type === 'local' ? 'Local' : 'Remote'}</span>
+      <span class="badge">${sub.type === 'local' ? 'На сервере' : 'По ссылке'}</span>
       ${st.version && html`<span class="badge accent">v${st.version}</span>`}
       ${sub.auto_apply && html`<span class="badge info">автообновление</span>`}
       ${sub.token_env && html`<span class="badge ok" title="Авторизация через переменную окружения сервера">token: ${sub.token_env}</span>`}
@@ -165,7 +167,7 @@ function Card({ item, reload }) {
     </footer>
     <${ErrorNotice} error=${m.error}/>
     ${preview && html`<${Preview} item=${item} onClose=${() => setPreview(false)} onApplied=${() => { setPreview(false); reload() }}/>`}
-    ${editing && html`<${Modal} title=${'Подписка ' + sub.id} onClose=${() => setEditing(false)} wide><${SubscriptionForm} initial=${sub} onClose=${() => setEditing(false)} onSaved=${() => { setEditing(false); reload() }}/><//>`}
+    ${editing && html`<${Modal} title=${`Настройки набора «${st.name || sub.id}»`} onClose=${() => setEditing(false)} wide><${SubscriptionForm} initial=${sub} onClose=${() => setEditing(false)} onSaved=${() => { setEditing(false); reload() }}/><//>`}
   </article>`
 }
 
@@ -182,18 +184,17 @@ export function RuleSets({ onChanged }) {
   const items = list.data?.items || []
   const updates = items.filter(i => i.status?.available_digest && i.status.available_digest !== i.status.current_digest).length
   return html`<section class="page wide">
-    <header class="page-head"><div><h1>Источники правил</h1>
-      <p class="muted">Подписки на YAML-наборы правил: удалённые (HTTPS + токен репозитория) и локальные файлы или директории. При загрузке правила компилируются движком в память; обновления проверяются с diff и применяются явно.</p></div>
+    <header class="page-head"><h1>Наборы правил</h1>
       <span class="spacer"></span>
       ${can('rulesets.check') && html`<button type="button" class="btn" disabled=${m.busy} onClick=${checkAll}>${m.busy ? 'Проверка…' : 'Проверить обновления'}</button>`}
-      ${can('rulesets.upsert') && html`<button type="button" class="btn primary" onClick=${() => setAdding(true)}>+ Подключить источник</button>`}
+      ${can('rulesets.upsert') && html`<button type="button" class="btn primary" onClick=${() => setAdding(true)}>+ Подключить набор</button>`}
     </header>
     <${ErrorNotice} error=${m.error}/>
     ${checked && !m.error && html`<${Notice} tone=${updates ? 'warn' : 'ok'}>${updates ? `Доступно обновлений: ${updates}.` : 'Все наборы актуальны.'}<//>`}
     ${list.error ? html`<${ErrorNotice} error=${list.problem || list.error}/>` : !list.data ? html`<${Loading}/>`
-      : !items.length ? html`<${Notice}>Подписок нет. Подключите YAML-набор по URL, локальный путь или выберите из манифеста.<//>`
+      : !items.length ? html`<${Notice}>Пока нет подключённых наборов правил.<//>`
       : html`<div class="ruleset-grid">${items.map(i => html`<${Card} key=${i.subscription?.id} item=${i} reload=${reload}/>`)}</div>`}
-    ${adding && html`<${Modal} title="Подключить источник правил" onClose=${() => setAdding(false)} wide>
+    ${adding && html`<${Modal} title="Подключить набор правил" onClose=${() => setAdding(false)} wide>
       <${SubscriptionForm} onClose=${() => setAdding(false)} onSaved=${(close = true) => { if (close) setAdding(false); reload() }}/><//>`}
   </section>`
 }

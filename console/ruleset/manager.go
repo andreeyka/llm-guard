@@ -125,6 +125,12 @@ func (m *Manager) lock(id string) func() {
 // exists (restarts work offline) and is fetched synchronously only on a cold
 // start.
 func (m *Manager) Load(ctx context.Context, subs []Subscription) ([]LoadedRuleSet, error) {
+	return m.LoadWithResolved(ctx, subs, nil)
+}
+
+// LoadWithResolved uses the source already read while determining a new
+// subscription's ID. Other subscriptions follow the normal cache path.
+func (m *Manager) LoadWithResolved(ctx context.Context, subs []Subscription, resolved *ResolvedSubscription) ([]LoadedRuleSet, error) {
 	if err := ValidateSubscriptions(subs); err != nil {
 		return nil, err
 	}
@@ -140,7 +146,9 @@ func (m *Manager) Load(ctx context.Context, subs []Subscription) ([]LoadedRuleSe
 			loaded LoadedRuleSet
 			err    error
 		)
-		if sub.Type == SourceLocal {
+		if resolved != nil && resolved.loaded.Subscription == sub {
+			loaded, err = m.loadResolved(resolved)
+		} else if sub.Type == SourceLocal {
 			loaded, err = m.loadLocal(sub)
 		} else {
 			loaded, err = m.loadRemote(ctx, sub)
