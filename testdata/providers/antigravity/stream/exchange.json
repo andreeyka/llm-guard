@@ -1,0 +1,142 @@
+{
+  "id": "antigravity-stream",
+  "url": "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+  "format": "gemini",
+  "cases": [
+    {
+      "name": "text-sse",
+      "request": {
+        "project": "fixture-proj",
+        "model": "gemini-3-pro",
+        "userAgent": "antigravity/1.0 (linux; amd64)",
+        "request": {
+          "generationConfig": {
+            "thinkingConfig": {
+              "includeThoughts": true,
+              "thinkingBudget": 1024
+            }
+          },
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "events": [
+        {
+          "response": {
+            "candidates": [
+              {
+                "index": 0,
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "ada@lab.test"
+                    }
+                  ]
+                },
+                "finishReason": "STOP"
+              }
+            ]
+          },
+          "traceId": "trace-1"
+        }
+      ]
+    },
+    {
+      "name": "tool-history-sse",
+      "request": {
+        "project": "fixture-proj",
+        "model": "gemini-3-pro",
+        "request": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            },
+            {
+              "role": "model",
+              "parts": [
+                {
+                  "functionCall": {
+                    "name": "default_api:exec_command",
+                    "args": {
+                      "query": "ada@lab.test"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "functionResponse": {
+                    "name": "default_api:exec_command",
+                    "response": {
+                      "output": "ada@lab.test"
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "name": "default_api:exec_command",
+                  "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "query": {
+                        "type": "STRING"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "events": [
+        {
+          "response": {
+            "candidates": [
+              {
+                "index": 0,
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "functionCall": {
+                        "name": "default_api:exec_command",
+                        "args": {
+                          "query": "ada@lab.test"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "finishReason": "STOP"
+              }
+            ]
+          },
+          "traceId": "trace-2"
+        }
+      ]
+    }
+  ]
+}

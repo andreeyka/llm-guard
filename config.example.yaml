@@ -54,6 +54,7 @@ bootstrap:
   # exhausted work budget, an unknown format, a WebSocket to an AI endpoint.
   # pass is unsafe: such requests reach the provider unmasked (logged, journaled).
   on_unsupported: block
+  # telemetry: mask       # mask (default) | drop (local 200 OK sinkhole) | block (HTTP 422 / gRPC error)
 # Optional work budget; the defaults mask histories of about 2 MiB of code or
 # logs. Scanned bytes and candidates scale with the decoded body:
 # limit = min(hard_cap, base + per_kib * ceil(bytes / 1024)). Override any

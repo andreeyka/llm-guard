@@ -30,14 +30,24 @@ const (
 	OpenAIResponses Format = "openai-responses"
 	Claude          Format = "claude"
 	Gemini          Format = "gemini"
-	// JSON is a JSON object without a model protocol (telemetry, cloud
-	// tasks): every string value is read by the rules. Its operations are
-	// never restored, so it carries no Generate or Complete.
+	// JSON is a JSON object or array without a model protocol (telemetry,
+	// cloud tasks): every string value is read by the rules. Its operations
+	// are never restored, so it carries no Generate or Complete.
 	JSON Format = "json"
+	// OTLPLogs, OTLPMetrics and OTLPTraces are OpenTelemetry v1 exports.
+	// They accept application/json (object root) or application/x-protobuf
+	// (Document.MediaType) and are never restored.
+	OTLPLogs    Format = "otlp-logs"
+	OTLPMetrics Format = "otlp-metrics"
+	OTLPTraces  Format = "otlp-traces"
 )
 
+func (f Format) isOTLP() bool {
+	return f == OTLPLogs || f == OTLPMetrics || f == OTLPTraces
+}
+
 func (f Format) valid() bool {
-	return f == OpenAIChat || f == OpenAIResponses || f == Claude || f == Gemini || f == JSON
+	return f == OpenAIChat || f == OpenAIResponses || f == Claude || f == Gemini || f == JSON || f.isOTLP()
 }
 
 // Operation identifies a protocol operation independently of URL routing.
@@ -98,6 +108,9 @@ type Correlation struct{ ExchangeID, HostRequestID, TraceID, AttemptID string }
 type Document struct {
 	Format    Format
 	Operation Operation
+	// MediaType selects the wire encoding for formats that carry more than one
+	// (OTLP accepts application/json and application/x-protobuf). Empty means JSON.
+	MediaType string
 	Body      []byte
 }
 
@@ -166,8 +179,8 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown format"})
 	case !r.Operation.Valid():
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "unknown operation"})
-	case r.Format == JSON && r.Operation.restored():
-		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "a json document has no answer to restore"})
+	case (r.Format == JSON || r.Format.isOTLP()) && r.Operation.restored():
+		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "a json or otlp document has no answer to restore"})
 	case !validEndpointID(r.EndpointID):
 		return refuse(&Fault{Code: CodeInvalidInput, Stage: StageBegin, Reason: "invalid endpoint id"})
 	}
@@ -220,6 +233,7 @@ type Exchange struct {
 	meta               requestMeta
 	ancestor           *state.Snapshot // the parent to renew after an unstored continuation
 	responsesJSON      bool
+	proto              bool // request used binary OTLP protobuf encoding
 	coverage           Coverage
 	timing             Timing
 
@@ -413,24 +427,37 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		x.capture[stageOriginalRequest].measure(len(body))
 		return fault(CodeBodyLimit, StageMask)
 	}
-	capFormat := x.format
-	if d.Format != x.format {
-		capFormat = ""
+	isProto, mediaOK := parseRequestMedia(x.format, d.MediaType)
+	var credentials bool
+	if isProto || isBinaryMedia(d.MediaType) {
+		x.capture[stageOriginalRequest].measure(len(body))
+	} else {
+		capFormat := x.format
+		if d.Format != x.format {
+			capFormat = ""
+		}
+		credentials = x.capture[stageOriginalRequest].addRequest(capFormat, body)
 	}
-	credentials := x.capture[stageOriginalRequest].addRequest(capFormat, body)
 	switch {
 	case d.Format != x.format:
 		return fault(CodeFormatMismatch, StageMask)
 	case d.Operation != x.op:
 		return fault(CodeOperationMismatch, StageMask)
+	case !mediaOK:
+		return &Fault{Code: CodeInvalidInput, Stage: StageMask, Reason: "unsupported_media_type"}
 	}
-	meta, err := readMeta(x.format, body)
-	if err != nil {
-		return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}
-	}
-	if p.creds == ProviderCredentialsBlock {
-		if spans, ok := protocol.ProviderCredentials(domain.WireFormat(x.format), body); !ok || len(spans) > 0 {
-			return fault(CodeProviderCredential, StageMask)
+	x.proto = isProto
+	var meta requestMeta
+	if !isProto {
+		var err error
+		meta, err = readMeta(x.format, body)
+		if err != nil {
+			return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_json"}
+		}
+		if p.creds == ProviderCredentialsBlock {
+			if spans, ok := protocol.ProviderCredentials(domain.WireFormat(x.format), body); !ok || len(spans) > 0 {
+				return fault(CodeProviderCredential, StageMask)
+			}
 		}
 	}
 	meta.keep = meta.keep || x.retains
@@ -450,7 +477,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		x.responsesJSON = x.format == OpenAIResponses && doc.ResponsesJSONOutput()
 	}
 	turn := maskcore.Turn{ExchangeID: x.corr.ExchangeID, RuleVersion: string(p.revision), Key: x.key, Endpoint: x.endpoint,
-		Masks: p.set.Masks}
+		Masks: p.set.Masks, Protobuf: isProto}
 	if p.mode == MaskMode && meta.parent != "" {
 		if f := x.loadParent(ctx, &turn); f != nil {
 			return f
@@ -524,7 +551,10 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	}
 	// Masking only replaces text with markers: a request located free of
 	// credentials is sent free of them, and needs no second search.
-	if credentials {
+	// Binary protobuf is measured only so raw binary bytes never enter text capture.
+	if isProto {
+		x.capture[stageProtectedRequest].measure(len(out))
+	} else if credentials {
 		x.capture[stageProtectedRequest].addRequest(x.format, out)
 	} else {
 		x.capture[stageProtectedRequest].add(out)
@@ -645,6 +675,9 @@ func (x *Exchange) Verify(ctx context.Context, d Document) VerificationResult {
 	case d.Operation != x.op:
 		return VerificationResult{Fault: fault(CodeOperationMismatch, StageVerify)}
 	}
+	if isProto, mediaOK := parseRequestMedia(x.format, d.MediaType); !mediaOK || isProto != x.proto {
+		return VerificationResult{Fault: &Fault{Code: CodeInvalidInput, Stage: StageVerify, Reason: "media_type_mismatch"}}
+	}
 	digest := sha256.Sum256(d.Body)
 	if subtle.ConstantTimeCompare(digest[:], x.digest[:]) != 1 {
 		return VerificationResult{Fault: fault(CodeDigestMismatch, StageVerify)}
@@ -692,6 +725,35 @@ const (
 	mediaJSON
 	mediaSSE
 )
+
+func parseRequestMedia(format Format, mediaType string) (isProto bool, ok bool) {
+	if mediaType == "" {
+		return false, true
+	}
+	typ, _, err := mime.ParseMediaType(mediaType)
+	if err != nil {
+		return false, false
+	}
+	switch {
+	case typ == "application/json" || strings.HasSuffix(typ, "+json"):
+		return false, true
+	case typ == "application/x-protobuf":
+		return true, format.isOTLP()
+	default:
+		return false, false
+	}
+}
+
+func isBinaryMedia(mediaType string) bool {
+	if mediaType == "" {
+		return false
+	}
+	typ, _, err := mime.ParseMediaType(mediaType)
+	if err != nil {
+		return false
+	}
+	return typ == "application/x-protobuf" || typ == "application/grpc" || typ == "application/grpc+proto"
+}
 
 func mediaOf(t string) media {
 	typ, _, err := mime.ParseMediaType(t)
@@ -800,13 +862,22 @@ func (x *Exchange) Restore(ctx context.Context, info ResponseInfo, body []byte) 
 	if f := x.respond(ctx, info, StageRestore); f != nil {
 		return ResponseResult{Fault: f}
 	}
-	x.capture[stageReceivedResponse].add(body)
+	binaryResp := isBinaryMedia(info.MediaType)
+	if binaryResp {
+		x.capture[stageReceivedResponse].measure(len(body))
+	} else {
+		x.capture[stageReceivedResponse].add(body)
+	}
 	res := x.restore(ctx, info, body)
 	if res.Action == Abort {
 		x.resp = response{done: true}
 		return res
 	}
-	x.capture[stageClientResponse].add(res.Body)
+	if binaryResp {
+		x.capture[stageClientResponse].measure(len(res.Body))
+	} else {
+		x.capture[stageClientResponse].add(res.Body)
+	}
 	if err := x.emit(ctx, EventResponse, StageRestore, time.Time{}); err != nil {
 		x.resp.delivered = false
 		return ResponseResult{Fault: fault(CodeAuditFailed, StageRestore)}

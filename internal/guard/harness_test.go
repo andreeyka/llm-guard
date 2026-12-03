@@ -128,7 +128,7 @@ func (r *testRules) controller(cfg config.Config, capture engine.CapturePolicy) 
 	}
 	sec := cfg.Bootstrap.Security()
 	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir, Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy,
-		SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true},
+		SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true},
 		Bootstrap: policyctl.Bootstrap{RuleSets: subs, Mode: cfg.Bootstrap.Mode, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Budget:    cfg.Budget(), Capture: capture})
 	if err != nil {

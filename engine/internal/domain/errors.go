@@ -13,6 +13,8 @@ const (
 	ErrorCodeInvalidNamespace     ErrorCode = "invalid_namespace"
 	ErrorCodeInvalidWireFormat    ErrorCode = "invalid_wire_format"
 	ErrorCodeInvalidInput         ErrorCode = "invalid_input"
+	ErrorCodeUnsupportedInput     ErrorCode = "unsupported_input"
+	ErrorCodeInvalidProtobuf      ErrorCode = "invalid_protobuf"
 	ErrorCodeInvalidPlaceholder   ErrorCode = "invalid_placeholder"
 	ErrorCodeSessionUnavailable   ErrorCode = "session_unavailable"
 	ErrorCodePlaceholderCollision ErrorCode = "placeholder_collision"
@@ -43,6 +45,10 @@ func (c ErrorCode) Description() string {
 		return "Invalid wire format"
 	case ErrorCodeInvalidInput:
 		return "Invalid input"
+	case ErrorCodeUnsupportedInput:
+		return "Unsupported input"
+	case ErrorCodeInvalidProtobuf:
+		return "Invalid protobuf"
 	case ErrorCodeInvalidPlaceholder:
 		return "Invalid placeholder"
 	case ErrorCodeSessionUnavailable:

@@ -46,6 +46,13 @@ const (
 	Pass  = "pass"
 )
 
+// Telemetry policy values.
+const (
+	TelemetryMask  = "mask"
+	TelemetryDrop  = "drop"
+	TelemetryBlock = "block"
+)
+
 // GroupWildcard is the GroupActions key that applies to every group not
 // named explicitly in the same map.
 const GroupWildcard = "*"
@@ -72,8 +79,9 @@ type SecurityPolicy struct {
 	ProviderCredentials string `json:"provider_credentials" yaml:"provider_credentials"` // "allow" | "block"
 	ObserveStrict       bool   `json:"observe_strict,omitempty" yaml:"observe_strict,omitempty"`
 	AuditRequired       bool   `json:"audit_required,omitempty" yaml:"audit_required,omitempty"`
-	OnUnsupported       string `json:"on_unsupported" yaml:"on_unsupported"`   // "block" | "pass"
-	FileOperations      string `json:"file_operations" yaml:"file_operations"` // "block" | "allow"
+	OnUnsupported       string `json:"on_unsupported" yaml:"on_unsupported"`           // "block" | "pass"
+	FileOperations      string `json:"file_operations" yaml:"file_operations"`         // "block" | "allow"
+	Telemetry           string `json:"telemetry,omitempty" yaml:"telemetry,omitempty"` // "mask" | "drop" | "block"
 }
 
 // Profile is a named bundle of mode, security overrides, group actions and
@@ -207,6 +215,7 @@ func BuiltInProfiles() []Profile {
 				AuditRequired:       true,
 				OnUnsupported:       Block,
 				FileOperations:      Block,
+				Telemetry:           TelemetryMask,
 			},
 			GroupActions: map[string]string{GroupWildcard: ActionEnforce},
 			GroupMasks:   map[string]string{GroupWildcard: MaskAlias},
@@ -224,7 +233,7 @@ func BuiltInProfiles() []Profile {
 
 // DefaultSecurity is the security policy of a fresh store.
 func DefaultSecurity() SecurityPolicy {
-	return SecurityPolicy{ProviderCredentials: Allow, OnUnsupported: Block, FileOperations: Block}
+	return SecurityPolicy{ProviderCredentials: Allow, OnUnsupported: Block, FileOperations: Block, Telemetry: TelemetryMask}
 }
 
 // DefaultPolicy is revision 1 of a fresh store: mask mode, default

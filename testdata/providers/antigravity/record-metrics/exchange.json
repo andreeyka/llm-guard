@@ -1,0 +1,23 @@
+{
+  "id": "antigravity-record-metrics",
+  "url": "https://cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "project": "p",
+        "metrics": [
+          {
+            "event": "turn",
+            "cwd": "/home/ada@lab.test"
+          }
+        ]
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

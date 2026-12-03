@@ -1,7 +1,7 @@
 {
   "id": "chatgpt-codex-otlp-logs",
   "url": "https://ab.chatgpt.com/otlp/v1/logs",
-  "format": "json",
+  "format": "otlp-logs",
   "operation": "store",
   "cases": [
     {

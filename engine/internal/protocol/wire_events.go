@@ -47,7 +47,16 @@ func (s *WireStream) inspect(f *heldFrame) error {
 			}
 		}
 	case domain.WireFormatGemini:
-		for i, value := range items(o.field("candidates")) {
+		target, basePath := o, "/candidates/"
+		if resp := object(o.field("response")); resp != nil {
+			if resp.field("error") != nil {
+				return errors.New("provider stream error")
+			}
+			if o.field("candidates") == nil {
+				target, basePath = resp, "/response/candidates/"
+			}
+		}
+		for i, value := range items(target.field("candidates")) {
 			c := object(value)
 			k := strconv.Itoa(i)
 			if c.field("index") != nil {
@@ -74,7 +83,7 @@ func (s *WireStream) inspect(f *heldFrame) error {
 						return e
 					}
 				}
-				if e := r.part(domain.WireFormatGemini, part, "/candidates/"+strconv.Itoa(i)+"/content/parts/"+strconv.Itoa(pos)); e != nil {
+				if e := r.part(domain.WireFormatGemini, part, basePath+strconv.Itoa(i)+"/content/parts/"+strconv.Itoa(pos)); e != nil {
 					return e
 				}
 

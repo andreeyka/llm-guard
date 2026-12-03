@@ -95,7 +95,7 @@ func open(t *testing.T, host policyctl.HostCapabilities, subs ...ruleset.Subscri
 	return ctl, c
 }
 
-var mitm = policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}
+var mitm = policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}
 var cpa = policyctl.HostCapabilities{HostKind: policyctl.HostCLIProxy, SupportsProviderRoutes: true, SupportsModelRoutes: true, SupportsCallerRoutes: true}
 
 func ch(ctl *policyctl.Controller) policyctl.Change {
@@ -444,6 +444,42 @@ func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
 	}
 	if ctl.Current().Revision != rev || len(ctl.RuleSets().Current()) != 1+len(subs) {
 		t.Fatal("a refused subscription changed the policy")
+	}
+}
+
+func TestTelemetryPolicyCapabilities(t *testing.T) {
+	ctx := context.Background()
+
+	// MITM accepts mask, drop and block.
+	mitmCtl, _ := open(t, mitm)
+	for _, mode := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock, policystore.TelemetryMask} {
+		sec := mitmCtl.Current().Security
+		sec.Telemetry = mode
+		v, err := mitmCtl.SetSecurity(ctx, ch(mitmCtl), sec)
+		if err != nil || v.Policy.Security.Telemetry != mode {
+			t.Fatalf("MITM SetSecurity(%s): view=%+v err=%v", mode, v.Policy.Security, err)
+		}
+	}
+	// Empty telemetry in explicit SetSecurity is rejected.
+	secEmpty := mitmCtl.Current().Security
+	secEmpty.Telemetry = ""
+	if _, err := mitmCtl.SetSecurity(ctx, ch(mitmCtl), secEmpty); !errors.Is(err, console.ErrInvalid) {
+		t.Fatalf("MITM SetSecurity(empty) = %v, want ErrInvalid", err)
+	}
+
+	// CPA accepts mask and rejects drop/block with console.ErrInvalid.
+	cpaCtl, _ := open(t, cpa)
+	for _, denied := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock} {
+		sec := cpaCtl.Current().Security
+		sec.Telemetry = denied
+		if _, err := cpaCtl.SetSecurity(ctx, ch(cpaCtl), sec); !errors.Is(err, console.ErrInvalid) {
+			t.Fatalf("CPA SetSecurity(%s) = %v, want ErrInvalid", denied, err)
+		}
+	}
+	secMask := cpaCtl.Current().Security
+	secMask.Telemetry = policystore.TelemetryMask
+	if _, err := cpaCtl.SetSecurity(ctx, ch(cpaCtl), secMask); err != nil {
+		t.Fatalf("CPA SetSecurity(mask) failed: %v", err)
 	}
 }
 

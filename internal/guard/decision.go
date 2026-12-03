@@ -15,6 +15,7 @@ import (
 const (
 	statusPassed   = "passed"
 	statusBlocked  = "blocked"
+	statusDropped  = "dropped"
 	statusClean    = "clean"
 	statusMasked   = "masked"
 	statusRedacted = "redacted"
@@ -27,6 +28,10 @@ const (
 func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	fl := a.flow(f)
 	if fl == nil || a.refuse(fl, reason) {
+		return
+	}
+	if grpcMedia(f.Request.Header) {
+		f.Response = grpcRefusal(reason)
 		return
 	}
 	code := http.StatusUnprocessableEntity
@@ -43,6 +48,10 @@ const (
 	reasonUnregistered = "unregistered_operation"
 	// reasonFileOperation refuses an upload or a batch under file_operations: block.
 	reasonFileOperation = "file_operation"
+	// reasonTelemetryDropped marks a telemetry request answered locally with 200 OK.
+	reasonTelemetryDropped = "telemetry_dropped"
+	// reasonTelemetryBlocked refuses a telemetry request under telemetry: block.
+	reasonTelemetryBlocked = "telemetry_blocked"
 )
 
 // refuse applies on_unsupported to a request that cannot be masked and
@@ -50,10 +59,10 @@ const (
 // journaled as passed; block refuses it.
 func (a *Addon) refuse(fl *flow, reason string) bool {
 	fl.reason, fl.forwarded = reason, false
-	// provider_credentials: block and file_operations: block are decisions
-	// of their own, not requests the proxy cannot mask: on_unsupported: pass
-	// does not forward them.
-	policy := reason == engine.CodeProviderCredential || reason == reasonFileOperation
+	// provider_credentials: block, file_operations: block and telemetry: block
+	// are decisions of their own, not requests the proxy cannot mask:
+	// on_unsupported: pass does not forward them.
+	policy := reason == engine.CodeProviderCredential || reason == reasonFileOperation || reason == reasonTelemetryBlocked
 	if fl.bundle.Security.OnUnsupported == config.UnsupportedPass && !policy {
 		fl.status, fl.partial, fl.record.Sent = statusPassed, true, journal.SentOriginal
 		slog.Warn("request forwarded unmasked", "reason", reason, "on_unsupported", config.UnsupportedPass)
@@ -75,11 +84,59 @@ func (a *Addon) fileOperation(f *proxy.Flow, fl *flow) {
 	slog.Warn("file operation forwarded unmasked", "path", f.Request.URL.Path, "file_operations", config.FileOperationsAllow)
 }
 
+// blockTelemetry refuses a telemetry endpoint under telemetry: block without
+// storing request bytes. on_unsupported: pass never bypasses it.
+func (a *Addon) blockTelemetry(f *proxy.Flow, fl *flow) {
+	fl.original = nil
+	a.unsupported(f, reasonTelemetryBlocked)
+}
+
+// dropTelemetry answers a telemetry endpoint locally with a quiet 200 OK
+// (or Grpc-Status: 0 for gRPC) without forwarding anything upstream or storing
+// request/response bodies in the journal.
+func (a *Addon) dropTelemetry(f *proxy.Flow, fl *flow) {
+	fl.status = statusDropped
+	fl.reason = reasonTelemetryDropped
+	fl.forwarded = false
+	fl.record.Sent = journal.SentNothing
+	fl.original = nil
+	h := f.Request.Header
+	switch {
+	case grpcMedia(h):
+		f.Response = &proxy.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/grpc"}},
+			Body:       []byte{0, 0, 0, 0, 0},
+			Trailer:    http.Header{"Grpc-Status": {"0"}},
+		}
+	case protoMedia(h):
+		f.Response = &proxy.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/x-protobuf"}},
+		}
+	case jsonMedia(h):
+		f.Response = &proxy.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       []byte("{}"),
+		}
+	default:
+		f.Response = &proxy.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+		}
+	}
+}
+
 // abort replaces a response the engine refused to deliver: nothing of it
 // reaches the client.
 func (a *Addon) abort(f *proxy.Flow, fl *flow, reason string) {
 	fl.reason, fl.identity = reason, false
 	slog.Warn("response withheld", "reason", reason)
+	if grpcMedia(f.Request.Header) {
+		f.Response = grpcRefusal(reason)
+		return
+	}
 	f.Response = refusal(http.StatusBadGateway, reason)
 }
 

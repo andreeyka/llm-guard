@@ -1,0 +1,29 @@
+{
+  "id": "google-telemetry-otlp-logs",
+  "url": "https://telemetry.googleapis.com/v1/logs",
+  "format": "otlp-logs",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceLogs": [
+          {
+            "scopeLogs": [
+              {
+                "logRecords": [
+                  {
+                    "body": {
+                      "stringValue": "ada@lab.test"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}

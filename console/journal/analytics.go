@@ -448,7 +448,7 @@ func (s *Store) Report(ctx context.Context) ([]RuleStats, int, error) {
 	defer tx.Rollback()
 	cut := s.cutoff()
 	var flows int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM flows WHERE finished>?", cut).Scan(&flows); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM flows WHERE finished>? AND status<>'dropped'", cut).Scan(&flows); err != nil {
 		return nil, 0, err
 	}
 	rows, err := tx.QueryContext(ctx, sprintf(ruleHits, "")+`,

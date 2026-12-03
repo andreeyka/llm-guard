@@ -1,0 +1,18 @@
+{
+  "id": "antigravity-daily-fetch-models",
+  "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "project": "p",
+        "note": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

@@ -58,14 +58,17 @@ type Bootstrap struct {
 	// FileOperations is block (default) or allow: whether an upload or a
 	// batch (support: files in the endpoint registry) may pass unmasked.
 	FileOperations string `yaml:"file_operations"`
-	ObserveStrict  bool   `yaml:"observe_strict"`
-	AuditRequired  bool   `yaml:"audit_required"`
+	// Telemetry is mask (default), drop (quiet sinkhole returning 200 OK) or
+	// block (HTTP 422 / gRPC error) for endpoints marked telemetry: true.
+	Telemetry     string `yaml:"telemetry"`
+	ObserveStrict bool   `yaml:"observe_strict"`
+	AuditRequired bool   `yaml:"audit_required"`
 }
 
 // Security is the seeded security policy.
 func (b Bootstrap) Security() policystore.SecurityPolicy {
 	return policystore.SecurityPolicy{ProviderCredentials: b.ProviderCredentials, OnUnsupported: b.OnUnsupported, FileOperations: b.FileOperations,
-		ObserveStrict: b.ObserveStrict, AuditRequired: b.AuditRequired}
+		Telemetry: b.Telemetry, ObserveStrict: b.ObserveStrict, AuditRequired: b.AuditRequired}
 }
 
 type Config struct {
@@ -105,9 +108,16 @@ const (
 	FileOperationsAllow = "allow"
 )
 
+// Values of bootstrap.telemetry.
+const (
+	TelemetryMask  = "mask"
+	TelemetryDrop  = "drop"
+	TelemetryBlock = "block"
+)
+
 func Read(r io.Reader) (Config, error) {
 	c := Config{Work: defaultWork(), Listen: "127.0.0.1:8080", MaxBodyBytes: 32 << 20, CADir: ".llm-guard-ca", DataDir: ".llm-guard",
-		Bootstrap: Bootstrap{Mode: "mask", OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock}}
+		Bootstrap: Bootstrap{Mode: "mask", OnUnsupported: UnsupportedBlock, ProviderCredentials: "allow", FileOperations: FileOperationsBlock, Telemetry: TelemetryMask}}
 	c.Alerts = alerts.DefaultConfig()
 	c.Journal = JournalConfig{Enabled: true, StoreBodies: true, Dir: ".llm-guard-journal", TTL: Retention(30 * 24 * time.Hour), StoreOriginals: true}
 	c.Admin.Listen = "127.0.0.1:9081"
@@ -164,6 +174,9 @@ func Read(r io.Reader) (Config, error) {
 	}
 	if b.FileOperations != FileOperationsAllow && b.FileOperations != FileOperationsBlock {
 		return c, errors.New("bootstrap.file_operations must be allow or block")
+	}
+	if !policystore.ValidTelemetry(b.Telemetry) {
+		return c, errors.New("bootstrap.telemetry must be mask, drop or block")
 	}
 	for _, p := range c.Intercept.Bypass {
 		if _, err := path.Match(p, ""); err != nil {

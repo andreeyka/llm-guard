@@ -169,7 +169,7 @@ func run() error {
 	}
 	subs = append(subs, more...)
 	ctl, err := policyctl.Open(ctx, policyctl.Config{DataDir: filepath.Join(dir, "policy"), Bootstrap: policyctl.Bootstrap{RuleSets: subs},
-		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsHostRoutes: true}})
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}})
 	if err != nil {
 		return err
 	}

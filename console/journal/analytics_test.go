@@ -122,3 +122,37 @@ func TestShadowedAnalytics(t *testing.T) {
 		t.Fatalf("report: %+v, %d, %v", rows, flows, err)
 	}
 }
+
+func TestDroppedFlowsExcludedFromReportAndVisibleInFacets(t *testing.T) {
+	now := time.Now()
+	s, err := Open(filepath.Join(t.TempDir(), "journal"), time.Hour, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, r := range []Record{
+		{ID: "f-masked", Endpoint: "openai-chat", Status: "masked", Started: now, Finished: now, Hits: []Hit{{ID: "q1", RuleID: "email", Direction: "request"}}},
+		{ID: "f-dropped-1", Endpoint: "chatgpt-codex-otlp-metrics", Status: "dropped", Reason: "telemetry_dropped", Started: now, Finished: now},
+		{ID: "f-dropped-2", Endpoint: "anthropic-event-logging", Status: "dropped", Reason: "telemetry_dropped", Started: now, Finished: now},
+	} {
+		if err := s.Put(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Report excludes dropped telemetry flows from the total flows denominator.
+	_, flows, err := s.Report(t.Context())
+	if err != nil || flows != 1 {
+		t.Fatalf("Report flows = %d, want 1 (err=%v)", flows, err)
+	}
+
+	// Facets and Flows list expose dropped status cleanly.
+	facets, err := s.Facets(t.Context())
+	if err != nil || !slices.Contains(facets.Statuses, "dropped") {
+		t.Fatalf("Facets statuses = %v (err=%v), want dropped", facets.Statuses, err)
+	}
+	page, err := s.Flows(t.Context(), FlowQuery{Status: "dropped", Limit: 10})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("Flows(status=dropped) = %d items (err=%v), want 2", len(page.Items), err)
+	}
+}

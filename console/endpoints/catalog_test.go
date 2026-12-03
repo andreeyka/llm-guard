@@ -154,14 +154,18 @@ func TestRegisteredPathNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	for address, want := range map[string]string{
-		"https://chatgpt.com/backend-api/codex/responses/":   "chatgpt-codex",
-		"https://chatgpt.com/Backend-api/codex/responses":    "chatgpt-codex",
-		"https://chatgpt.com/backend-api//codex/./responses": "chatgpt-codex",
-		"https://api.deepseek.com/chat/completions/":         "deepseek-chat",
-		"https://API.DEEPSEEK.COM/Chat/Completions":          "deepseek-chat",
-		"https://api.deepseek.com/chat%2Fcompletions":        "deepseek-chat",
-		"https://api.openai.com/v1/responses/":               "openai-responses",
-		"https://api.deepseek.com/chat/completions/extra":    "",
+		"https://chatgpt.com/backend-api/codex/responses/":                             "chatgpt-codex",
+		"https://chatgpt.com/Backend-api/codex/responses":                              "chatgpt-codex",
+		"https://chatgpt.com/backend-api//codex/./responses":                           "chatgpt-codex",
+		"https://api.deepseek.com/chat/completions/":                                   "deepseek-chat",
+		"https://API.DEEPSEEK.COM/Chat/Completions":                                    "deepseek-chat",
+		"https://api.deepseek.com/chat%2Fcompletions":                                  "deepseek-chat",
+		"https://api.openai.com/v1/responses/":                                         "openai-responses",
+		"https://api.deepseek.com/chat/completions/extra":                              "",
+		"https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": "antigravity-stream",
+		"https://cloudcode-pa.googleapis.com/V1INTERNAL%3AstreamGenerateContent":       "antigravity-stream",
+		"https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent":         "antigravity-daily-generate",
+		"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:countTokens":     "antigravity-sandbox-count-tokens",
 	} {
 		u, err := url.Parse(address)
 		if err != nil {
@@ -170,6 +174,19 @@ func TestRegisteredPathNormalization(t *testing.T) {
 		e, ok := c.Match(u)
 		if ok != (want != "") || e.ID != want {
 			t.Errorf("%s: %q %v, want %q", address, e.ID, ok, want)
+		}
+	}
+	for _, unknown := range []string{
+		"https://cloudcode-pa.googleapis.com/v1internal:unknownMethod",
+		"https://daily-cloudcode-pa.googleapis.com/v1internal:unknownMethod",
+		"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:unknownMethod",
+	} {
+		u, err := url.Parse(unknown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Match(u); ok || !c.Unregistered(u, "POST") {
+			t.Errorf("%s: want unregistered on provider host", unknown)
 		}
 	}
 }
@@ -332,6 +349,126 @@ func TestWebSocketForwardable(t *testing.T) {
 		}
 		if got := w.Forwardable(typ, []byte(msg)); got != want {
 			t.Errorf("%s: forwardable %v", msg, got)
+		}
+	}
+}
+
+func TestOTLPFormatsAndExampleFiles(t *testing.T) {
+	// Commented-out *.example.yaml files in extra dirs must be ignored by Load.
+	c, err := Load(Builtin, fstest.MapFS{
+		"telemetry.example.yaml": {Data: []byte("# commented out example file\n")},
+	})
+	if err != nil {
+		t.Fatalf("Load with .example.yaml failed: %v", err)
+	}
+
+	// Verify new builtin OTLP, Statsig and Google Telemetry endpoints match with expected formats.
+	for rawURL, want := range map[string]struct{ id, format string }{
+		"https://ab.chatgpt.com/otlp/v1/metrics":                                                          {"chatgpt-codex-otlp-metrics", "otlp-metrics"},
+		"https://ab.chatgpt.com/otlp/v1/traces":                                                           {"chatgpt-codex-otlp-traces", "otlp-traces"},
+		"https://ab.chatgpt.com/otlp/v1/logs":                                                             {"chatgpt-codex-otlp-logs", "otlp-logs"},
+		"https://statsig.anthropic.com/v1/rgstr":                                                          {"anthropic-statsig", "json"},
+		"https://telemetry.googleapis.com/v1/traces":                                                      {"google-telemetry-otlp-traces", "otlp-traces"},
+		"https://telemetry.googleapis.com/v1/metrics":                                                     {"google-telemetry-otlp-metrics", "otlp-metrics"},
+		"https://telemetry.googleapis.com/v1/logs":                                                        {"google-telemetry-otlp-logs", "otlp-logs"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export":     {"google-telemetry-grpc-traces", "otlp-traces"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export": {"google-telemetry-grpc-metrics", "otlp-metrics"},
+		"https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export":       {"google-telemetry-grpc-logs", "otlp-logs"},
+	} {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := c.Match(u)
+		if !ok || e.ID != want.id || string(e.Format) != want.format || e.Operation != "store" {
+			t.Errorf("%s: got ok=%v %+v, want id=%s format=%s op=store", rawURL, ok, e, want.id, want.format)
+		}
+	}
+
+	// OTLP formats must reject restored operations (default generate, explicit generate/complete).
+	for _, bad := range []string{
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/logs', format: otlp-logs}\n",
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/metrics', format: otlp-metrics, operation: generate}\n",
+		"endpoints:\n  - {id: x, url: 'https://otel.test/v1/traces', format: otlp-traces, operation: complete}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("accepted invalid OTLP endpoint: %q", bad)
+		}
+	}
+}
+
+func TestTelemetryCatalogValidationAndBuiltinScope(t *testing.T) {
+	// telemetry: true is valid for store and support: unsupported.
+	good := `endpoints:
+  - {id: t-store, url: 'https://t.test/v1/logs', format: otlp-logs, operation: store, telemetry: true}
+  - {id: t-unsup, url: 'https://t.test/log', support: unsupported, telemetry: true}
+`
+	if _, err := Load(nil, fstest.MapFS{"good.yaml": {Data: []byte(good)}}); err != nil {
+		t.Fatalf("valid telemetry endpoints rejected: %v", err)
+	}
+
+	// telemetry: true is rejected for generate, complete, files and websocket.
+	for name, bad := range map[string]string{
+		"default_generate": "endpoints:\n  - {id: x, url: 'https://t.test/v1/chat', format: openai-chat, telemetry: true}\n",
+		"explicit_gen":     "endpoints:\n  - {id: x, url: 'https://t.test/v1/chat', format: openai-chat, operation: generate, telemetry: true}\n",
+		"complete":         "endpoints:\n  - {id: x, url: 'https://t.test/v1/comp', format: openai-chat, operation: complete, telemetry: true}\n",
+		"files":            "endpoints:\n  - {id: x, url: 'https://t.test/v1/files', support: files, telemetry: true}\n",
+		"websocket":        "websocket:\n  - {id: p, format: openai-responses, type_field: type, client: {a: {action: mask}}, end: [done]}\nendpoints:\n  - {id: x, url: 'https://t.test/v1/r', format: openai-responses, operation: store, websocket: p, telemetry: true}\n",
+	} {
+		if _, err := Load(nil, fstest.MapFS{"bad.yaml": {Data: []byte(bad)}}); err == nil {
+			t.Errorf("%s: accepted invalid telemetry endpoint", name)
+		}
+	}
+
+	// Verify exact set of telemetry: true endpoints in Builtin, and ensure functional store endpoints stay false.
+	c, err := Load(Builtin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTelemetry := map[string]bool{
+		"chatgpt-codex-analytics":                 true,
+		"chatgpt-codex-turn-costs":                true,
+		"chatgpt-codex-otlp-metrics":              true,
+		"chatgpt-codex-otlp-traces":               true,
+		"chatgpt-codex-otlp-logs":                 true,
+		"anthropic-event-logging":                 true,
+		"anthropic-event-logging-v2":              true,
+		"anthropic-claude-code-metrics":           true,
+		"anthropic-claude-code-feedback":          true,
+		"anthropic-statsig":                       true,
+		"antigravity-record-metrics":              true,
+		"antigravity-record-client-event":         true,
+		"antigravity-daily-record-metrics":        true,
+		"antigravity-daily-record-client-event":   true,
+		"antigravity-sandbox-record-metrics":      true,
+		"antigravity-sandbox-record-client-event": true,
+		"google-telemetry-otlp-traces":            true,
+		"google-telemetry-otlp-metrics":           true,
+		"google-telemetry-otlp-logs":              true,
+		"google-telemetry-grpc-traces":            true,
+		"google-telemetry-grpc-metrics":           true,
+		"google-telemetry-grpc-logs":              true,
+	}
+	gotTelemetry := map[string]bool{}
+	for _, e := range c.Entries() {
+		if e.Telemetry {
+			gotTelemetry[e.ID] = true
+		}
+	}
+	if len(gotTelemetry) != len(wantTelemetry) {
+		t.Fatalf("telemetry count = %d, want %d (got=%v)", len(gotTelemetry), len(wantTelemetry), gotTelemetry)
+	}
+	for id := range wantTelemetry {
+		if !gotTelemetry[id] {
+			t.Errorf("expected %s to have telemetry: true", id)
+		}
+	}
+	for _, functional := range []string{
+		"chatgpt-codex-tasks", "openai-conversations", "anthropic-feature-flags",
+		"anthropic-feature-flags-authed", "antigravity-load-code-assist", "antigravity-onboard-user",
+	} {
+		if gotTelemetry[functional] {
+			t.Errorf("functional store endpoint %s must NOT be marked telemetry: true", functional)
 		}
 	}
 }

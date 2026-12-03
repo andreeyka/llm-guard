@@ -171,10 +171,19 @@ export function formatLeft(iso, now = Date.now()) {
 
 const statuses = {
   clean: ['Проверено', 'ok'], observed: ['Совпадение', 'info'], masked: ['Замаскировано', 'accent'],
-  redacted: ['Удалено', 'accent'], passed: ['Пропущено без проверки', 'muted'], blocked: ['Заблокировано', 'danger'],
+  redacted: ['Удалено', 'accent'], passed: ['Пропущено без проверки', 'muted'], dropped: ['Погашено', 'dropped'], blocked: ['Заблокировано', 'danger'],
 }
 export const statusLabel = s => statuses[s]?.[0] || s || '—'
 export const statusTone = s => statuses[s]?.[1] || 'muted'
+
+const reasons = {
+  telemetry_dropped: 'Телеметрия погашена локально (200 OK)',
+  telemetry_blocked: 'Телеметрия заблокирована политикой',
+  file_operation: 'Файловая операция (Files API)',
+  unregistered_operation: 'Незарегистрированная операция на хосте провайдера',
+  provider_credential: 'Обнаружены учётные данные провайдера',
+}
+export const reasonLabel = r => reasons[r] || r || ''
 
 export function Status({ status, partial }) {
   return html`<span class="badge ${statusTone(status)}">${statusLabel(status)}</span>${partial && html` <span class="badge warn" title="Поток получен не полностью">Частично</span>`}`

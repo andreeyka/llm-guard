@@ -319,6 +319,7 @@ type evaluation struct {
 // input is a validated document or sample.
 type input struct {
 	doc      *protocol.RequestDocument
+	proto    []byte
 	format   Format
 	op       Operation
 	endpoint string
@@ -336,8 +337,15 @@ func (ev evaluation) document(d Document, endpoint string) (input, *Fault) {
 	case uint64(len(d.Body)) > ev.primary.budget.MaxBodyBytes:
 		return input{}, fault(CodeBodyLimit, StageEvaluate)
 	}
+	isProto, mediaOK := parseRequestMedia(d.Format, d.MediaType)
+	if !mediaOK {
+		return input{}, invalid("document media type")
+	}
+	if isProto {
+		return input{proto: d.Body, format: d.Format, op: d.Operation, endpoint: endpoint}, nil
+	}
 	doc, err := protocol.PrepareRequestDocument(d.Body)
-	if err != nil {
+	if err != nil || (d.Format != JSON && !doc.IsObject()) {
 		return input{}, &Fault{Code: CodeUnsupported, Stage: StageEvaluate, Reason: "invalid_document"}
 	}
 	return input{doc: &doc, format: d.Format, op: d.Operation, endpoint: endpoint}, nil
@@ -348,7 +356,7 @@ func (ev evaluation) caseInput(d Document, endpoint string, s *FieldSample) (inp
 	if s == nil {
 		return ev.document(d, endpoint)
 	}
-	if d.Format != "" || d.Operation != "" || d.Body != nil || endpoint != "" {
+	if d.Format != "" || d.Operation != "" || d.MediaType != "" || d.Body != nil || endpoint != "" {
 		return input{}, invalid("a case has either a document or a sample")
 	}
 	switch s.Mode {
@@ -377,7 +385,11 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 	if in.sample != nil {
 		return ev.sampleField(p, in.sample, observe)
 	}
-	limits := p.work.Limits(len(in.doc.Body))
+	bodyLen := len(in.proto)
+	if in.doc != nil {
+		bodyLen = len(in.doc.Body)
+	}
+	limits := p.work.Limits(bodyLen)
 	engines := []*detect.Engine{p.set.Engine}
 	if obs := p.set.Engine.Observer(); observe && obs != nil {
 		engines = append(engines, obs)
@@ -387,7 +399,7 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 		budgets[i], _ = domain.NewWorkBudget(limits)
 	}
 	var out []FieldEvaluation
-	_, err := in.doc.RedactFields(domain.WireFormat(in.format), func(f protocol.Field) ([]domain.BodyEdit, error) {
+	visitField := func(f protocol.Field) error {
 		fe := FieldEvaluation{Field: ev.field(f.Path, f.Key, string(f.Structure), f.Text, in), Coverage: Coverage{Complete: true, FieldsVisited: 1}}
 		if f.Structure != "" {
 			fe.Field.SourceParts = spans(f.PartSpans())
@@ -398,7 +410,7 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 			res, err := engine.DetectField(ev.ctx, f.Text, budgets[i], ctx)
 			if err != nil {
 				if ev.ctx.Err() != nil {
-					return nil, ev.ctx.Err()
+					return ev.ctx.Err()
 				}
 				fe.Coverage = Coverage{FieldsVisited: 1, Reason: coreFault(StageEvaluate, err).Code}
 				break
@@ -410,8 +422,16 @@ func (ev evaluation) fields(p *Policy, in input, observe bool) ([]FieldEvaluatio
 		}
 		fe.Coverage.Work = work(budgets[0].Used())
 		out = append(out, fe)
-		return nil, nil
-	})
+		return nil
+	}
+	var err error
+	if in.doc != nil {
+		_, err = in.doc.RedactFields(domain.WireFormat(in.format), func(f protocol.Field) ([]domain.BodyEdit, error) {
+			return nil, visitField(f)
+		})
+	} else {
+		err = protocol.VisitOTLPProtobuf(domain.WireFormat(in.format), in.proto, visitField)
+	}
 	if err != nil {
 		if ev.ctx.Err() != nil {
 			return nil, contextFault(StageEvaluate, ev.ctx.Err())
@@ -582,6 +602,9 @@ func (ev evaluation) privateCopy(r PrivateCopyRequest) (*PrivateCopyResult, *Fau
 	if f != nil {
 		return nil, f
 	}
+	if in.doc == nil {
+		return nil, invalid("private copy requires JSON")
+	}
 	snap, err := coreSnapshot(r.Snapshot)
 	if err != nil {
 		return nil, invalid("snapshot")
@@ -614,6 +637,9 @@ func (ev evaluation) hitExample(r HitExampleRequest) (*HitExampleResult, *Fault)
 	in, f := ev.document(r.Document, r.EndpointID)
 	if f != nil {
 		return nil, f
+	}
+	if in.doc == nil {
+		return nil, invalid("hit example requires JSON")
 	}
 	if r.Path == "" || r.ContextBytes == 0 || r.Hit.Start < 0 || r.Hit.End <= r.Hit.Start {
 		return nil, invalid("hit coordinates")

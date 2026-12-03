@@ -1,0 +1,29 @@
+{
+  "id": "antigravity-daily-count-tokens",
+  "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:countTokens",
+  "format": "gemini",
+  "operation": "count_tokens",
+  "cases": [
+    {
+      "name": "wrapped-request",
+      "request": {
+        "request": {
+          "model": "models/gemini-3-pro",
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "ada@lab.test"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "totalTokens": 5
+      }
+    }
+  ]
+}

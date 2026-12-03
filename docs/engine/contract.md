@@ -51,12 +51,15 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 
 - `Begin` требует доверенные `Scope.Tenant` и `Scope.Client`, `Format`,
   `Operation` и `EndpointID`. `Document.Format/Operation` в Mask сверяются с
-  Begin (`format_mismatch`, `operation_mismatch`).
+  Begin (`format_mismatch`, `operation_mismatch`), а `Document.MediaType` задаёт
+  кодировку для форматов с несколькими wire-кодировками (для `otlp-*` —
+  `application/json` или пусто для JSON и `application/x-protobuf` для бинарного
+  OTLP v1 Protobuf; несовместимый `MediaType` даёт `invalid_input`).
 - После Mask вызывается либо `Restore`, либо `StartStream`/`Push`/`Stream.Finish`.
   Повторный Mask — терминальный `invalid_state`: обмен больше не отдаёт Body и
   Digest, Verify/Restore/StartStream отказывают, Finish выполняет очистку.
 - `Body()` — независимая копия результата; `Digest()` — SHA-256 тела.
-  `Verify(ctx, Document)` сверяет формат, операцию и digest (сравнение
+  `Verify(ctx, Document)` сверяет формат, операцию, `MediaType` и digest (сравнение
   constant-time). Digest не аутентификация и не заменяет доверенный Scope,
   привязку Backend и владение исполнителем.
 - `Exchange.Finish` не выдаёт байтов: сообщает доставку, публикует или продлевает
@@ -364,9 +367,25 @@ ID реестра совпадают со встроенной таблицей 
 
 ### Реестр форматов и Coverage
 
-Четыре формата описаны закрытыми формами (`shape`) в
-`engine/internal/protocol/registry.go`, общими для HTTP и WebSocket. Формы
-задают виды членов запросов, сообщений, частей, элементов Responses и
+Четыре модельных формата описаны закрытыми формами (`shape`) в
+`engine/internal/protocol/registry.go`, общими для HTTP и WebSocket. Пятый
+формат — `json` (`engine.JSON`): произвольный JSON-объект или JSON-массив без
+протокола модели (телеметрия, облачные задачи); правила читают каждое строковое
+значение на любой глубине (ключи не читаются), примитивы в корне отклоняются, а
+операции с восстановлением (`generate`, `complete`) запрещены. Форматы
+`otlp-logs` (`engine.OTLPLogs`), `otlp-metrics` (`engine.OTLPMetrics`) и
+`otlp-traces` (`engine.OTLPTraces`) описывают экспорт OpenTelemetry v1 без
+восстановления (`store`) и принимают либо JSON-объект (`application/json`),
+либо бинарный OTLP v1 Protobuf (`Document.MediaType: "application/x-protobuf"`).
+Обходчик Protobuf реализован без сторонних зависимостей, формирует канонические
+`protojson`-пути (совпадающие с OTLP JSON для `scope.paths`), ограничивает
+вложенность (`64`), сохраняет неизвестные скалярные поля (wire types `0`, `1`,
+`5`) и действует fail-closed: неизвестные length-delimited поля (wire type `2`),
+непустой `AnyValue.bytes_value` и находки в неизменяемых строках (`KeyValue.key`,
+`schema_url`, `EntityRef`) отклоняются с `unsupported_input`, а битый wire
+format, невалидный UTF-8, неподдерживаемые wire types (`3`, `4`, `6`, `7`) и
+некорректная длина `trace_id`/`span_id` — с `invalid_input` (`invalid_protobuf`).
+Формы модельных форматов задают виды членов запросов, сообщений, частей, элементов Responses и
 настроек Gemini. Каждый член выбирается ровно одним обработчиком:
 
 - **текст** — строка, содержимое (строка или список частей), аргументы
@@ -763,7 +782,11 @@ data; `MemoryStore` кодека не требует.
   `MaxBodyBytes` ограничивает **каждое** из четырёх тел; нулевые лимиты не
   захватывают ничего. Лимиты применяются до копирования и очереди.
   `CapturedBody.TotalBytes/TotalBytesKnown` — декодированный размер стадии до
-  усечения, передаётся и без тела.
+  усечения, передаётся и без тела. Бинарные тела (`application/x-protobuf`,
+  `application/grpc`, `application/grpc+proto`) всегда только измеряются
+  (`TotalBytesKnown=true`, `Available=false`, `BodiesOmitted=true`), чтобы
+  сырые байты не попадали в текстовые поля журнала; `Findings` и их спаны
+  сохраняются в полном объёме.
 - **Отпечатки.** `Dependencies.Fingerprinter` вызывается синхронно для каждой
   сохраняемой находки **до удаления Original**, даже при metadata/redacted, и один
   раз на находку. Callback не имеет права сохранять или логировать оригинал.

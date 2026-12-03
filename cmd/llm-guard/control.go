@@ -69,7 +69,7 @@ func markerKey(project []byte, dataDir string) ([]byte, error) {
 
 // hostCapabilities is what the proxy enforces of a policy.
 var hostCapabilities = policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true,
-	SupportsFileOperations: true, SupportsHostRoutes: true}
+	SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}
 
 // openPolicy opens the control plane under data_dir: policy.db (seeded from
 // the bootstrap settings and rule-sets) and the verified rule-set cache. It

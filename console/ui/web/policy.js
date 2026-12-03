@@ -260,13 +260,25 @@ function Security({ data, reload }) {
     caps.supports_on_unsupported && { k: 'on_unsupported', title: 'Неподдерживаемые форматы', text: 'Что делать с запросами, тело которых не удаётся разобрать (mitmproxy).', on: sec.on_unsupported !== 'pass', value: on => on ? 'block' : 'pass', state: sec.on_unsupported || 'block' },
     caps.supports_file_operations && { k: 'file_operations', title: 'Файловые операции', text: 'Загрузка файлов провайдеру (Files API) не сканируется — блокировать её.', on: sec.file_operations !== 'allow', value: on => on ? 'block' : 'allow', state: sec.file_operations || 'block' },
   ].filter(Boolean)
+  const telemetryOptions = [
+    ['mask', 'Маскировать', 'mask', 'Маскировать строки в телеметрии как обычно'],
+    ['drop', 'Гасить (200 OK)', '', 'Отвечать локально 200 OK / Grpc-Status 0, ничего не отправляя наружу'],
+    ['block', 'Блокировать (422)', 'redact', 'Отклонять телеметрию с HTTP 422 / ошибкой gRPC'],
+  ]
+  const telemetryValue = sec.telemetry || 'mask'
   return html`<section>
     <p class="muted">Защитные политики хоста <code>${data.host_kind || '—'}</code>. Неподдерживаемые хостом настройки скрыты.</p>
     <div class="security-grid">${cards.map(c => html`<article class=${'security-card' + (c.on ? ' on' : '')} key=${c.k}>
       <header><h3>${c.title}</h3><${Toggle} checked=${c.on} disabled=${!control || m.busy} label=${c.title} onChange=${on => set(c.k, c.value(on))}/></header>
       <p class="muted small">${c.text}</p>
       ${c.state && html`<code class="small">${c.k}: ${c.state}</code>`}
-    </article>`)}</div>
+    </article>`)}
+    ${caps.supports_telemetry_policy && html`<article class=${'security-card' + (telemetryValue !== 'mask' ? ' on' : '')} key="telemetry">
+      <header><h3>Телеметрия агентов</h3></header>
+      <p class="muted small">Что делать с запросами на эндпоинты телеметрии (OTLP, аналитика, метрики агентов). Функциональные запросы не затрагиваются.</p>
+      <${Segmented} small value=${telemetryValue} options=${telemetryOptions} disabled=${!control || m.busy} label="Телеметрия агентов" onChange=${v => set('telemetry', v)}/>
+      <code class="small">telemetry: ${telemetryValue}</code>
+    </article>`}</div>
     ${control && html`<div class="narrow"><${ReasonField} value=${reason} onChange=${setReason}/></div>`}
     <${ErrorNotice} error=${m.error}/>
   </section>`

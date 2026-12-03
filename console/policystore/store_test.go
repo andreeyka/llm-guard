@@ -541,3 +541,77 @@ func TestWithSeedPolicy(t *testing.T) {
 		t.Fatal("invalid seed accepted")
 	}
 }
+
+func TestTelemetryValidationAndLegacyMigration(t *testing.T) {
+	// 1. Validate accepts mask/drop/block and rejects empty or unknown values.
+	for _, valid := range []string{TelemetryMask, TelemetryDrop, TelemetryBlock} {
+		p := DefaultPolicy()
+		p.Security.Telemetry = valid
+		if err := Validate(p); err != nil {
+			t.Errorf("Validate(%q) failed: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{"", "sinkhole", "allow"} {
+		p := DefaultPolicy()
+		p.Security.Telemetry = bad
+		if err := Validate(p); !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("Validate(%q) = %v, want ErrInvalidPolicy", bad, err)
+		}
+	}
+
+	// 2. Legacy policy.db row without security.telemetry (and without telemetry in strict profile)
+	// loads cleanly with Telemetry normalized to "mask", passes Update/Rollback, and produces no spurious diff.
+	s, _, c := openStore(t)
+	legacyJSON := `{"schema_version":1,"global_mode":{"mode":"mask"},"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"},"profiles":[{"id":"strict","name":"Strict","built_in":true,"mode":"mask","security":{"provider_credentials":"block","observe_strict":true,"audit_required":true,"on_unsupported":"block","file_operations":"block"}}]}`
+	legacyDigest := digest([]byte(legacyJSON))
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO policy_revisions(rev, parent_rev, created_at, actor, reason, kind, digest, policy) VALUES (2, 1, ?, 'legacy', 'seed', 'seed', ?, ?)`, c.Now().UTC().Format(time.RFC3339Nano), legacyDigest, legacyJSON); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE policy_head SET rev=2 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	head, err := s.Current(ctx)
+	if err != nil {
+		t.Fatalf("Current on legacy DB: %v", err)
+	}
+	if head.Policy.Security.Telemetry != TelemetryMask {
+		t.Fatalf("legacy head telemetry = %q, want mask", head.Policy.Security.Telemetry)
+	}
+	if head.Policy.Profiles[0].Security == nil || head.Policy.Profiles[0].Security.Telemetry != TelemetryMask {
+		t.Fatalf("legacy strict profile telemetry = %+v, want mask", head.Policy.Profiles[0].Security)
+	}
+
+	// Update changing only mode (leaving telemetry at "mask") must not report a spurious security diff.
+	r3, err := s.Update(ctx, 2, "alice", "switch mode", func(p *RuntimePolicy) error {
+		p.GlobalMode.Mode = ModeObserve
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update after legacy load: %v", err)
+	}
+	diff, err := s.DiffRevisions(ctx, 2, r3.Rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Security != nil {
+		t.Fatalf("unexpected spurious security diff after legacy load: %+v", diff.Security)
+	}
+
+	// Rollback to legacy rev 2 works cleanly.
+	r4, err := s.Rollback(ctx, r3.Rev, 2, "alice", "rollback")
+	if err != nil || r4.Policy.Security.Telemetry != TelemetryMask {
+		t.Fatalf("Rollback to legacy rev: rec=%+v err=%v", r4, err)
+	}
+
+	// 3. DecodeImport normalizes legacy JSON & YAML without telemetry field.
+	for name, raw := range map[string]string{
+		"json": legacyJSON,
+		"yaml": "schema_version: 1\nglobal_mode: {mode: mask}\nsecurity: {provider_credentials: allow, on_unsupported: block, file_operations: block}\n",
+	} {
+		p, err := DecodeImport([]byte(raw))
+		if err != nil || p.Security.Telemetry != TelemetryMask {
+			t.Errorf("DecodeImport(%s): telemetry=%q err=%v", name, p.Security.Telemetry, err)
+		}
+	}
+}
