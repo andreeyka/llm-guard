@@ -1205,10 +1205,11 @@ HTTPS-вебхук может находиться и в частной сети
 | Провайдер | Операции |
 |---|---|
 | OpenAI | Chat Completions, Responses (и `compact`, `input_tokens`), Conversations (создание, элементы), Completions, Embeddings |
-| ChatGPT (вход в Codex через аккаунт, в том числе ChatGPT Gov) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/*`, `record`, `runtime`, `plugins`, memories, аналитика, `api.chatgpt.com` turn-costs, OTLP на `ab.chatgpt.com`) как JSON-документы; остальной веб ChatGPT — отказ |
-| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики, отзывы и вызовы аккаунта Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`, `oauth/*`, onboarding, `privacy-consents`) как JSON-документы |
+| ChatGPT (вход в Codex через аккаунт, в том числе ChatGPT Gov) | Codex Responses и `compact`; облачные задачи и прочие вызовы Codex CLI (`wham/*`, `record`, `runtime`, `plugins`, memories, аналитика, `api.chatgpt.com` turn-costs) как JSON-документы; OTLP на `ab.chatgpt.com/otlp/v1/{metrics,traces,logs}` (JSON и бинарный OTLP Protobuf); остальной веб ChatGPT — отказ |
+| Anthropic | Messages, `count_tokens`; телеметрия, флаги, метрики, отзывы и вызовы аккаунта Claude Code (`event_logging`, `eval`, `claude_code/metrics`, `claude_cli_feedback`, `statsig.anthropic.com/v1/*`, `oauth/*`, onboarding, `privacy-consents`) как JSON-документы |
 | Google Gemini API | generateContent, streamGenerateContent, countTokens, embedContent, batchEmbedContents, OpenAI-совместимый Chat |
 | Google Antigravity (AGY / Cloud Code `v1internal`: `cloudcode-pa`, `daily-cloudcode-pa`, `daily-cloudcode-pa.sandbox`) | `v1internal:generateContent`, `v1internal:streamGenerateContent`, `v1internal:countTokens` (в обёртках `request`/`response`); метрики (`recordCodeAssistMetrics`, `recordClientEvent`) и служебные RPC (`loadCodeAssist`, `onboardUser`, `fetchAvailableModels`, `*CodeAssistGlobalUserSetting`) как JSON-документы |
+| Google Cloud Telemetry (`telemetry.googleapis.com`) | OTLP/HTTP (`/v1/{traces,metrics,logs}`) и unary OTLP/gRPC (`/opentelemetry.proto.collector.{trace,metrics,logs}.v1.*Service/Export`) в JSON и бинарном OTLP Protobuf |
 | Google Vertex AI (региональные точки и глобальная `aiplatform.googleapis.com`) | Gemini (generate, stream, countTokens), Claude (`rawPredict`, `streamRawPredict`, count-tokens), OpenAI-совместимый Chat |
 | Azure OpenAI | Chat, Completions, Embeddings (deployments), Responses и `compact` |
 | DeepSeek | Chat Completions, FIM (`/beta/completions`), Anthropic-совместимый Messages |
@@ -1238,12 +1239,19 @@ endpoints:
   - {id: team-assistant, url: 'https://llm.corp.example:8443/team/ask', format: openai-responses}
 ```
 
-Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini` и `json` —
-JSON-объект или JSON-массив без протокола модели: телеметрия, облачные задачи.
-В нём правила читают каждое строковое значение на любой глубине. Ключи не
-читаются, а тело, которое не является объектом или массивом, отклоняется. Ответ
-на такой запрос не восстанавливается, поэтому `json` требует операцию
-`count_tokens`, `embed` или `store`. Каталог
+Форматы: `openai-chat`, `openai-responses`, `claude`, `gemini`, `json` и
+OTLP-форматы `otlp-logs`, `otlp-metrics`, `otlp-traces`. `json` — это
+JSON-объект или JSON-массив без протокола модели (телеметрия, облачные задачи):
+в нём правила читают каждое строковое значение на любой глубине, ключи не
+читаются, а тело, которое не является объектом или массивом, отклоняется.
+`otlp-logs`, `otlp-metrics` и `otlp-traces` принимают как OTLP/HTTP JSON
+(`application/json`, объект в корне), так и бинарный OTLP v1 Protobuf
+(`application/x-protobuf`) и unary OTLP/gRPC (`application/grpc`,
+`application/grpc+proto`, с опциональным `Grpc-Encoding: gzip|deflate`). Ответ
+на `json` и `otlp-*` не восстанавливается, поэтому они требуют операцию
+`count_tokens`, `embed` или `store`. Файлы с суффиксом `.example.yaml` в
+`endpoints.extra_dir` игнорируются загрузчиком каталога (см. готовый шаблон
+`endpoints.d/telemetry.example.yaml`). Каталог
 эндпоинтов читается при запуске; изменения применяются перезапуском.
 
 Поле `stream: true` у записи `endpoints` или `compatible` объявляет потоковый
@@ -1315,22 +1323,32 @@ uninspected_operations:
   - {id: team-health, url: 'https://llm.corp.example:8443/health', methods: [POST]}
 ```
 
-**Телеметрия Codex (OTLP).** Codex отправляет метрики OpenTelemetry на
-`ab.chatgpt.com/otlp/v1/*`. Если тело — JSON (`application/json`), оно
-маскируется как любой JSON-документ. Protobuf (`application/x-protobuf`)
-прочитать нельзя, поэтому такой запрос отклоняется с причиной
-`unsupported_media_type`, и провайдер не получает ни байта. На работу Codex
-это не влияет. Чтобы отказов не было, телеметрию можно выключить в
-`~/.codex/config.toml`:
+**Телеметрия Codex и OpenTelemetry (OTLP).** Codex отправляет метрики, трейсы и
+логи OpenTelemetry на `ab.chatgpt.com/otlp/v1/*`, а Google Cloud Telemetry — на
+`telemetry.googleapis.com` (HTTP `/v1/*` и unary gRPC). Поддерживаются как
+OTLP JSON (`application/json`), так и бинарный OTLP v1 Protobuf
+(`application/x-protobuf` и unary `application/grpc` с `Grpc-Encoding: gzip`
+или `deflate`): все строковые поля маскируются на лету с теми же каноническими
+`protojson`-путями для `scope.paths`, что и в OTLP JSON, а неизвестные
+length-delimited поля и непустые `bytes_value` отклоняются fail-closed
+(`unsupported_input`; для gRPC — в трейлерах `Grpc-Status` / `Grpc-Message`).
+Сырые бинарные тела не сохраняются в текстовых полях журнала (записывается
+только размер и находки). Телеметрию Codex при желании по-прежнему можно
+выключить в `~/.codex/config.toml`:
 
 ```toml
 [analytics]
 enabled = false
 ```
 
-Собственный экспорт OpenTelemetry (`[otel]`, `exporter`,
-`metrics_exporter`, `trace_exporter`) идёт на коллектор пользователя, а не к
-провайдеру, и прокси его не касается, если коллектор не на хосте провайдера.
+Собственный корпоративный коллектор OpenTelemetry (`[otel]`, `exporter`,
+`metrics_exporter`, `trace_exporter`) и общие SaaS-хосты телеметрии (Datadog
+Logs, Sentry, Google Clearcut) по умолчанию не включены во встроенный каталог,
+чтобы не превращать их в хосты провайдера без ведома администратора. Готовый
+закомментированный шаблон лежит в `endpoints.d/telemetry.example.yaml` — его
+можно скопировать в `endpoints.d/telemetry.yaml`, раскомментировать нужные
+записи и при нестандартных портах OTLP добавить их в `egress.ports` (например,
+`[443, 4317, 4318]`).
 
 **ChatGPT в браузере.** `chatgpt.com` — хост провайдера: на нём работает
 Codex с входом через аккаунт ChatGPT. Описаны все операции Codex CLI на этом

@@ -1,0 +1,29 @@
+{
+  "id": "google-telemetry-grpc-logs",
+  "url": "https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+  "format": "otlp-logs",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceLogs": [
+          {
+            "scopeLogs": [
+              {
+                "logRecords": [
+                  {
+                    "body": {
+                      "stringValue": "ada@lab.test"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}

@@ -28,6 +28,13 @@ func readMeta(format Format, body []byte) (requestMeta, error) {
 		}
 		return requestMeta{}, nil
 	}
+	if format.isOTLP() {
+		i := space(body, 0)
+		if i >= len(body) || body[i] != '{' || !json.Valid(body) {
+			return requestMeta{}, errMeta
+		}
+		return requestMeta{}, nil
+	}
 	members, err := topLevel(body, "stream", "previous_response_id", "store", "thread")
 	if err != nil {
 		return requestMeta{}, err

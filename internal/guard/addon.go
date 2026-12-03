@@ -274,48 +274,98 @@ func (a *Addon) Request(f *proxy.Flow) {
 		a.unsupported(f, "unsupported_operation")
 		return
 	}
-	cs, e := codings(req.Header)
-	if e == nil && len(cs) == 0 {
-		fl.requestBytes = new(uint64(len(req.Body)))
-	}
-	if !jsonMedia(req.Header) {
+	isGRPC := grpcMedia(req.Header)
+	isProto := protoMedia(req.Header)
+	isJSON := jsonMedia(req.Header)
+	if isGRPC || isProto {
+		if !isOTLPFormat(fl.endpoint.Format) {
+			a.unsupported(f, "unsupported_media_type")
+			return
+		}
+	} else if !isJSON {
 		a.unsupported(f, "unsupported_media_type")
 		return
 	}
-	var body []byte
-	if e == nil {
-		body, e = decode(req.Body, cs, a.cfg.MaxBodyBytes)
-	}
-	if e != nil {
-		reason := "invalid_encoding"
-		switch {
-		case errors.Is(e, errBodyLimit):
-			reason = "body_limit"
-		case errors.Is(e, errUnknownEncoding):
-			reason = "unsupported_encoding"
-		}
-		a.unsupported(f, reason)
-		return
-	}
-	fl.requestBytes = new(uint64(len(body)))
-	if a.capture.Mode == engine.CaptureOriginals {
-		fl.original = body
-	}
-	var meta inputMeta
-	if fl.endpoint.Format == engine.JSON {
-		trimmed := bytes.TrimSpace(body)
-		if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(body) {
-			a.unsupported(f, "invalid_json")
+
+	var (
+		cs             []string
+		body           []byte
+		docMediaType   string
+		format         engine.Format
+		meta           inputMeta
+		grpcCompressed bool
+		grpcEnc        string
+	)
+	if isGRPC {
+		httpCS, e := codings(req.Header)
+		if e != nil || len(httpCS) > 0 {
+			reason := "unsupported_encoding"
+			if e != nil && !errors.Is(e, errUnknownEncoding) {
+				reason = "invalid_encoding"
+			}
+			a.unsupported(f, reason)
 			return
 		}
-	} else if json.Unmarshal(body, &meta) != nil {
-		a.unsupported(f, "invalid_json")
-		return
-	}
-	format, reason := route(fl.endpoint, req.Header, meta, a.cfg.Intercept.Sniff)
-	if format == "" {
-		a.unsupported(f, reason)
-		return
+		var reason string
+		body, grpcCompressed, grpcEnc, reason = unwrapUnaryGRPC(req.Body, req.Header, a.cfg.MaxBodyBytes)
+		if reason != "" {
+			a.unsupported(f, reason)
+			return
+		}
+		fl.requestBytes = new(uint64(len(body)))
+		docMediaType = "application/x-protobuf"
+		format = fl.endpoint.Format
+	} else {
+		var e error
+		cs, e = codings(req.Header)
+		if e == nil && len(cs) == 0 {
+			fl.requestBytes = new(uint64(len(req.Body)))
+		}
+		if e == nil {
+			body, e = decode(req.Body, cs, a.cfg.MaxBodyBytes)
+		}
+		if e != nil {
+			reason := "invalid_encoding"
+			switch {
+			case errors.Is(e, errBodyLimit):
+				reason = "body_limit"
+			case errors.Is(e, errUnknownEncoding):
+				reason = "unsupported_encoding"
+			}
+			a.unsupported(f, reason)
+			return
+		}
+		fl.requestBytes = new(uint64(len(body)))
+		if isProto {
+			docMediaType = "application/x-protobuf"
+			format = fl.endpoint.Format
+		} else {
+			if a.capture.Mode == engine.CaptureOriginals {
+				fl.original = body
+			}
+			if fl.endpoint.Format == engine.JSON {
+				trimmed := bytes.TrimSpace(body)
+				if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(body) {
+					a.unsupported(f, "invalid_json")
+					return
+				}
+			} else if isOTLPFormat(fl.endpoint.Format) {
+				trimmed := bytes.TrimSpace(body)
+				if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(body) {
+					a.unsupported(f, "invalid_json")
+					return
+				}
+			} else if json.Unmarshal(body, &meta) != nil {
+				a.unsupported(f, "invalid_json")
+				return
+			}
+			var reason string
+			format, reason = route(fl.endpoint, req.Header, meta, a.cfg.Intercept.Sniff)
+			if format == "" {
+				a.unsupported(f, reason)
+				return
+			}
+		}
 	}
 	fl.format = format
 	streaming := meta.Stream || fl.endpoint.Stream
@@ -325,7 +375,7 @@ func (a *Addon) Request(f *proxy.Flow) {
 	}
 	// The exchange captures the request from now on.
 	fl.original = nil
-	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate), Body: body})
+	res := fl.exchange.Mask(withFlow(flowContext(f), fl), engine.Document{Format: format, Operation: cmp.Or(fl.endpoint.Operation, engine.Generate), MediaType: docMediaType, Body: body})
 	if reason, ok := a.masked(fl, res); !ok {
 		a.unsupported(f, reason)
 		return
@@ -335,14 +385,26 @@ func (a *Addon) Request(f *proxy.Flow) {
 			a.unsupported(f, "signed_body")
 			return
 		}
-		wire, e := encode(res.Body, cs)
-		if e != nil {
-			a.unsupported(f, "encoding_failed")
-			return
+		if isGRPC {
+			wire, e := wrapUnaryGRPC(res.Body, grpcCompressed, grpcEnc)
+			if e != nil {
+				a.unsupported(f, "encoding_failed")
+				return
+			}
+			req.Body = wire
+			if req.Header.Get("Content-Length") != "" {
+				req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
+			}
+		} else {
+			wire, e := encode(res.Body, cs)
+			if e != nil {
+				a.unsupported(f, "encoding_failed")
+				return
+			}
+			req.Body = wire
+			setCodings(req.Header, cs)
+			req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 		}
-		req.Body = wire
-		setCodings(req.Header, cs)
-		req.Header.Set("Content-Length", strconv.Itoa(len(wire)))
 	}
 	fl.forwarded = true
 }

@@ -29,6 +29,10 @@ func (a *Addon) unsupported(f *proxy.Flow, reason string) {
 	if fl == nil || a.refuse(fl, reason) {
 		return
 	}
+	if grpcMedia(f.Request.Header) {
+		f.Response = grpcRefusal(reason)
+		return
+	}
 	code := http.StatusUnprocessableEntity
 	if reason == "body_limit" {
 		code = http.StatusRequestEntityTooLarge
@@ -80,6 +84,10 @@ func (a *Addon) fileOperation(f *proxy.Flow, fl *flow) {
 func (a *Addon) abort(f *proxy.Flow, fl *flow, reason string) {
 	fl.reason, fl.identity = reason, false
 	slog.Warn("response withheld", "reason", reason)
+	if grpcMedia(f.Request.Header) {
+		f.Response = grpcRefusal(reason)
+		return
+	}
 	f.Response = refusal(http.StatusBadGateway, reason)
 }
 

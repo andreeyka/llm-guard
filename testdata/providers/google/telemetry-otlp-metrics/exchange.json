@@ -1,0 +1,29 @@
+{
+  "id": "google-telemetry-otlp-metrics",
+  "url": "https://telemetry.googleapis.com/v1/metrics",
+  "format": "otlp-metrics",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceMetrics": [
+          {
+            "resource": {
+              "attributes": [
+                {
+                  "key": "user.email",
+                  "value": {
+                    "stringValue": "ada@lab.test"
+                  }
+                }
+              ]
+            },
+            "scopeMetrics": []
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}

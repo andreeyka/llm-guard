@@ -53,6 +53,11 @@ func (d RequestDocument) RedactFields(format domain.WireFormat, visit FieldVisit
 		default:
 			return RedactResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 		}
+	} else if format.IsOTLP() {
+		if d.object == nil {
+			return RedactResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+		r.document(d.object.fields)
 	} else {
 		if d.object == nil {
 			return RedactResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
@@ -115,7 +120,7 @@ func stringValue(v any) (string, bool) {
 
 func (r *redaction) payload(o *jsonObject, path string) bool {
 	m := o.fields
-	if r.format == domain.WireFormatJSON {
+	if r.format == domain.WireFormatJSON || r.format.IsOTLP() {
 		return r.document(m)
 	}
 	changed := r.members(o, path)

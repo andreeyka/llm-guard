@@ -1,0 +1,29 @@
+{
+  "id": "google-telemetry-grpc-metrics",
+  "url": "https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+  "format": "otlp-metrics",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "resourceMetrics": [
+          {
+            "resource": {
+              "attributes": [
+                {
+                  "key": "user.email",
+                  "value": {
+                    "stringValue": "ada@lab.test"
+                  }
+                }
+              ]
+            },
+            "scopeMetrics": []
+          }
+        ]
+      },
+      "response": {}
+    }
+  ]
+}
