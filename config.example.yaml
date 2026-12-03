@@ -44,11 +44,11 @@ rulesets:
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false
-# Seeds of an empty policy.db. Afterwards mode, mask style, profiles, routes,
-# rule actions, custom rules, exceptions and security switches live in the
+# Seeds of an empty policy.db. Afterwards profiles, routes, rule actions,
+# mask modes, custom rules, exceptions and security switches live in the
 # console (policy.db revisions with rollback); this file no longer changes them.
 bootstrap:
-  mode: mask              # mask | redact | observe (switch at runtime in the console)
+  # profile: dev-code       # optional built-in profile: dev-code | corporate-pii | strict | audit-only
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   # block refuses (HTTP 422 with the reason) whatever cannot be masked: an
   # exhausted work budget, an unknown format, a WebSocket to an AI endpoint.

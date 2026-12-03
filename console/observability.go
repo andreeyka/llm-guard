@@ -156,11 +156,9 @@ type HealthStatus struct {
 	// CompiledRevision is the engine policy revision of the default route,
 	// the revision journal flows record. PolicyRevision is the PolicyStore
 	// revision mutations compare as expected_revision.
-	CompiledRevision string `json:"compiled_revision,omitempty"`
-	PolicyRevision   int64  `json:"policy_revision"`
-	Mode             string `json:"mode,omitempty"`
-	// ModeExpiresAt is set while a temporary global mode switch is active.
-	ModeExpiresAt            string           `json:"mode_expires_at,omitempty"`
+	CompiledRevision         string           `json:"compiled_revision,omitempty"`
+	PolicyRevision           int64            `json:"policy_revision"`
+	Mode                     string           `json:"mode,omitempty"`
 	ActiveProfileID          string           `json:"active_profile_id,omitempty"`
 	ActiveProfileName        string           `json:"active_profile_name,omitempty"`
 	RuleSetsUpdatesAvailable int              `json:"rulesets_updates_available"`

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
+	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
 	"llm-guard/internal/config"
@@ -131,7 +133,11 @@ func TestJournalRecordsMode(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := journal.NewWriter(store, true, true)
-		audit := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Mode = tc.mode })
+		audit := journaled(t, nil, w, true, true, func(c *config.Config) {
+			if tc.mode == "observe" {
+				c.Bootstrap.Profile = "audit-only"
+			}
+		})
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		audit.Requestheaders(f)
 		audit.Request(f)
@@ -276,10 +282,16 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 		w := journal.NewWriter(store, true, true)
 		audit := journaled(t, nil, w, true, true, func(c *config.Config) {
 			c.Bootstrap.OnUnsupported = "block"
-			if mode == "observe" {
-				c.Bootstrap.Mode = "observe"
-			}
 		})
+		if mode == "observe" {
+			ctl := controllerOf(t, audit)
+			if _, err := ctl.SaveProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, policystore.Profile{ID: "observe-only", Name: "Observe", Mode: policystore.ModeObserve}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, "observe-only"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
 		f.Request.URL.Host = "api.openai.com"
 		if mode == "block" {

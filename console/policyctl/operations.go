@@ -192,27 +192,6 @@ func ttlExpiry(now time.Time, ttl int64) (*time.Time, error) {
 	return &t, nil
 }
 
-// SetMode switches the gateway-wide mode, optionally for ttl seconds after
-// which the previous mode returns.
-func (c *Controller) SetMode(ctx context.Context, ch Change, mode string, ttl int64) (console.PolicyView, error) {
-	expires, err := ttlExpiry(c.cfg.Now(), ttl)
-	if err != nil {
-		return console.PolicyView{}, err
-	}
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		g := p.GlobalMode
-		next := policystore.GlobalMode{Mode: mode}
-		if expires != nil {
-			next.ExpiresAt, next.RestoreMode = expires, g.Mode
-			if g.ExpiresAt != nil { // a temporary switch over a temporary switch restores the original
-				next.RestoreMode = g.RestoreMode
-			}
-		}
-		p.GlobalMode = next
-		return nil
-	}))
-}
-
 // SetSecurity replaces the security settings.
 func (c *Controller) SetSecurity(ctx context.Context, ch Change, s policystore.SecurityPolicy) (console.PolicyView, error) {
 	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
@@ -221,8 +200,8 @@ func (c *Controller) SetSecurity(ctx context.Context, ch Change, s policystore.S
 	}))
 }
 
-// ActivateProfile makes a profile active and applies its mode and
-// security; "" deactivates the active profile.
+// ActivateProfile makes a profile active and applies its security; ""
+// deactivates the active profile.
 func (c *Controller) ActivateProfile(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
 	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
 		if id == "" {
@@ -234,9 +213,6 @@ func (c *Controller) ActivateProfile(ctx context.Context, ch Change, id string) 
 			return &console.ServiceError{Kind: console.ErrNotFound, Field: "profile_id", Message: "unknown profile " + id}
 		}
 		p.ActiveProfileID = id
-		if pr.Mode != "" {
-			p.GlobalMode = policystore.GlobalMode{Mode: pr.Mode}
-		}
 		if pr.Security != nil {
 			p.Security = *pr.Security
 		}

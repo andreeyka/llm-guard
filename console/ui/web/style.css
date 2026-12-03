@@ -75,10 +75,6 @@ button.chip:hover { color: var(--text) }
 
 /* Global mode bar */
 .modebar { position: relative; display: flex; align-items: center; gap: .35rem }
-.mode-pill { display: inline-flex; align-items: center; gap: .45rem; padding: .28rem .75rem .28rem .6rem; border-radius: 999px; border: 1px solid transparent; font: inherit; font-size: .85rem; cursor: pointer; transition: filter .15s }
-.mode-pill:hover { filter: brightness(1.04) }
-.mode-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 22%, transparent) }
-.mode-pill .ttl { font-size: .75rem; font-variant-numeric: tabular-nums; padding: 0 .4rem; border-radius: 999px; background: color-mix(in srgb, currentColor 14%, transparent) }
 .tone-mask { background: var(--mask-soft); color: var(--mask); border-color: color-mix(in srgb, var(--mask) 30%, transparent) }
 .tone-mask-alias { background: var(--alias-soft); color: var(--alias); border-color: color-mix(in srgb, var(--alias) 30%, transparent) }
 .tone-redact { background: var(--redact-soft); color: var(--redact); border-color: color-mix(in srgb, var(--redact) 30%, transparent) }
@@ -89,10 +85,6 @@ button.chip:hover { color: var(--text) }
 .popover { position: absolute; top: calc(100% + 8px); left: 0; z-index: 50; width: min(440px, 92vw); display: flex; flex-direction: column; gap: .6rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-l) }
 .popover h2 { margin: 0; font-size: 1rem }
 .chips .popover { left: auto; right: 0 }
-.mode-switcher .segmented { display: grid; grid-template-columns: 1fr 1fr }
-.mode-switcher .segmented button { border-left: 0 !important; border-top: 1px solid var(--border) }
-.mode-switcher .segmented button:nth-child(-n+2) { border-top: 0 }
-.mode-switcher .segmented button:nth-child(even) { border-left: 1px solid var(--border) !important }
 .rollback-line { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .6rem; border-top: 1px dashed var(--border) }
 
 /* Sign-in */
@@ -559,9 +551,5 @@ code.sample { display: inline-block; max-width: 22rem; overflow: hidden; text-ov
 /* Builder: the sticky save bar never covers the last fields */
 main:has(.builder-page) { scroll-padding-bottom: 14rem }
 .builder-left { padding-bottom: 1rem }
-.gateway-mode .mode-switcher { display: flex; flex-direction: column; gap: .5rem; margin-top: .6rem }
-.gateway-mode .mode-switcher .segmented { display: inline-flex }
-.gateway-mode .mode-switcher .segmented button { border-top: 0; border-left: 1px solid var(--border) !important }
-.gateway-mode .mode-switcher .segmented button:first-child { border-left: 0 !important }
 .playground-grid .builder-card > h2 { margin-top: 0 }
 .field > .segmented { align-self: flex-start }

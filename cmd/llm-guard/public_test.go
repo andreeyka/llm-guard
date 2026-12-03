@@ -155,7 +155,7 @@ func TestPublicStartupRetriesOccupiedPort(t *testing.T) {
 	attempts := 0
 	sets := ruleSetsConfig(t, dir)
 	source := func(proxyAddr, adminAddr string) string {
-		return fmt.Sprintf("bootstrap: {mode: observe}\nlisten: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\nadmin: {listen: %s}\njournal: {dir: %s}\n", proxyAddr, filepath.Join(dir, "ca"), certFile, keyFile, adminAddr, filepath.Join(dir, "journal")) + sets
+		return fmt.Sprintf("bootstrap: {profile: audit-only}\nlisten: %s\nca_dir: %s\ntls: {cert_file: %s, key_file: %s}\nadmin: {listen: %s}\njournal: {dir: %s}\n", proxyAddr, filepath.Join(dir, "ca"), certFile, keyFile, adminAddr, filepath.Join(dir, "journal")) + sets
 	}
 	_, _, _ = startPublicProcess(t, cert, filepath.Join(dir, "config.yaml"), source, []string{"LLM_GUARD_PROXY_KEY=" + testProxyKey, "LLM_GUARD_ADMIN_KEY=" + testAdminKey}, func(attempt int) (string, string) {
 		attempts++

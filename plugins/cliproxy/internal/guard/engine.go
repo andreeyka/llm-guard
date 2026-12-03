@@ -194,7 +194,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	sec := cfg.Bootstrap.Security()
 	ctl, err := policyctl.Open(ctx, policyctl.Config{
 		DataDir:   cfg.DataDir,
-		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Mode: cfg.Bootstrap.Mode, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
+		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Profile: cfg.Bootstrap.Profile, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Host:      hostCapabilities,
 		Endpoints: endpointInfos(),
 		Budget:    cfg.budget(),

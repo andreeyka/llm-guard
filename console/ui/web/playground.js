@@ -5,11 +5,11 @@
 // shadows or merges them. Opened from Health, rule pages and the catalog
 // with the whole probe or example text in ?sample=.
 import { useEffect, useState } from './vendor/preact-htm.js'
-import { html, href, apiMutate, useApi, useDebounced, can, Chips, ErrorNotice, Notice, Loading, Segmented, byteSlices, formatCount, maskLabels, maskModes, maskTitles, modeLabel,
+import { html, href, apiMutate, useApi, useDebounced, can, Chips, ErrorNotice, Notice, Loading, Segmented, byteSlices, formatCount, maskLabels, maskModes, maskTitles,
   uniqueOpts, plural } from './lib.js'
 
 const maskOptions = [
-  ['', 'По каталогу', '', 'Текущий режим шлюза и настройки правил'],
+  ['', 'По каталогу', '', 'Текущая политика и настройки правил'],
   ...maskModes.map(mode => [mode, maskLabels[mode], { token: 'mask', alias: 'mask-alias', redact: 'redact' }[mode], maskTitles[mode]]),
 ]
 
@@ -121,7 +121,6 @@ export function Playground({ query }) {
     <header class="page-head"><div><h1>Playground каталога</h1>
       <p class="muted">Проверьте, как текущий каталог маскирует текст и что восстанавливается в ответе.</p></div>
       <span class="spacer"></span>
-      ${d && !maskMode && html`<span class="chip" title="Режим шлюза">Режим шлюза: ${modeLabel(d.mode)}</span>`}
       ${can('builder.save') && html`<a class="btn" href=${href(['rules', 'builder'], { sample })}>Новое правило из текста</a>`}
     </header>
     ${!can('rules.playground') ? html`<${Notice}>Нет доступа к Playground.<//>` : html`
