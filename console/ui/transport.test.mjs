@@ -140,6 +140,7 @@ test('health.status seeds policy_version for mutations; lib exports byteSlices a
   assert.deepEqual([lib.opt('x').id, lib.opt({ name: 'y' }).id, lib.opt({ id: 'z', title: 'Z' }).label], ['x', 'y', 'Z'])
   assert.deepEqual(lib.actionLabels, { enforce: 'Маскировать', observe: 'Наблюдать', disabled: 'Выкл' })
   assert.deepEqual(lib.maskLabels, { token: 'Маркер', alias: 'Псевдоним', redact: 'Затереть' })
+  assert.equal(lib.href(['rules'], { group: 'people', q: undefined, custom: undefined, empty: '' }), '#/rules?group=people')
   for (const removed of ['formatLeft', 'useNow', 'getActor', 'setActor', 'cleanActor', 'modes', 'modeLabel', 'modeTone', 'ttlOptions', 'ReasonField']) {
     assert.equal(lib[removed], undefined, removed + ' must be removed from lib.js')
   }
