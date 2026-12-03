@@ -172,16 +172,23 @@ func streamThrough(t testing.TB, a *Addon, f *proxy.Flow, upstream io.Reader) st
 	return string(out)
 }
 
-// revealing reports whether the engine's privateCopy check finds anything in
-// a request document, every JSON name and value included.
+// revealing reports whether EvaluateExamples detects anything in a raw
+// request document.
 func revealing(t testing.TB, a *Addon, format engine.Format, body string) bool {
 	t.Helper()
-	r := a.engines.Default().Evaluate(t.Context(), nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{
-		Document: engine.Document{Format: format, Operation: engine.Generate, Body: []byte(body)}, EndpointID: engine.CompatibleEndpoint, ContainsOnly: true}})
-	if r.Fault != nil || !r.Accepted || r.PrivateCopy == nil {
-		t.Fatalf("privateCopy refused: %+v", r.Fault)
+	r := a.engines.Default().Evaluate(t.Context(), nil, engine.EvaluationRequest{
+		Kind: engine.EvaluateExamples,
+		Examples: &engine.ExamplesRequest{
+			Cases: []engine.ExampleCase{{
+				Document:   engine.Document{Format: format, Operation: engine.Generate, Body: []byte(body)},
+				EndpointID: engine.CompatibleEndpoint,
+			}},
+		},
+	})
+	if r.Fault != nil || !r.Accepted || len(r.Examples) != 1 {
+		t.Fatalf("evaluate refused: %+v", r.Fault)
 	}
-	return r.PrivateCopy.Contains
+	return r.Examples[0].Matched
 }
 
 // enhanced masks with aliases every rule that has an alias source.

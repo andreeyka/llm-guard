@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,12 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
+type dummyKeyProvider struct{}
+
+func (dummyKeyProvider) Current(context.Context, engine.Scope) (engine.KeyMaterial, error) {
+	return engine.KeyMaterial{ID: "dummy", Bytes: make([]byte, 32)}, nil
+}
+
 func TestTrafficRules(t *testing.T) {
 	const name = "traffic.yaml"
 	source, err := os.ReadFile(filepath.Join("..", "..", "rules.d", name))
@@ -16,7 +23,6 @@ func TestTrafficRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := engine.PolicySpec{
-		Mode:   engine.RedactMode,
 		Budget: engine.DefaultBudget(),
 		Layers: []engine.Layer{{Name: name, YAML: source}},
 	}
@@ -24,7 +30,7 @@ func TestTrafficRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guard, err := engine.New(policy, engine.Options{}, engine.Dependencies{})
+	guard, err := engine.New(policy, engine.Options{}, engine.Dependencies{Keys: dummyKeyProvider{}})
 	if err != nil {
 		t.Fatal(err)
 	}

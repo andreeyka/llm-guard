@@ -9,7 +9,8 @@ import (
 )
 
 func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
-	a, _ := fixtureAddon(t, enhanced)
+	rec := &recorder{}
+	a := newAddon(t, fixtureConfig(t, enhanced), fixtureRules(t), Services{State: memoryStore(t, nil), Journal: rec, Capture: JournalCapture(false, true)})
 	for _, box := range []string{"[160,-45,-170,10]", "[-120.10,15.1,123,-81.50,44.80,321]"} {
 		args := `{"type":"FeatureCollection","features":[],"bbox":` + box + `}`
 		body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"map","id":"c","input":` + args + ` }]}]}`
@@ -47,6 +48,9 @@ func TestEnhancedGeoJSONBoundingBox(t *testing.T) {
 			t.Fatalf("unable to restore %s to %s", out, args)
 		}
 		if !revealing(t, a, engine.Claude, body) {
+			t.Fatal("EvaluateExamples missed raw extent")
+		}
+		if ev := rec.event(t, f); ev.Capture == nil || ev.Capture.OriginalRequest.Available {
 			t.Fatal("private journal retained raw extent")
 		}
 	}
