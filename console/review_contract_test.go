@@ -18,7 +18,7 @@ func TestGETQueryMatchesDTO(t *testing.T) {
 		c.OpJournalHits: c.HitsRequest{}, c.OpJournalRuleVersion: c.RuleVersionRequest{},
 		c.OpAnalyticsRule: c.AnalyticsRequest{}, c.OpAnalyticsReport: c.Request{}, c.OpVerdictsList: c.RulePageRequest{},
 		c.OpJournalSnippet: c.SnippetRequest{}, c.OpAnalyticsCosts: c.Request{}, c.OpCapabilitiesGet: c.Request{},
-		c.OpPolicyGet: c.Request{}, c.OpPolicyRevisions: c.RevisionsRequest{}, c.OpPolicyRevisionDiff: c.RevisionDiffRequest{},
+		c.OpPolicyGet:    c.Request{},
 		c.OpPolicyExport: c.Request{}, c.OpRuleSetsList: c.Request{}, c.OpRulesCatalog: c.Request{}, c.OpRulesHealth: c.RulesHealthRequest{},
 		c.OpRulesDetail: c.RuleRequest{},
 		c.OpBuilderMeta: c.Request{}, c.OpBuilderList: c.Request{}, c.OpBuilderGet: c.CustomRuleRequest{}, c.OpExceptionsList: c.Request{},

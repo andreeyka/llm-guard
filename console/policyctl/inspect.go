@@ -23,14 +23,6 @@ const maxPlaygroundRules = 4
 // wordlist.
 const datasetPreview = 12
 
-func maskOverrideView(m map[string]policystore.MaskOverride, key string) *console.MaskOverrideView {
-	ov, ok := m[key]
-	if !ok {
-		return nil
-	}
-	return &console.MaskOverrideView{MaskMode: ov.MaskMode, ExpiresAt: ov.ExpiresAt, RestoreMaskMode: ov.RestoreMaskMode}
-}
-
 // catalogRule is the catalog entry of a rule.
 func catalogRule(p policystore.RuntimePolicy, r RuleMeta, hits int64) console.CatalogRule {
 	tags := r.Tags
@@ -39,8 +31,8 @@ func catalogRule(p policystore.RuntimePolicy, r RuleMeta, hits int64) console.Ca
 	}
 	return console.CatalogRule{ID: r.ID, Group: r.Group, Title: r.Title, Description: r.Description, Tags: tags,
 		Category: r.Category, Tier: r.Tier, Priority: r.Priority, RuleSetID: r.RuleSetID, Custom: r.Custom, DefaultAction: r.DefaultAction,
-		EffectiveAction: r.EffectiveAction, Override: overrideView(p.RuleOverrides, r.ID), DefaultMaskMode: r.Mask.Base,
-		MaskMode: r.EffectiveMask, MaskModes: r.Mask.Modes(), AliasCapable: r.Mask.AliasCapable, MaskOverride: maskOverrideView(p.RuleMasks, r.ID),
+		EffectiveAction: r.EffectiveAction, Override: p.RuleOverrides[r.ID], DefaultMaskMode: r.Mask.Base,
+		MaskMode: r.EffectiveMask, MaskModes: r.Mask.Modes(), AliasCapable: r.Mask.AliasCapable, MaskOverride: p.RuleMasks[r.ID],
 		EntityTypes: r.EntityTypes, HasExamples: r.HasExamples, Hits: hits}
 }
 
@@ -51,7 +43,7 @@ func (c *Controller) RuleDetail(id string, hits map[string]int64) (console.RuleD
 	if !ok {
 		return console.RuleDetail{}, &console.ServiceError{Kind: console.ErrNotFound, Field: "rule", Rule: id, Message: "unknown rule " + id}
 	}
-	out := console.RuleDetail{Revision: b.Revision, Rule: catalogRule(b.Policy, meta, hits[id]), Datasets: []console.DatasetInfo{}, Wordlists: []console.WordlistInfo{}}
+	out := console.RuleDetail{Version: b.Version, Rule: catalogRule(b.Policy, meta, hits[id]), Datasets: []console.DatasetInfo{}, Wordlists: []console.WordlistInfo{}}
 	out.Examples.Match, out.Examples.Skip = []string{}, []string{}
 	for _, g := range c.Catalog(hits).Groups {
 		if g.ID == meta.Group && meta.Group != "" {
@@ -240,7 +232,7 @@ type preview struct {
 	policies map[string]*engine.Policy
 }
 
-func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle, mode engine.Mode, maskMode string) (*engine.Policy, error) {
+func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle, maskMode string) (*engine.Policy, error) {
 	cache := &b.preview
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -249,7 +241,7 @@ func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle, mode 
 	}
 	layers := b.layers
 	if maskMode != "" {
-		res := newResolver(b.Policy, b.ruleSets, profileByID(b.Policy, b.Policy.ActiveProfileID), nil)
+		res := newResolver(b.Policy, b.ruleSets)
 		for _, rule := range b.CatalogMeta.Rules {
 			if rule.Mask.Allows(maskMode) {
 				res.ruleMask[rule.ID] = maskMode
@@ -261,7 +253,7 @@ func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle, mode 
 			return nil, err
 		}
 	}
-	p, err := c.compilePreview(ctx, layers, mode)
+	p, err := c.compilePreview(ctx, layers)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +295,7 @@ func (c *Controller) ruleAlone(ctx context.Context, b *CompiledBundle, meta Rule
 		if err != nil {
 			return nil, err
 		}
-		return c.compilePreview(ctx, []engine.Layer{{Name: ruleset.LayerName(a), YAML: data}}, engine.MaskMode)
+		return c.compilePreview(ctx, []engine.Layer{{Name: ruleset.LayerName(a), YAML: data}})
 	}
 	return nil, fmt.Errorf("no rule-set %s", meta.RuleSetID)
 }
@@ -323,11 +315,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 		return console.CatalogPlayground{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "mask_mode", Message: "expected token, alias or redact"}
 	}
 	b := c.Current()
-	mode := engine.Mode(b.Mode)
-	if req.MaskMode != "" {
-		mode = engine.MaskMode
-	}
-	out := console.CatalogPlayground{Revision: b.Revision, Mode: string(mode), Findings: []console.PlaygroundFinding{}, Rules: []console.PlaygroundRule{}}
+	out := console.CatalogPlayground{Version: b.Version, Findings: []console.PlaygroundFinding{}, Rules: []console.PlaygroundRule{}}
 	if req.Sample == "" {
 		for _, id := range req.Rules {
 			_, known := b.CatalogMeta.Rule(id)
@@ -335,7 +323,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 		}
 		return out, nil
 	}
-	pol, err := c.previewPolicy(ctx, b, mode, req.MaskMode)
+	pol, err := c.previewPolicy(ctx, b, req.MaskMode)
 	if err != nil {
 		return out, mapError(err)
 	}
@@ -349,7 +337,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 	}
 	trip := c.roundTrip(ctx, pol, req.Sample)
 	out.Masked, out.Restored, out.RoundTrip = trip.masked, trip.restored, trip.ok
-	out.Findings = playgroundFindings(b, req.Sample, found, trip, mode, req.MaskMode)
+	out.Findings = playgroundFindings(b, req.Sample, found, trip, req.MaskMode)
 	for _, id := range req.Rules {
 		pr := console.PlaygroundRule{RuleID: id, Findings: []console.PlaygroundFinding{}, Conflicts: []console.PlaygroundConflict{}}
 		meta, known := b.CatalogMeta.Rule(id)
@@ -367,7 +355,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 				return out, mapError(err)
 			}
 			own = slices.DeleteFunc(own, func(f engine.Finding) bool { return f.RuleID != id })
-			pr.Findings = playgroundFindings(b, req.Sample, own, c.roundTrip(ctx, alone, req.Sample), engine.MaskMode, req.MaskMode)
+			pr.Findings = playgroundFindings(b, req.Sample, own, c.roundTrip(ctx, alone, req.Sample), req.MaskMode)
 			pr.Conflicts = conflicts(id, pr.Findings, out.Findings)
 		}
 		out.Rules = append(out.Rules, pr)
@@ -377,7 +365,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 
 // playgroundFindings describes findings with their replacements and the
 // effective mask modes of their rules.
-func playgroundFindings(b *CompiledBundle, sample string, found []engine.Finding, t trip, mode engine.Mode, maskMode string) []console.PlaygroundFinding {
+func playgroundFindings(b *CompiledBundle, sample string, found []engine.Finding, t trip, maskMode string) []console.PlaygroundFinding {
 	out := []console.PlaygroundFinding{}
 	for _, f := range found {
 		sp, ok := spanOf(f)
@@ -389,15 +377,10 @@ func playgroundFindings(b *CompiledBundle, sample string, found []engine.Finding
 			Observed: f.Observed, CoveredBy: f.CoveredBy}
 		if !f.Observed {
 			pf.Mask = t.replacements[span]
-			switch mode {
-			case engine.RedactMode:
-				pf.MaskMode = policystore.MaskRedact
-			case engine.MaskMode:
-				if m, ok := b.CatalogMeta.Rule(f.RuleID); ok {
-					pf.MaskMode = m.EffectiveMask
-					if m.Mask.Allows(maskMode) {
-						pf.MaskMode = maskMode
-					}
+			if m, ok := b.CatalogMeta.Rule(f.RuleID); ok {
+				pf.MaskMode = m.EffectiveMask
+				if m.Mask.Allows(maskMode) {
+					pf.MaskMode = maskMode
 				}
 			}
 		}

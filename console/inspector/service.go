@@ -22,7 +22,7 @@ import (
 // context by trusted authentication middleware (console.WithPrincipal).
 // Reveal requests additionally need the reveal scope; without it results are
 // privacy-filtered. Policy mutations are compare-and-set on the PolicyStore
-// revision.
+// version.
 type Services struct {
 	h        handlers
 	instance string

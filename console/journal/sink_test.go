@@ -28,7 +28,7 @@ func TestSinkRecordsEngineEventWithHostFields(t *testing.T) {
 	processing := 3 * time.Millisecond
 	at := time.Unix(1_800_000_000, 0).UTC()
 	ev := engine.Event{
-		Correlation: engine.Correlation{ExchangeID: "flow-1"}, Revision: "rev-1", Mode: engine.MaskMode, At: at,
+		Correlation: engine.Correlation{ExchangeID: "flow-1"}, Revision: "rev-1", RequestAction: engine.ForwardProtected, At: at,
 		Coverage: engine.Coverage{Complete: true, FieldsVisited: 1}, Timing: engine.Timing{Processing: &processing},
 		RequestFindings: 1, ObservedFindings: 1,
 		Shadowed: []engine.Shadowed{{Rule: "email", By: "url", Count: 2}},
@@ -160,12 +160,12 @@ func TestSinkDerivesStatusAndSeparatesHitsTruncatedFromPartial(t *testing.T) {
 		ev   engine.Event
 		want string
 	}{
-		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.ForwardProtected, RequestFindings: 2}, "masked"},
-		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.ForwardProtected, RequestFindings: 0, ObservedFindings: 5}, "clean"},
-		{engine.Event{Mode: engine.RedactMode, RequestAction: engine.ForwardProtected, RequestFindings: 1}, "redacted"},
-		{engine.Event{Mode: engine.ObserveMode, RequestAction: engine.ForwardObserved, ObservedFindings: 3}, "observed"},
-		{engine.Event{Mode: engine.ObserveMode, RequestAction: engine.ForwardObserved}, "clean"},
-		{engine.Event{Mode: engine.MaskMode, RequestAction: engine.Reject, Reason: "body_limit"}, "blocked"},
+		{engine.Event{RequestAction: engine.ForwardProtected, RequestFindings: 2, RedactedFindings: 2, Findings: nil}, "redacted"},
+		{engine.Event{RequestAction: engine.ForwardProtected, RequestFindings: 2, RedactedFindings: 1}, "masked"},
+		{engine.Event{RequestAction: engine.ForwardProtected, RequestFindings: 0, ObservedFindings: 1}, "observed"},
+		{engine.Event{RequestAction: engine.ForwardProtected, RequestFindings: 0, ObservedFindings: 0}, "clean"},
+		{engine.Event{RequestAction: engine.Reject, Revision: "r1"}, "blocked"},
+		{engine.Event{RequestAction: engine.Reject, Reason: "body_limit"}, "blocked"},
 	}
 	for _, tc := range cases {
 		tc.ev.Correlation.ExchangeID = "id"

@@ -91,7 +91,7 @@ func TestListenerHTTPBoundary(t *testing.T) {
 	if w = request(p, "GET", "/api/flow?schema=1&instance_id=one&flow=x&reveal=true", session.Session, "", nil); w.Code != 403 {
 		t.Fatal("reveal", w.Code)
 	}
-	if w = request(p, "PUT", "/api/policy/profile", session.Session, q.Binding.Origin, map[string]any{"schema": 1, "instance_id": "one", "expected_revision": 1, "profile_id": "audit-only"}); w.Code != 403 {
+	if w = request(p, "PUT", "/api/rules/action", session.Session, q.Binding.Origin, map[string]any{"schema": 1, "instance_id": "one", "expected_version": 1, "rules": []string{"email"}, "action": "observe"}); w.Code != 403 {
 		t.Fatal("edit", w.Code)
 	}
 	if w = request(p, "GET", "/console/", "", "", nil); w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors https://mc.test") {

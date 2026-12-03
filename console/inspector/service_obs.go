@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
-	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
@@ -116,17 +115,14 @@ func (s *Services) Costs(ctx context.Context, req console.Request) (console.Cost
 }
 
 // SetVerdict marks a value fingerprint. It annotates journal values, not
-// the policy: expected_revision is required but not compared.
+// the policy: expected_version is required but not compared.
 func (s *Services) SetVerdict(ctx context.Context, req console.VerdictRequest) (console.ChangeResult, error) {
 	p, err := s.authorize(ctx, req.Meta, console.OpVerdictsSet)
 	if err != nil {
 		return console.ChangeResult{}, err
 	}
-	if req.ExpectedRevision == "" {
-		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_revision", Message: "expected_revision is required"}
-	}
-	if utf8.RuneCountInString(req.Note.Reason) > 500 || utf8.RuneCountInString(req.Note.Label) > 64 {
-		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "note", Message: "note too long"}
+	if req.ExpectedVersion == "" {
+		return console.ChangeResult{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "expected_version", Message: "expected_version is required"}
 	}
 	if err := s.analyticsOn(); err != nil {
 		return console.ChangeResult{}, err
@@ -146,12 +142,12 @@ func (s *Services) SetVerdict(ctx context.Context, req console.VerdictRequest) (
 // principalName is how a verified identity is recorded: "model:subject".
 func principalName(p console.Principal) string { return string(p.Model) + ":" + p.Subject }
 
-// revision is the PolicyStore revision as a string, "" without a policy.
+// revision is the PolicyStore version as a string, "" without a policy.
 func (s *Services) revision() string {
 	if s.h.policy == nil {
 		return ""
 	}
-	return strconv.FormatInt(s.h.policy.Current().Revision, 10)
+	return strconv.FormatInt(s.h.policy.Current().Version, 10)
 }
 
 func (s *Services) MarkedValues(ctx context.Context, req console.RulePageRequest) (console.Page[console.Verdict], error) {
@@ -210,10 +206,8 @@ func (s *Services) Status(ctx context.Context, req console.Request) (console.Hea
 	if c := s.h.policy; c != nil {
 		ps := c.Status()
 		out.HostKind = ps.Host.HostKind
-		out.PolicyRevision = ps.Revision
+		out.PolicyVersion = ps.Version
 		out.CompiledRevision = visiblePolicyRevision(ps.CompiledRevision, has(p, console.ScopeReveal))
-		out.Mode = ps.Mode
-		out.ActiveProfileID, out.ActiveProfileName = ps.ActiveProfileID, ps.ActiveProfileName
 		out.RuleSetsUpdatesAvailable = ps.UpdatesAvailable
 		out.HostCapabilities = ps.Host
 		out.RuleControl = has(p, console.ScopeEdit)

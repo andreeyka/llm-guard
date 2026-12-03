@@ -70,7 +70,7 @@ func rule(t *testing.T, cat console.RulesCatalog, id string) console.CatalogRule
 }
 
 func TestGroupAndRuleMaskModes(t *testing.T) {
-	ctl, clk := open(t, mitm, peopleSet(t))
+	ctl := open(t, mitm, peopleSet(t))
 	ctx := context.Background()
 	cat := ctl.Catalog(nil)
 	g := cat.Groups[0]
@@ -82,11 +82,11 @@ func TestGroupAndRuleMaskModes(t *testing.T) {
 	}
 
 	// A group switch to alias reaches the rules with an alias source only.
-	if _, err := ctl.SetGroupMask(ctx, ch(ctl), "people", "alias", 3600); err != nil {
+	if _, err := ctl.SetGroupMask(ctx, ctl.Current().Version, "people", "alias"); err != nil {
 		t.Fatal(err)
 	}
 	cat = ctl.Catalog(nil)
-	if g := cat.Groups[0]; g.MaskMode != "alias" || g.MaskOverride == nil || g.MaskOverride.ExpiresAt == nil || g.MaskCounts.Alias != 2 || g.MaskCounts.Token != 1 {
+	if g := cat.Groups[0]; g.MaskMode != "alias" || g.MaskOverride != "alias" || g.MaskCounts.Alias != 2 || g.MaskCounts.Token != 1 {
 		t.Fatalf("group after alias = %+v", g)
 	}
 	if r := rule(t, cat, "person_badge"); r.MaskMode != "token" {
@@ -98,51 +98,65 @@ func TestGroupAndRuleMaskModes(t *testing.T) {
 	}
 
 	// A rule override wins over its group and resets on demand.
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"person_login"}, "redact", 0); err != nil {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"person_login"}, "redact"); err != nil {
 		t.Fatal(err)
 	}
-	if r := rule(t, ctl.Catalog(nil), "person_login"); r.MaskMode != "redact" || r.MaskOverride == nil || r.DefaultMaskMode != "token" {
+	if r := rule(t, ctl.Catalog(nil), "person_login"); r.MaskMode != "redact" || r.MaskOverride != "redact" || r.DefaultMaskMode != "token" {
 		t.Fatalf("login = %+v", r)
 	}
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"person_badge"}, "alias", 0); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"person_badge"}, "alias"); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("alias without a source: %v", err)
 	}
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"nope"}, "redact", 0); !errors.Is(err, console.ErrNotFound) {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"nope"}, "redact"); !errors.Is(err, console.ErrNotFound) {
 		t.Fatalf("unknown rule: %v", err)
 	}
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"person_login"}, "", 0); err != nil {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"person_login"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if r := rule(t, ctl.Catalog(nil), "person_login"); r.MaskMode != "alias" || r.MaskOverride != nil {
+	if r := rule(t, ctl.Catalog(nil), "person_login"); r.MaskMode != "alias" || r.MaskOverride != "" {
 		t.Fatalf("login after reset = %+v", r)
 	}
 
-	// The temporary group switch expires.
-	clk.add(2 * 3600e9)
-	if err := ctl.ExpireDue(ctx); err != nil {
+	// Clearing the group mask restores token default.
+	if _, err := ctl.SetGroupMask(ctx, ctl.Current().Version, "people", ""); err != nil {
 		t.Fatal(err)
 	}
-	if g := ctl.Catalog(nil).Groups[0]; g.MaskMode != "" || g.MaskOverride != nil || g.MaskCounts.Alias != 0 {
-		t.Fatalf("group after expiry = %+v", g)
+	if g := ctl.Catalog(nil).Groups[0]; g.MaskMode != "" || g.MaskOverride != "" || g.MaskCounts.Alias != 0 {
+		t.Fatalf("group after reset = %+v", g)
 	}
-	if _, err := ctl.SetGroupMask(ctx, ch(ctl), "people", "classic", 0); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.SetGroupMask(ctx, ctl.Current().Version, "people", "classic"); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("invalid mode: %v", err)
 	}
 }
 
-func TestProfileGroupMasks(t *testing.T) {
-	ctl, _ := open(t, mitm, peopleSet(t))
-	if _, err := ctl.ActivateProfile(context.Background(), ch(ctl), policystore.ProfileCorporatePII); err != nil {
+func TestRulesetAndWildcardGroupMasks(t *testing.T) {
+	ctl, err := policyctl.Open(context.Background(), policyctl.Config{
+		DataDir: dataDir(t),
+		Host:    mitm,
+		Bootstrap: policyctl.Bootstrap{
+			RuleSets:   []ruleset.Subscription{peopleSet(t)},
+			GroupMasks: map[string]string{"*": "alias"},
+		},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer ctl.Close()
 	cat := ctl.Catalog(nil)
-	if g := cat.Groups[0]; g.MaskMode != "alias" || g.MaskCounts.Alias != 2 {
-		t.Fatalf("corporate profile group = %+v", g)
+	if g := cat.Groups[0]; g.MaskMode != "alias" || g.MaskOverride != "" || g.MaskCounts.Alias != 2 {
+		t.Fatalf("wildcard group masks = %+v", g)
+	}
+	// Explicit ruleset mask overrides wildcard "*".
+	if _, err := ctl.SetGroupMask(context.Background(), ctl.Current().Version, "people", "redact"); err != nil {
+		t.Fatal(err)
+	}
+	if g := ctl.Catalog(nil).Groups[0]; g.MaskMode != "redact" || g.MaskOverride != "redact" || g.MaskCounts.Redact != 3 {
+		t.Fatalf("explicit group masks = %+v", g)
 	}
 }
 
 func TestRuleDetailAndPlayground(t *testing.T) {
-	ctl, _ := open(t, mitm, policyctltest.Builtin(t)...)
+	ctl := open(t, mitm, policyctltest.Builtin(t)...)
 	ctx := context.Background()
 	d, err := ctl.RuleDetail("city_dictionary", nil)
 	if err != nil {
@@ -183,7 +197,7 @@ func TestRuleDetailAndPlayground(t *testing.T) {
 	}
 
 	// Switching the rule to alias changes the masked text, not the round trip.
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"email"}, "alias", 0); err != nil {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"email"}, "alias"); err != nil {
 		t.Fatal(err)
 	}
 	pg, err = ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample})
@@ -196,7 +210,7 @@ func TestRuleDetailAndPlayground(t *testing.T) {
 	}
 
 	// Redact replaces without a pair: nothing comes back.
-	if _, err := ctl.SetRuleMask(ctx, ch(ctl), []string{"email"}, "redact", 0); err != nil {
+	if _, err := ctl.SetRuleMask(ctx, ctl.Current().Version, []string{"email"}, "redact"); err != nil {
 		t.Fatal(err)
 	}
 	if pg, err = ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample}); err != nil || strings.Contains(pg.Restored, "ada@lab.example.com") {
@@ -211,18 +225,12 @@ func TestRuleDetailAndPlayground(t *testing.T) {
 }
 
 func TestPlaygroundMaskModes(t *testing.T) {
-	ctl, _ := open(t, mitm, peopleSet(t))
+	ctl := open(t, mitm, peopleSet(t))
 	ctx := context.Background()
-	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"person_badge"}, policystore.ActionEnforce, 0); err != nil {
+	if _, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"person_badge"}, policystore.ActionEnforce); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"person_login"}, policystore.ActionObserve, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ctl.SaveProfile(ctx, ch(ctl), policystore.Profile{ID: "obs", Name: "Observe", Mode: policystore.ModeObserve}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ctl.ActivateProfile(ctx, ch(ctl), "obs"); err != nil {
+	if _, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"person_login"}, policystore.ActionObserve); err != nil {
 		t.Fatal(err)
 	}
 	original := ctl.Current()
@@ -237,7 +245,7 @@ func TestPlaygroundMaskModes(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			pg, err := ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample, MaskMode: tc.mode, Rules: []string{"person_email"}})
-			if err != nil || !pg.RoundTrip || pg.Mode != policystore.ModeMask || (pg.Restored == sample) != tc.restores ||
+			if err != nil || !pg.RoundTrip || (pg.Restored == sample) != tc.restores ||
 				strings.Contains(pg.Masked, "ada@lab.test") || strings.Contains(pg.Masked, "BADGE-123456") || !strings.Contains(pg.Masked, "login=carol") {
 				t.Fatalf("playground = %+v, err = %v", pg, err)
 			}
@@ -272,8 +280,9 @@ func TestPlaygroundMaskModes(t *testing.T) {
 			}
 		})
 	}
+	// Empty MaskMode uses the current policy without mutating it.
 	pg, err := ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample})
-	if err != nil || pg.Mode != policystore.ModeObserve || pg.Masked != sample || ctl.Current() != original {
+	if err != nil || !pg.RoundTrip || pg.Restored != sample || pg.Version != original.Version || ctl.Current() != original {
 		t.Fatalf("default playground = %+v, err = %v", pg, err)
 	}
 	_, err = ctl.Playground(ctx, console.PlaygroundRequest{MaskMode: "invalid"})
@@ -284,7 +293,7 @@ func TestPlaygroundMaskModes(t *testing.T) {
 }
 
 func TestBuilderFieldErrors(t *testing.T) {
-	ctl, _ := open(t, mitm)
+	ctl := open(t, mitm)
 	r := token()
 	r.Recipe.TokenPrefix.Prefixes = nil
 	res, err := ctl.PreviewCustomRule(context.Background(), r, "", "", "", "")
