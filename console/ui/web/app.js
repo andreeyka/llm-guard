@@ -46,7 +46,7 @@ function ActorSignature() {
     </form>`}`
 }
 
-const nav = [['flows', 'Обмены'], ['policy', 'Политика и режимы'], ['rules', 'Правила'], ['rulesets', 'Источники'], ['exceptions', 'Исключения'], ['stats', 'Статистика']]
+const nav = [['flows', 'Обмены'], ['policy', 'Политика и режимы'], ['rules', 'Правила'], ['rulesets', 'Наборы правил'], ['exceptions', 'Исключения'], ['stats', 'Статистика']]
 
 function Header({ section, status, alerts }) {
   const s = status.data
