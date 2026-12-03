@@ -109,7 +109,7 @@ func (p *Plugin) authorize(ctx context.Context, e *entry, r executorRequest) ([]
 			return refuse(http.StatusGatewayTimeout, codeMaskTimeout, "masking timed out")
 		case outcome == boundedPanic:
 			return refuse(http.StatusInternalServerError, codeInternal, "masking failed")
-		case !forwardable(res, e.mode):
+		case !forwardable(res):
 			return refuse(engineRefusalStatus(res.Fault), engineCode(res.Fault, "mask_refused"), "the request could not be protected")
 		case len(res.Body) == 0:
 			return refuse(http.StatusUnprocessableEntity, codeEmptyBody, "no protected body")

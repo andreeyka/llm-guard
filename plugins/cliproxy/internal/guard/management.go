@@ -100,7 +100,6 @@ type Status struct {
 	Ready              bool                   `json:"ready"`
 	Fault              string                 `json:"fault,omitempty"`
 	Revision           string                 `json:"revision,omitempty"`
-	Mode               string                 `json:"mode"`
 	Strict             string                 `json:"strict"`
 	Fallback           bool                   `json:"fallback"`
 	HostAttestation    bool                   `json:"host_attestation_seen"`
@@ -153,7 +152,7 @@ func (p *Plugin) Status() Status {
 	es := rt.status()
 	s := Status{
 		Plugin: rt.cfg.ID, Version: Version, Ready: rt.ready() && !p.isDraining(), Fault: rt.fault,
-		Revision: string(es.Revision), Mode: p.policyMode(rt), Strict: string(rt.cfg.Strict),
+		Revision: string(es.Revision), Strict: string(rt.cfg.Strict),
 		Fallback: rt.cfg.FallbackEnabled(), HostAttestation: p.attested.Load(), SchemaVersion: p.schema.Load(),
 		Draining: p.isDraining(), ActiveExchanges: p.busy(), MaxExchanges: cap(rt.slots),
 		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
@@ -207,13 +206,4 @@ func jsonResponse(status int, v any) pluginapi.ManagementResponse {
 		status, body = http.StatusInternalServerError, []byte(`{"error":"encode"}`)
 	}
 	return pluginapi.ManagementResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}, "Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}, Body: body}
-}
-
-// policyMode is the mode of the running default policy, or the mode implied by
-// the bootstrap profile before a policy runs.
-func (p *Plugin) policyMode(rt *runtime) string {
-	if c, ok := rt.eng.(controlled); ok {
-		return c.Controller().Current().Mode
-	}
-	return rt.cfg.Bootstrap.defaultMode()
 }

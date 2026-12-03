@@ -18,9 +18,8 @@ import (
 // reconfiguration. Tests substitute doubles; the production implementation
 // is realEngine.
 type Engine interface {
-	// Begin selects the policy of the exchange by its route context and
-	// begins it on that policy's engine.
-	Begin(context.Context, engine.RouteContext, engine.BeginRequest) (Exchange, *engine.Fault)
+	// Begin begins an exchange on the policy's engine.
+	Begin(context.Context, engine.BeginRequest) (Exchange, *engine.Fault)
 	Status() engine.Status
 	Close(context.Context) error
 	// Prepare validates a candidate without visible effects. The caller owns
@@ -152,10 +151,8 @@ func newMemoryStore(_ context.Context, c StoreConfig) (engine.StateStore, func()
 }
 
 // hostCapabilities is what the plugin enforces of a policy: CLIProxyAPI is
-// always fail-closed (no on_unsupported pass, no file operations) and
-// routes by provider, model and caller, not by host.
-var hostCapabilities = policyctl.HostCapabilities{HostKind: policyctl.HostCLIProxy,
-	SupportsProviderRoutes: true, SupportsModelRoutes: true, SupportsCallerRoutes: true}
+// always fail-closed (no on_unsupported pass, no file operations).
+var hostCapabilities = policyctl.HostCapabilities{HostKind: policyctl.HostCLIProxy}
 
 // endpointInfos are the engine registry endpoints routes may name.
 func endpointInfos() []console.EndpointInfo {
@@ -194,7 +191,7 @@ func NewEngine(ctx context.Context, cfg Config, res Resources) (Engine, error) {
 	sec := cfg.Bootstrap.Security()
 	ctl, err := policyctl.Open(ctx, policyctl.Config{
 		DataDir:   cfg.DataDir,
-		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, Profile: cfg.Bootstrap.Profile, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
+		Bootstrap: policyctl.Bootstrap{RuleSets: cfg.RuleSets, GroupActions: cfg.Bootstrap.GroupActions, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Host:      hostCapabilities,
 		Endpoints: endpointInfos(),
 		Budget:    cfg.budget(),
@@ -355,12 +352,12 @@ func (r *realEngine) ControlStatus() (engine.Revision, string) {
 	return r.ctl.Current().DefaultPolicy.Revision(), r.ctl.LastError()
 }
 
-func (r *realEngine) Begin(ctx context.Context, rc engine.RouteContext, req engine.BeginRequest) (Exchange, *engine.Fault) {
-	adm, f := r.engines.Begin(ctx, rc, req)
+func (r *realEngine) Begin(ctx context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
+	adm, f := r.engines.Begin(ctx, req)
 	if f != nil || adm.Exchange == nil {
 		return nil, faultOr(f, "begin_refused")
 	}
-	return realExchange{x: adm.Exchange, sources: adm.Bundle.RuleSources(), mode: adm.Policy.Mode()}, nil
+	return realExchange{x: adm.Exchange, sources: adm.Bundle.RuleSources()}, nil
 }
 
 func (r *realEngine) Status() engine.Status { return r.engines.Status() }
@@ -378,13 +375,9 @@ func (r *realEngine) Close(ctx context.Context) error {
 type realExchange struct {
 	x       *engine.Exchange
 	sources map[string]string
-	mode    engine.Mode
 }
 
 func (r realExchange) RuleSources() map[string]string { return r.sources }
-
-// Mode is the mode of the policy the exchange pinned.
-func (r realExchange) Mode() engine.Mode { return r.mode }
 
 func (r realExchange) BindBackend(ctx context.Context, b string) engine.BindingResult {
 	return r.x.BindBackend(ctx, b)

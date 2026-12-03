@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 )
@@ -97,7 +96,7 @@ func TestReconfigureDoesNotDeadlockWithPortal(t *testing.T) {
 	requestEntered, requestDone := make(chan struct{}), make(chan error, 1)
 	handler := mount.guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(requestEntered)
-		_, err := r.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, []string{"email"}, "disabled", 0)
+		_, err := r.ctl.SetRuleAction(context.Background(), r.ctl.Current().Version, []string{"email"}, "disabled")
 		requestDone <- err
 	}))
 	go handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil))
@@ -526,14 +525,14 @@ func TestReconfigureRecoversFailedJournalAndRejectsAuditRequiredWhenMissing(t *t
 	ctl := h.p.Controller()
 	sec := ctl.Current().Security
 	sec.AuditRequired = true
-	if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); err != nil {
+	if _, err := ctl.SetSecurity(context.Background(), ctl.Current().Version, sec); err != nil {
 		t.Fatal(err)
 	}
 	if !h.p.events.sync.Load() || !h.p.Status().Journal.Open {
 		t.Fatalf("audit_required did not activate after journal recovery: %+v", h.p.Status())
 	}
 	sec.AuditRequired = false
-	if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); err != nil {
+	if _, err := ctl.SetSecurity(context.Background(), ctl.Current().Version, sec); err != nil {
 		t.Fatal(err)
 	}
 	if h.p.events.sync.Load() {
@@ -558,8 +557,8 @@ func TestReconfigureRejectedLeavesPolicyUntouched(t *testing.T) {
 		t.Fatal("rejected candidate changed the running policy")
 	}
 	after, err := r.ctl.Store().Current(context.Background())
-	if err != nil || after.Rev != head.Rev {
-		t.Fatalf("rejected candidate wrote a policy revision: %d -> %d %v", head.Rev, after.Rev, err)
+	if err != nil || after.Version != head.Version {
+		t.Fatalf("rejected candidate wrote a policy version: %d -> %d %v", head.Version, after.Version, err)
 	}
 	if h.p.counters.get("reconfigure_rejected:invalid_policy") == 0 || h.p.counters.get("policy_not_applied:invalid_policy") != 0 {
 		t.Fatal("rejection counters")
@@ -576,19 +575,19 @@ func TestReconfigureRejectedLeavesPolicyUntouched(t *testing.T) {
 func TestReconfigureKeepsConsolePolicy(t *testing.T) {
 	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if _, err := r.ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, policystore.ProfileAuditOnly); err != nil {
+	if _, err := r.ctl.SetGroupAction(context.Background(), r.ctl.Current().Version, "*", policystore.ActionObserve); err != nil {
 		t.Fatal(err)
 	}
-	edited := r.ctl.Current().Revision
+	edited := r.ctl.Current().Version
 	before := h.p.counters.get("policy_published")
 	// The bootstrap section only seeds an empty policy.db.
-	h.register("bootstrap: {profile: dev-code}\n" + maskLike)
+	h.register("bootstrap: {group_actions: {'*': enforce}}\n" + maskLike)
 	rt := h.p.runtime()
 	if rt.eng != r || rt.cfg.Limits.MaskTimeout != 31*time.Second {
 		t.Fatal("engine not reused with the new settings")
 	}
-	if b := r.ctl.Current(); b.Revision != edited || b.Mode != "observe" || h.p.Status().Mode != "observe" {
-		t.Fatalf("reconfigure changed the console policy: rev %d mode %s", b.Revision, b.Mode)
+	if b := r.ctl.Current(); b.Version != edited || b.Policy.GroupOverrides["*"] != policystore.ActionObserve {
+		t.Fatalf("reconfigure changed the console policy: version %d overrides %v", b.Version, b.Policy.GroupOverrides)
 	}
 	if got := h.p.counters.get("policy_published") - before; got != 1 {
 		t.Fatalf("one settings change published %d bundles", got)
@@ -670,7 +669,7 @@ func TestReconfigureConcurrentObserversSeeOldOrNew(t *testing.T) {
 			if code != "" {
 				continue
 			}
-			ex, f := rt.eng.Begin(context.Background(), engine.RouteContext{}, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
+			ex, f := rt.eng.Begin(context.Background(), engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: engine.DefaultEndpoint(engine.OpenAIChat, engine.Generate, false)})
 			if f != nil {
 				rt.release()
 				select {
@@ -715,7 +714,7 @@ func TestReconfigureStagePanicKeepsPluginUsable(t *testing.T) {
 		t.Fatal("stage panic did not reject the candidate cleanly")
 	}
 	finishesWithin(t, "portal edit", func() {
-		if _, err := r.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, []string{"github_token"}, "disabled", 0); err != nil {
+		if _, err := r.ctl.SetRuleAction(context.Background(), r.ctl.Current().Version, []string{"github_token"}, "disabled"); err != nil {
 			t.Error(err)
 		}
 	})
