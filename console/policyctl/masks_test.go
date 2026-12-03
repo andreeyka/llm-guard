@@ -210,6 +210,76 @@ func TestRuleDetailAndPlayground(t *testing.T) {
 	}
 }
 
+func TestPlaygroundMaskModes(t *testing.T) {
+	ctl, _ := open(t, mitm, peopleSet(t))
+	ctx := context.Background()
+	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"person_badge"}, policystore.ActionEnforce, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"person_login"}, policystore.ActionObserve, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctl.SetMode(ctx, ch(ctl), policystore.ModeObserve, 0); err != nil {
+		t.Fatal(err)
+	}
+	original := ctl.Current()
+	const sample = "mail ada@lab.test login=carol BADGE-123456"
+	for _, tc := range []struct {
+		mode, badgeMode string
+		restores        bool
+	}{
+		{policystore.MaskToken, policystore.MaskToken, true},
+		{policystore.MaskAlias, policystore.MaskToken, true},
+		{policystore.MaskRedact, policystore.MaskRedact, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			pg, err := ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample, MaskMode: tc.mode, Rules: []string{"person_email"}})
+			if err != nil || !pg.RoundTrip || pg.Mode != policystore.ModeMask || (pg.Restored == sample) != tc.restores ||
+				strings.Contains(pg.Masked, "ada@lab.test") || strings.Contains(pg.Masked, "BADGE-123456") || !strings.Contains(pg.Masked, "login=carol") {
+				t.Fatalf("playground = %+v, err = %v", pg, err)
+			}
+			if len(pg.Rules) != 1 || len(pg.Rules[0].Findings) != 2 {
+				t.Fatalf("isolated rule = %+v", pg.Rules)
+			}
+			for _, f := range pg.Rules[0].Findings {
+				if f.MaskMode != tc.mode || f.Mask == "" {
+					t.Fatalf("isolated finding = %+v", f)
+				}
+			}
+			if len(pg.Findings) != 4 {
+				t.Fatalf("findings = %+v", pg.Findings)
+			}
+			for _, f := range pg.Findings {
+				switch f.RuleID {
+				case "person_email":
+					if f.MaskMode != tc.mode || f.Mask == "" || !strings.Contains(pg.Masked, f.Mask) {
+						t.Fatalf("email = %+v", f)
+					}
+				case "person_badge":
+					if f.MaskMode != tc.badgeMode || f.Mask == "" || !strings.Contains(pg.Masked, f.Mask) {
+						t.Fatalf("badge = %+v", f)
+					}
+				case "person_login":
+					if !f.Observed || f.Mask != "" || f.MaskMode != "" {
+						t.Fatalf("login = %+v", f)
+					}
+				default:
+					t.Fatalf("unexpected finding = %+v", f)
+				}
+			}
+		})
+	}
+	pg, err := ctl.Playground(ctx, console.PlaygroundRequest{Sample: sample})
+	if err != nil || pg.Mode != policystore.ModeObserve || pg.Masked != sample || ctl.Current() != original {
+		t.Fatalf("default playground = %+v, err = %v", pg, err)
+	}
+	_, err = ctl.Playground(ctx, console.PlaygroundRequest{MaskMode: "invalid"})
+	var serviceErr *console.ServiceError
+	if !errors.Is(err, console.ErrInvalid) || !errors.As(err, &serviceErr) || serviceErr.Field != "mask_mode" {
+		t.Fatalf("invalid mask_mode: %v", err)
+	}
+}
+
 func TestBuilderFieldErrors(t *testing.T) {
 	ctl, _ := open(t, mitm)
 	r := token()

@@ -234,20 +234,42 @@ func sortedNames[V any](m map[string]V) []string {
 	return out
 }
 
-// preview is the bundle's default policy compiled for previews: the same
-// layers and mode, with finding values captured.
+// preview caches the bundle's compiled playground policies by mask mode.
 type preview struct {
-	once sync.Once
-	p    *engine.Policy
-	err  error
+	mu       sync.Mutex
+	policies map[string]*engine.Policy
 }
 
-func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle) (*engine.Policy, error) {
-	b.preview.once.Do(func() {
-		b.preview.p, b.preview.err = engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Layers: b.layers, Mode: engine.Mode(b.Mode),
-			Budget: c.settings.Load().Budget, Capture: previewCapture})
-	})
-	return b.preview.p, b.preview.err
+func (c *Controller) previewPolicy(ctx context.Context, b *CompiledBundle, mode engine.Mode, maskMode string) (*engine.Policy, error) {
+	cache := &b.preview
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if p := cache.policies[maskMode]; p != nil {
+		return p, nil
+	}
+	layers := b.layers
+	if maskMode != "" {
+		res := newResolver(b.Policy, b.ruleSets, profileByID(b.Policy, b.Policy.ActiveProfileID), nil)
+		for _, rule := range b.CatalogMeta.Rules {
+			if rule.Mask.Allows(maskMode) {
+				res.ruleMask[rule.ID] = maskMode
+			}
+		}
+		var err error
+		layers, err = renderLayers(b.Policy, b.ruleSets, res)
+		if err != nil {
+			return nil, err
+		}
+	}
+	p, err := c.compilePreview(ctx, layers, mode)
+	if err != nil {
+		return nil, err
+	}
+	if cache.policies == nil {
+		cache.policies = make(map[string]*engine.Policy)
+	}
+	cache.policies[maskMode] = p
+	return p, nil
 }
 
 // ruleAlone compiles one catalog rule on its own, enforced, with its
@@ -287,7 +309,7 @@ func (c *Controller) ruleAlone(ctx context.Context, b *CompiledBundle, meta Rule
 }
 
 // Playground runs a sample through the current catalog: every finding with
-// its replacement under the rule's own mask mode, the masked text and the
+// its replacement under the preview mask mode, the masked text and the
 // text restored from it, and for each named rule what it finds alone and
 // where the catalog overrides it.
 func (c *Controller) Playground(ctx context.Context, req console.PlaygroundRequest) (console.CatalogPlayground, error) {
@@ -297,8 +319,15 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 	if len(req.Rules) > maxPlaygroundRules {
 		return console.CatalogPlayground{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "rules", Message: fmt.Sprintf("name at most %d rules", maxPlaygroundRules)}
 	}
+	if req.MaskMode != "" && !policystore.ValidMaskMode(req.MaskMode) {
+		return console.CatalogPlayground{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "mask_mode", Message: "expected token, alias or redact"}
+	}
 	b := c.Current()
-	out := console.CatalogPlayground{Revision: b.Revision, Mode: b.Mode, Findings: []console.PlaygroundFinding{}, Rules: []console.PlaygroundRule{}}
+	mode := engine.Mode(b.Mode)
+	if req.MaskMode != "" {
+		mode = engine.MaskMode
+	}
+	out := console.CatalogPlayground{Revision: b.Revision, Mode: string(mode), Findings: []console.PlaygroundFinding{}, Rules: []console.PlaygroundRule{}}
 	if req.Sample == "" {
 		for _, id := range req.Rules {
 			_, known := b.CatalogMeta.Rule(id)
@@ -306,7 +335,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 		}
 		return out, nil
 	}
-	pol, err := c.previewPolicy(ctx, b)
+	pol, err := c.previewPolicy(ctx, b, mode, req.MaskMode)
 	if err != nil {
 		return out, mapError(err)
 	}
@@ -320,12 +349,15 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 	}
 	trip := c.roundTrip(ctx, pol, req.Sample)
 	out.Masked, out.Restored, out.RoundTrip = trip.masked, trip.restored, trip.ok
-	out.Findings = c.playgroundFindings(b, req.Sample, found, trip)
+	out.Findings = playgroundFindings(b, req.Sample, found, trip, mode, req.MaskMode)
 	for _, id := range req.Rules {
 		pr := console.PlaygroundRule{RuleID: id, Findings: []console.PlaygroundFinding{}, Conflicts: []console.PlaygroundConflict{}}
 		meta, known := b.CatalogMeta.Rule(id)
 		pr.Known = known
 		if known {
+			if meta.Mask.Allows(req.MaskMode) {
+				meta.EffectiveMask = req.MaskMode
+			}
 			alone, err := c.ruleAlone(ctx, b, meta)
 			if err != nil {
 				return out, mapError(err)
@@ -335,7 +367,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 				return out, mapError(err)
 			}
 			own = slices.DeleteFunc(own, func(f engine.Finding) bool { return f.RuleID != id })
-			pr.Findings = c.playgroundFindings(b, req.Sample, own, c.roundTrip(ctx, alone, req.Sample))
+			pr.Findings = playgroundFindings(b, req.Sample, own, c.roundTrip(ctx, alone, req.Sample), engine.MaskMode, req.MaskMode)
 			pr.Conflicts = conflicts(id, pr.Findings, out.Findings)
 		}
 		out.Rules = append(out.Rules, pr)
@@ -345,7 +377,7 @@ func (c *Controller) Playground(ctx context.Context, req console.PlaygroundReque
 
 // playgroundFindings describes findings with their replacements and the
 // effective mask modes of their rules.
-func (c *Controller) playgroundFindings(b *CompiledBundle, sample string, found []engine.Finding, t trip) []console.PlaygroundFinding {
+func playgroundFindings(b *CompiledBundle, sample string, found []engine.Finding, t trip, mode engine.Mode, maskMode string) []console.PlaygroundFinding {
 	out := []console.PlaygroundFinding{}
 	for _, f := range found {
 		sp, ok := spanOf(f)
@@ -357,12 +389,15 @@ func (c *Controller) playgroundFindings(b *CompiledBundle, sample string, found 
 			Observed: f.Observed, CoveredBy: f.CoveredBy}
 		if !f.Observed {
 			pf.Mask = t.replacements[span]
-			switch b.Mode {
-			case policystore.ModeRedact:
+			switch mode {
+			case engine.RedactMode:
 				pf.MaskMode = policystore.MaskRedact
-			case policystore.ModeMask:
+			case engine.MaskMode:
 				if m, ok := b.CatalogMeta.Rule(f.RuleID); ok {
 					pf.MaskMode = m.EffectiveMask
+					if m.Mask.Allows(maskMode) {
+						pf.MaskMode = maskMode
+					}
 				}
 			}
 		}

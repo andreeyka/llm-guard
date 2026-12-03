@@ -62,7 +62,7 @@ type CompiledBundle struct {
 	ruleSets []ruleset.LoadedRuleSet
 	layers   []engine.Layer // the default policy's rule layers
 	sources  func() map[string]string
-	preview  preview // the default policy compiled for previews
+	preview  preview // policies compiled for previews
 }
 
 // RouteMode is the mode of a route ("" selects the default policy).
