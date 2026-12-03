@@ -68,7 +68,9 @@ type Publisher func(ctx context.Context, compiled *CompiledBundle) error
 // Bootstrap seeds an empty policy.db. It never changes an existing policy.
 type Bootstrap struct {
 	RuleSets []ruleset.Subscription
-	Mode     string // mask (default), redact or observe
+	// Profile optionally activates one of the built-in profiles (e.g.
+	// audit-only) on seed.
+	Profile string
 	// GroupMasks seeds the mask mode overrides of groups, rule-sets or the
 	// wildcard "*": {"*": "alias"} masks with aliases every rule that has
 	// an alias source.
@@ -80,7 +82,7 @@ type Bootstrap struct {
 type Config struct {
 	// DataDir holds policy.db and the rule-set cache (rulesets/).
 	DataDir string
-	// Bootstrap seeds an empty store (rule-sets, initial mode and security).
+	// Bootstrap seeds an empty store (rule-sets, initial profile and security).
 	Bootstrap Bootstrap
 	// Host describes the host and what it enforces.
 	Host HostCapabilities
@@ -179,8 +181,13 @@ func Open(ctx context.Context, cfg Config) (*Controller, error) {
 // seedPolicy is revision 1 of an empty store.
 func seedPolicy(b Bootstrap) (policystore.RuntimePolicy, error) {
 	p := policystore.DefaultPolicy()
-	if b.Mode != "" {
-		p.GlobalMode.Mode = b.Mode
+	if b.Profile != "" {
+		p.ActiveProfileID = b.Profile
+		if b.Security == nil {
+			if pr := profileByID(p, b.Profile); pr != nil && pr.Security != nil {
+				p.Security = *pr.Security
+			}
+		}
 	}
 	for k, v := range b.GroupMasks {
 		if p.GroupMasks == nil {

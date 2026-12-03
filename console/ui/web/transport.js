@@ -82,7 +82,6 @@ export const routes = {
   'ticket.revoke': R('POST', 'ticket/revoke', 'query'),
 
   'policy.get': R('GET', 'policy', 'read'),
-  'policy.mode_set': R('PUT', 'policy/mode', 'policy'),
   'policy.security_set': R('PUT', 'policy/security', 'policy'),
   'policy.profile_activate': R('PUT', 'policy/profile', 'policy'),
   'policy.profile_save': R('POST', 'policy/profiles', 'policy'),

@@ -46,7 +46,7 @@ UI — hash-маршруты `#/<раздел>/<id>/<вкладка>/<детал
 | `#/flows`, `#/flows/<flow>/<tab>` | обмены и карточка обмена | `GET flows`, `GET flow`, `GET flow-body`, `GET flow-conversation`, `GET hit-snippet` |
 | `#/flows?rule=<id>` | срабатывания правила | `GET rule-hits` |
 | `#/policy?section=profiles\|routes\|security\|revisions` | политика и режимы: профили, маршрутные режимы, безопасность хоста, ревизии и бэкап | `GET policy`, `PUT policy/profile`, `POST`/`DELETE policy/profiles`, `PUT policy/routes`, `PUT policy/security`, `GET policy/revisions`, `GET policy/revisions/diff`, `POST policy/rollback`, `GET policy/export`, `POST policy/import` |
-| Шапка (на всех экранах) | предупреждение, пока шлюз не в `mask` (режим и TTL), профиль, ревизия, обновления rule-sets; переключение режима шлюза — на `#/policy` | `GET status`, `PUT policy/mode`, `POST policy/rollback` |
+| Шапка (на всех экранах) | активный профиль, ревизия, обновления rule-sets | `GET status`, `PUT policy/profile`, `POST policy/rollback` |
 | `#/rules` | каталог по группам и правилам, переключатели Enforce · Observe · Off и Token · Alias · Redact со сроком, смешанное состояние групп | `GET rules`, `PUT rules/group-action`, `PUT rules/action`, `PUT rules/group-mask`, `PUT rules/mask` |
 | `#/rules/:id` | устройство правила (шаблон или словарь, наборы данных, `mask`, примеры), переключатели и аналитика | `GET rule-detail`, `GET rule-analytics` |
 | `#/playground` | текст через каталог: находки, маскированный и восстановленный текст, разбор правил | `POST playground` |

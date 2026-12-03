@@ -248,12 +248,13 @@ func (c *Controller) checkHost(p policystore.RuntimePolicy) error {
 	return nil
 }
 
-// effectiveMode is the global mode.
+// effectiveMode returns the active profile's mode, or ModeMask when no
+// profile sets one.
 func effectiveMode(p policystore.RuntimePolicy) string {
-	if p.GlobalMode.Mode == "" {
-		return policystore.ModeMask
+	if pr := profileByID(p, p.ActiveProfileID); pr != nil && pr.Mode != "" {
+		return pr.Mode
 	}
-	return p.GlobalMode.Mode
+	return policystore.ModeMask
 }
 
 func profileByID(p policystore.RuntimePolicy, id string) *policystore.Profile {

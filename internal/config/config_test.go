@@ -12,10 +12,10 @@ func TestConfig(t *testing.T) {
 	if e != nil || cfg.Listen != "127.0.0.1:8080" || cfg.State.TTL != 24*time.Hour || cfg.MaxBodyBytes != 33554432 {
 		t.Fatal(cfg, e)
 	}
-	if cfg.DataDir != ".llm-guard" || len(cfg.RuleSets) != 0 || cfg.Bootstrap.Mode != "mask" {
+	if cfg.DataDir != ".llm-guard" || len(cfg.RuleSets) != 0 || cfg.Bootstrap.Profile != "" {
 		t.Fatal(cfg)
 	}
-	for _, bad := range []string{"state: {session_ttl: 0s}", "bootstrap: {mode: other}", "max_body_bytes: 0", "bad: field", "listen: ':8080'",
+	for _, bad := range []string{"state: {session_ttl: 0s}", "bootstrap: {mode: mask}", "bootstrap: {profile: other}", "max_body_bytes: 0", "bad: field", "listen: ':8080'",
 		"mode: mask", "rules: {console: write}", "on_unsupported: block", "data_dir: ''"} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Fatal("accepted", bad)
@@ -193,7 +193,7 @@ func TestRuleSetSubscriptions(t *testing.T) {
 func TestBootstrapGroupMasks(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"{}", ""},
-		{"bootstrap: {mode: mask, group_masks: {'*': alias, saas-gitleaks: redact}}", "alias"},
+		{"bootstrap: {group_masks: {'*': alias, saas-gitleaks: redact}}", "alias"},
 	} {
 		cfg, err := Read(strings.NewReader(tc.input))
 		if err != nil || cfg.Bootstrap.GroupMasks["*"] != tc.want {

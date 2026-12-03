@@ -109,7 +109,6 @@ type Status struct {
 	Revision          int64
 	CompiledRevision  string
 	Mode              string
-	ModeExpiresAt     string
 	ActiveProfileID   string
 	ActiveProfileName string
 	UpdatesAvailable  int
@@ -122,9 +121,6 @@ func (c *Controller) Status() Status {
 	b := c.Current()
 	s := Status{Revision: b.Revision, CompiledRevision: string(b.DefaultPolicy.Revision()), Mode: b.Mode,
 		ActiveProfileID: b.Policy.ActiveProfileID, UpdatesAvailable: c.UpdatesAvailable(), Host: c.cfg.Host, LastError: c.LastError()}
-	if t := b.Policy.GlobalMode.ExpiresAt; t != nil {
-		s.ModeExpiresAt = t.UTC().Format("2006-01-02T15:04:05Z07:00")
-	}
 	if p := profileByID(b.Policy, b.Policy.ActiveProfileID); p != nil {
 		s.ActiveProfileName = p.Name
 	}

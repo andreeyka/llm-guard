@@ -43,25 +43,21 @@ for (const mode of ['Alias', 'Redact', 'Token', 'По каталогу']) {
 }
 console.log('L Playground mask modes PASS');
 
-// Gateway mode: the header has no mask style selector; #/policy switches
-// the gateway to Observe for an hour, the header warns, and a rollback to
-// revision #1 clears it.
-const header = page.locator('header.top'), pill = header.locator('.mode-pill');
+// Policy profiles: the header has no global mode pill or mask style selector,
+// and #/policy has no gateway mode switcher; activating Audit Only sets the
+// header profile chip, and a rollback to revision #1 clears it.
+const header = page.locator('header.top'), pill = header.locator('.mode-pill'), profileChip = header.locator('.chip.profile');
 await page.goto(urls.l + '#/policy');
 await header.getByRole('link', { name: 'rev #1', exact: true }).waitFor();
 assert.equal(await pill.count(), 0);
+assert.equal(await page.locator('.gateway-mode').count(), 0);
 assert(!(await header.innerText()).includes('Classic'));
-await page.locator('.gateway-mode').getByRole('button', { name: 'Сменить', exact: true }).click();
-const switcher = page.getByRole('form', { name: 'Смена режима шлюза' });
-await switcher.getByRole('radio', { name: 'Observe', exact: true }).click();
-await switcher.getByLabel('Срок действия').selectOption({ label: '1 час' });
-await switcher.getByLabel('Причина (в журнал аудита)').fill('browser e2e observe');
-await switcher.getByRole('button', { name: 'Применить', exact: true }).click();
-await switcher.waitFor({ state: 'detached' });
-await pill.filter({ hasText: 'Observe' }).locator('.ttl').waitFor();
+await page.getByLabel('Причина активации / удаления').fill('browser e2e audit profile');
+await page.locator('.profile-card', { hasText: 'Audit Only' }).getByRole('button', { name: 'Активировать', exact: true }).click();
+await profileChip.filter({ hasText: 'Audit Only' }).waitFor();
 await header.getByRole('link', { name: 'rev #2', exact: true }).waitFor();
-assert.equal(await pill.locator('strong').innerText(), 'Observe');
-console.log('L gateway mode Observe with TTL PASS');
+assert.equal(await pill.count(), 0);
+console.log('L profile Audit Only activation PASS');
 await page.goto(urls.l + '#/policy?section=revisions');
 const revisions = page.locator('main table tbody');
 await revisions.locator('tr', { hasText: 'текущая' }).filter({ hasText: '#2' }).waitFor();
@@ -69,7 +65,7 @@ await revisions.getByRole('button', { name: 'Откатить к #1', exact: tru
 await page.getByLabel('Причина отката').fill('browser e2e rollback');
 await revisions.getByRole('button', { name: 'Откатить к #1?', exact: true }).click();
 await header.getByRole('link', { name: 'rev #3', exact: true }).waitFor();
-await pill.waitFor({ state: 'detached' });
+await profileChip.waitFor({ state: 'detached' });
 const rollbackRow = revisions.locator('tr', { hasText: 'текущая' });
 await rollbackRow.filter({ hasText: 'browser e2e rollback' }).waitFor();
 assert.match(await rollbackRow.innerText(), /^#3/);

@@ -145,14 +145,14 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range caps.Operations {
-		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicyModeSet {
+		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicyProfileActivate {
 			t.Fatalf("read principal offered %s", op)
 		}
 	}
 	if !caps.Replay || !slices.Contains(caps.Operations, console.OpPolicyGet) {
 		t.Fatalf("capabilities %+v", caps)
 	}
-	if _, err := f.svc.SetMode(read, console.ModeRequest{PolicyMutation: mutation(1), Mode: "observe"}); !errors.Is(err, console.ErrForbidden) {
+	if _, err := f.svc.ActivateProfile(read, console.ProfileActivateRequest{PolicyMutation: mutation(1), ProfileID: policystore.ProfileAuditOnly}); !errors.Is(err, console.ErrForbidden) {
 		t.Fatal("mutation as reader:", err)
 	}
 	bare := NewServices(instance, "mitmproxy", f.store, nil)
@@ -171,15 +171,15 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 	if err != nil || v.Revision != 1 || v.Meta != meta || v.CompiledRuleCount < 300 || v.HostKind != "mitmproxy" {
 		t.Fatalf("policy %+v %v", v.Revision, err)
 	}
-	if _, err := f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(7), Mode: "observe"}); !errors.Is(err, console.ErrConflict) {
+	if _, err := f.svc.ActivateProfile(edit, console.ProfileActivateRequest{PolicyMutation: mutation(7), ProfileID: policystore.ProfileAuditOnly}); !errors.Is(err, console.ErrConflict) {
 		t.Fatal("stale revision:", err)
 	}
-	v, err = f.svc.SetMode(edit, console.ModeRequest{PolicyMutation: mutation(1), Mode: "redact", TTLSeconds: 600})
-	if err != nil || v.Revision != 2 || v.Policy.GlobalMode.Mode != "redact" || v.Policy.GlobalMode.RestoreMode != "mask" || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
-		t.Fatalf("set mode %+v %v", v, err)
+	v, err = f.svc.ActivateProfile(edit, console.ProfileActivateRequest{PolicyMutation: mutation(1), ProfileID: policystore.ProfileAuditOnly})
+	if err != nil || v.Revision != 2 || v.Policy.ActiveProfileID != policystore.ProfileAuditOnly || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
+		t.Fatalf("activate profile %+v %v", v, err)
 	}
-	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.ModeExpiresAt == "" || h.PolicyRevision != 2 {
-		t.Fatalf("status after temporary mode %+v", h)
+	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.Mode != "observe" || h.ActiveProfileID != policystore.ProfileAuditOnly || h.PolicyRevision != 2 {
+		t.Fatalf("status after profile activation %+v", h)
 	}
 	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(2), Rules: []string{"email"}, Action: "observe"}); err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 	if err != nil || page.Total != 3 || page.CurrentRevision != 3 || page.Items[0].Actor != "L:tester" {
 		t.Fatalf("revisions %+v %v", page, err)
 	}
-	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.GlobalMode.Mode != "mask" {
+	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.ActiveProfileID != "" {
 		t.Fatalf("rollback %+v %v", v, err)
 	}
 	health, err := f.svc.RulesHealth(as(t, console.ScopeRead), console.RulesHealthRequest{Meta: meta})

@@ -122,7 +122,7 @@ func TestConsoleKeyErrorReleasesListener(t *testing.T) {
 	ln.Close()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.yaml")
-	source := fmt.Sprintf("bootstrap: {mode: observe}\nca_dir: %s\njournal: {dir: %s}\nadmin: {listen: %s}\n", filepath.Join(dir, "ca"), filepath.Join(dir, "journal"), addr) + ruleSetsConfig(t, dir)
+	source := fmt.Sprintf("bootstrap: {profile: audit-only}\nca_dir: %s\njournal: {dir: %s}\nadmin: {listen: %s}\n", filepath.Join(dir, "ca"), filepath.Join(dir, "journal"), addr) + ruleSetsConfig(t, dir)
 	if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
