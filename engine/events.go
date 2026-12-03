@@ -143,27 +143,27 @@ const EventSchema uint32 = 1
 // Event is an immutable snapshot owned by its recipient. Schema is the event
 // schema version, independent of policy revision and durable store codecs.
 type Event struct {
-	Schema                            uint32
-	InstanceID                        string
-	Correlation                       Correlation
-	Revision                          Revision
-	RequestAction                     RequestAction // Reject or ForwardProtected.
-	At                                time.Time
-	Kind, Stage, Reason               string
-	Coverage                          Coverage
-	Timing                            Timing
-	Findings                          []Finding
-	Shadowed                          []Shadowed // At most CapturePolicy.MaxFindings entries; counts remain untruncated.
-	RequestFindings                   uint64     // Totals before capture truncation.
-	RedactedFindings                  uint64     // Untruncated count of request occurrences whose rule redacts.
-	ObservedFindings                  uint64     // Totals before capture truncation.
-	ResponseFindings                  uint64     // Restorations before capture truncation and delivery filtering.
-	ShadowedTruncated                 bool
-	Capture                           *Capture
-	Delivery                          Delivery
-	Partial                           bool
-	ConfirmedThrough                  uint64 // Fully confirmed engine-output prefix when ConfirmationKnown.
-	ConfirmationKnown                 bool   // False when delivery byte offset cannot be mapped (e.g. CPA).
+	Schema              uint32
+	InstanceID          string
+	Correlation         Correlation
+	Revision            Revision
+	RequestAction       RequestAction // Reject or ForwardProtected.
+	At                  time.Time
+	Kind, Stage, Reason string
+	Coverage            Coverage
+	Timing              Timing
+	Findings            []Finding
+	Shadowed            []Shadowed // At most CapturePolicy.MaxFindings entries; counts remain untruncated.
+	RequestFindings     uint64     // Totals before capture truncation.
+	RedactedFindings    uint64     // Untruncated count of request occurrences whose rule redacts.
+	ObservedFindings    uint64     // Totals before capture truncation.
+	ResponseFindings    uint64     // Restorations before capture truncation and delivery filtering.
+	ShadowedTruncated   bool
+	Capture             *Capture
+	Delivery            Delivery
+	Partial             bool
+	ConfirmedThrough    uint64 // Fully confirmed engine-output prefix when ConfirmationKnown.
+	ConfirmationKnown   bool   // False when delivery byte offset cannot be mapped (e.g. CPA).
 }
 
 // EventSink accepts detached events concurrently. Optional journaling normally

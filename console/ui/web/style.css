@@ -244,24 +244,6 @@ button.chip { cursor: pointer }
 button.chip:hover { color: var(--text) }
 .update-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none }
 
-.popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: 50;
-  width: min(440px, 92vw);
-  display: flex;
-  flex-direction: column;
-  gap: .6rem;
-  padding: 1rem;
-  background: var(--surface);
-  border: 1px solid var(--border-2);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-l);
-}
-.popover h2 { margin: 0; font-size: 1rem }
-.rollback-line { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .6rem; border-top: 1px dashed var(--border) }
-
 /* Sign-in */
 .login { align-items: center; justify-content: center; padding: 1rem }
 .login-card {
@@ -328,7 +310,7 @@ button.icon:hover:not(:disabled) { background: var(--surface-2); color: var(--te
 button.icon:disabled { opacity: .3; cursor: default }
 .row-actions { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap }
 
-/* Segmented, switches, tri-state */
+/* Segmented, switches */
 .segmented {
   display: inline-flex;
   border: 1px solid var(--border);
@@ -389,28 +371,13 @@ button.icon:disabled { opacity: .3; cursor: default }
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .22);
   transition: transform .15s;
 }
 .switch.on { background: var(--ok); border-color: var(--ok) }
-.switch.on .knob { transform: translateX(15px); background: #ffffff }
+.switch.on .knob { transform: translateX(15px) }
 .switch:disabled { opacity: .5; cursor: default }
-
-.tri { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; background: var(--surface); flex: none }
-.tri button { font: inherit; font-size: .75rem; font-weight: 560; border: 0; background: none; color: var(--muted); padding: .18rem .55rem; cursor: pointer; white-space: nowrap }
-.tri button + button { border-left: 1px solid var(--border) }
-.tri button:hover:not(:disabled) { background: var(--surface-2); color: var(--text) }
-.tri .tri-enforce[aria-checked=true],
-.tri.mask .mask-token[aria-checked=true] { background: var(--ok-soft); color: var(--ok); font-weight: 650 }
-.tri .tri-observe[aria-checked=true],
-.tri.mask .mask-redact[aria-checked=true] { background: var(--warn-soft); color: var(--warn); font-weight: 650 }
-.tri.mask .mask-alias[aria-checked=true] { background: var(--info-soft); color: var(--info); font-weight: 650 }
-.tri .tri-disabled[aria-checked=true] { background: var(--surface-2); color: var(--text); font-weight: 650 }
-.tri.inherited [aria-checked=true] { opacity: .85 }
-.tri button:disabled:not([aria-checked=true]) { opacity: .45; cursor: not-allowed }
-.tri.mixed { border-style: dashed }
-.tri .mixed-note { align-self: center; padding: 0 .55rem; border-left: 1px dashed var(--border); font-size: .72rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums }
 @media (prefers-reduced-motion: reduce) { .switch, .switch .knob { transition: none } }
 
 /* Layout */
@@ -736,7 +703,7 @@ mark.hit.observed { background: var(--observe-soft); color: var(--observe); bord
 
 /* Notices */
 .notice { margin: .75rem 1.25rem; padding: .6rem .85rem; border-radius: var(--radius-s); background: var(--surface-2); border: 1px solid var(--border); color: var(--muted) }
-.card-body .notice, .page .notice, .modal .notice, .popover .notice, .builder-card .notice { margin: .6rem 0 }
+.card-body .notice, .page .notice, .modal .notice, .builder-card .notice { margin: .6rem 0 }
 .notice.ok { background: var(--ok-soft); border-color: var(--ok-border); color: var(--ok) }
 .notice.info { background: var(--info-soft); border-color: var(--info-border); color: var(--info) }
 .notice.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn) }

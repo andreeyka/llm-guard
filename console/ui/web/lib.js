@@ -200,31 +200,9 @@ export function Segmented({ value, options, onChange, disabled, label, labelledB
   </div>`
 }
 
-// mixedLabel describes a group whose rules disagree.
-const mixedLabel = (counts, labels) => Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${labels[k]} ${n}`).join(' · ')
-
 export function Toggle({ checked, onChange, disabled, label, title }) {
   return html`<button type="button" role="switch" aria-checked=${!!checked} aria-label=${label} title=${title || label}
     class=${'switch' + (checked ? ' on' : '')} disabled=${disabled} onClick=${() => onChange(!checked)}><span class="knob"></span></button>`
-}
-
-// TriSwitch is the Маскировать / Наблюдать / Выкл action control.
-export function TriSwitch({ value, onChange, disabled, inherited, mixed, label = 'Действие' }) {
-  return html`<div class=${'tri' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
-    ${['enforce', 'observe', 'disabled'].map(a => html`<button type="button" role="radio" aria-checked=${value === a}
-      class=${'tri-' + a} title=${actionTitles[a]} disabled=${disabled} onClick=${() => onChange(a)}>${actionLabels[a]}</button>`)}
-    ${value == null && mixed && html`<span class="mixed-note" title="Правила группы в разных состояниях">${mixedLabel(mixed, actionLabels)}</span>`}
-  </div>`
-}
-
-// MaskSwitch is the Маркер / Псевдоним / Затереть mask mode control.
-export function MaskSwitch({ value, onChange, disabled, inherited, allowed = maskModes, mixed, label = 'Режим маскирования', hint = {} }) {
-  return html`<div class=${'tri mask' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
-    ${maskModes.map(m => html`<button type="button" role="radio" aria-checked=${value === m} class=${'mask-' + m}
-      title=${allowed.includes(m) ? maskTitles[m] : hint[m] || 'Недоступно для этого правила'} disabled=${disabled || !allowed.includes(m)}
-      onClick=${() => onChange(m)}>${maskLabels[m]}</button>`)}
-    ${value == null && mixed && html`<span class="mixed-note" title="Правила группы маскируют по-разному">${mixedLabel(mixed, maskLabels)}</span>`}
-  </div>`
 }
 
 // uniform is the value every rule of a group shares, or null when they differ.
