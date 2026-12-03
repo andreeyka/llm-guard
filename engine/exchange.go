@@ -30,9 +30,9 @@ const (
 	OpenAIResponses Format = "openai-responses"
 	Claude          Format = "claude"
 	Gemini          Format = "gemini"
-	// JSON is a JSON object without a model protocol (telemetry, cloud
-	// tasks): every string value is read by the rules. Its operations are
-	// never restored, so it carries no Generate or Complete.
+	// JSON is a JSON object or array without a model protocol (telemetry,
+	// cloud tasks): every string value is read by the rules. Its operations
+	// are never restored, so it carries no Generate or Complete.
 	JSON Format = "json"
 )
 

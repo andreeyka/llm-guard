@@ -302,7 +302,13 @@ func (a *Addon) Request(f *proxy.Flow) {
 		fl.original = body
 	}
 	var meta inputMeta
-	if json.Unmarshal(body, &meta) != nil {
+	if fl.endpoint.Format == engine.JSON {
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') || !json.Valid(body) {
+			a.unsupported(f, "invalid_json")
+			return
+		}
+	} else if json.Unmarshal(body, &meta) != nil {
 		a.unsupported(f, "invalid_json")
 		return
 	}

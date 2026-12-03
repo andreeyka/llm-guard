@@ -18,6 +18,7 @@ type RedactResult struct {
 }
 type RequestDocument struct {
 	Body   []byte
+	root   any
 	object *jsonObject
 }
 
@@ -26,18 +27,38 @@ func PrepareRequestDocument(body []byte) (RequestDocument, error) {
 	if err != nil {
 		return RequestDocument{}, err
 	}
-	object, ok := root.(*jsonObject)
-	if !ok {
+	switch v := root.(type) {
+	case *jsonObject:
+		return RequestDocument{Body: body, root: v, object: v}, nil
+	case *jsonArray:
+		return RequestDocument{Body: body, root: v}, nil
+	default:
 		return RequestDocument{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
 	}
-	return RequestDocument{Body: body, object: object}, nil
 }
+
+// IsObject reports whether the parsed JSON document has an object root.
+func (d RequestDocument) IsObject() bool { return d.object != nil }
 
 // RedactFields passes every field the wire format exposes to the model to
 // visit, in wire order, and collects the edits it returns.
 func (d RequestDocument) RedactFields(format domain.WireFormat, visit FieldVisitor) (RedactResult, error) {
 	r := &redaction{visit: visit, format: format}
-	r.payload(d.object, "")
+	if format == domain.WireFormatJSON {
+		switch v := d.root.(type) {
+		case *jsonObject:
+			r.document(v.fields)
+		case *jsonArray:
+			r.documentArray(v)
+		default:
+			return RedactResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+	} else {
+		if d.object == nil {
+			return RedactResult{}, &domain.Error{Code: domain.ErrorCodeInvalidInput}
+		}
+		r.payload(d.object, "")
+	}
 	if r.err != nil {
 		return RedactResult{}, r.err
 	}
@@ -337,6 +358,19 @@ func (r *redaction) document(m map[string]any) bool {
 		}); err != nil && r.err == nil {
 			r.err = err
 		}
+	}
+	return changed
+}
+
+// documentArray reads a JSON array without a model protocol: every string
+// value is user data, read in wire order. Nested object keys are not data.
+func (r *redaction) documentArray(a *jsonArray) bool {
+	changed := false
+	if err := visitStrings(a, func(n *jsonString) error {
+		changed = r.text(n, n.location.pointer()) || changed
+		return r.err
+	}); err != nil && r.err == nil {
+		r.err = err
 	}
 	return changed
 }

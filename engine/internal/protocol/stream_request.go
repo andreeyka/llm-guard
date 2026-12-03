@@ -7,6 +7,9 @@ const MaxTextStreamChannels = 256
 // MaskedStreamSupport reports whether reversible streaming is supported and
 // whether the request needs the format's tool or reasoning events.
 func (d RequestDocument) MaskedStreamSupport(format domain.WireFormat) (supported, extended bool) {
+	if d.object == nil {
+		return false, false
+	}
 	if format == domain.WireFormatOpenAIResponses {
 		return responsesStreamSupport(d.object)
 	}

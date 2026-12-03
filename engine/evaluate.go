@@ -337,7 +337,7 @@ func (ev evaluation) document(d Document, endpoint string) (input, *Fault) {
 		return input{}, fault(CodeBodyLimit, StageEvaluate)
 	}
 	doc, err := protocol.PrepareRequestDocument(d.Body)
-	if err != nil {
+	if err != nil || (d.Format != JSON && !doc.IsObject()) {
 		return input{}, &Fault{Code: CodeUnsupported, Stage: StageEvaluate, Reason: "invalid_document"}
 	}
 	return input{doc: &doc, format: d.Format, op: d.Operation, endpoint: endpoint}, nil
