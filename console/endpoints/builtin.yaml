@@ -100,6 +100,39 @@ endpoints:
   - {id: gemini-openai-chat, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', format: openai-chat}
   - {id: gemini-batch-generate, url: 'https://generativelanguage.googleapis.com/v1beta/models/*:batchGenerateContent', support: files}
   - {id: gemini-upload, url: 'https://generativelanguage.googleapis.com/upload/v1beta/files', support: files}
+  # Google Antigravity (AGY / Cloud Code v1internal): prod, daily and sandbox hosts.
+  # Generation and token counting wrap Gemini payloads in request/response envelopes;
+  # metrics, client events and onboarding/settings calls are JSON documents.
+  - {id: antigravity-generate, url: 'https://cloudcode-pa.googleapis.com/v1internal:generateContent', format: gemini}
+  - {id: antigravity-stream, url: 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
+  - {id: antigravity-count-tokens, url: 'https://cloudcode-pa.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
+  - {id: antigravity-record-metrics, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
+  - {id: antigravity-record-client-event, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-load-code-assist, url: 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
+  - {id: antigravity-onboard-user, url: 'https://cloudcode-pa.googleapis.com/v1internal:onboardUser', format: json, operation: store}
+  - {id: antigravity-fetch-models, url: 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
+  - {id: antigravity-get-user-setting, url: 'https://cloudcode-pa.googleapis.com/v1internal:getCodeAssistGlobalUserSetting', format: json, operation: store}
+  - {id: antigravity-set-user-setting, url: 'https://cloudcode-pa.googleapis.com/v1internal:setCodeAssistGlobalUserSetting', format: json, operation: store}
+  - {id: antigravity-daily-generate, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent', format: gemini}
+  - {id: antigravity-daily-stream, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
+  - {id: antigravity-daily-count-tokens, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
+  - {id: antigravity-daily-record-metrics, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
+  - {id: antigravity-daily-record-client-event, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-daily-load-code-assist, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
+  - {id: antigravity-daily-onboard-user, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser', format: json, operation: store}
+  - {id: antigravity-daily-fetch-models, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
+  - {id: antigravity-daily-get-user-setting, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:getCodeAssistGlobalUserSetting', format: json, operation: store}
+  - {id: antigravity-daily-set-user-setting, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:setCodeAssistGlobalUserSetting', format: json, operation: store}
+  - {id: antigravity-sandbox-generate, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:generateContent', format: gemini}
+  - {id: antigravity-sandbox-stream, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
+  - {id: antigravity-sandbox-count-tokens, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
+  - {id: antigravity-sandbox-record-metrics, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
+  - {id: antigravity-sandbox-record-client-event, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-sandbox-load-code-assist, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
+  - {id: antigravity-sandbox-onboard-user, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:onboardUser', format: json, operation: store}
+  - {id: antigravity-sandbox-fetch-models, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
+  - {id: antigravity-sandbox-get-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:getCodeAssistGlobalUserSetting', format: json, operation: store}
+  - {id: antigravity-sandbox-set-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:setCodeAssistGlobalUserSetting', format: json, operation: store}
   # Azure OpenAI
   - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
   - {id: azure-completions, url: 'https://*.openai.azure.com/openai/deployments/*/completions', format: openai-chat, operation: complete}

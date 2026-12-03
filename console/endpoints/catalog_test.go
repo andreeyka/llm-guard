@@ -160,8 +160,12 @@ func TestRegisteredPathNormalization(t *testing.T) {
 		"https://api.deepseek.com/chat/completions/":         "deepseek-chat",
 		"https://API.DEEPSEEK.COM/Chat/Completions":          "deepseek-chat",
 		"https://api.deepseek.com/chat%2Fcompletions":        "deepseek-chat",
-		"https://api.openai.com/v1/responses/":               "openai-responses",
-		"https://api.deepseek.com/chat/completions/extra":    "",
+		"https://api.openai.com/v1/responses/":                                   "openai-responses",
+		"https://api.deepseek.com/chat/completions/extra":                        "",
+		"https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": "antigravity-stream",
+		"https://cloudcode-pa.googleapis.com/V1INTERNAL%3AstreamGenerateContent":       "antigravity-stream",
+		"https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent":         "antigravity-daily-generate",
+		"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:countTokens":     "antigravity-sandbox-count-tokens",
 	} {
 		u, err := url.Parse(address)
 		if err != nil {
@@ -170,6 +174,19 @@ func TestRegisteredPathNormalization(t *testing.T) {
 		e, ok := c.Match(u)
 		if ok != (want != "") || e.ID != want {
 			t.Errorf("%s: %q %v, want %q", address, e.ID, ok, want)
+		}
+	}
+	for _, unknown := range []string{
+		"https://cloudcode-pa.googleapis.com/v1internal:unknownMethod",
+		"https://daily-cloudcode-pa.googleapis.com/v1internal:unknownMethod",
+		"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:unknownMethod",
+	} {
+		u, err := url.Parse(unknown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Match(u); ok || !c.Unregistered(u, "POST") {
+			t.Errorf("%s: want unregistered on provider host", unknown)
 		}
 	}
 }

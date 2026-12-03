@@ -1,0 +1,17 @@
+{
+  "id": "antigravity-daily-get-user-setting",
+  "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:getCodeAssistGlobalUserSetting",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "user": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

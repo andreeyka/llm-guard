@@ -1,0 +1,18 @@
+{
+  "id": "antigravity-sandbox-record-client-event",
+  "url": "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordClientEvent",
+  "format": "json",
+  "operation": "store",
+  "cases": [
+    {
+      "name": "document",
+      "request": {
+        "eventType": "tool_run",
+        "detail": "ada@lab.test"
+      },
+      "response": {
+        "ok": true
+      }
+    }
+  ]
+}

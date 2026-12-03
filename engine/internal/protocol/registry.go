@@ -464,13 +464,15 @@ func requestMemberRegistry() map[domain.WireFormat]shape {
 // geminiRequestMembers lists the top-level members of a Gemini or Vertex AI request in both
 // spellings the JSON mapping of its protocol accepts.
 func geminiRequestMembers() map[string]partHandler {
-	m := map[string]partHandler{"contents": itemsOf("contents"), "tools": toolsOf("tools"), "model": token("model"), "title": stringOf("title")}
+	m := map[string]partHandler{"contents": itemsOf("contents"), "tools": toolsOf("tools"), "model": token("model"), "title": stringOf("title"), "project": identifierOf("project")}
 	for _, names := range [][2]string{
 		{"systemInstruction", "system_instruction"}, {"generationConfig", "generation_config"},
 		{"cachedContent", "cached_content"}, {"labels", "labels"}, {"toolConfig", "tool_config"},
 		{"safetySettings", "safety_settings"}, {"modelArmorConfig", "model_armor_config"},
 		{"content", "content"},
 		{"taskType", "task_type"}, {"outputDimensionality", "output_dimensionality"},
+		{"userAgent", "user_agent"}, {"requestType", "request_type"},
+		{"requestId", "request_id"}, {"sessionId", "session_id"},
 	} {
 		for _, name := range names {
 			switch names[0] {
@@ -478,8 +480,10 @@ func geminiRequestMembers() map[string]partHandler {
 				m[name] = contentItemOf(name)
 			case "generationConfig":
 				m[name] = generationConfigOf(name)
-			case "cachedContent":
+			case "cachedContent", "requestId", "sessionId":
 				m[name] = identifierOf(name)
+			case "userAgent":
+				m[name] = optionString(name)
 			case "labels":
 				m[name] = stringMapOf(name)
 			case "toolConfig":

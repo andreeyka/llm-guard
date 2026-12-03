@@ -7,7 +7,7 @@ import (
 )
 
 func TestShapesNestedProviderCredentialsBlock(t *testing.T) {
-	for _, key := range []string{"generateContentRequest", "generate_content_request"} {
+	for _, key := range []string{"generateContentRequest", "generate_content_request", "request"} {
 		w := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.ProviderCredentials = engine.ProviderCredentialsBlock }))
 		x := w.begin(engine.Gemini, false)
 		body := `{"` + key + `":{"contents":[],"tools":[{"retrieval":{"externalApi":{"apiAuth":{"apiKeyConfig":{"apiKeyString":"nested-secret"}}}}}]}}`

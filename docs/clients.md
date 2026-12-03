@@ -54,6 +54,20 @@ claude
 
 `NODE_EXTRA_CA_CERTS` **добавляет** CA к системным, а не заменяет их.
 
+### Antigravity (AGY)
+
+```bash
+export NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem
+export SSL_CERT_FILE=~/ca-bundle.pem   # если используется нативный Go/OpenSSL-клиент
+agy
+```
+
+Прокси распознаёт все три бэкенда Cloud Code / Antigravity (`cloudcode-pa.googleapis.com`,
+`daily-cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`) по путям
+`/v1internal:*`, а также Gemini API и Vertex AI. Для Antigravity IDE (Electron/Node.js)
+прокси и CA задаются теми же переменными `HTTPS_PROXY` и `NODE_EXTRA_CA_CERTS`
+(или настройками `http.proxy` в IDE).
+
 ## Постоянная настройка
 
 Глобальный `HTTPS_PROXY` в `~/.bashrc` отправит через прокси вообще всё:
@@ -64,6 +78,7 @@ claude
 LLM_GUARD_PROXY='https://guard:<ключ прокси>@<IP>:8080'
 alias codex-guard='HTTPS_PROXY=$LLM_GUARD_PROXY CODEX_CA_CERTIFICATE=~/llm-guard-ca.pem codex'
 alias claude-guard='HTTPS_PROXY=$LLM_GUARD_PROXY NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude'
+alias agy-guard='HTTPS_PROXY=$LLM_GUARD_PROXY NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem agy'
 ```
 
 Затем запускайте `codex-guard` или `claude-guard`, а обычные `codex`
