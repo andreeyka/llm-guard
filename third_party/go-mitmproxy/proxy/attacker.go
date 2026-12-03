@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -579,12 +580,23 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	})
 
 	delivery := &deliveryWriter{ResponseWriter: res}
-	reply := func(response *Response, body io.Reader) {
+	reply := func(response *Response, body io.Reader, announced []string, lateTrailers func() http.Header) {
 		if response.Header != nil {
 			for key, value := range response.Header {
 				for _, v := range value {
 					res.Header().Add(key, v)
 				}
+			}
+		}
+		if len(announced) > 0 {
+			var missing []string
+			for _, key := range announced {
+				if response.Header == nil || len(response.Header.Values(key)) == 0 {
+					missing = append(missing, key)
+				}
+			}
+			if len(missing) > 0 {
+				res.Header().Add("Trailer", strings.Join(missing, ", "))
 			}
 		}
 		if response.close {
@@ -617,6 +629,20 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			if err := delivery.FlushError(); err != nil {
 				logErr(log, err)
 				panic(http.ErrAbortHandler)
+			}
+		}
+		if lateTrailers != nil {
+			mergeTrailers(&response.Trailer, lateTrailers())
+		}
+		if len(response.Trailer) > 0 {
+			for key, values := range response.Trailer {
+				if len(values) == 0 {
+					continue
+				}
+				tk := http.TrailerPrefix + http.CanonicalHeaderKey(key)
+				for _, v := range values {
+					res.Header().Add(tk, v)
+				}
 			}
 		}
 		delivery.complete = true
@@ -653,7 +679,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	for _, addon := range proxy.Addons {
 		addon.Requestheaders(f)
 		if f.Response != nil {
-			reply(f.Response, nil)
+			reply(f.Response, nil, nil, nil)
 			return
 		}
 	}
@@ -688,7 +714,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			for _, addon := range proxy.Addons {
 				addon.Request(f)
 				if f.Response != nil {
-					reply(f.Response, nil)
+					reply(f.Response, nil, nil, nil)
 					return
 				}
 			}
@@ -699,7 +725,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 	for _, addon := range proxy.Addons {
 		reqBody = addon.StreamRequestModifier(f, reqBody)
 		if f.Response != nil {
-			reply(f.Response, nil)
+			reply(f.Response, nil, nil, nil)
 			return
 		}
 	}
@@ -782,17 +808,27 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 
 	defer proxyRes.Body.Close()
 
-	f.Response = &Response{
+	var announcedTrailers []string
+	if len(proxyRes.Trailer) > 0 {
+		announcedTrailers = make([]string, 0, len(proxyRes.Trailer))
+		for k := range proxyRes.Trailer {
+			announcedTrailers = append(announcedTrailers, http.CanonicalHeaderKey(k))
+		}
+		slices.Sort(announcedTrailers)
+	}
+	upstreamResp := &Response{
 		StatusCode: proxyRes.StatusCode,
 		Header:     proxyRes.Header,
+		Trailer:    proxyRes.Trailer.Clone(),
 		close:      proxyRes.Close,
 	}
+	f.Response = upstreamResp
 
 	// trigger addon event Responseheaders
 	for _, addon := range proxy.Addons {
 		addon.Responseheaders(f)
 		if f.Response.Body != nil {
-			reply(f.Response, nil)
+			reply(f.Response, nil, nil, nil)
 			return
 		}
 	}
@@ -819,6 +855,7 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 			f.Stream = true
 		} else {
 			f.Response.Body = resBuf
+			mergeTrailers(&f.Response.Trailer, proxyRes.Trailer)
 
 			// trigger addon event Response
 			for _, addon := range proxy.Addons {
@@ -831,7 +868,30 @@ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
 		resBody = addon.StreamResponseModifier(f, resBody)
 	}
 
-	reply(f.Response, resBody)
+	var lateTrailers func() http.Header
+	var announced []string
+	if f.Response == upstreamResp {
+		announced = announcedTrailers
+		if f.Stream {
+			lateTrailers = func() http.Header { return proxyRes.Trailer }
+		}
+	}
+	reply(f.Response, resBody, announced, lateTrailers)
+}
+
+func mergeTrailers(dst *http.Header, src http.Header) {
+	for k, vv := range src {
+		if len(vv) == 0 {
+			continue
+		}
+		if *dst == nil {
+			*dst = make(http.Header, len(src))
+		}
+		ck := http.CanonicalHeaderKey(k)
+		if len((*dst)[ck]) == 0 {
+			(*dst)[ck] = append([]string(nil), vv...)
+		}
+	}
 }
 
 func copyResponseStream(res http.ResponseWriter, r io.Reader) error {

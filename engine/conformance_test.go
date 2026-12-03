@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -83,9 +84,10 @@ func TestConformance(t *testing.T) {
 		{"attempt_identity", "Events preserve host AttemptID across one lifecycle; never derive attempts from trace or event order", attemptIdentity},
 		{"typed_diagnostics", "Editor and compile faults carry sanitized Code/Field/Rule/File/Detail/Message; absent locators stay absent", typedDiagnostics},
 		{"control_policy_revision", "Control exposes only the source snapshot bound to the successfully compiled policy revision, never a failed reload candidate", controlPolicyRevision},
+		{"json_array_document", "WireFormatJSON masks top-level JSON arrays in store operations while refusing primitives and refusing arrays for LLM formats", jsonArrayDocument},
 	}
-	if len(cases) != 63 {
-		t.Fatalf("conformance table has %d scenarios, want 63", len(cases))
+	if len(cases) != 64 {
+		t.Fatalf("conformance table has %d scenarios, want 64", len(cases))
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1796,5 +1798,100 @@ func providerCredentials(t *testing.T) {
 	block.mask(clean, engine.Claude, `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)
 	if _, err := engine.Compile(bg, engine.PolicySpec{Budget: engine.DefaultBudget(), ProviderCredentials: "ask"}); err == nil {
 		t.Fatal("unknown provider_credentials policy compiled")
+	}
+}
+
+func jsonArrayDocument(t *testing.T) {
+	body := `[{"message":"mail ` + email + `","tags":["` + email + `"]}]`
+
+	// MaskMode: masks strings in array, returns valid JSON array, response passes through unrestored.
+	w := newWorld(t)
+	br := w.eng.Begin(bg, engine.BeginRequest{
+		Scope:      engine.Scope{Tenant: "t", Client: "c"},
+		Format:     engine.JSON,
+		Operation:  engine.Store,
+		EndpointID: "datadog-logs",
+	})
+	if br.Fault != nil {
+		t.Fatalf("Begin(json/store): %+v", br.Fault)
+	}
+	res := br.Exchange.Mask(bg, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: []byte(body)})
+	if res.Fault != nil || res.Action != engine.ForwardProtected || !res.Changed || !res.Coverage.Complete {
+		t.Fatalf("Mask(json array): %+v", res)
+	}
+	if strings.Contains(string(res.Body), email) {
+		t.Fatalf("masked array still contains email: %s", res.Body)
+	}
+	var parsed []map[string]any
+	if err := json.Unmarshal(res.Body, &parsed); err != nil || len(parsed) != 1 {
+		t.Fatalf("masked body is not a valid JSON array: %v (%s)", err, res.Body)
+	}
+	ev := w.sink.last(t, engine.EventRequest)
+	seenPaths := map[string]bool{}
+	for _, f := range ev.Findings {
+		seenPaths[f.Path] = true
+	}
+	if len(seenPaths) != 2 || !seenPaths["/0/message"] || !seenPaths["/0/tags/0"] {
+		t.Fatalf("finding paths = %v, want /0/message and /0/tags/0", seenPaths)
+	}
+	rr := br.Exchange.Restore(bg, engine.ResponseInfo{Format: engine.JSON, StatusCode: 200, Framing: engine.JSONDocument, MediaType: "application/json"}, []byte(`{"ok":true}`))
+	if rr.Fault != nil || rr.Action != engine.Deliver || rr.Changed {
+		t.Fatalf("Restore(json/store): %+v", rr)
+	}
+	br.Exchange.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
+
+	// Empty array is clean.
+	emptyEx := w.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.JSON, Operation: engine.Store, EndpointID: "datadog-logs"}).Exchange
+	emptyRes := emptyEx.Mask(bg, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: []byte(`[]`)})
+	if emptyRes.Fault != nil || emptyRes.Action != engine.ForwardProtected || emptyRes.Changed || !emptyRes.Coverage.Complete {
+		t.Fatalf("Mask([]): %+v", emptyRes)
+	}
+	emptyEx.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
+
+	// RedactMode & ObserveMode.
+	for _, mode := range []engine.Mode{engine.RedactMode, engine.ObserveMode} {
+		wm := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Mode = mode }))
+		ex := wm.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.JSON, Operation: engine.Store, EndpointID: "datadog-logs"}).Exchange
+		r := ex.Mask(bg, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: []byte(body)})
+		if mode == engine.RedactMode {
+			if r.Fault != nil || r.Action != engine.ForwardProtected || !r.Changed || strings.Contains(string(r.Body), email) {
+				t.Fatalf("redact array: %+v (%s)", r, r.Body)
+			}
+		} else {
+			if r.Fault != nil || r.Action != engine.ForwardObserved || r.Changed || r.Coverage.FieldsProtected != 0 {
+				t.Fatalf("observe array: %+v", r)
+			}
+		}
+		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
+	}
+
+	// Malformed JSON and primitives under engine.JSON stay CodeUnsupported + invalid_json.
+	for _, bad := range []string{`[`, `"` + email + `"`, `42`, `null`} {
+		ex := w.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.JSON, Operation: engine.Store, EndpointID: "datadog-logs"}).Exchange
+		r := ex.Mask(bg, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: []byte(bad)})
+		if r.Action != engine.Reject || r.Fault == nil || r.Fault.Code != engine.CodeUnsupported || r.Fault.Reason != "invalid_json" {
+			t.Fatalf("bad JSON %q: %+v", bad, r)
+		}
+		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected})
+	}
+
+	// Top-level arrays are refused for all LLM formats and for EvaluatePrivateCopy.
+	for _, format := range []engine.Format{engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini} {
+		ex := w.begin(format, false)
+		r := ex.Mask(bg, doc(format, `[{"role":"user","content":"hi"}]`))
+		if r.Action != engine.Reject || r.Fault == nil || r.Fault.Code != engine.CodeUnsupported {
+			t.Fatalf("LLM format %s accepted array: %+v", format, r)
+		}
+		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected})
+	}
+	pc := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{
+		Kind: engine.EvaluatePrivateCopy,
+		PrivateCopy: &engine.PrivateCopyRequest{
+			Document:   engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`["hi"]`)},
+			EndpointID: "openai-chat",
+		},
+	})
+	if pc.Fault == nil || pc.Fault.Code != engine.CodeUnsupported {
+		t.Fatalf("EvaluatePrivateCopy(openai-chat, array): %+v", pc)
 	}
 }

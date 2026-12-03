@@ -220,8 +220,8 @@ const (
 	WireFormatClaude          WireFormat = "claude"
 	WireFormatGemini          WireFormat = "gemini"
 	WireFormatGeminiCLI       WireFormat = "gemini-cli"
-	// WireFormatJSON is any JSON object whose every string value is user
-	// data: telemetry, cloud tasks and other operations without a model
+	// WireFormatJSON is any JSON object or array whose every string value is
+	// user data: telemetry, cloud tasks and other operations without a model
 	// protocol of their own.
 	WireFormatJSON WireFormat = "json"
 )

@@ -97,6 +97,7 @@ func (req *Request) UnmarshalJSON(data []byte) error {
 type Response struct {
 	StatusCode int         `json:"statusCode"`
 	Header     http.Header `json:"header"`
+	Trailer    http.Header `json:"trailer,omitempty"`
 	Body       []byte      `json:"-"`
 	BodyReader io.Reader
 

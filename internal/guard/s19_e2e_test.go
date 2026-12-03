@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -64,5 +65,52 @@ func TestCodexRecordAndOTLP(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(reply.String(), `"reason":"unsupported_media_type"`) || len(provider.received()) != before {
 		t.Fatalf("protobuf OTLP: %d %s, provider read %d", res.StatusCode, reply.String(), len(provider.received())-before)
+	}
+}
+
+func TestJSONArrayStoreThroughProxy(t *testing.T) {
+	provider := newEchoCompletions(t)
+	cfg, err := config.Read(strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	entries := "endpoints:\n" +
+		"  - {id: local-logs, url: '" + provider.URL + "/api/v2/logs', format: json, operation: store}\n"
+	if err := os.WriteFile(filepath.Join(dir, "local.yaml"), []byte(entries), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := withEndpoints(t, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAddon(t, cfg, m, Services{State: memoryStore(t, nil)})
+	addr := startGuardProxy(t, a, a.cfg.MaxBodyBytes)
+
+	// Top-level JSON array is masked and delivered as a valid JSON array.
+	payload := `[{"error":"mail ` + canaryEmail + `","nested":["ok","` + canaryEmail + `"]}]`
+	status, reply := postThroughProxy(t, addr, provider.URL+"/api/v2/logs", []byte(payload))
+	got := provider.received()
+	if status != 200 || len(got) != 1 || strings.Contains(got[0], canaryEmail) {
+		t.Fatalf("array mask: %d %s, provider=%q", status, reply, got)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal([]byte(got[0]), &decoded); err != nil || len(decoded) != 1 {
+		t.Fatalf("upstream did not receive valid JSON array: %v (%s)", err, got[0])
+	}
+
+	// Empty array passes clean.
+	status, reply = postThroughProxy(t, addr, provider.URL+"/api/v2/logs", []byte(`[]`))
+	if status != 200 || len(provider.received()) != 2 || provider.received()[1] != `[]` {
+		t.Fatalf("empty array: %d %s, provider=%q", status, reply, provider.received())
+	}
+
+	// Malformed JSON and top-level primitives are refused before reaching upstream.
+	before := len(provider.received())
+	for _, bad := range []string{`[{`, `"` + canaryEmail + `"`, `42`} {
+		status, reply = postThroughProxy(t, addr, provider.URL+"/api/v2/logs", []byte(bad))
+		if status != http.StatusUnprocessableEntity || !strings.Contains(string(reply), `"reason":"invalid_json"`) || len(provider.received()) != before {
+			t.Fatalf("bad body %q: %d %s, provider count=%d", bad, status, reply, len(provider.received())-before)
+		}
 	}
 }
