@@ -1,7 +1,7 @@
 // Shared helpers: routing, data loading, formatting and small UI primitives.
 import { html, useEffect, useRef, useState } from './vendor/preact-htm.js'
 
-import { apiGet, apiMutate, setActorLabel, ApiError, HTTPError, LOCKED, can } from './transport.js'
+import { apiGet, apiMutate, ApiError, HTTPError, LOCKED, can } from './transport.js'
 export { html, apiGet, apiMutate, ApiError, HTTPError, LOCKED, can }
 
 // Routes live in the hash: #/section/id/tab/detail?filters.
@@ -71,43 +71,12 @@ export function useDebounced(value, ms = 300) {
   return v
 }
 
-// useNow ticks every period so countdowns stay live.
-export function useNow(period = 1000, active = true) {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    if (!active) return
-    const t = setInterval(() => setNow(Date.now()), period)
-    return () => clearInterval(t)
-  }, [period, active])
-  return now
-}
-
 export function stored(name, fallback) {
   try { return localStorage.getItem(name) ?? fallback } catch { return fallback }
 }
 export function store(name, value) {
   try { localStorage.setItem(name, value) } catch { /* private mode */ }
 }
-
-const actorKey = 'llm-guard:actor'
-let unsavedActor = null
-export function getActor() {
-  return unsavedActor ?? stored(actorKey, null)
-}
-export function cleanActor(value) {
-  // Go's unicode.IsPrint accepts letters, marks, numbers, punctuation, symbols and ASCII space.
-  return [...value.trim().replace(/[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/gu, '')].slice(0, 64).join('').trim()
-}
-export function setActor(value) {
-  const actor = cleanActor(value)
-  try {
-    localStorage.setItem(actorKey, actor)
-    unsavedActor = null
-  } catch {
-    unsavedActor = actor
-  }
-}
-setActorLabel(() => cleanActor(getActor() || ''))
 
 // --- Formatting -----------------------------------------------------------------
 
@@ -158,16 +127,6 @@ export function formatStamp(iso) {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) || d.getFullYear() < 2000 ? '—' : stampFmt.format(d)
 }
-// formatLeft renders the time until an RFC3339 instant: "14:59", "2 ч 05 мин".
-export function formatLeft(iso, now = Date.now()) {
-  const ms = Date.parse(iso) - now
-  if (!Number.isFinite(ms)) return ''
-  if (ms <= 0) return 'истекает'
-  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60)
-  if (h >= 24) return Math.floor(h / 24) + ' дн. ' + (h % 24) + ' ч'
-  if (h > 0) return h + ' ч ' + String(m).padStart(2, '0') + ' мин'
-  return m + ':' + String(s % 60).padStart(2, '0')
-}
 
 const statuses = {
   clean: ['Проверено', 'ok'], observed: ['Совпадение', 'info'], masked: ['Замаскировано', 'accent'],
@@ -191,23 +150,15 @@ export function Status({ status, partial }) {
 
 // --- Policy vocabulary ------------------------------------------------------------
 
-export const modes = {
-  mask: { label: 'Mask', tone: 'mask' },
-  redact: { label: 'Redact', tone: 'redact' },
-  observe: { label: 'Observe', tone: 'observe' },
-}
-export const modeLabel = mode => modes[mode]?.label || mode || '—'
-export const modeTone = mode => modes[mode]?.tone || 'muted'
-export const actionLabels = { enforce: 'Enforce', observe: 'Observe', disabled: 'Off' }
+export const actionLabels = { enforce: 'Маскировать', observe: 'Наблюдать', disabled: 'Выкл' }
 export const actionTitles = { enforce: 'Маскирует', observe: 'Только наблюдение', disabled: 'Выключено' }
 export const maskModes = ['token', 'alias', 'redact']
-export const maskLabels = { token: 'Token', alias: 'Alias', redact: 'Redact' }
+export const maskLabels = { token: 'Маркер', alias: 'Псевдоним', redact: 'Затереть' }
 export const maskTitles = {
   token: 'Обратимый маркер [dlp:тип:id], восстанавливается в ответе',
   alias: 'Правдоподобное значение того же вида, восстанавливается в ответе',
   redact: 'Имя типа без восстановления: значение не возвращается',
 }
-export const ttlOptions = [[0, 'Постоянно'], [900, '15 мин'], [3600, '1 час'], [28800, '8 часов'], [86400, '24 часа']]
 export const categoryLabels = { SECRETS: 'Секреты', PII: 'PII', MIXED: 'Смешанная' }
 export const tierLabels = { structured: 'structured', vendor: 'vendor', contextual: 'contextual', generic: 'generic' }
 
@@ -239,11 +190,6 @@ export function ErrorNotice({ error }) {
     ${e.conflict && html`<span class="small block">Кто-то изменил политику. Обновите данные и повторите.</span>`}</div>`
 }
 
-export function ReasonField({ value, onChange, label = 'Причина (в журнал аудита)', placeholder = 'Необязательно' }) {
-  return html`<label class="field"><span class="field-label">${label}</span>
-    <input type="text" placeholder=${placeholder} value=${value} maxLength="500" onInput=${e => onChange(e.currentTarget.value)}/></label>`
-}
-
 // Segmented is a single-choice button group. Options are [value, label,
 // tone, title]; label names the group for assistive technology.
 export function Segmented({ value, options, onChange, disabled, label, labelledBy, small }) {
@@ -253,7 +199,7 @@ export function Segmented({ value, options, onChange, disabled, label, labelledB
   </div>`
 }
 
-// mixedLabel describes a group whose rules disagree: "16/19 Enforce".
+// mixedLabel describes a group whose rules disagree.
 const mixedLabel = (counts, labels) => Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${labels[k]} ${n}`).join(' · ')
 
 export function Toggle({ checked, onChange, disabled, label, title }) {
@@ -261,8 +207,7 @@ export function Toggle({ checked, onChange, disabled, label, title }) {
     class=${'switch' + (checked ? ' on' : '')} disabled=${disabled} onClick=${() => onChange(!checked)}><span class="knob"></span></button>`
 }
 
-// TriSwitch is the Enforce / Observe / Off action control. A null value is
-// a mixed group: no option is selected and mixed names the split.
+// TriSwitch is the Маскировать / Наблюдать / Выкл action control.
 export function TriSwitch({ value, onChange, disabled, inherited, mixed, label = 'Действие' }) {
   return html`<div class=${'tri' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
     ${['enforce', 'observe', 'disabled'].map(a => html`<button type="button" role="radio" aria-checked=${value === a}
@@ -271,9 +216,7 @@ export function TriSwitch({ value, onChange, disabled, inherited, mixed, label =
   </div>`
 }
 
-// MaskSwitch is the Token / Alias / Redact mask mode control. allowed lists
-// the modes the rule (or any rule of the group) supports; a null value is
-// a mixed group.
+// MaskSwitch is the Маркер / Псевдоним / Затереть mask mode control.
 export function MaskSwitch({ value, onChange, disabled, inherited, allowed = maskModes, mixed, label = 'Режим маскирования', hint = {} }) {
   return html`<div class=${'tri mask' + (inherited ? ' inherited' : '') + (value == null ? ' mixed' : '')} role="radiogroup" aria-label=${label}>
     ${maskModes.map(m => html`<button type="button" role="radio" aria-checked=${value === m} class=${'mask-' + m}

@@ -9,7 +9,8 @@ export const REVISION = 'llm-guard:revision'
 export const transport = JSON.parse(document.querySelector('meta[name="llm-guard-transport"]').content)
 const meta = { schema: 1, instance_id: transport.instance_id }
 let csrf = '', token = '', capabilities = null, sessionID = '', authRevision = 0, restoring = false
-let policyRevision = 0, effectiveRevision = '', actorLabel = () => ''
+let policyVersion = 0, effectiveVersion = ''
+export const embedded = transport.model === 'S' || parent !== window
 export const model = transport.model === 'S' && parent === window ? 'L' : transport.model
 const cookieLogin = model === 'L' && new URL(location.origin).protocol === 'https:'
 export const canRememberLogin = !cookieLogin && model !== 'S'
@@ -40,10 +41,8 @@ export const can = op => capabilities?.operations?.includes(op) || false
 export const isAuthenticated = () => !!capabilities && (model === 'L' || !!token)
 export let reveal = false
 export function setReveal(value) { reveal = value && scopes().includes('reveal'); dispatchEvent(new Event(UNLOCKED)) }
-// setActorLabel installs the source of note.label (the optional signature).
-export function setActorLabel(fn) { actorLabel = fn }
-export const currentPolicyRevision = () => policyRevision
-export function forget() { writeStoredKey(''); restoring = false; csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; policyRevision = 0; effectiveRevision = ''; authRevision++; dispatchEvent(new Event(LOCKED)) }
+export const currentPolicyVersion = () => policyVersion
+export function forget() { writeStoredKey(''); restoring = false; csrf = ''; token = ''; sessionID = ''; capabilities = null; reveal = false; policyVersion = 0; effectiveVersion = ''; authRevision++; dispatchEvent(new Event(LOCKED)) }
 
 // ApiError is a structured Portal problem: code, message and the locators
 // (field, rule, detail) the server attaches to validation failures.
@@ -58,8 +57,8 @@ export class ApiError extends Error {
 export { ApiError as HTTPError }
 
 // Route kinds: 'read' is a GET; 'query' is a POST evaluation without CAS;
-// 'policy' mutates the PolicyStore with an integer expected_revision; 'journal'
-// mutates journal state with the string effective revision.
+// 'policy' mutates the PolicyStore with an integer expected_version; 'journal'
+// mutates journal state with expected_version.
 const R = (method, path, kind, extra = {}) => ({ method, path, kind, ...extra })
 export const routes = {
   'health.status': R('GET', 'status', 'read'),
@@ -83,13 +82,6 @@ export const routes = {
 
   'policy.get': R('GET', 'policy', 'read'),
   'policy.security_set': R('PUT', 'policy/security', 'policy'),
-  'policy.profile_activate': R('PUT', 'policy/profile', 'policy'),
-  'policy.profile_save': R('POST', 'policy/profiles', 'policy'),
-  'policy.profile_delete': R('DELETE', 'policy/profiles', 'policy'),
-  'policy.routes_set': R('PUT', 'policy/routes', 'policy'),
-  'policy.revisions': R('GET', 'policy/revisions', 'read'),
-  'policy.revision_diff': R('GET', 'policy/revisions/diff', 'read'),
-  'policy.rollback': R('POST', 'policy/rollback', 'policy'),
   'policy.export': R('GET', 'policy/export', 'read'),
   'policy.import': R('POST', 'policy/import', 'policy'),
 
@@ -124,17 +116,18 @@ export const routes = {
   'exceptions.delete': R('DELETE', 'exceptions', 'policy'),
 }
 
-// track remembers the revisions that later mutations compare against.
+// track remembers the versions that later mutations compare against.
 function track(op, data) {
   if (!data || typeof data !== 'object') return
-  let next = policyRevision
+  let next = policyVersion
   if (op === 'health.status') {
-    if (typeof data.revision === 'string') effectiveRevision = data.revision
-    const pr = Number(data.policy_revision)
-    if (data.policy_revision != null && data.policy_revision !== '' && Number.isInteger(pr)) next = pr
-  } else if (op === 'policy.revisions' && Number.isInteger(data.current_revision)) next = data.current_revision
-  else if (Number.isInteger(data.revision) && routes[op]?.kind !== 'journal') next = data.revision
-  if (next !== policyRevision && next >= policyRevision) { policyRevision = next; dispatchEvent(new Event(REVISION)) }
+    if (typeof data.compiled_revision === 'string') effectiveVersion = data.compiled_revision
+    const pv = Number(data.policy_version)
+    if (data.policy_version != null && data.policy_version !== '' && Number.isInteger(pv)) next = pv
+  } else if (Number.isInteger(data.version) && routes[op]?.kind !== 'journal') {
+    next = data.version
+  }
+  if (next !== policyVersion && next >= policyVersion) { policyVersion = next; dispatchEvent(new Event(REVISION)) }
 }
 
 async function wire(path, method = 'GET', query = {}, body, signal, credential = token) {
@@ -172,17 +165,16 @@ export async function apiGet(op, params = {}, signal) {
   return data
 }
 
-// apiMutate calls a POST/PUT/DELETE route. Policy mutations get the last known
-// integer expected_revision and note {label, reason}; `reason` in body moves
-// into the note. Query-only evaluations (preview, check) are sent as given.
+// apiMutate calls a POST/PUT/DELETE route. Policy and journal mutations attach
+// the last known expected_version; query-only evaluations are sent as given.
 export async function apiMutate(op, body = {}, query = {}, signal) {
   const r = route(op)
   if (r.method === 'GET') throw new Error(op + ' не является изменением.')
-  const { reason, ...rest } = body || {}
-  const b = { ...rest }
+  const b = { ...(body || {}) }
   if (r.kind === 'policy' || r.kind === 'journal') {
-    b.note = rest.note || { label: actorLabel() || '', reason: (reason || '').trim() }
-    if (b.expected_revision === undefined) b.expected_revision = r.kind === 'policy' ? policyRevision : effectiveRevision
+    if (b.expected_version === undefined) {
+      b.expected_version = r.kind === 'policy' ? policyVersion : (effectiveVersion || policyVersion)
+    }
   }
   const data = await wire(r.path, r.method, query, b, signal)
   track(op, data)
