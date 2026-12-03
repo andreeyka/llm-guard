@@ -19,7 +19,7 @@ type Exchange struct {
 	Path     string // Request path; the writer drops it unless originals are kept.
 	Endpoint string
 	Format   string
-	Status   string // Proxy outcome: passed, clean, masked, redacted, observed or blocked.
+	Status   string // Proxy outcome: passed, dropped, clean, masked, redacted, observed or blocked.
 	// Reason and Partial report what the host decided on its own: a refusal
 	// before or after masking, or a response it delivered without the engine.
 	// The engine never saw these; its own reason applies when Reason is empty.

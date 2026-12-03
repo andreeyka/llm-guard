@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/policyctl"
+	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -155,3 +157,21 @@ func TestJournalOffClosesOpenJournal(t *testing.T) {
 
 var _ = errors.New
 var _ = pluginapi.RequestInterceptResponse{}
+
+func TestCliproxyRejectsNonMaskTelemetry(t *testing.T) {
+	h := newRealHarness(t, "")
+	ctl := h.p.Controller()
+	if ctl == nil {
+		t.Fatal("no control plane")
+	}
+	if view := ctl.PolicyView(); view.HostCapabilities.SupportsTelemetryPolicy {
+		t.Fatal("cliproxy must report SupportsTelemetryPolicy=false")
+	}
+	for _, mode := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock} {
+		sec := ctl.Current().Security
+		sec.Telemetry = mode
+		if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); !errors.Is(err, console.ErrInvalid) {
+			t.Fatalf("cliproxy SetSecurity(telemetry=%s) = %v, want ErrInvalid", mode, err)
+		}
+	}
+}

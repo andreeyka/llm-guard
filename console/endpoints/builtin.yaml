@@ -43,7 +43,7 @@ endpoints:
   - {id: chatgpt-codex-workspace-messages, url: 'https://chatgpt.com/backend-api/wham/workspace-messages', format: json, operation: store}
   - {id: chatgpt-codex-security-setup, url: 'https://chatgpt.com/backend-api/wham/security-setup', format: json, operation: store}
   - {id: chatgpt-codex-memories, url: 'https://chatgpt.com/backend-api/codex/memories/*', format: json, operation: store}
-  - {id: chatgpt-codex-analytics, url: 'https://chatgpt.com/backend-api/codex/analytics-events/events', format: json, operation: store}
+  - {id: chatgpt-codex-analytics, url: 'https://chatgpt.com/backend-api/codex/analytics-events/events', format: json, operation: store, telemetry: true}
   - {id: chatgpt-codex-connector-history, url: 'https://chatgpt.com/backend-api/connector_openaisupplied_history', format: json, operation: store}
   - {id: chatgpt-codex-agent-identity, url: 'https://chatgpt.com/codex-backend/agent-identity', format: json, operation: store}
   - {id: chatgpt-codex-record, url: 'https://chatgpt.com/backend-api/record', format: json, operation: store}
@@ -59,10 +59,10 @@ endpoints:
   - {id: chatgpt-gov-codex-runtime-action, url: 'https://gov.chatgpt.com/backend-api/runtime/*', format: json, operation: store}
   # Codex usage analytics and its OpenTelemetry export. OTLP accepts both
   # application/json and binary OTLP v1 protobuf (application/x-protobuf).
-  - {id: chatgpt-codex-turn-costs, url: 'https://api.chatgpt.com/v1/analytics/codex/turn-costs', format: json, operation: store}
-  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: otlp-metrics, operation: store}
-  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: otlp-traces, operation: store}
-  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: otlp-logs, operation: store}
+  - {id: chatgpt-codex-turn-costs, url: 'https://api.chatgpt.com/v1/analytics/codex/turn-costs', format: json, operation: store, telemetry: true}
+  - {id: chatgpt-codex-otlp-metrics, url: 'https://ab.chatgpt.com/otlp/v1/metrics', format: otlp-metrics, operation: store, telemetry: true}
+  - {id: chatgpt-codex-otlp-traces, url: 'https://ab.chatgpt.com/otlp/v1/traces', format: otlp-traces, operation: store, telemetry: true}
+  - {id: chatgpt-codex-otlp-logs, url: 'https://ab.chatgpt.com/otlp/v1/logs', format: otlp-logs, operation: store, telemetry: true}
   # Anthropic
   - {id: anthropic-messages, url: 'https://api.anthropic.com/v1/messages', format: claude}
   - {id: anthropic-count-tokens, url: 'https://api.anthropic.com/v1/messages/count_tokens', format: claude, operation: count_tokens}
@@ -71,13 +71,13 @@ endpoints:
   # Claude Code telemetry, feature flags, metrics and feedback: masked as
   # JSON documents (every string value read), so Claude Code keeps working
   # and no secret in an event leaves.
-  - {id: anthropic-event-logging, url: 'https://api.anthropic.com/api/event_logging/batch', format: json, operation: store}
-  - {id: anthropic-event-logging-v2, url: 'https://api.anthropic.com/api/event_logging/v2/batch', format: json, operation: store}
+  - {id: anthropic-event-logging, url: 'https://api.anthropic.com/api/event_logging/batch', format: json, operation: store, telemetry: true}
+  - {id: anthropic-event-logging-v2, url: 'https://api.anthropic.com/api/event_logging/v2/batch', format: json, operation: store, telemetry: true}
   - {id: anthropic-feature-flags, url: 'https://api.anthropic.com/api/eval/*', format: json, operation: store}
   - {id: anthropic-feature-flags-authed, url: 'https://api.anthropic.com/api/eval-authed/*', format: json, operation: store}
-  - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store}
-  - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store}
-  - {id: anthropic-statsig, url: 'https://statsig.anthropic.com/v1/*', format: json, operation: store}
+  - {id: anthropic-claude-code-metrics, url: 'https://api.anthropic.com/api/claude_code/metrics', format: json, operation: store, telemetry: true}
+  - {id: anthropic-claude-code-feedback, url: 'https://api.anthropic.com/api/claude_cli_feedback', format: json, operation: store, telemetry: true}
+  - {id: anthropic-statsig, url: 'https://statsig.anthropic.com/v1/*', format: json, operation: store, telemetry: true}
   # Other Claude Code calls with a body (sign-in, account and organization
   # settings, onboarding, consents): JSON documents as well.
   - {id: anthropic-claude-code-api-key, url: 'https://api.anthropic.com/api/oauth/claude_cli/create_api_key', format: json, operation: store}
@@ -105,8 +105,8 @@ endpoints:
   - {id: antigravity-generate, url: 'https://cloudcode-pa.googleapis.com/v1internal:generateContent', format: gemini}
   - {id: antigravity-stream, url: 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
   - {id: antigravity-count-tokens, url: 'https://cloudcode-pa.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
-  - {id: antigravity-record-metrics, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
-  - {id: antigravity-record-client-event, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-record-metrics, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store, telemetry: true}
+  - {id: antigravity-record-client-event, url: 'https://cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store, telemetry: true}
   - {id: antigravity-load-code-assist, url: 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
   - {id: antigravity-onboard-user, url: 'https://cloudcode-pa.googleapis.com/v1internal:onboardUser', format: json, operation: store}
   - {id: antigravity-fetch-models, url: 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
@@ -115,8 +115,8 @@ endpoints:
   - {id: antigravity-daily-generate, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent', format: gemini}
   - {id: antigravity-daily-stream, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
   - {id: antigravity-daily-count-tokens, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
-  - {id: antigravity-daily-record-metrics, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
-  - {id: antigravity-daily-record-client-event, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-daily-record-metrics, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store, telemetry: true}
+  - {id: antigravity-daily-record-client-event, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:recordClientEvent', format: json, operation: store, telemetry: true}
   - {id: antigravity-daily-load-code-assist, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
   - {id: antigravity-daily-onboard-user, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser', format: json, operation: store}
   - {id: antigravity-daily-fetch-models, url: 'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
@@ -125,20 +125,20 @@ endpoints:
   - {id: antigravity-sandbox-generate, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:generateContent', format: gemini}
   - {id: antigravity-sandbox-stream, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:streamGenerateContent', format: gemini, stream: true}
   - {id: antigravity-sandbox-count-tokens, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:countTokens', format: gemini, operation: count_tokens}
-  - {id: antigravity-sandbox-record-metrics, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store}
-  - {id: antigravity-sandbox-record-client-event, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordClientEvent', format: json, operation: store}
+  - {id: antigravity-sandbox-record-metrics, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordCodeAssistMetrics', format: json, operation: store, telemetry: true}
+  - {id: antigravity-sandbox-record-client-event, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:recordClientEvent', format: json, operation: store, telemetry: true}
   - {id: antigravity-sandbox-load-code-assist, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist', format: json, operation: store}
   - {id: antigravity-sandbox-onboard-user, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:onboardUser', format: json, operation: store}
   - {id: antigravity-sandbox-fetch-models, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels', format: json, operation: store}
   - {id: antigravity-sandbox-get-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:getCodeAssistGlobalUserSetting', format: json, operation: store}
   - {id: antigravity-sandbox-set-user-setting, url: 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:setCodeAssistGlobalUserSetting', format: json, operation: store}
   # Google Cloud Telemetry (OTLP/HTTP and unary OTLP/gRPC)
-  - {id: google-telemetry-otlp-traces, url: 'https://telemetry.googleapis.com/v1/traces', format: otlp-traces, operation: store}
-  - {id: google-telemetry-otlp-metrics, url: 'https://telemetry.googleapis.com/v1/metrics', format: otlp-metrics, operation: store}
-  - {id: google-telemetry-otlp-logs, url: 'https://telemetry.googleapis.com/v1/logs', format: otlp-logs, operation: store}
-  - {id: google-telemetry-grpc-traces, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store}
-  - {id: google-telemetry-grpc-metrics, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store}
-  - {id: google-telemetry-grpc-logs, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store}
+  - {id: google-telemetry-otlp-traces, url: 'https://telemetry.googleapis.com/v1/traces', format: otlp-traces, operation: store, telemetry: true}
+  - {id: google-telemetry-otlp-metrics, url: 'https://telemetry.googleapis.com/v1/metrics', format: otlp-metrics, operation: store, telemetry: true}
+  - {id: google-telemetry-otlp-logs, url: 'https://telemetry.googleapis.com/v1/logs', format: otlp-logs, operation: store, telemetry: true}
+  - {id: google-telemetry-grpc-traces, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store, telemetry: true}
+  - {id: google-telemetry-grpc-metrics, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store, telemetry: true}
+  - {id: google-telemetry-grpc-logs, url: 'https://telemetry.googleapis.com/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store, telemetry: true}
   # Azure OpenAI
   - {id: azure-chat, url: 'https://*.openai.azure.com/openai/deployments/*/chat/completions', format: openai-chat}
   - {id: azure-completions, url: 'https://*.openai.azure.com/openai/deployments/*/completions', format: openai-chat, operation: complete}

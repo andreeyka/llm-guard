@@ -17,21 +17,23 @@
 
 # endpoints:
 #   # Corporate OTLP/HTTP collector (JSON or Protobuf)
-#   - {id: corp-otlp-logs, url: 'https://otel.corp.example:4318/v1/logs', format: otlp-logs, operation: store}
-#   - {id: corp-otlp-metrics, url: 'https://otel.corp.example:4318/v1/metrics', format: otlp-metrics, operation: store}
-#   - {id: corp-otlp-traces, url: 'https://otel.corp.example:4318/v1/traces', format: otlp-traces, operation: store}
+#   - {id: corp-otlp-logs, url: 'https://otel.corp.example:4318/v1/logs', format: otlp-logs, operation: store, telemetry: true}
+#   - {id: corp-otlp-metrics, url: 'https://otel.corp.example:4318/v1/metrics', format: otlp-metrics, operation: store, telemetry: true}
+#   - {id: corp-otlp-traces, url: 'https://otel.corp.example:4318/v1/traces', format: otlp-traces, operation: store, telemetry: true}
 #
 #   # Corporate OTLP/gRPC collector (unary HTTP/2 Protobuf)
-#   - {id: corp-otlp-grpc-logs, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store}
-#   - {id: corp-otlp-grpc-metrics, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store}
-#   - {id: corp-otlp-grpc-traces, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store}
+#   - {id: corp-otlp-grpc-logs, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.logs.v1.LogsService/Export', format: otlp-logs, operation: store, telemetry: true}
+#   - {id: corp-otlp-grpc-metrics, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.metrics.v1.MetricsService/Export', format: otlp-metrics, operation: store, telemetry: true}
+#   - {id: corp-otlp-grpc-traces, url: 'https://otel.corp.example:4317/opentelemetry.proto.collector.trace.v1.TraceService/Export', format: otlp-traces, operation: store, telemetry: true}
 #
 #   # Datadog Logs (JSON array payloads, supported since PR 1)
-#   - {id: datadog-logs-us1, url: 'https://http-intake.logs.datadoghq.com/api/v2/logs', format: json, operation: store}
-#   - {id: datadog-logs-us5, url: 'https://browser-intake-us5-datadoghq.com/api/v2/logs', format: json, operation: store}
+#   - {id: datadog-logs-us1, url: 'https://http-intake.logs.datadoghq.com/api/v2/logs', format: json, operation: store, telemetry: true}
+#   - {id: datadog-logs-us5, url: 'https://browser-intake-us5-datadoghq.com/api/v2/logs', format: json, operation: store, telemetry: true}
 #
-#   # Sentry (envelope framing is not JSON; refused under on_unsupported)
-#   - {id: sentry-envelope, url: 'https://*.ingest.sentry.io/api/*/envelope/', support: unsupported}
+#   # Sentry (envelope framing is not JSON; dropped with 200 OK under telemetry: drop,
+#   # otherwise refused under on_unsupported)
+#   - {id: sentry-envelope, url: 'https://*.ingest.sentry.io/api/*/envelope/', support: unsupported, telemetry: true}
 #
-#   # Google Clearcut (proprietary binary protobuf; refused under on_unsupported)
-#   - {id: google-clearcut, url: 'https://play.googleapis.com/log', support: unsupported}
+#   # Google Clearcut (proprietary binary protobuf; dropped with 200 OK under
+#   # telemetry: drop, otherwise refused under on_unsupported)
+#   - {id: google-clearcut, url: 'https://play.googleapis.com/log', support: unsupported, telemetry: true}

@@ -195,6 +195,10 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		a.unsupported(f, reasonUnregistered)
 	case endpoint.Support == endpoints.SupportFiles:
 		a.fileOperation(f, fl)
+	case endpoint.Telemetry && fl.bundle.Security.Telemetry == config.TelemetryDrop:
+		a.dropTelemetry(f, fl)
+	case endpoint.Telemetry && fl.bundle.Security.Telemetry == config.TelemetryBlock:
+		a.blockTelemetry(f, fl)
 	case !upgrade:
 		return
 	}
@@ -203,7 +207,7 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		// without masking. FlowFinished journals either.
 		return
 	}
-	if unregistered || endpoint.Support == endpoints.SupportFiles {
+	if fl.status != "" {
 		a.finish(f, upgradeDelivery(f))
 		return
 	}
@@ -244,7 +248,7 @@ func (a *Addon) StreamRequestModifier(f *proxy.Flow, r io.Reader) io.Reader {
 		// A request already decided at its headers keeps its reason.
 		a.unsupported(f, "body_limit")
 	}
-	if fl.status == statusBlocked || r == nil || a.journal == nil {
+	if fl.status == statusBlocked || fl.status == statusDropped || r == nil || a.journal == nil {
 		return r
 	}
 	// A body forwarded unread is measured for the journal only as it

@@ -260,6 +260,7 @@ func (s *Store) load(ctx context.Context, q querier, query string, args ...any) 
 	if err := json.Unmarshal([]byte(data), &p); err != nil {
 		return RevisionRecord{}, fmt.Errorf("%w: rev %d: %v", ErrCorrupt, sum.Rev, err)
 	}
+	normalizeLegacySecurity(&p)
 	return RevisionRecord{RevisionSummary: sum, Policy: p}, nil
 }
 
@@ -448,6 +449,7 @@ func DecodeImport(data []byte) (RuntimePolicy, error) {
 		return RuntimePolicy{}, fmt.Errorf("%w: %v", ErrInvalidPolicy, err)
 	}
 	normalize(&p)
+	normalizeLegacySecurity(&p)
 	return p, Validate(p)
 }
 

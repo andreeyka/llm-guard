@@ -72,6 +72,7 @@ bootstrap:                      # seeds an empty policy.db; the console owns the
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
   provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body
+  # telemetry: mask             # mask (default) | drop (local 200 OK sinkhole) | block (HTTP 422 / gRPC error)
 ca_dir: /var/lib/llm-guard/ca
 # One owner per proxy: every request through it continues the history of
 # this client name. Run a proxy per person; never share one trusted_client.

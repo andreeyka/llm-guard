@@ -103,7 +103,7 @@ func wrapUnaryGRPC(payload []byte, compressed bool, enc string) ([]byte, error) 
 func grpcRefusal(reason string) *proxy.Response {
 	status := "3" // INVALID_ARGUMENT
 	switch reason {
-	case engine.CodeProviderCredential, reasonFileOperation, reasonUnregistered:
+	case engine.CodeProviderCredential, reasonFileOperation, reasonUnregistered, reasonTelemetryBlocked:
 		status = "7" // PERMISSION_DENIED
 	case "body_limit":
 		status = "8" // RESOURCE_EXHAUSTED

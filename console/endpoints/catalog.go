@@ -46,6 +46,10 @@ type Entry struct {
 	// a WebSocket session to this operation speaks. Without it an upgrade is
 	// refused (websocket_unsupported) under on_unsupported.
 	WebSocket string `yaml:"websocket,omitempty"`
+	// Telemetry marks provider telemetry/analytics endpoints governed by the
+	// runtime telemetry policy (mask, drop, block). Functional store operations
+	// (conversations, cloud tasks, onboarding, feature flags) leave this false.
+	Telemetry bool `yaml:"telemetry,omitempty"`
 }
 
 // Compatible is a path that AI gateways serve on any host, such as an
@@ -368,6 +372,17 @@ func Load(builtin, extra fs.FS) (*Catalog, error) {
 				}
 				if e.Support != SupportSupported && e.Support != SupportUnsupported && e.Support != SupportFiles {
 					return nil, fmt.Errorf("%s: invalid operation support", e.ID)
+				}
+				if e.Telemetry {
+					if e.Support == SupportFiles {
+						return nil, fmt.Errorf("%s: a files endpoint cannot be marked telemetry", e.ID)
+					}
+					if e.WebSocket != "" {
+						return nil, fmt.Errorf("%s: a websocket endpoint cannot be marked telemetry", e.ID)
+					}
+					if e.Support == SupportSupported && (e.Operation == engine.Generate || e.Operation == engine.Complete) {
+						return nil, fmt.Errorf("%s: a telemetry endpoint cannot be a restored operation (%s)", e.ID, e.Operation)
+					}
 				}
 				r, err := compile(e)
 				if err != nil {
