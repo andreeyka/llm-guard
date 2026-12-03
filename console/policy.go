@@ -477,9 +477,12 @@ type BuilderPreview struct {
 // PlaygroundRequest evaluates a sample against the current catalog. Rules
 // names up to four rules to inspect: each is also run alone, and the
 // playground reports where the catalog shadows or merges it.
+// MaskMode optionally simulates token, alias or redact on rules that
+// support it. An empty value uses the current policy.
 type PlaygroundRequest struct {
 	Meta
 	Sample     string   `json:"sample"`
+	MaskMode   string   `json:"mask_mode,omitempty"`
 	EndpointID string   `json:"endpoint_id,omitempty"`
 	Path       string   `json:"path,omitempty"`
 	Key        string   `json:"key,omitempty"`
@@ -496,7 +499,7 @@ type PlaygroundRule struct {
 }
 
 // CatalogPlayground is a sample run through the current catalog: every
-// finding with its mask under the rule's own mask mode, the masked text the
+// finding with its replacement in the preview, the masked text the
 // provider would receive and the text restored from it.
 type CatalogPlayground struct {
 	Meta
