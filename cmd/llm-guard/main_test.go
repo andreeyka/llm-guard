@@ -160,7 +160,7 @@ func TestCLIPolicyEditRetainsHistory(t *testing.T) {
 	if sent := post(`{"input":"ada@lab.test"}`); !strings.HasPrefix(sent, "[dlp:login:") {
 		t.Fatal("email reached upstream", sent)
 	}
-	rule := `{"schema":1,"instance_id":"local","expected_revision":1,"note":{"reason":"test"},"rule":{"id":"lab_ticket","category":"PII","action":"enforce",` +
+	rule := `{"schema":1,"instance_id":"local","expected_version":1,"rule":{"id":"lab_ticket","category":"PII","action":"enforce",` +
 		`"recipe":{"kind":"token_prefix","entity_type":"asset_id","token_prefix":{"prefixes":["TICKET"],"charset":"digits","min_len":1}}}}`
 	edit, e := http.NewRequest(http.MethodPut, "http://"+admin+"/api/custom-rule", strings.NewReader(rule))
 	if e != nil {
@@ -174,7 +174,7 @@ func TestCLIPolicyEditRetainsHistory(t *testing.T) {
 	}
 	answer, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 200 || !strings.Contains(string(answer), `"revision":2`) {
+	if res.StatusCode != 200 || !strings.Contains(string(answer), `"version":2`) {
 		t.Fatalf("console edit: %d %s", res.StatusCode, answer)
 	}
 	deadline = time.Now().Add(5 * time.Second)
@@ -341,7 +341,7 @@ func TestLocalConsoleRequiresKey(t *testing.T) {
 	h.ServeHTTP(w, r)
 	// Status names both revisions: the policy store one mutations compare
 	// and the engine policy one journal flows record.
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":1`) || !strings.Contains(w.Body.String(), `"policy_revision":1`) ||
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"schema":1`) || !strings.Contains(w.Body.String(), `"policy_version":1`) ||
 		!strings.Contains(w.Body.String(), `"compiled_revision":"`+string(ctl.Current().DefaultPolicy.Revision())+`"`) ||
 		!strings.Contains(w.Body.String(), `"host_kind":"mitmproxy"`) || !strings.Contains(w.Body.String(), `"rule_control":true`) {
 		t.Fatal(w.Code, w.Body.String())

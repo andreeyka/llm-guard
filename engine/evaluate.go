@@ -14,12 +14,11 @@ import (
 	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
-	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
 	"github.com/andreeyka/llm-guard/engine/internal/protocol"
 	"github.com/andreeyka/llm-guard/engine/internal/ruleset"
 )
 
-// EvaluationKind selects exactly one of the five isolated portal operations.
+// EvaluationKind selects exactly one of the three isolated portal operations.
 // Zero is invalid. Evaluation never reloads the engine or publishes/renews history.
 type EvaluationKind uint8
 
@@ -27,8 +26,6 @@ const (
 	EvaluationInvalid EvaluationKind = iota
 	EvaluateReplay
 	EvaluateExamples
-	EvaluateDraft
-	EvaluatePrivateCopy
 	EvaluateEditor
 )
 
@@ -39,13 +36,11 @@ const (
 // CaptureOriginals returns field and snippet text, and with IncludeFindingValues
 // also finding originals. Any other mode returns locations and rules only.
 type EvaluationRequest struct {
-	Kind        EvaluationKind
-	Replay      *ReplayRequest
-	Examples    *ExamplesRequest
-	Draft       *DraftRequest
-	PrivateCopy *PrivateCopyRequest
-	Editor      *EditorRequest
-	Capture     CapturePolicy // Explicit authorization for returned finding values.
+	Kind     EvaluationKind
+	Replay   *ReplayRequest
+	Examples *ExamplesRequest
+	Editor   *EditorRequest
+	Capture  CapturePolicy // Explicit authorization for returned finding values.
 }
 
 // SampleMode distinguishes explicit context from legacy selector-only evaluation.
@@ -102,7 +97,7 @@ type ReplayRequest struct {
 // ExamplesRequest checks supplied positive/negative examples against the primary
 // policy. RuleID optionally narrows results to a rule, without recompiling it.
 // Exactly one of nonempty Cases or Hit is required. Hit derives a journal example
-// with context, so examples remain one of the five top-level operations.
+// with context, so examples remain one of the three top-level operations.
 type ExamplesRequest struct {
 	RuleID string
 	Cases  []ExampleCase
@@ -117,24 +112,6 @@ type ExampleCase struct {
 	Document   Document
 	EndpointID string
 	WantMatch  bool
-	Sample     *FieldSample
-}
-
-// DraftRequest evaluates a separately compiled draft/alone policy over a corpus
-// and compares with the primary current policy. Compile builds Draft beforehand;
-// it need not compile the complete builtin catalog for an alone-rule preview.
-type DraftRequest struct {
-	Draft *Policy
-	Cases []EvaluationCase
-}
-
-// EvaluationCase is one saved request or explicit editor sample. Its input union
-// follows ExampleCase: Document+EndpointID XOR Sample. Draft's Current and Draft
-// evaluate the same input and mode; selector-only results never claim HTTP scope.
-type EvaluationCase struct {
-	ID         string
-	Document   Document
-	EndpointID string
 	Sample     *FieldSample
 }
 
@@ -159,19 +136,6 @@ type HitExampleResult struct {
 	Text      string
 	Hit       Span
 	Field     EvaluationField
-}
-
-// PrivateCopyRequest scans ALL JSON member names and values (including unknown
-// protocol fields) under masking and observe rules, rather than the request
-// masking allowlist. Issued aliases in Snapshot do not count as sensitive input.
-// ContainsOnly returns a boolean without copying. Otherwise a detached body is
-// returned only if no sensitive value was found; sensitive bodies are omitted,
-// not partially redacted. Parse/budget failure refuses, never reports "clean".
-type PrivateCopyRequest struct {
-	Document     Document
-	EndpointID   string
-	Snapshot     StateSnapshot
-	ContainsOnly bool
 }
 
 // EditorRequest validates a complete YAML rule (flags, macros, selectors and
@@ -202,18 +166,6 @@ type ExampleResult struct {
 	Findings        []Finding
 }
 
-// BacktestResult compares current and draft findings for one corpus case.
-type BacktestResult struct {
-	ID             string
-	Current, Draft []FieldEvaluation
-}
-
-// PrivateCopyResult's Contains is meaningful only if EvaluationResult.Accepted.
-type PrivateCopyResult struct {
-	Contains bool
-	Body     CapturedBody
-}
-
 // RegistryEntry describes a named editor template or macro, not a Go heuristic.
 // Group classifies an entry within its registry (a check's value/context/recover
 // role, an entity type's category); Examples list member names where relevant.
@@ -238,18 +190,16 @@ type EditorResult struct {
 }
 
 // EvaluationResult is accepted only with Accepted=true and Fault=nil. Exactly the
-// corresponding result field is populated on success. False Contains/Matched in
+// corresponding result field is populated on success. False Matched in
 // a refused result must never be interpreted as absence of sensitive information.
 type EvaluationResult struct {
-	Accepted    bool
-	Kind        EvaluationKind
-	Replay      *ReplayResult
-	Examples    []ExampleResult
-	HitExample  *HitExampleResult // EvaluateExamples with ExamplesRequest.Hit.
-	Draft       []BacktestResult
-	PrivateCopy *PrivateCopyResult
-	Editor      *EditorResult
-	Fault       *Fault
+	Accepted   bool
+	Kind       EvaluationKind
+	Replay     *ReplayResult
+	Examples   []ExampleResult
+	HitExample *HitExampleResult // EvaluateExamples with ExamplesRequest.Hit.
+	Editor     *EditorResult
+	Fault      *Fault
 }
 
 // Evaluate performs isolated, context/budget-bounded analysis for the portal.
@@ -270,7 +220,7 @@ func (e *Engine) Evaluate(ctx context.Context, p *Policy, r EvaluationRequest) E
 		return refuse(contextFault(StageEvaluate, err))
 	}
 	set := 0
-	for _, present := range []bool{r.Replay != nil, r.Examples != nil, r.Draft != nil, r.PrivateCopy != nil, r.Editor != nil} {
+	for _, present := range []bool{r.Replay != nil, r.Examples != nil, r.Editor != nil} {
 		if present {
 			set++
 		}
@@ -286,10 +236,6 @@ func (e *Engine) Evaluate(ctx context.Context, p *Policy, r EvaluationRequest) E
 		out.Replay, f = ev.replay(*r.Replay)
 	case r.Kind == EvaluateExamples && r.Examples != nil:
 		out.Examples, out.HitExample, f = ev.examples(*r.Examples)
-	case r.Kind == EvaluateDraft && r.Draft != nil:
-		out.Draft, f = ev.draft(*r.Draft)
-	case r.Kind == EvaluatePrivateCopy && r.PrivateCopy != nil:
-		out.PrivateCopy, f = ev.privateCopy(*r.PrivateCopy)
 	case r.Kind == EvaluateEditor && r.Editor != nil:
 		out.Editor, f = ev.editor(*r.Editor)
 	default:
@@ -570,59 +516,6 @@ func (ev evaluation) examples(r ExamplesRequest) ([]ExampleResult, *HitExampleRe
 		out = append(out, res)
 	}
 	return out, nil, nil
-}
-
-func (ev evaluation) draft(r DraftRequest) ([]BacktestResult, *Fault) {
-	if !r.Draft.usable() || len(r.Cases) == 0 {
-		return nil, invalid("a draft needs a compiled policy and cases")
-	}
-	out := make([]BacktestResult, 0, len(r.Cases))
-	for _, c := range r.Cases {
-		if err := ev.ctx.Err(); err != nil {
-			return nil, contextFault(StageEvaluate, err)
-		}
-		in, f := ev.caseInput(c.Document, c.EndpointID, c.Sample)
-		if f != nil {
-			return nil, f
-		}
-		res := BacktestResult{ID: c.ID}
-		if res.Current, f = ev.fields(ev.primary, in, true); f != nil {
-			return nil, f
-		}
-		if res.Draft, f = ev.fields(r.Draft, in, true); f != nil {
-			return nil, f
-		}
-		out = append(out, res)
-	}
-	return out, nil
-}
-
-func (ev evaluation) privateCopy(r PrivateCopyRequest) (*PrivateCopyResult, *Fault) {
-	in, f := ev.document(r.Document, r.EndpointID)
-	if f != nil {
-		return nil, f
-	}
-	if in.doc == nil {
-		return nil, invalid("private copy requires JSON")
-	}
-	snap, err := coreSnapshot(r.Snapshot)
-	if err != nil {
-		return nil, invalid("snapshot")
-	}
-	turn := maskcore.Turn{Endpoint: in.endpoint, Snapshot: snap}
-	body := r.Document.Body
-	found, err := maskcore.Reveals(ev.ctx, ev.primary.set.Engine, body, &turn, len(body)+1, ev.primary.work.Limits(len(body)))
-	if err != nil {
-		if ev.ctx.Err() != nil {
-			return nil, contextFault(StageEvaluate, ev.ctx.Err())
-		}
-		return nil, coreFault(StageEvaluate, err)
-	}
-	out := &PrivateCopyResult{Contains: found, Body: CapturedBody{TotalBytes: uint64(len(body)), TotalBytesKnown: true}}
-	if !found && !r.ContainsOnly {
-		out.Body.Body, out.Body.Available = bytes.Clone(body), true
-	}
-	return out, nil
 }
 
 // snippetLimit caps hit snippets whatever ContextBytes asks for.

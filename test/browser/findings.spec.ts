@@ -25,7 +25,7 @@ test.afterEach(async ({ page }) => {
 
 // revealValues opts into disclosed originals; the choice lives only in memory.
 async function revealValues(page) {
-  await page.locator('header.top').getByRole('checkbox', { name: 'Раскрыть значения' }).check()
+  await page.locator('.toolbar').getByRole('checkbox', { name: 'Раскрыть значения' }).check()
 }
 
 test('historical rule links select the precise UTF-8 occurrence on both sides', async ({ page }) => {
@@ -77,18 +77,25 @@ test('metadata-only and masked records disclose no originals', async ({ page }) 
   await expect(page.locator('body')).not.toContainText('ada@lab.test')
 })
 
-test('blocked exchange shows its policy decision and the header reports dropped records', async ({ page }) => {
+test('blocked exchange shows its policy decision and settings KPI reports dropped records', async ({ page }) => {
   await page.goto('/#/flows/current/detail')
   await expect(page.locator('.card')).toContainText('Заблокировано')
   await expect(page.locator('.card')).toContainText('unsupported_operation')
-  await expect(page.locator('header')).toContainText('Потеряно: 3')
+  await expect(page.locator('header.top')).not.toContainText('Потеряно:')
+  await page.goto('/#/settings')
+  await expect(page.locator('.kpi-card', { hasText: 'Журнал на диске' })).toContainText('Потеряно: 3')
 })
 
 test('size, local processing time and PII counts follow a request into its findings', async ({ page }) => {
-  await page.goto('/#/stats')
-  const summary = page.getByRole('region', { name: 'Обработка запросов' })
+  await page.goto('/#/settings')
+  const piiKpi = page.locator('.kpi-card', { hasText: 'Обработка PII' })
+  await expect(piiKpi).toContainText('6,25 мс')
+  await expect(piiKpi).toContainText('Запросов: 51 · Находок: 16')
+  await piiKpi.getByRole('button', { name: 'Подробная статистика', exact: true }).click()
+  const summary = page.locator('.panel', { has: page.getByRole('heading', { name: 'Подробная статистика обработки PII' }) })
   await expect(summary.locator('.cards dd')).toHaveText(['4 из 51', '32 МиБ', '8 МиБ', '32 МиБ', '6,25 мс', '20 мс', '16'])
   await expect(summary.locator('.metric-coverage')).toHaveText(['Учтено 4 из 51', 'Учтено 4 из 51', 'Учтено 3 из 51'])
+  await expect(summary).toContainText('Потеряно записей3')
   // Request paths are reveal-only, so list rows are told apart by their sizes.
   await page.goto('/#/flows')
   const empty = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '0 Б', exact: true }) })
@@ -156,13 +163,53 @@ test('a long dialog opens on its latest messages and loads earlier ones on deman
   await expect(card.locator('pre').last()).toContainText('"role": "system"')
 })
 
+test('standalone renders Выйти while embedded iframe omits Выйти and reserves MC safe padding', async ({ page }) => {
+  await page.goto('/#/flows')
+  const standaloneHeader = page.locator('header.top')
+  await expect(standaloneHeader).toBeVisible()
+  await expect(standaloneHeader).not.toHaveClass(/\bembedded\b/)
+  await expect(standaloneHeader.getByRole('button', { name: 'Выйти', exact: true })).toBeVisible()
+
+  // Simulate an embedded iframe (parent !== window) on the same origin while
+  // keeping script-src/style-src 'self' CSP intact.
+  await page.route('**/embed-host.html', r => r.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><body style="margin:0"><iframe src="/#/flows" style="width:1440px;height:900px;border:0;display:block"></iframe></body>',
+  }))
+  await page.route('http://127.0.0.1:19081/', async r => {
+    const res = await r.fetch()
+    const headers = { ...res.headers() }
+    if (headers['content-security-policy']) {
+      headers['content-security-policy'] = headers['content-security-policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    }
+    await r.fulfill({ response: res, headers })
+  })
+
+  await page.goto('/embed-host.html')
+  const frame = page.frameLocator('iframe')
+  const embeddedHeader = frame.locator('header.top')
+  await expect(embeddedHeader).toBeVisible()
+  await expect(embeddedHeader).toHaveClass(/\bembedded\b/)
+  await expect(frame.getByRole('button', { name: 'Выйти' })).toHaveCount(0)
+  expect(await embeddedHeader.evaluate(el => getComputedStyle(el).paddingRight)).toBe('176px')
+
+  // Header controls and the Обмены toolbar stay left-aligned clear of the top-right 176px MC pill zone.
+  const rightMostHeaderEdge = await embeddedHeader.evaluate(el =>
+    Math.max(...[...el.querySelectorAll('a, button, .status-pill')].map(n => n.getBoundingClientRect().right)))
+  expect(rightMostHeaderEdge).toBeLessThanOrEqual(1440 - 176)
+
+  const toolbarControlsEdge = await frame.locator('.toolbar').evaluate(el =>
+    Math.max(...[...el.children].map(n => n.getBoundingClientRect().right)))
+  expect(toolbarControlsEdge).toBeLessThanOrEqual(1440 - 176)
+})
+
 test.describe('console behind a key', () => {
   test.use({ baseURL: 'https://127.0.0.1:19443', ignoreHTTPSErrors: true })
 
   test('signs in with the key, keeps it out of page scripts and signs out', async ({ page }) => {
     await page.goto('/')
     const form = page.locator('form.login-card')
-    await expect(form.getByRole('heading', { name: 'Журнал LLM Guard' })).toBeVisible()
+    await expect(form.getByRole('heading', { name: 'LLM Guard', exact: true })).toBeVisible()
     await expect(page.locator('.top')).toHaveCount(0)
     expect((await page.request.get(api('flows'))).status()).toBe(401)
     expect((await page.request.get(api('flows'), { headers: bearer })).status()).toBe(200)
@@ -203,7 +250,7 @@ test('shadowed rules link from the report to their winners', async ({ page }) =>
   const rules = [...stats.map(s => s.rule), 'winner'].map(id => ({ id, title: id, group: '', effective_action: id === 'trial' ? 'observe' : 'enforce' }))
   await page.route('**/api/alerts?*', r => r.fulfill({ json: { active: 0, items: [] } }))
   await page.route('**/api/rule-report?*', r => r.fulfill({ json: { flows: 3, rules: stats } }))
-  await page.route('**/api/rules?*', r => r.fulfill({ json: { revision: 1, groups: [], rules } }))
+  await page.route('**/api/rules?*', r => r.fulfill({ json: { version: 1, groups: [], rules } }))
   await page.route('**/api/rule-analytics?*', r => r.fulfill({ json: {
     since: '2026-01-01T00:00:00Z', total: 0, flows: 0, masked: 0, observed: 0, covered: 0, restored: 0,
     values: 0, fingerprinted: 0, top: [], verdicts: {}, lost: 4, lost_to: [{ key: 'winner', count: 4 }],
@@ -211,7 +258,7 @@ test('shadowed rules link from the report to their winners', async ({ page }) =>
   await page.route('**/api/rule-costs?*', r => r.fulfill({ json: { rules: [] } }))
   await page.route('**/api/rule-detail?*', r => {
     const id = new URL(r.request().url()).searchParams.get('rule')
-    r.fulfill({ json: { revision: 1, rule: { ...rules.find(x => x.id === id), mask_mode: 'token', default_mask_mode: 'token', mask_modes: ['token', 'redact'], tags: [], entity_types: [] },
+    r.fulfill({ json: { version: 1, rule: { ...rules.find(x => x.id === id), mask_mode: 'token', default_mask_mode: 'token', mask_modes: ['token', 'redact'], tags: [], entity_types: [] },
       datasets: [], wordlists: [], examples: { match: [], skip: [] } } })
   })
 

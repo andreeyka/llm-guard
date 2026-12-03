@@ -1,112 +1,209 @@
+import fs from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 
-// Rules catalog, rule page, health and playground on the fixture console
-// (test/browser/fixture/main.go): the built-in catalog plus the grouped
-// "people" rule-set, whose group mixes actions (person_badge observes) and
-// mask capabilities (person_badge has no alias source).
+// Rules catalog (Master-Detail), rule page, health, playground and settings
+// on the fixture console (test/browser/fixture/main.go): the built-in catalog
+// plus the grouped "people" rule-set, whose group mixes actions
+// (person_badge observes) and mask capabilities (person_badge has no alias source).
 const consoleKey = '5eed'.repeat(16)
 const instance = 'fixture'
+const bearer = { Authorization: 'Bearer ' + consoleKey }
 
 test.beforeEach(async ({ page }) => {
   const errors: string[] = []
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   page.on('pageerror', e => errors.push(e.message))
   ;(page as any).errors = errors
-  // A returning editor: the key is remembered and the signature prompt was seen.
+  // HTTP console remembers the bearer key in localStorage.
   await page.addInitScript(([name, key]) => {
     if (location.protocol === 'http:') localStorage.setItem(name, key)
-    localStorage.setItem('llm-guard:actor', 'e2e')
   }, [`llm-guard:key:L:${instance}:/api/`, consoleKey])
 })
 test.afterEach(async ({ page }) => {
   expect((page as any).errors).toEqual([])
 })
 
-const peopleCard = page => page.locator('.group-card[data-group="people"]')
-const ruleRow = (page, id: string) => page.locator('.rule-row').filter({ has: page.locator(`a[href="#/rules/${id}"]`) })
+const ruleRow = (page, id: string) => page.locator('.r-row').filter({ has: page.locator(`a[href="#/rules/${id}"]`) })
+const rowActionCell = (row) => row.locator('> :nth-child(3)')
+const rowMaskCell = (row) => row.locator('> :nth-child(4)')
 
-// reset returns the people group and its rules to the catalog defaults.
-async function reset(page) {
-  await page.goto('/#/rules?source=people')
-  const card = peopleCard(page)
-  await expect(card).toBeVisible()
-  for (const button of await card.getByRole('button', { name: 'сбросить', exact: true }).all()) {
-    await button.click()
-    await expect(page.locator('.notice.ok')).toBeVisible()
-  }
+// mutatePolicy executes a Portal API v2 mutation with the current expected_version.
+async function mutatePolicy(page, path: string, body: Record<string, unknown>) {
+  const res = await page.request.get(`/api/policy?schema=1&instance_id=${instance}`, { headers: bearer })
+  expect(res.ok()).toBe(true)
+  const policy = await res.json()
+  const put = await page.request.put(`/api/${path}`, {
+    headers: { ...bearer, 'Content-Type': 'application/json' },
+    data: { schema: 1, instance_id: instance, expected_version: policy.version, ...body },
+  })
+  expect(put.ok()).toBe(true)
 }
 
-test('the header and policy page have no global mode or mask style switcher', async ({ page }) => {
+// resetPeople restores the "people" group, its rules and security switches to defaults.
+async function resetPeople(page) {
+  await mutatePolicy(page, 'rules/group-action', { group: 'people', action: '' })
+  await mutatePolicy(page, 'rules/group-mask', { group: 'people', mask_mode: '' })
+  await mutatePolicy(page, 'rules/action', { rules: ['person_login', 'person_mail', 'person_badge'], action: '' })
+  await mutatePolicy(page, 'rules/mask', { rules: ['person_login', 'person_mail', 'person_badge'], mask_mode: '' })
+}
+
+test('single 4-item header has no global mode, profile or revision chips', async ({ page }) => {
   await page.goto('/#/rules')
   const header = page.locator('header.top')
-  await expect(header.getByRole('link', { name: /rev #\d+/ })).toBeVisible()
-  await expect(header).not.toContainText('Classic')
-  await expect(header).not.toContainText('Aliases')
-  await expect(header.locator('.mode-pill')).toHaveCount(0)
+  await expect(header).toBeVisible()
+  await expect(header).not.toHaveClass(/\bembedded\b/)
+  await expect(header.locator('.tabs.main-nav a')).toHaveText(['Обмены', 'Правила', 'Проверка', 'Настройки'])
+  await expect(header.locator('.tabs')).toHaveCount(1)
+  await expect(header.locator('.mode-pill, .chip.profile')).toHaveCount(0)
+  await expect(header).not.toContainText(/rev #\d+|Classic|Aliases|Потеряно:|Оповещения:/i)
+  await expect(header.getByRole('button', { name: 'Выйти', exact: true })).toBeVisible()
+  // No second top tab row in rules view; legacy #/policy route is gone.
+  await expect(page.locator('main .tabs')).toHaveCount(0)
   await page.goto('/#/policy')
-  await expect(page.getByRole('heading', { name: 'Политика и режимы' })).toBeVisible()
-  await expect(page.locator('.gateway-mode')).toHaveCount(0)
+  await expect(page.locator('main .notice')).toContainText('Раздел не найден')
 })
 
-test('a group with mixed rules selects no action or mask mode', async ({ page }) => {
-  await reset(page)
-  const card = peopleCard(page)
-  const actions = card.getByRole('radiogroup', { name: /^Действие группы/ })
-  await expect(actions.getByRole('radio', { checked: true })).toHaveCount(0)
-  await expect(actions.locator('.mixed-note')).toHaveText('Enforce 2 · Observe 1')
-  await expect(card).toHaveClass(/act-mixed/)
-  // Every rule masks with a token by default: the group is uniform.
-  const masks = card.getByRole('radiogroup', { name: /^Маскирование группы/ })
-  await expect(masks.getByRole('radio', { name: 'Token', exact: true })).toHaveAttribute('aria-checked', 'true')
-})
+test('sidebar selects groups and Вся группа strip switches actions and hides Чем заменять', async ({ page }) => {
+  await resetPeople(page)
+  await page.goto('/#/rules')
 
-test('group and rule mask modes switch, persist and reset', async ({ page }) => {
-  await reset(page)
-  const card = peopleCard(page)
-  const masks = card.getByRole('radiogroup', { name: /^Маскирование группы/ })
-  // Alias reaches the two rules with an alias source; person_badge keeps Token.
-  await masks.getByRole('radio', { name: 'Alias', exact: true }).click()
-  await expect(page.locator('.notice.ok')).toContainText('маскирование Alias')
-  await expect(masks.getByRole('radio', { checked: true })).toHaveCount(0)
-  await expect(masks.locator('.mixed-note')).toHaveText('Token 1 · Alias 2')
-  // The source filter keeps the group open across the reload.
+  const sidebar = page.locator('.rules-sidebar')
+  const peopleItem = sidebar.locator('a.sidebar-item', { hasText: 'People & Logins' })
+  await expect(peopleItem).toBeVisible()
+  await peopleItem.click()
+  await expect(page).toHaveURL(/#\/rules\?group=people$/)
+  await expect(page.locator('.rules-main h1')).toHaveText('People & Logins')
+
+  const strip = page.locator('.policy-strip')
+  const groupActions = strip.getByRole('radiogroup', { name: 'Вся группа:' })
+  const groupMasks = strip.getByRole('radiogroup', { name: 'Чем заменять:' })
+
+  const login = ruleRow(page, 'person_login')
+  const mail = ruleRow(page, 'person_mail')
+  const badge = ruleRow(page, 'person_badge')
+
+  // Initial catalog state: person_login/person_mail enforce (token), person_badge YAML-observes (—).
+  await expect(groupActions.getByRole('radio', { name: 'Маскировать', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(groupMasks.getByRole('radio', { name: 'Маркер', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(rowActionCell(badge).locator('.dd-trigger')).toContainText('Наблюдать')
+  await expect(rowMaskCell(badge)).toHaveText('—')
+
+  // Switching group to Наблюдать hides Чем заменять and renders — on inherited rule rows.
+  await groupActions.getByRole('radio', { name: 'Наблюдать', exact: true }).click()
+  await expect(groupMasks).toHaveCount(0)
+  await expect(strip).toContainText('Только запись в журнал — текст провайдеру не меняется')
+  for (const row of [login, mail, badge]) {
+    await expect(rowActionCell(row).locator('.dd-trigger')).toContainText('Наблюдать')
+    await expect(rowMaskCell(row)).toHaveText('—')
+  }
+
+  // Switching group to Выкл keeps Чем заменять hidden and renders — on inherited rule rows.
+  await groupActions.getByRole('radio', { name: 'Выкл', exact: true }).click()
+  await expect(groupMasks).toHaveCount(0)
+  await expect(strip).toContainText('Правила группы отключены и не проверяют трафик')
+  for (const row of [login, mail, badge]) {
+    await expect(rowActionCell(row).locator('.dd-trigger')).toContainText('Выкл')
+    await expect(rowMaskCell(row)).toHaveText('—')
+  }
+
+  // Switching back to Маскировать restores Чем заменять and upgrades YAML-observe/disabled rules.
+  await groupActions.getByRole('radio', { name: 'Маскировать', exact: true }).click()
+  await expect(groupMasks).toBeVisible()
+  for (const row of [login, mail, badge]) {
+    await expect(rowActionCell(row).locator('.dd-trigger')).toContainText('Маскировать')
+    await expect(rowMaskCell(row).locator('.dd-trigger')).toContainText('Маркер')
+  }
+
+  // Group mask mode Псевдоним reaches alias-capable rules; person_badge keeps Маркер.
+  await groupMasks.getByRole('radio', { name: 'Псевдоним', exact: true }).click()
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toContainText('Псевдоним')
+  await expect(rowMaskCell(mail).locator('.dd-trigger')).toContainText('Псевдоним')
+  await expect(rowMaskCell(badge).locator('.dd-trigger')).toContainText('Маркер')
+
+  // Persists across reload.
   await page.reload()
-  const login = ruleRow(page, 'person_login'), badge = ruleRow(page, 'person_badge')
-  await expect(login.getByRole('radio', { name: 'Alias', exact: true })).toHaveAttribute('aria-checked', 'true')
-  await expect(badge.getByRole('radio', { name: 'Token', exact: true })).toHaveAttribute('aria-checked', 'true')
-  await expect(badge.getByRole('radio', { name: 'Alias', exact: true })).toBeDisabled()
+  await expect(rowActionCell(badge).locator('.dd-trigger')).toContainText('Маскировать')
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toContainText('Псевдоним')
+  await expect(rowMaskCell(badge).locator('.dd-trigger')).toContainText('Маркер')
 
-  // A rule override wins over the group and resets back to it.
-  await login.getByRole('radio', { name: 'Redact', exact: true }).click()
-  await expect(page.locator('.notice.ok')).toContainText('Правило person_login: маскирование Redact')
-  await expect(login.getByRole('radio', { name: 'Redact', exact: true })).toHaveAttribute('aria-checked', 'true')
-  await login.getByRole('button', { name: 'сбросить', exact: true }).click()
-  await expect(login.getByRole('radio', { name: 'Alias', exact: true })).toHaveAttribute('aria-checked', 'true')
-
-  // A temporary group switch records its TTL.
-  await page.getByLabel('Срок переключения').selectOption({ label: '1 час' })
-  await masks.getByRole('radio', { name: 'Redact', exact: true }).click()
-  await expect(page.locator('.notice.ok')).toContainText('на 1 час')
-  await expect(card.locator('.override')).toContainText('маскирование на')
-  await reset(page)
-  await expect(masks.getByRole('radio', { name: 'Token', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await resetPeople(page)
 })
 
-test('filters open matching groups and expand-all acts on visible groups', async ({ page }) => {
-  await page.goto('/#/rules?q=person_')
-  const card = peopleCard(page)
-  await expect(card.getByRole('button', { name: 'Свернуть', exact: true })).toBeVisible()
-  await expect(card.locator('.rule-row')).toHaveCount(3)
-  const all = page.getByRole('button', { name: 'Свернуть все', exact: true })
-  await all.click()
-  await expect(card.locator('.rule-row')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Раскрыть все', exact: true }).click()
-  await expect(card.locator('.rule-row')).toHaveCount(3)
-  await page.goto('/#/rules?state=observe&source=people')
-  await expect(peopleCard(page).locator('.rule-row')).toHaveCount(1)
+test('rule dropdowns override action and mask, reset via Как у группы, and search filters rules', async ({ page }) => {
+  await resetPeople(page)
+  await page.goto('/#/rules?group=people')
+
+  const login = ruleRow(page, 'person_login')
+  const badge = ruleRow(page, 'person_badge')
+
+  // Initially inherited: no своё tag, no .overridden class.
+  await expect(login.locator('.r-custom-tag')).toHaveCount(0)
+  await expect(rowActionCell(login).locator('.dd-trigger')).not.toHaveClass(/\boverridden\b/)
+
+  // Override action on person_login -> shows своё tag, .overridden trigger, and — in mask column.
+  await rowActionCell(login).locator('.dd-trigger').click()
+  await rowActionCell(login).getByRole('menuitemradio', { name: 'Наблюдать', exact: true }).click()
+  await expect(login.locator('.r-custom-tag')).toHaveText('своё')
+  await expect(rowActionCell(login).locator('.dd-trigger')).toHaveClass(/\boverridden\b/)
+  await expect(rowActionCell(login).locator('.dd-trigger')).toContainText('Наблюдать')
+  await expect(rowMaskCell(login)).toHaveText('—')
+
+  // Reset action via Как у группы (...).
+  await rowActionCell(login).locator('.dd-trigger').click()
+  await rowActionCell(login).getByRole('menuitem', { name: /^Как у группы \(Маскировать\)$/ }).click()
+  await expect(login.locator('.r-custom-tag')).toHaveCount(0)
+  await expect(rowActionCell(login).locator('.dd-trigger')).not.toHaveClass(/\boverridden\b/)
+  await expect(rowActionCell(login).locator('.dd-trigger')).toContainText('Маскировать')
+
+  // Override mask mode on person_login -> shows своё tag + tinted .overridden trigger.
+  await rowMaskCell(login).locator('.dd-trigger').click()
+  await rowMaskCell(login).getByRole('menuitemradio', { name: 'Затереть', exact: true }).click()
+  await expect(login.locator('.r-custom-tag')).toHaveText('своё')
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toHaveClass(/\boverridden\b/)
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toHaveClass(/\bmask-redact\b/)
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toContainText('Затереть')
+
+  // Reset mask mode via Как у группы (...).
+  await rowMaskCell(login).locator('.dd-trigger').click()
+  await rowMaskCell(login).getByRole('menuitem', { name: /^Как у группы \(Маркер\)$/ }).click()
+  await expect(login.locator('.r-custom-tag')).toHaveCount(0)
+  await expect(rowMaskCell(login).locator('.dd-trigger')).not.toHaveClass(/\boverridden\b/)
+  await expect(rowMaskCell(login).locator('.dd-trigger')).toContainText('Маркер')
+
+  // Search filters rules and updates group counts.
+  const search = page.locator('.rules-sidebar input[type="search"]')
+  await search.fill('person_badge')
+  await expect(page.locator('.r-row')).toHaveCount(1)
+  await expect(badge).toBeVisible()
+  await search.fill('')
+  await expect(page.locator('.r-row')).toHaveCount(3)
+})
+
+test('sidebar switches to exceptions, rulesets and health without a second top tab row', async ({ page }) => {
+  await page.goto('/#/rules')
+  const sidebar = page.locator('.rules-sidebar')
+
+  await sidebar.locator('a.sidebar-item', { hasText: /^Исключения/ }).click()
+  await expect(page).toHaveURL(/#\/rules\?view=exceptions$/)
+  await expect(page.locator('.rules-main h1')).toHaveText('Исключения')
+  await expect(page.locator('header.top .tabs')).toHaveCount(1)
+  await expect(page.locator('main .tabs')).toHaveCount(0)
+
+  await sidebar.locator('a.sidebar-item', { hasText: /^Наборы правил/ }).click()
+  await expect(page).toHaveURL(/#\/rules\?view=rulesets$/)
+  await expect(page.locator('.rules-main h1')).toHaveText('Наборы правил')
+  await expect(page.locator('.ruleset-card', { hasText: 'People' })).toBeVisible()
+  await expect(page.locator('main .tabs')).toHaveCount(0)
+
+  await sidebar.locator('a.sidebar-item', { hasText: /^Диагностика$/ }).click()
+  await expect(page).toHaveURL(/#\/rules\?view=health$/)
+  await expect(page.locator('.rules-main h1')).toHaveText('Диагностика')
+  await expect(page.locator('.kpi', { hasText: 'Ожидаемые уступки' })).toBeVisible()
+  await expect(page.locator('main .tabs')).toHaveCount(0)
 })
 
 test('the rule page shows the detector, datasets, mask config and controls', async ({ page }) => {
+  await resetPeople(page)
   await page.goto('/#/rules/person_login')
   await expect(page.getByRole('heading', { name: /Person login/ })).toBeVisible()
   // Entity types and tags are apart, and a tag repeating a type is dropped.
@@ -116,10 +213,13 @@ test('the rule page shows the detector, datasets, mask config and controls', asy
   await expect(def.locator('pre.pattern')).toContainText('login=(?P<v>[a-z]{4,20})')
   await expect(def).toContainText('есть источник')
   await expect(def.locator('.examples-col').first()).toContainText('login=adalovelace')
-  await expect(page.locator('.rule-page-controls').getByRole('radio', { name: 'Alias', exact: true })).toBeEnabled()
+  await expect(page.locator('.rule-page-controls').getByRole('radio', { name: 'Псевдоним', exact: true })).toBeEnabled()
 
+  // person_badge has no alias source: when enforcing, Псевдоним is disabled.
   await page.goto('/#/rules/person_badge')
-  await expect(page.locator('.rule-page-controls').getByRole('radio', { name: 'Alias', exact: true })).toBeDisabled()
+  await page.locator('.rule-page-controls').getByRole('radio', { name: 'Маскировать', exact: true }).click()
+  await expect(page.locator('.rule-page-controls').getByRole('radio', { name: 'Псевдоним', exact: true })).toBeDisabled()
+  await page.locator('.rule-page-controls').getByRole('button', { name: 'Как у группы', exact: true }).click()
 
   await page.goto('/#/rules/city_dictionary')
   const dataset = page.locator('.dataset').first()
@@ -128,28 +228,53 @@ test('the rule page shows the detector, datasets, mask config and controls', asy
   await expect(dataset.locator('tr').first()).toContainText('Москва')
 })
 
-test('the playground opens from the rule page with masked and restored text', async ({ page }) => {
+test('top-level playground switches mask modes and shows masked and restored output', async ({ page }) => {
+  await resetPeople(page)
   await page.goto('/#/rules/person_login')
-  await page.getByRole('link', { name: 'Открыть в Playground', exact: true }).click()
+  await expect(page.locator('.rule-definition')).toBeVisible()
+  await page.getByRole('link', { name: 'Открыть в «Проверке»', exact: true }).click()
   await expect(page).toHaveURL(/#\/playground\?sample=login%3Dadalovelace&rules=person_login/)
+  await expect(page.getByRole('heading', { name: 'Проверка', exact: true })).toBeVisible()
   await expect(page.locator('textarea')).toHaveValue('login=adalovelace')
+
+  const modeGroup = page.getByRole('radiogroup', { name: 'Способ замены:' })
+  await expect(modeGroup.getByRole('radio')).toHaveText(['Как настроено сейчас', 'Маркер', 'Псевдоним', 'Затереть'])
+
   const findings = page.locator('.playground-findings')
-  await expect(findings.locator('tr', { hasText: 'person_login' })).toContainText('Token')
+  await expect(findings.locator('tr', { hasText: 'person_login' })).toContainText('Маркер')
   await expect(page.locator('.masked-output')).toContainText('login=[dlp:')
   await expect(page.locator('.restored-output')).toHaveText('login=adalovelace')
   await expect(page.getByText('Ответ восстанавливается полностью')).toBeVisible()
   await expect(page.locator('.inspected-rule[data-rule="person_login"]')).toContainText('Правило побеждает в каталоге')
+
+  await modeGroup.getByRole('radio', { name: 'Псевдоним', exact: true }).click()
+  await expect(findings.locator('tr', { hasText: 'person_login' })).toContainText('Псевдоним')
+  await expect(page.locator('.masked-output')).not.toContainText('adalovelace')
+  await expect(page.locator('.masked-output')).not.toContainText('[dlp:')
+  await expect(page.locator('.restored-output')).toHaveText('login=adalovelace')
+
+  await modeGroup.getByRole('radio', { name: 'Затереть', exact: true }).click()
+  await expect(findings.locator('tr', { hasText: 'person_login' })).toContainText('Затереть')
+  await expect(page.locator('.masked-output')).toContainText('[USERNAME]')
+  await expect(page.locator('.restored-output')).toContainText('[USERNAME]')
+  await expect(page.getByText(/«Затереть» не восстанавливается/)).toBeVisible()
+
+  await modeGroup.getByRole('radio', { name: 'Маркер', exact: true }).click()
+  await expect(findings.locator('tr', { hasText: 'person_login' })).toContainText('Маркер')
+  await expect(page.locator('.masked-output')).toContainText('login=[dlp:')
+  await expect(page.locator('.restored-output')).toHaveText('login=adalovelace')
+
   await expect(page.locator('.notice.danger, .danger-text')).toHaveCount(0)
 })
 
 test('health links open the playground with the whole probe text', async ({ page }) => {
-  await page.goto('/#/rules?tab=health')
+  await page.goto('/#/rules?view=health')
   const shadowed = page.locator('.report-section', { has: page.getByRole('heading', { name: /Затенённые правила/ }) })
   const row = shadowed.locator('tbody tr', { hasText: 'jwt_token' }).first()
   await expect(row).toBeVisible()
   await expect(shadowed).not.toContainText('Shadowed by')
   await expect(page.locator('.health')).not.toContainText('duplicate_pattern')
-  await row.getByRole('link', { name: 'Открыть в Playground', exact: true }).click()
+  await row.getByRole('link', { name: 'Открыть в «Проверке»', exact: true }).click()
   await expect(page).toHaveURL(/#\/playground\?/)
   const sample = new URL(page.url().replace('#/', '')).searchParams.get('sample') || ''
   expect(sample).not.toContain('…')
@@ -157,8 +282,42 @@ test('health links open the playground with the whole probe text', async ({ page
   await expect(page.locator('.inspected-rule[data-rule="jwt_token"]')).toContainText('Значение забирает правило gl_jwt')
   await expect(page.locator('.restored-output')).toHaveText(sample)
   // Expected tier fallbacks are counted apart from warnings.
-  await page.goto('/#/rules?tab=health')
+  await page.goto('/#/rules?view=health')
   await expect(page.locator('.kpi', { hasText: 'Ожидаемые уступки' })).toBeVisible()
+})
+
+test('settings shows accurate security copy, toggles settings and exports YAML v2', async ({ page }) => {
+  await page.goto('/#/settings')
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible()
+
+  const providerCard = page.locator('.security-card', { hasText: 'Запретить передачу токенов удалённых MCP-серверов' })
+  await expect(providerCard).toContainText('Отклонять (HTTP 422) запросы, в которых клиент передаёт провайдеру токен авторизации внешнего MCP-сервера или коннектора.')
+  const auditCard = page.locator('.security-card', { hasText: 'Обязательная запись в журнал' })
+  await expect(auditCard).toContainText('Синхронно записывать события в журнал и отклонять запрос, если журнал недоступен или не смог сохранить запись.')
+
+  const providerToggle = providerCard.getByRole('switch')
+  const wasChecked = (await providerToggle.getAttribute('aria-checked')) === 'true'
+  await providerToggle.click()
+  await expect(providerToggle).toHaveAttribute('aria-checked', String(!wasChecked))
+  await expect(providerCard).toContainText(`provider_credentials: ${!wasChecked ? 'block' : 'allow'}`)
+  await page.reload()
+  await expect(providerCard.getByRole('switch')).toHaveAttribute('aria-checked', String(!wasChecked))
+
+  // Restore original value.
+  await providerCard.getByRole('switch').click()
+  await expect(providerCard.getByRole('switch')).toHaveAttribute('aria-checked', String(wasChecked))
+
+  // Export YAML v2 backup.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Экспорт YAML', exact: true }).click(),
+  ])
+  expect(download.suggestedFilename()).toMatch(/^llm-guard-policy-v\d+\.yaml$/)
+  const dlPath = await download.path()
+  expect(dlPath).toBeTruthy()
+  const yamlText = await fs.readFile(dlPath!, 'utf8')
+  expect(yamlText).toContain('schema_version: 2')
+  expect(yamlText).not.toMatch(/\bprofiles:|^\s*routes:/m)
 })
 
 test('the builder starts clean and names the field of each error', async ({ page }) => {

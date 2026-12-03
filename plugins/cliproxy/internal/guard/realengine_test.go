@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -438,7 +437,7 @@ func TestMaskModeSwitchPinsExistingExchanges(t *testing.T) {
 	r := h.p.runtime().eng.(*realEngine)
 	begin := func() realExchange {
 		t.Helper()
-		x, fault := r.Begin(t.Context(), engine.RouteContext{EndpointID: "openai-chat"}, engine.BeginRequest{
+		x, fault := r.Begin(t.Context(), engine.BeginRequest{
 			Scope:  engine.Scope{Tenant: "test", Client: "client"},
 			Format: engine.OpenAIChat, Operation: engine.Generate, EndpointID: "openai-chat",
 		})
@@ -448,11 +447,11 @@ func TestMaskModeSwitchPinsExistingExchanges(t *testing.T) {
 		return x.(realExchange)
 	}
 	before := begin()
-	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "*", "alias", 0); err != nil {
+	if _, err := r.ctl.SetGroupMask(t.Context(), r.ctl.Current().Version, "*", "alias"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: 1}, "*", "token", 0); err == nil {
-		t.Fatal("accepted a stale revision")
+	if _, err := r.ctl.SetGroupMask(t.Context(), 1, "*", "token"); err == nil {
+		t.Fatal("accepted a stale version")
 	}
 	after := begin()
 	doc := engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`{"messages":[{"role":"user","content":"write to ada@private.example.com"}]}`)}
@@ -464,7 +463,7 @@ func TestMaskModeSwitchPinsExistingExchanges(t *testing.T) {
 		{after, false},
 	} {
 		result := tc.x.Mask(t.Context(), doc)
-		if result.Fault != nil || tc.x.Mode() != engine.MaskMode || bytes.Contains(result.Body, []byte("ada@private")) ||
+		if result.Fault != nil || result.Action != engine.ForwardProtected || bytes.Contains(result.Body, []byte("ada@private")) ||
 			bytes.Contains(result.Body, []byte("[dlp:")) != tc.marker {
 			t.Fatalf("marker %v: body %s, fault %v", tc.marker, result.Body, result.Fault)
 		}
@@ -478,11 +477,11 @@ func TestMaskModeSwitchPinsExistingExchanges(t *testing.T) {
 func TestMaskModeSurvivesRestart(t *testing.T) {
 	h := newRealHarness(t, "")
 	r := h.p.runtime().eng.(*realEngine)
-	if _, err := r.ctl.SetGroupMask(t.Context(), policyctl.Change{Actor: "M:test", ExpectedRevision: r.ctl.Current().Revision}, "*", "alias", 0); err != nil {
+	if _, err := r.ctl.SetGroupMask(t.Context(), r.ctl.Current().Version, "*", "alias"); err != nil {
 		t.Fatal(err)
 	}
 	h.register(maskLike)
-	if got := r.ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+	if got := r.ctl.Current().Policy.GroupMasks["*"]; got != "alias" {
 		t.Errorf("mask mode after reconfigure = %q", got)
 	}
 	h.p.Shutdown()
@@ -495,7 +494,18 @@ func TestMaskModeSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = eng.Close(context.Background()) })
-	if got := eng.(*realEngine).ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+	if got := eng.(*realEngine).ctl.Current().Policy.GroupMasks["*"]; got != "alias" {
 		t.Errorf("mask mode after restart = %q", got)
+	}
+}
+
+func TestBootstrapGroupActionsObserve(t *testing.T) {
+	h := newRealHarness(t, "bootstrap: {group_actions: {'*': observe}}\n")
+	if got := h.p.Controller().Current().Policy.GroupOverrides["*"]; got != "observe" {
+		t.Fatalf("group override = %q, want observe", got)
+	}
+	out := h.before("obs-1", "openai", nil)
+	if out.Terminate || !contains(out.Body, secret) || markerRE.Match(out.Body) {
+		t.Fatalf("observe-all must forward unmasked via ForwardProtected: %+v %s", out, out.Body)
 	}
 }

@@ -11,17 +11,14 @@ import (
 )
 
 // Portal API v2: the unified policy control plane. Every policy mutation is
-// a compare-and-swap on the integer PolicyStore revision (expected_revision)
-// and is recorded as an immutable revision with the authenticated actor and
-// the caller's note.
+// a compare-and-swap on the integer PolicyStore version (expected_version).
 
-// PolicyMutation is the envelope of every v2 mutation. ExpectedRevision is
-// the PolicyStore revision the caller last read; operations that do not
+// PolicyMutation is the envelope of every v2 mutation. ExpectedVersion is
+// the PolicyStore version the caller last read; operations that do not
 // change the policy accept and ignore it.
 type PolicyMutation struct {
 	Meta
-	ExpectedRevision int64      `json:"expected_revision"`
-	Note             ChangeNote `json:"note"`
+	ExpectedVersion int64 `json:"expected_version"`
 }
 
 // HostCapabilities describe which policy settings the host enforces. A
@@ -31,13 +28,9 @@ type HostCapabilities struct {
 	SupportsOnUnsupported   bool   `json:"supports_on_unsupported"`
 	SupportsFileOperations  bool   `json:"supports_file_operations"`
 	SupportsTelemetryPolicy bool   `json:"supports_telemetry_policy"`
-	SupportsHostRoutes      bool   `json:"supports_host_routes"`
-	SupportsProviderRoutes  bool   `json:"supports_provider_routes"`
-	SupportsModelRoutes     bool   `json:"supports_model_routes"`
-	SupportsCallerRoutes    bool   `json:"supports_caller_routes"`
 }
 
-// EndpointInfo is one endpoint routes may select.
+// EndpointInfo describes a host endpoint.
 type EndpointInfo struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider,omitempty"`
@@ -47,10 +40,8 @@ type EndpointInfo struct {
 // PolicyView is the GET policy payload and the result of policy mutations.
 type PolicyView struct {
 	Meta
-	Revision          int64                     `json:"revision"`
-	CreatedAt         time.Time                 `json:"created_at"`
-	Actor             string                    `json:"actor"`
-	Reason            string                    `json:"reason,omitempty"`
+	Version           int64                     `json:"version"`
+	UpdatedAt         time.Time                 `json:"updated_at"`
 	Policy            policystore.RuntimePolicy `json:"policy"`
 	HostKind          string                    `json:"host_kind"`
 	HostCapabilities  HostCapabilities          `json:"host_capabilities"`
@@ -68,61 +59,17 @@ type SecurityRequest struct {
 	Security policystore.SecurityPolicy `json:"security"`
 }
 
-type ProfileActivateRequest struct {
-	PolicyMutation
-	ProfileID string `json:"profile_id"`
-}
-
-type ProfileSaveRequest struct {
-	PolicyMutation
-	Profile policystore.Profile `json:"profile"`
-}
-
 // IDRequest deletes one item by ID (body or query).
 type IDRequest struct {
 	PolicyMutation
 	ID string `json:"id"`
 }
 
-type RoutesRequest struct {
-	PolicyMutation
-	Routes []policystore.RoutePolicy `json:"routes"`
-}
-
-type RevisionsRequest struct {
-	Meta
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-}
-
-type RevisionsPage struct {
-	Meta
-	Items           []policystore.RevisionSummary `json:"items"`
-	Total           int                           `json:"total"`
-	CurrentRevision int64                         `json:"current_revision"`
-}
-
-type RevisionDiffRequest struct {
-	Meta
-	From int64 `json:"from"`
-	To   int64 `json:"to"`
-}
-
-type RevisionDiff struct {
-	Meta
-	policystore.PolicyDiff
-}
-
-type RollbackRequest struct {
-	PolicyMutation
-	TargetRevision int64 `json:"target_revision"`
-}
-
 type PolicyExport struct {
 	Meta
-	Revision int64  `json:"revision"`
-	Format   string `json:"format"`
-	Data     string `json:"data"`
+	Version int64  `json:"version"`
+	Format  string `json:"format"`
+	Data    string `json:"data"`
 }
 
 type ImportRequest struct {
@@ -154,8 +101,8 @@ type RuleSetItem struct {
 
 type RuleSetList struct {
 	Meta
-	Revision int64         `json:"revision"`
-	Items    []RuleSetItem `json:"items"`
+	Version int64         `json:"version"`
+	Items   []RuleSetItem `json:"items"`
 }
 
 type RuleSetUpsertRequest struct {
@@ -192,21 +139,6 @@ type RuleSetManifest struct {
 	ruleset.Manifest
 }
 
-// ActionOverrideView is a group or rule override as the catalog shows it.
-type ActionOverrideView struct {
-	Action        string     `json:"action"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	RestoreAction string     `json:"restore_action,omitempty"`
-}
-
-// MaskOverrideView is a group or rule mask mode override as the catalog
-// shows it.
-type MaskOverrideView struct {
-	MaskMode        string     `json:"mask_mode"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	RestoreMaskMode string     `json:"restore_mask_mode,omitempty"`
-}
-
 type ActionCounts struct {
 	Total    int `json:"total"`
 	Enforce  int `json:"enforce"`
@@ -224,48 +156,48 @@ type MaskCounts struct {
 }
 
 type CatalogGroup struct {
-	ID              string              `json:"id"`
-	Title           string              `json:"title"`
-	Description     string              `json:"description,omitempty"`
-	Category        string              `json:"category"`
-	RuleSetID       string              `json:"ruleset_id,omitempty"`
-	DefaultAction   string              `json:"default_action"`
-	EffectiveAction string              `json:"effective_action"`
-	Override        *ActionOverrideView `json:"override"`
-	Counts          ActionCounts        `json:"counts"`
+	ID              string       `json:"id"`
+	Title           string       `json:"title"`
+	Description     string       `json:"description,omitempty"`
+	Category        string       `json:"category"`
+	RuleSetID       string       `json:"ruleset_id,omitempty"`
+	DefaultAction   string       `json:"default_action"`
+	EffectiveAction string       `json:"effective_action"`
+	Override        string       `json:"override,omitempty"`
+	Counts          ActionCounts `json:"counts"`
 	// MaskMode is the mode the policy sets for the group ("" when none);
 	// MaskCounts the effective modes of its rules.
-	MaskMode     string            `json:"mask_mode"`
-	MaskOverride *MaskOverrideView `json:"mask_override"`
-	MaskCounts   MaskCounts        `json:"mask_counts"`
-	Hits         int64             `json:"hits"`
+	MaskMode     string     `json:"mask_mode"`
+	MaskOverride string     `json:"mask_override,omitempty"`
+	MaskCounts   MaskCounts `json:"mask_counts"`
+	Hits         int64      `json:"hits"`
 }
 
 type CatalogRule struct {
-	ID              string              `json:"id"`
-	Group           string              `json:"group,omitempty"`
-	Title           string              `json:"title,omitempty"`
-	Description     string              `json:"description,omitempty"`
-	Tags            []string            `json:"tags"`
-	Category        string              `json:"category"`
-	Tier            string              `json:"tier,omitempty"`
-	Priority        int                 `json:"priority"`
-	RuleSetID       string              `json:"ruleset_id,omitempty"`
-	Custom          bool                `json:"custom"`
-	DefaultAction   string              `json:"default_action"`
-	EffectiveAction string              `json:"effective_action"`
-	Override        *ActionOverrideView `json:"override"`
+	ID              string   `json:"id"`
+	Group           string   `json:"group,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Description     string   `json:"description,omitempty"`
+	Tags            []string `json:"tags"`
+	Category        string   `json:"category"`
+	Tier            string   `json:"tier,omitempty"`
+	Priority        int      `json:"priority"`
+	RuleSetID       string   `json:"ruleset_id,omitempty"`
+	Custom          bool     `json:"custom"`
+	DefaultAction   string   `json:"default_action"`
+	EffectiveAction string   `json:"effective_action"`
+	Override        string   `json:"override,omitempty"`
 	// DefaultMaskMode is the mode the rule declares, MaskMode the effective
 	// one; MaskModes the modes the rule supports (alias needs an alias
 	// source, a structure rule never masks with a marker).
-	DefaultMaskMode string            `json:"default_mask_mode"`
-	MaskMode        string            `json:"mask_mode"`
-	MaskModes       []string          `json:"mask_modes"`
-	AliasCapable    bool              `json:"alias_capable"`
-	MaskOverride    *MaskOverrideView `json:"mask_override"`
-	EntityTypes     []string          `json:"entity_types"`
-	HasExamples     bool              `json:"has_examples"`
-	Hits            int64             `json:"hits"`
+	DefaultMaskMode string   `json:"default_mask_mode"`
+	MaskMode        string   `json:"mask_mode"`
+	MaskModes       []string `json:"mask_modes"`
+	AliasCapable    bool     `json:"alias_capable"`
+	MaskOverride    string   `json:"mask_override,omitempty"`
+	EntityTypes     []string `json:"entity_types"`
+	HasExamples     bool     `json:"has_examples"`
+	Hits            int64    `json:"hits"`
 }
 
 // DatasetInfo describes a dataset a rule searches (lexicon) or draws
@@ -291,7 +223,7 @@ type WordlistInfo struct {
 // masks and its examples.
 type RuleDetail struct {
 	Meta
-	Revision  int64           `json:"revision"`
+	Version   int64           `json:"version"`
 	Rule      CatalogRule     `json:"rule"`
 	Group     *CatalogGroup   `json:"group,omitempty"`
 	Pattern   string          `json:"pattern,omitempty"`
@@ -312,7 +244,7 @@ type RuleDetail struct {
 
 type RulesCatalog struct {
 	Meta
-	Revision         int64          `json:"revision"`
+	Version          int64          `json:"version"`
 	CompiledRevision string         `json:"compiled_revision"`
 	Groups           []CatalogGroup `json:"groups"`
 	Rules            []CatalogRule  `json:"rules"`
@@ -320,30 +252,26 @@ type RulesCatalog struct {
 
 type GroupActionRequest struct {
 	PolicyMutation
-	Group      string `json:"group"`
-	Action     string `json:"action"`
-	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+	Group  string `json:"group"`
+	Action string `json:"action"`
 }
 
 type RuleActionRequest struct {
 	PolicyMutation
-	Rules      []string `json:"rules"`
-	Action     string   `json:"action"`
-	TTLSeconds int64    `json:"ttl_seconds,omitempty"`
+	Rules  []string `json:"rules"`
+	Action string   `json:"action"`
 }
 
 type GroupMaskRequest struct {
 	PolicyMutation
-	Group      string `json:"group"`
-	MaskMode   string `json:"mask_mode"`
-	TTLSeconds int64  `json:"ttl_seconds,omitempty"`
+	Group    string `json:"group"`
+	MaskMode string `json:"mask_mode"`
 }
 
 type RuleMaskRequest struct {
 	PolicyMutation
-	Rules      []string `json:"rules"`
-	MaskMode   string   `json:"mask_mode"`
-	TTLSeconds int64    `json:"ttl_seconds,omitempty"`
+	Rules    []string `json:"rules"`
+	MaskMode string   `json:"mask_mode"`
 }
 
 type RulesHealthRequest struct {
@@ -382,8 +310,8 @@ type BuilderMeta struct {
 
 type CustomRuleList struct {
 	Meta
-	Revision int64                    `json:"revision"`
-	Items    []policystore.CustomRule `json:"items"`
+	Version int64                    `json:"version"`
+	Items   []policystore.CustomRule `json:"items"`
 }
 
 type CustomRuleRequest struct {
@@ -393,8 +321,8 @@ type CustomRuleRequest struct {
 
 type CustomRuleView struct {
 	Meta
-	Revision int64                  `json:"revision"`
-	Rule     policystore.CustomRule `json:"rule"`
+	Version int64                  `json:"version"`
+	Rule    policystore.CustomRule `json:"rule"`
 }
 
 type CustomRuleSaveRequest struct {
@@ -499,8 +427,7 @@ type PlaygroundRule struct {
 // provider would receive and the text restored from it.
 type CatalogPlayground struct {
 	Meta
-	Revision  int64               `json:"revision"`
-	Mode      string              `json:"mode"`
+	Version   int64               `json:"version"`
 	Findings  []PlaygroundFinding `json:"findings"`
 	Masked    string              `json:"masked"`
 	Restored  string              `json:"restored"`
@@ -556,8 +483,8 @@ type ExceptionItem struct {
 
 type ExceptionList struct {
 	Meta
-	Revision int64           `json:"revision"`
-	Items    []ExceptionItem `json:"items"`
+	Version int64           `json:"version"`
+	Items   []ExceptionItem `json:"items"`
 }
 
 type ExceptionSaveRequest struct {
@@ -570,13 +497,6 @@ type ExceptionSaveRequest struct {
 type PolicyService interface {
 	Policy(context.Context, Request) (PolicyView, error)
 	SetSecurity(context.Context, SecurityRequest) (PolicyView, error)
-	ActivateProfile(context.Context, ProfileActivateRequest) (PolicyView, error)
-	SaveProfile(context.Context, ProfileSaveRequest) (PolicyView, error)
-	DeleteProfile(context.Context, IDRequest) (PolicyView, error)
-	SetRoutes(context.Context, RoutesRequest) (PolicyView, error)
-	Revisions(context.Context, RevisionsRequest) (RevisionsPage, error)
-	RevisionDiff(context.Context, RevisionDiffRequest) (RevisionDiff, error)
-	Rollback(context.Context, RollbackRequest) (PolicyView, error)
 	Export(context.Context, Request) (PolicyExport, error)
 	Import(context.Context, ImportRequest) (PolicyView, error)
 
@@ -610,9 +530,3 @@ type PolicyService interface {
 	SaveException(context.Context, ExceptionSaveRequest) (PolicyView, error)
 	DeleteException(context.Context, IDRequest) (PolicyView, error)
 }
-
-// Bounds of temporary switches.
-const (
-	MinActionTTLSeconds int64 = 60
-	MaxActionTTLSeconds int64 = 30 * 24 * 60 * 60
-)

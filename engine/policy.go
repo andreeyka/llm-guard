@@ -22,18 +22,6 @@ import (
 // Revision identifies an immutable compiled policy including all its settings.
 type Revision string
 
-// Mode selects rule processing; the empty value means MaskMode at compilation.
-// In MaskMode every rule replaces what it finds as its own mask spec says
-// (marker, alias or redaction). RedactMode and ObserveMode are gateway-wide
-// overrides: every rule redacts, or nothing is changed.
-type Mode string
-
-const (
-	MaskMode    Mode = "mask"
-	RedactMode  Mode = "redact"
-	ObserveMode Mode = "observe"
-)
-
 // Layer supplies an ordered YAML overlay; later layers override earlier layers.
 // Name is the logical file name diagnostics report; "console-rules.yaml" is the console
 // layer and must come last.
@@ -42,8 +30,8 @@ type Layer struct {
 	YAML []byte
 }
 
-// FailurePolicy never turns a request failure into forwarding. Explicit ObserveMode
-// is an inspection mode, not fail-open, and yields ForwardObserved only on success.
+// FailurePolicy configures fail-closed refusal behavior; it never turns a
+// request failure into forwarding.
 type FailurePolicy struct {
 	// ObserveStrict rejects a request whose observe-only rules fail (budget,
 	// error). By default observe work is best-effort: a failure is recorded in
@@ -109,8 +97,8 @@ type WorkCounters struct {
 // Unknown scalar configuration members outside these containers (e.g. metadata,
 // cache configuration) are not fields and do not invalidate Complete. The format
 // walker registry defines container membership; unknown types within a container
-// refuse instead of guessing. ObserveMode Complete means inspection completed,
-// NOT protection: FieldsProtected remains zero and action is ForwardObserved.
+// refuse instead of guessing. When every rule is in observe action, Complete
+// means inspection completed with FieldsProtected remaining zero.
 // FieldsVisited counts fields the rules read (cached fragments included);
 // FieldsProtected counts distinct field paths that received a replacement.
 type Coverage struct {
@@ -135,7 +123,6 @@ type PolicySpec struct {
 	IgnoreExceptions bool
 	Layers           []Layer
 	Builtins         fs.FS
-	Mode             Mode
 	Failure          FailurePolicy
 	Budget           BudgetPolicy
 	Capture          CapturePolicy
@@ -166,7 +153,6 @@ const (
 type Policy struct {
 	set      *ruleset.Set
 	revision Revision
-	mode     Mode
 	failure  FailurePolicy
 	budget   BudgetPolicy
 	work     domain.WorkPolicy
@@ -177,7 +163,6 @@ type Policy struct {
 // settings is the part of a policy outside its rules that Revision covers.
 type settings struct {
 	IgnoreExceptions bool `json:",omitempty"`
-	Mode             Mode
 	Failure          FailurePolicy
 	Budget           BudgetPolicy
 	Capture          CapturePolicy
@@ -190,18 +175,7 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, contextFault(StageCompile, err)
 	}
-	mode := spec.Mode
-	if mode == "" {
-		mode = MaskMode
-	}
-	var problems []Diagnostic
-	switch mode {
-	case MaskMode, RedactMode, ObserveMode:
-	default:
-		problems = append(problems, Diagnostic{Code: "invalid_mode", Field: "mode", Message: "mode must be mask, redact or observe"})
-	}
-	work, budgetProblems := workPolicy(spec.Budget)
-	problems = append(problems, budgetProblems...)
+	work, problems := workPolicy(spec.Budget)
 	creds := cmp.Or(spec.ProviderCredentials, ProviderCredentialsAllow)
 	if creds != ProviderCredentialsAllow && creds != ProviderCredentialsBlock {
 		problems = append(problems, Diagnostic{Code: "invalid_provider_credentials", Field: "provider_credentials", Message: "provider_credentials must be allow or block"})
@@ -228,8 +202,8 @@ func Compile(ctx context.Context, spec PolicySpec) (*Policy, error) {
 	if builtins == nil {
 		builtins = builtin.FS
 	}
-	p := &Policy{mode: mode, failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
-	bound := []any{settings{spec.IgnoreExceptions, mode, spec.Failure, spec.Budget, spec.Capture, creds}}
+	p := &Policy{failure: spec.Failure, budget: spec.Budget, work: work, capture: spec.Capture, creds: creds}
+	bound := []any{settings{spec.IgnoreExceptions, spec.Failure, spec.Budget, spec.Capture, creds}}
 	if len(spec.RevisionSalt) != 0 {
 		bound = append(bound, spec.RevisionSalt)
 	}
@@ -310,19 +284,11 @@ func (p *Policy) Revision() Revision {
 	return p.revision
 }
 
-// Mode returns the compiled processing mode.
-func (p *Policy) Mode() Mode {
-	if p == nil {
-		return ""
-	}
-	return p.mode
-}
-
 func (p *Policy) usable() bool { return p != nil && p.set != nil }
 
 // CacheOptions bounds the engine-owned cache. Zero MaxBytes or MaxEntries disables
 // caching. Enabled caches require positive TTL and isolate scope, key epoch,
-// revision, mode, format and field context.
+// revision, format and field context.
 type CacheOptions struct {
 	MaxBytes, MaxEntries uint64
 	TTL                  time.Duration
@@ -333,7 +299,7 @@ type Options struct{ Cache CacheOptions }
 
 // Dependencies are concurrency-safe services owned by the host. Nil State disables
 // continuation (parent IDs then fail); nil Events is allowed only when audit is
-// optional. Keys is required for mask mode. Nil Clock means time.Now.
+// optional. Keys is required. Nil Clock means time.Now.
 type Dependencies struct {
 	State         StateStore
 	Events        EventSink
@@ -380,8 +346,8 @@ func New(p *Policy, o Options, d Dependencies) (*Engine, error) {
 // accepts checks that the dependencies can serve a policy.
 func (d Dependencies) accepts(p *Policy) error {
 	switch {
-	case p.mode == MaskMode && d.Keys == nil:
-		return &Fault{Code: CodeInvalidOptions, Stage: StageNew, Reason: "mask mode needs a key provider"}
+	case d.Keys == nil:
+		return &Fault{Code: CodeInvalidOptions, Stage: StageNew, Reason: "a key provider is required"}
 	case p.failure.AuditRequired && d.Events == nil:
 		return &Fault{Code: CodeInvalidOptions, Stage: StageNew, Reason: "required audit needs an event sink"}
 	}

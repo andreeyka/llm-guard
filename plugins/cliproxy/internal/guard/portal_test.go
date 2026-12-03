@@ -266,40 +266,44 @@ func TestPortalRuleWritesPublishAndAudit(t *testing.T) {
 	}
 	status := call("GET", "status", nil)
 	if strings.Contains(string(status.Body), `"mask_style"`) || !strings.Contains(string(status.Body), `"host_kind":"cliproxy"`) ||
-		!strings.Contains(string(status.Body), `"supports_model_routes":true`) || !strings.Contains(string(status.Body), `"rule_control":true`) {
+		strings.Contains(string(status.Body), `"supports_model_routes"`) || !strings.Contains(string(status.Body), `"policy_version":1`) ||
+		!strings.Contains(string(status.Body), `"rule_control":true`) {
 		t.Fatal("status", string(status.Body))
 	}
 	ctl := h.p.Controller()
-	mutation := func(rev int64, extra map[string]any) []byte {
-		body := map[string]any{"schema": 1, "instance_id": "test", "expected_revision": rev, "note": map[string]string{"reason": "portal integration"}}
+	mutation := func(ver int64, extra map[string]any) []byte {
+		body := map[string]any{"schema": 1, "instance_id": "test", "expected_version": ver}
 		for k, v := range extra {
 			body[k] = v
 		}
 		return mustJSON(body)
 	}
-	call("PUT", "rules/group-mask", mutation(ctl.Current().Revision, map[string]any{"group": "*", "mask_mode": "alias"}))
+	call("PUT", "rules/group-mask", mutation(ctl.Current().Version, map[string]any{"group": "*", "mask_mode": "alias"}))
 	before := h.p.Status().Revision
-	call("PUT", "rules/action", mutation(ctl.Current().Revision, map[string]any{"rules": []string{"github_token"}, "action": "disabled"}))
+	call("PUT", "rules/action", mutation(ctl.Current().Version, map[string]any{"rules": []string{"github_token"}, "action": "disabled"}))
 	if h.p.Status().Revision == before {
 		t.Fatal("engine did not publish portal edit")
 	}
-	if got := ctl.Current().Policy.GroupMasks["*"].MaskMode; got != "alias" {
+	if got := ctl.Current().Policy.GroupMasks["*"]; got != "alias" {
 		t.Fatal("rule edit reset the group mask mode", got)
 	}
-	out = call("GET", "policy/revisions", nil)
-	if !strings.Contains(string(out.Body), `"actor":"M:cpa-management"`) || !strings.Contains(string(out.Body), "portal integration") {
-		t.Fatal("missing verified audit", string(out.Body))
+	out = call("GET", "policy", nil)
+	var view console.PolicyView
+	if err := json.Unmarshal(out.Body, &view); err != nil || view.Version != ctl.Current().Version ||
+		view.Policy.GroupMasks["*"] != "alias" || view.Policy.RuleOverrides["github_token"] != "disabled" {
+		t.Fatalf("unexpected policy view: %s (%v)", out.Body, err)
 	}
 	// A publication the engines refuse is not acknowledged and leaves the
-	// policy as it was.
-	rev := ctl.Current().Revision
+	// active policy as it was while syncing the reverted store version.
+	prevRev := ctl.Current().DefaultPolicy.Revision()
+	ver := ctl.Current().Version
 	re := h.p.runtime().eng.(*realEngine)
 	if err := re.engines.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	failed, ok := m.handle(context.Background(), pluginapi.ManagementRequest{Method: "PUT", Path: "/v0/management/llm-guard/rules/action", Headers: http.Header{"Content-Type": {"application/json"}},
-		Body: mutation(rev, map[string]any{"rules": []string{"github_token"}, "action": "enforce"})})
-	if !ok || failed.StatusCode < 400 || ctl.Current().Revision != rev {
+		Body: mutation(ver, map[string]any{"rules": []string{"github_token"}, "action": "enforce"})})
+	if !ok || failed.StatusCode < 400 || ctl.Current().DefaultPolicy.Revision() != prevRev || ctl.Current().Version != ver+2 {
 		t.Fatal("failed publication acknowledged", failed)
 	}
 	if r, _ := ctl.Current().CatalogMeta.Rule("github_token"); r.EffectiveAction != "disabled" {

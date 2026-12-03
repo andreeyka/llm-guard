@@ -86,7 +86,7 @@ func rulesetsList(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
-		subs, source = head.Policy.RuleSets, fmt.Sprintf("policy.db revision %d", head.Rev)
+		subs, source = head.Policy.RuleSets, fmt.Sprintf("policy.db revision %d", head.Version)
 	}
 	m, err := ruleset.NewManager(ruleset.Options{CacheDir: filepath.Join(cfg.DataDir, policyctl.RuleSetsDir)})
 	if err != nil {

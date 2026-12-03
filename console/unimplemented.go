@@ -105,34 +105,6 @@ func (UnimplementedServices) SetSecurity(context.Context, SecurityRequest) (Poli
 	return PolicyView{}, ErrNotImplemented
 }
 
-func (UnimplementedServices) ActivateProfile(context.Context, ProfileActivateRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) SaveProfile(context.Context, ProfileSaveRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) DeleteProfile(context.Context, IDRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) SetRoutes(context.Context, RoutesRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Revisions(context.Context, RevisionsRequest) (RevisionsPage, error) {
-	return RevisionsPage{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) RevisionDiff(context.Context, RevisionDiffRequest) (RevisionDiff, error) {
-	return RevisionDiff{}, ErrNotImplemented
-}
-
-func (UnimplementedServices) Rollback(context.Context, RollbackRequest) (PolicyView, error) {
-	return PolicyView{}, ErrNotImplemented
-}
-
 func (UnimplementedServices) Export(context.Context, Request) (PolicyExport, error) {
 	return PolicyExport{}, ErrNotImplemented
 }

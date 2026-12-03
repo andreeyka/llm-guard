@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing/fstest"
@@ -28,75 +27,21 @@ var emptyBuiltins = fstest.MapFS{}
 // rule-set layers.
 func EmptyBuiltins() fs.FS { return emptyBuiltins }
 
-// CompiledRoute is one enabled route policy of a bundle.
-type CompiledRoute struct {
-	ID          string
-	Name        string
-	Priority    int
-	Mode        string
-	ProfileID   string
-	Match       engine.RouteMatcher
-	Policy      *engine.Policy
-	ruleActions map[string]string
-}
-
-// CompiledBundle is everything one policy revision compiles into. It is
+// CompiledBundle is everything one policy version compiles into. It is
 // immutable once published.
 type CompiledBundle struct {
-	// Revision is the PolicyStore revision; Record its audit metadata.
-	Revision int64
-	Record   policystore.RevisionSummary
-	Policy   policystore.RuntimePolicy
-	// Router selects the policy of an exchange: the first matching route
-	// (by priority) or DefaultPolicy.
-	Router        *engine.PolicyRouter
+	Version       int64
+	UpdatedAt     time.Time
+	Policy        policystore.RuntimePolicy
 	DefaultPolicy *engine.Policy
-	Routes        []CompiledRoute
-	// Mode is the effective mode of the default policy; Security the
-	// effective security settings.
-	Mode        string
-	Security    policystore.SecurityPolicy
-	CatalogMeta CatalogMeta
-	CompiledAt  time.Time
+	Security      policystore.SecurityPolicy
+	CatalogMeta   CatalogMeta
+	CompiledAt    time.Time
 
 	ruleSets []ruleset.LoadedRuleSet
-	layers   []engine.Layer // the default policy's rule layers
+	layers   []engine.Layer
 	sources  func() map[string]string
 	preview  preview // policies compiled for previews
-}
-
-// RouteMode is the mode of a route ("" selects the default policy).
-func (b *CompiledBundle) RouteMode(routeID string) string {
-	if r := b.route(routeID); r != nil {
-		return r.Mode
-	}
-	return b.Mode
-}
-
-func (b *CompiledBundle) route(id string) *CompiledRoute {
-	if b == nil || id == "" {
-		return nil
-	}
-	for i := range b.Routes {
-		if b.Routes[i].ID == id {
-			return &b.Routes[i]
-		}
-	}
-	return nil
-}
-
-// Select returns the policy and route ID of an exchange.
-func (b *CompiledBundle) Select(rc engine.RouteContext) (*engine.Policy, string) {
-	return b.Router.Select(rc)
-}
-
-// Policies returns every compiled policy by route ID ("" is the default).
-func (b *CompiledBundle) Policies() map[string]*engine.Policy {
-	out := map[string]*engine.Policy{"": b.DefaultPolicy}
-	for _, r := range b.Routes {
-		out[r.ID] = r.Policy
-	}
-	return out
 }
 
 // RuleSources maps each rule ID of the default policy to its YAML source,
@@ -154,67 +99,39 @@ func (m CatalogMeta) Rule(id string) (RuleMeta, bool) {
 	return RuleMeta{}, false
 }
 
-// compile builds a bundle for a policy revision from loaded rule-sets with
+// compile builds a bundle for a policy state from loaded rule-sets with
 // the current host settings.
-func (c *Controller) compile(ctx context.Context, rec policystore.RevisionRecord, loaded []ruleset.LoadedRuleSet) (*CompiledBundle, error) {
-	return c.compileWith(ctx, rec, loaded, *c.settings.Load())
+func (c *Controller) compile(ctx context.Context, state policystore.PolicyState, loaded []ruleset.LoadedRuleSet) (*CompiledBundle, error) {
+	return c.compileWith(ctx, state, loaded, *c.settings.Load())
 }
 
-func (c *Controller) compileWith(ctx context.Context, rec policystore.RevisionRecord, loaded []ruleset.LoadedRuleSet, hs HostSettings) (*CompiledBundle, error) {
-	p := rec.Policy
+func (c *Controller) compileWith(ctx context.Context, state policystore.PolicyState, loaded []ruleset.LoadedRuleSet, hs HostSettings) (*CompiledBundle, error) {
+	p := state.Policy
 	if len(loaded) == 0 {
 		return nil, ErrNoRuleSets
 	}
 	if err := c.checkHost(p); err != nil {
 		return nil, err
 	}
-	b := &CompiledBundle{Revision: rec.Rev, Record: rec.RevisionSummary, Policy: p.Clone(), ruleSets: loaded, CompiledAt: c.cfg.Now()}
-	b.Mode = effectiveMode(p)
-	b.Security = p.Security
-	profile := profileByID(p, p.ActiveProfileID)
-	def := newResolver(p, loaded, profile, nil)
-	layers, err := renderLayers(p, loaded, def)
+	b := &CompiledBundle{
+		Version:    state.Version,
+		UpdatedAt:  state.UpdatedAt,
+		Policy:     p.Clone(),
+		Security:   p.Security,
+		ruleSets:   loaded,
+		CompiledAt: c.cfg.Now(),
+	}
+	res := newResolver(p, loaded)
+	layers, err := renderLayers(p, loaded, res)
 	if err != nil {
 		return nil, err
 	}
 	b.layers = layers
-	if b.DefaultPolicy, err = c.compileSpecWith(ctx, p, layers, b.Mode, hs); err != nil {
+	if b.DefaultPolicy, err = c.compileSpecWith(ctx, p, layers, hs); err != nil {
 		return nil, err
 	}
-	routes := enabledRoutes(p.Routes)
-	entries := make([]engine.RouteEntry, 0, len(routes))
-	for _, r := range routes {
-		rp := profile
-		if r.ProfileID != "" {
-			rp = profileByID(p, r.ProfileID)
-		}
-		res := newResolver(p, loaded, rp, &r)
-		mode := b.Mode
-		if rp != nil && r.ProfileID != "" && rp.Mode != "" {
-			mode = rp.Mode
-		}
-		if r.Mode != "" {
-			mode = r.Mode
-		}
-		rl, err := renderLayers(p, loaded, res)
-		if err != nil {
-			return nil, err
-		}
-		pol, err := c.compileSpecWith(ctx, p, rl, mode, hs)
-		if err != nil {
-			return nil, fmt.Errorf("route %q: %w", r.ID, err)
-		}
-		m := engine.RouteMatcher{Endpoints: r.Match.Endpoints, Hosts: r.Match.Hosts, Providers: r.Match.Providers,
-			Models: r.Match.Models, Operations: r.Match.Operations, Callers: r.Match.Callers}
-		b.Routes = append(b.Routes, CompiledRoute{ID: r.ID, Name: r.Name, Priority: r.Priority, Mode: mode,
-			ProfileID: r.ProfileID, Match: m, Policy: pol, ruleActions: res.actions})
-		entries = append(entries, engine.RouteEntry{ID: r.ID, Name: r.Name, Match: m, Policy: pol})
-	}
-	if b.Router, err = engine.NewPolicyRouter(b.DefaultPolicy, entries); err != nil {
-		return nil, err
-	}
-	b.CatalogMeta = catalogMeta(p, loaded, def)
-	b.sources = sync.OnceValue(func() map[string]string { return ruleSources(p, loaded, def) })
+	b.CatalogMeta = catalogMeta(p, loaded, res)
+	b.sources = sync.OnceValue(func() map[string]string { return ruleSources(p, loaded, res) })
 	return b, nil
 }
 
@@ -230,67 +147,18 @@ func (c *Controller) checkHost(p policystore.RuntimePolicy) error {
 	if !h.SupportsTelemetryPolicy && p.Security.Telemetry != "" && p.Security.Telemetry != policystore.TelemetryMask {
 		return invalidf("security.telemetry: %s does not handle telemetry endpoints", h.HostKind)
 	}
-	for _, r := range p.Routes {
-		for _, f := range []struct {
-			name      string
-			used, cap bool
-		}{
-			{"hosts", len(r.Match.Hosts) > 0, h.SupportsHostRoutes},
-			{"providers", len(r.Match.Providers) > 0, h.SupportsProviderRoutes},
-			{"models", len(r.Match.Models) > 0, h.SupportsModelRoutes},
-			{"callers", len(r.Match.Callers) > 0, h.SupportsCallerRoutes},
-		} {
-			if f.used && !f.cap {
-				return invalidf("routes[%s].match.%s: %s cannot route by %s", r.ID, f.name, h.HostKind, f.name)
-			}
-		}
-	}
 	return nil
 }
 
-// effectiveMode returns the active profile's mode, or ModeMask when no
-// profile sets one.
-func effectiveMode(p policystore.RuntimePolicy) string {
-	if pr := profileByID(p, p.ActiveProfileID); pr != nil && pr.Mode != "" {
-		return pr.Mode
-	}
-	return policystore.ModeMask
+func (c *Controller) compileSpec(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer) (*engine.Policy, error) {
+	return c.compileSpecWith(ctx, p, layers, *c.settings.Load())
 }
 
-func profileByID(p policystore.RuntimePolicy, id string) *policystore.Profile {
-	if id == "" {
-		return nil
-	}
-	for i := range p.Profiles {
-		if p.Profiles[i].ID == id {
-			return &p.Profiles[i]
-		}
-	}
-	return nil
-}
-
-// enabledRoutes are the enabled routes by descending priority, stable.
-func enabledRoutes(routes []policystore.RoutePolicy) []policystore.RoutePolicy {
-	var out []policystore.RoutePolicy
-	for _, r := range routes {
-		if r.Enabled {
-			out = append(out, r)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Priority > out[j].Priority })
-	return out
-}
-
-func (c *Controller) compileSpec(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode string) (*engine.Policy, error) {
-	return c.compileSpecWith(ctx, p, layers, mode, *c.settings.Load())
-}
-
-func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, mode string, hs HostSettings) (*engine.Policy, error) {
+func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimePolicy, layers []engine.Layer, hs HostSettings) (*engine.Policy, error) {
 	spec := engine.PolicySpec{
 		RevisionSalt: c.cfg.RevisionSalt,
 		Layers:       layers,
 		Builtins:     emptyBuiltins,
-		Mode:         engine.Mode(mode),
 		Failure:      engine.FailurePolicy{ObserveStrict: p.Security.ObserveStrict, AuditRequired: p.Security.AuditRequired},
 		Budget:       hs.Budget,
 		Capture:      hs.Capture,
@@ -302,26 +170,36 @@ func (c *Controller) compileSpecWith(ctx context.Context, p policystore.RuntimeP
 	return engine.Compile(ctx, spec)
 }
 
-// resolver computes effective rule actions and mask modes for one policy
-// context.
+// resolver computes effective rule actions and mask modes in 3 levels:
+//  1. YAML rule base (default enforce) capped downward by group.default_action
+//     and wildcard GroupOverrides["*"].
+//  2. Explicit GroupOverrides[group] / GroupOverrides[ruleset] (true override)
+//     and GroupMasks[group|ruleset|"*"].
+//  3. RuleOverrides[id] / RuleMasks[id] (highest priority).
 type resolver struct {
-	groupDefault map[string]string    // group -> artifact default_action
-	caps         []map[string]string  // group action layers, later wins
-	ruleOverride map[string]string    // rule -> exact action
-	maskLayers   []map[string]string  // group mask mode layers, later wins
-	ruleMask     map[string]string    // rule -> exact mask mode
-	ruleGroup    map[string][2]string // rule -> {group, ruleset}
-	actions      map[string]string    // computed: rule -> effective action
-	masks        map[string]string    // computed: rule -> effective mask mode
+	groupDefault  map[string]string    // group -> artifact default_action
+	groupOverride map[string]string    // group / ruleset / "*" -> action
+	ruleOverride  map[string]string    // rule -> exact action
+	groupMask     map[string]string    // group / ruleset / "*" -> mask mode
+	ruleMask      map[string]string    // rule -> exact mask mode
+	ruleGroup     map[string][2]string // rule -> {group, ruleset}
+	actions       map[string]string    // computed: rule -> effective action
+	masks         map[string]string    // computed: rule -> effective mask mode
 }
 
 var actionRank = map[string]int{policystore.ActionDisabled: 0, policystore.ActionObserve: 1, policystore.ActionEnforce: 2}
 
-// newResolver layers the rule-set defaults, the profile, the policy's
-// overrides and the route (nil for the default policy).
-func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, profile *policystore.Profile, route *policystore.RoutePolicy) *resolver {
-	r := &resolver{groupDefault: map[string]string{}, ruleOverride: map[string]string{}, ruleMask: map[string]string{},
-		ruleGroup: map[string][2]string{}, actions: map[string]string{}, masks: map[string]string{}}
+func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet) *resolver {
+	r := &resolver{
+		groupDefault:  map[string]string{},
+		groupOverride: p.GroupOverrides,
+		ruleOverride:  map[string]string{},
+		groupMask:     p.GroupMasks,
+		ruleMask:      map[string]string{},
+		ruleGroup:     map[string][2]string{},
+		actions:       map[string]string{},
+		masks:         map[string]string{},
+	}
 	for _, l := range loaded {
 		for _, g := range l.Artifact.Groups {
 			if g.DefaultAction != "" {
@@ -329,77 +207,81 @@ func newResolver(p policystore.RuntimePolicy, loaded []ruleset.LoadedRuleSet, pr
 			}
 		}
 	}
-	add := func(layers *[]map[string]string, m map[string]string) {
-		if len(m) > 0 {
-			*layers = append(*layers, m)
-		}
-	}
-	if profile != nil {
-		add(&r.caps, profile.GroupActions)
-		add(&r.maskLayers, profile.GroupMasks)
-	}
-	groupActions := make(map[string]string, len(p.GroupOverrides))
-	for k, v := range p.GroupOverrides {
-		groupActions[k] = v.Action
-	}
-	add(&r.caps, groupActions)
-	groupMasks := make(map[string]string, len(p.GroupMasks))
-	for k, v := range p.GroupMasks {
-		groupMasks[k] = v.MaskMode
-	}
-	add(&r.maskLayers, groupMasks)
-	if route != nil {
-		add(&r.caps, route.GroupActions)
-		add(&r.maskLayers, route.GroupMasks)
-	}
 	for k, v := range p.RuleOverrides {
-		r.ruleOverride[k] = v.Action
+		r.ruleOverride[k] = v
 	}
 	for k, v := range p.RuleMasks {
-		r.ruleMask[k] = v.MaskMode
+		r.ruleMask[k] = v
 	}
 	return r
 }
 
-// lastNamed is the value of the last layer that names the group, its
-// rule-set or the wildcard; "" when none does.
-func lastNamed(layers []map[string]string, group, set string) string {
-	out := ""
-	for _, layer := range layers {
-		for _, key := range []string{group, set, policystore.GroupWildcard} {
-			if key == "" {
-				continue
-			}
-			if a, ok := layer[key]; ok {
-				out = a
-				break
-			}
+func (r *resolver) explicitGroupAction(group, set string) string {
+	if group != "" {
+		if a, ok := r.groupOverride[group]; ok {
+			return a
 		}
 	}
-	return out
-}
-
-// groupCap is the action a group's rules may at most have; "" without a cap.
-func (r *resolver) groupCap(group, set string) string {
-	if cap := lastNamed(r.caps, group, set); cap != "" {
-		return cap
+	if set != "" {
+		if a, ok := r.groupOverride[set]; ok {
+			return a
+		}
 	}
-	return r.groupDefault[group]
+	return ""
 }
 
-// groupMask is the mask mode the layers set for a group; "" when none does.
-func (r *resolver) groupMask(group, set string) string { return lastNamed(r.maskLayers, group, set) }
+// groupEffectiveAction resolves the effective action of a group: explicit
+// group/ruleset override wins; otherwise the artifact group default (default
+// enforce) is capped downward by wildcard GroupOverrides["*"].
+func (r *resolver) groupEffectiveAction(group, set string) string {
+	if a := r.explicitGroupAction(group, set); a != "" {
+		return a
+	}
+	eff := r.groupDefault[group]
+	if eff == "" {
+		eff = policystore.ActionEnforce
+	}
+	if cap := r.groupOverride[policystore.GroupWildcard]; cap != "" && actionRank[cap] < actionRank[eff] {
+		eff = cap
+	}
+	return eff
+}
 
-// action is the effective action of a rule whose own action is base.
+// groupEffectiveMask returns the mask mode set for group, its ruleset, or "*".
+func (r *resolver) groupEffectiveMask(group, set string) string {
+	for _, key := range []string{group, set, policystore.GroupWildcard} {
+		if key == "" {
+			continue
+		}
+		if m, ok := r.groupMask[key]; ok {
+			return m
+		}
+	}
+	return ""
+}
+
+// action resolves the effective action of a rule whose YAML action is base:
+//  1. RuleOverrides[id]
+//  2. explicit GroupOverrides[group] or GroupOverrides[ruleset] (true override)
+//  3. YAML base (default enforce), capped downward by group.default_action and
+//     by wildcard GroupOverrides["*"].
 func (r *resolver) action(id, group, set, base string) string {
 	if base == "" {
 		base = policystore.ActionEnforce
 	}
 	out := base
-	if a, ok := r.ruleOverride[id]; ok {
-		out = a
-	} else if cap := r.groupCap(group, set); cap != "" && actionRank[cap] < actionRank[base] {
-		out = cap
+	switch {
+	case r.ruleOverride[id] != "":
+		out = r.ruleOverride[id]
+	case r.explicitGroupAction(group, set) != "":
+		out = r.explicitGroupAction(group, set)
+	default:
+		if cap := r.groupDefault[group]; cap != "" && actionRank[cap] < actionRank[out] {
+			out = cap
+		}
+		if cap := r.groupOverride[policystore.GroupWildcard]; cap != "" && actionRank[cap] < actionRank[out] {
+			out = cap
+		}
 	}
 	r.actions[id] = out
 	r.ruleGroup[id] = [2]string{group, set}
@@ -412,7 +294,7 @@ func (r *resolver) mask(id, group, set string, info maskInfo) string {
 	out := info.Base
 	if m, ok := r.ruleMask[id]; ok && info.Allows(m) {
 		out = m
-	} else if g := r.groupMask(group, set); g != "" && info.Allows(g) {
+	} else if g := r.groupEffectiveMask(group, set); g != "" && info.Allows(g) {
 		out = g
 	}
 	r.masks[id] = out

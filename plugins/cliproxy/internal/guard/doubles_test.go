@@ -51,7 +51,7 @@ type fakeEngine struct {
 	finResult  *engine.StreamResult      // overrides Stream.Finish results
 }
 
-func (f *fakeEngine) Begin(_ context.Context, _ engine.RouteContext, req engine.BeginRequest) (Exchange, *engine.Fault) {
+func (f *fakeEngine) Begin(_ context.Context, req engine.BeginRequest) (Exchange, *engine.Fault) {
 	f.begins.Add(1)
 	if f.onBegin != nil {
 		f.onBegin()

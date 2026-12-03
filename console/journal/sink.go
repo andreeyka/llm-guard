@@ -90,7 +90,7 @@ func (s *Sink) Dropped() uint64 { return s.w.Dropped() }
 // Privacy and size limits are applied later by Writer.TryRecord.
 func Translate(ev engine.Event, x *Exchange) Record {
 	r := Record{
-		ID: ev.Correlation.ExchangeID, Revision: string(ev.Revision), Mode: string(ev.Mode),
+		ID: ev.Correlation.ExchangeID, Revision: string(ev.Revision),
 		Reason: cmp.Or(x.Reason, ev.Reason), Partial: ev.Partial || x.Partial, Started: x.Started, Finished: ev.At,
 		Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, Status: cmp.Or(x.Status, eventStatus(ev)),
 		RuleYAML:       x.RuleSources,
@@ -144,20 +144,18 @@ func Translate(ev engine.Event, x *Exchange) Record {
 func eventStatus(ev engine.Event) string {
 	switch ev.RequestAction {
 	case engine.ForwardProtected:
-		if ev.RequestFindings == 0 {
-			return "clean"
-		}
-		if ev.Mode == engine.RedactMode {
+		switch {
+		case ev.RequestFindings > 0 && ev.RedactedFindings == ev.RequestFindings:
 			return "redacted"
-		}
-		return "masked"
-	case engine.ForwardObserved:
-		if ev.RequestFindings == 0 && ev.ObservedFindings == 0 {
+		case ev.RequestFindings > 0:
+			return "masked"
+		case ev.ObservedFindings > 0:
+			return "observed"
+		default:
 			return "clean"
 		}
-		return "observed"
 	default:
-		if ev.Mode != "" || ev.Reason != "" || ev.Coverage.FieldsVisited > 0 {
+		if ev.Revision != "" || ev.Reason != "" || ev.Coverage.FieldsVisited > 0 {
 			return "blocked"
 		}
 		return ""

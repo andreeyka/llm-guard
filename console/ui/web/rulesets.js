@@ -1,9 +1,8 @@
-// #/rulesets — external YAML rule-sets: remote HTTPS (with optional bearer
-// token from a server env var) or local YAML files / directories, update
-// checks, diff and conflict preview, apply, rollback and one-click
-// subscription from a manifest.
+// External YAML rule-sets: remote HTTPS (with optional bearer token from a
+// server env var) or local YAML files / directories, update checks, diff and
+// conflict preview, apply, rollback and one-click subscription from a manifest.
 import { useEffect, useState } from './vendor/preact-htm.js'
-import { html, apiMutate, useApi, useMutation, can, Field, Modal, Toggle, ReasonField, ErrorNotice, Notice, Loading, formatStamp, formatCount, categoryLabels } from './lib.js'
+import { html, apiMutate, useApi, useMutation, can, Field, Modal, Toggle, ErrorNotice, Notice, Loading, formatStamp, formatCount, categoryLabels, actionLabels } from './lib.js'
 import { AuditKpis, AuditTables } from './health.js'
 
 const HOUR = 3600e9
@@ -15,7 +14,6 @@ const short = d => d ? d.replace(/^sha256:/, '').slice(0, 12) : '—'
 
 function SubscriptionForm({ initial, onClose, onSaved }) {
   const [s, setS] = useState(() => ({ type: 'remote', url: '', path: '', token_env: '', update_interval: 24 * HOUR, auto_apply: false, enabled: true, ...initial }))
-  const [reason, setReason] = useState('')
   const [tab, setTab] = useState(initial?.id ? s.type : 'remote')
   const m = useMutation()
   const set = (k, v) => setS(x => ({ ...x, [k]: v }))
@@ -26,7 +24,7 @@ function SubscriptionForm({ initial, onClose, onSaved }) {
     if (sub.token_env) sub.token_env = sub.token_env.trim()
     for (const k of ['url', 'path', 'token_env']) if (!sub[k]) delete sub[k]
     if (tab === 'local') { delete sub.url; delete sub.token_env; sub.update_interval = 0 } else delete sub.path
-    try { await m.run('rulesets.upsert', { subscription: sub, reason }); onSaved() } catch { /* shown */ }
+    try { await m.run('rulesets.upsert', { subscription: sub }); onSaved() } catch { /* shown */ }
   }
   return html`<div class="form-grid">
     ${!initial?.id && html`<div class="segmented wide" role="radiogroup" aria-label="Способ подключения">${[['remote', 'По ссылке'], ['local', 'Файл или папка на сервере'], ['manifest', 'Из каталога']].map(([k, l]) =>
@@ -41,7 +39,6 @@ function SubscriptionForm({ initial, onClose, onSaved }) {
         <label class="check"><input type="checkbox" checked=${s.auto_apply} onChange=${e => set('auto_apply', e.currentTarget.checked)}/> Применять обновления автоматически</label>`
       : html`<${Field} label="Путь к YAML-файлу или папке на сервере" wide><input class="mono" type="text" required value=${s.path} onInput=${e => set('path', e.currentTarget.value)} placeholder="/etc/llm-guard/rules/team.yaml"/><//>`}
       <label class="check"><input type="checkbox" checked=${s.enabled} onChange=${e => set('enabled', e.currentTarget.checked)}/> Включён</label>
-      <div class="wide"><${ReasonField} value=${reason} onChange=${setReason}/></div>
       <div class="wide"><${ErrorNotice} error=${m.error}/></div>
       <div class="row-actions wide"><button type="submit" class="btn primary" disabled=${m.busy}>${m.busy ? 'Загрузка…' : initial?.id ? 'Сохранить' : 'Подключить'}</button>
         <button type="button" class="btn" onClick=${onClose}>Отмена</button></div>
@@ -67,7 +64,7 @@ function ManifestBrowser({ onSubscribed }) {
     setState({ busy: entry.id })
     const subscription = { id: entry.id, type: 'remote', url: entry.url, update_interval: 24 * HOUR, auto_apply: false, enabled: true }
     if (tokenEnv.trim()) subscription.token_env = tokenEnv.trim()
-    try { await apiMutate('rulesets.upsert', { subscription, reason: 'Подключение из каталога' }); setDone(new Set([...done, entry.id])); setState({}); onSubscribed?.(false) } catch (err) { setState({ error: err }) }
+    try { await apiMutate('rulesets.upsert', { subscription }); setDone(new Set([...done, entry.id])); setState({}); onSubscribed?.(false) } catch (err) { setState({ error: err }) }
   }
   return html`<div class="manifest">
     <form class="form-grid" onSubmit=${fetchManifest}>
@@ -91,16 +88,15 @@ function DiffList({ title, items, tone }) {
   if (!items?.length) return null
   return html`<div class=${'diff-block ' + tone}><h4>${title} <span class="count">${items.length}</span></h4>
     <ul>${items.map(r => html`<li><code>${r.id}</code> ${r.title && html`<span>${r.title}</span>`} ${r.category && html`<span class="tag">${categoryLabels[r.category] || r.category}</span>`}
-      ${r.tier && html`<span class="tag">${r.tier}</span>`} ${r.action && html`<span class=${'tag act-' + r.action}>${r.action}</span>`}</li>`)}</ul></div>`
+      ${r.tier && html`<span class="tag">${r.tier}</span>`} ${r.action && html`<span class=${'tag act-' + r.action}>${actionLabels[r.action] || r.action}</span>`}</li>`)}</ul></div>`
 }
 
 function Preview({ item, onClose, onApplied }) {
   const st = item.status
   const [state, setState] = useState({ loading: true })
-  const [reason, setReason] = useState('')
   const m = useMutation()
   useEffect(() => { apiMutate('rulesets.preview', { id: st.id }).then(data => setState({ data }), error => setState({ error })) }, [])
-  const apply = async () => { try { await m.run('rulesets.apply', { id: st.id, expected_digest: st.available_digest, reason }); onApplied() } catch { /* shown */ } }
+  const apply = async () => { try { await m.run('rulesets.apply', { id: st.id, expected_digest: st.available_digest }); onApplied() } catch { /* shown */ } }
   const d = state.data?.diff, a = state.data?.audit
   return html`<${Modal} title=${`Обновление ${st.id}: ${st.version || '—'} → ${st.available_version || '?'}`} onClose=${onClose} wide>
     ${state.loading ? html`<${Loading}/>` : state.error ? html`<${ErrorNotice} error=${state.error}/>` : html`
@@ -117,8 +113,10 @@ function Preview({ item, onClose, onApplied }) {
       </div>
       ${!d.added_rules?.length && !d.removed_rules?.length && !d.changed_rules?.length && html`<${Notice}>Правила не изменились.<//>`}
       ${a && html`<h3>Конфликты после обновления</h3><${AuditKpis} audit=${a}/>${a.summary?.critical_count > 0 && html`<${Notice} tone="danger">Обновление вносит критичные конфликты.<//>`}<${AuditTables} audit=${a} playable=${false}/>`}
-      ${can('rulesets.apply') && html`<div class="savebar"><${ReasonField} value=${reason} onChange=${setReason}/>
-        <button type="button" class=${'btn ' + (a?.summary?.critical_count ? 'danger' : 'primary')} disabled=${m.busy} onClick=${apply}>Применить ${st.available_version || ''}</button></div>`}
+      ${can('rulesets.apply') && html`<div class="row-actions" style="margin-top: .85rem">
+        <button type="button" class=${'btn ' + (a?.summary?.critical_count ? 'danger' : 'primary')} disabled=${m.busy} onClick=${apply}>Применить ${st.available_version || ''}</button>
+        <button type="button" class="btn" onClick=${onClose}>Отмена</button>
+      </div>`}
       <${ErrorNotice} error=${m.error}/>`}
   <//>`
 }
@@ -171,7 +169,7 @@ function Card({ item, reload }) {
   </article>`
 }
 
-export function RuleSets({ onChanged }) {
+export function RuleSets({ embedded = false, onChanged }) {
   const [tick, setTick] = useState(0)
   const [adding, setAdding] = useState(false)
   const [checked, setChecked] = useState(null)
@@ -183,9 +181,10 @@ export function RuleSets({ onChanged }) {
   }
   const items = list.data?.items || []
   const updates = items.filter(i => i.status?.available_digest && i.status.available_digest !== i.status.current_digest).length
-  return html`<section class="page wide">
-    <header class="page-head"><h1>Наборы правил</h1>
-      <span class="spacer"></span>
+  const content = html`
+    <header class="page-head">
+      <div><h1>Наборы правил</h1>
+        <p class="muted">Подключённые YAML-репозитории и локальные наборы правил.</p></div>
       ${can('rulesets.check') && html`<button type="button" class="btn" disabled=${m.busy} onClick=${checkAll}>${m.busy ? 'Проверка…' : 'Проверить обновления'}</button>`}
       ${can('rulesets.upsert') && html`<button type="button" class="btn primary" onClick=${() => setAdding(true)}>+ Подключить набор</button>`}
     </header>
@@ -195,6 +194,6 @@ export function RuleSets({ onChanged }) {
       : !items.length ? html`<${Notice}>Пока нет подключённых наборов правил.<//>`
       : html`<div class="ruleset-grid">${items.map(i => html`<${Card} key=${i.subscription?.id} item=${i} reload=${reload}/>`)}</div>`}
     ${adding && html`<${Modal} title="Подключить набор правил" onClose=${() => setAdding(false)} wide>
-      <${SubscriptionForm} onClose=${() => setAdding(false)} onSaved=${(close = true) => { if (close) setAdding(false); reload() }}/><//>`}
-  </section>`
+      <${SubscriptionForm} onClose=${() => setAdding(false)} onSaved=${(close = true) => { if (close) setAdding(false); reload() }}/><//>`}`
+  return embedded ? html`<div class="rules-subview">${content}</div>` : html`<section class="page wide">${content}</section>`
 }

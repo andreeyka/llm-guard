@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 	"llm-guard/internal/config"
@@ -268,7 +267,7 @@ func TestUnsupportedDecision(t *testing.T) {
 			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
 				c.Bootstrap.OnUnsupported = tc.policy
 				if tc.mode == "observe" {
-					c.Bootstrap.Profile = policystore.ProfileAuditOnly
+					c.Bootstrap.GroupActions = map[string]string{"*": policystore.ActionObserve}
 				}
 			}), rules, Services{})
 			a.Requestheaders(f)
@@ -347,16 +346,13 @@ func TestRequestBudgetPassBlock(t *testing.T) {
 			a := newAddon(t, fixtureConfig(t, func(c *config.Config) {
 				c.Bootstrap.OnUnsupported = policy
 				if mode == "observe" {
-					c.Bootstrap.Profile = policystore.ProfileAuditOnly
+					c.Bootstrap.GroupActions = map[string]string{"*": policystore.ActionObserve}
 				}
 				c.Work.ScanBytes = config.ScalingLimit{Base: 3, HardCap: 3}
 			}), rules, Services{})
 			if mode == "redact" {
 				ctl := controllerOf(t, a)
-				if _, err := ctl.SaveProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, policystore.Profile{ID: "redact-all", Name: "Redact", Mode: policystore.ModeRedact}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, "redact-all"); err != nil {
+				if _, err := ctl.SetGroupMask(context.Background(), ctl.Current().Version, "*", policystore.MaskRedact); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -386,14 +382,14 @@ func TestProxyRuleEditWaitsForEnginePublication(t *testing.T) {
 	if err := a.engines.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: before.Revision}, []string{"email"}, "disabled", 0); err == nil {
+	if _, err := ctl.SetRuleAction(context.Background(), before.Version, []string{"email"}, "disabled"); err == nil {
 		t.Fatal("closed engine accepted rule edit")
 	}
 	head, err := ctl.Store().Current(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ctl.Current() != before || a.bundle() != nil && a.bundle() != before || head.Policy.RuleOverrides["email"].Action == "disabled" {
+	if ctl.Current().DefaultPolicy != before.DefaultPolicy || ctl.Current().Version != head.Version || a.bundle() != nil && a.bundle() != before || head.Policy.RuleOverrides["email"] == "disabled" {
 		t.Fatal("failed publication advanced the policy")
 	}
 }

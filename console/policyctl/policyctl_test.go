@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -46,18 +45,6 @@ rules:
             type: secret
 `
 
-type clock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *clock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
-func (c *clock) add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
 func dataDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "data")
@@ -81,26 +68,27 @@ func fixtureSet(t *testing.T) ruleset.Subscription {
 	return subs[0]
 }
 
-func open(t *testing.T, host policyctl.HostCapabilities, subs ...ruleset.Subscription) (*policyctl.Controller, *clock) {
+func open(t *testing.T, host policyctl.HostCapabilities, subs ...ruleset.Subscription) *policyctl.Controller {
 	t.Helper()
-	c := &clock{now: time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)}
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	if len(subs) == 0 {
 		subs = []ruleset.Subscription{fixtureSet(t)}
 	}
-	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir(t), Host: host, Bootstrap: policyctl.Bootstrap{RuleSets: subs}, Now: c.Now})
+	ctl, err := policyctl.Open(context.Background(), policyctl.Config{
+		DataDir:   dataDir(t),
+		Host:      host,
+		Bootstrap: policyctl.Bootstrap{RuleSets: subs},
+		Now:       func() time.Time { return now },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ctl.Close() })
-	return ctl, c
+	return ctl
 }
 
-var mitm = policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}
-var cpa = policyctl.HostCapabilities{HostKind: policyctl.HostCLIProxy, SupportsProviderRoutes: true, SupportsModelRoutes: true, SupportsCallerRoutes: true}
-
-func ch(ctl *policyctl.Controller) policyctl.Change {
-	return policyctl.Change{Actor: "L:test", Reason: "test", ExpectedRevision: ctl.Current().Revision}
-}
+var mitm = policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true}
+var cpa = policyctl.HostCapabilities{HostKind: policyctl.HostCLIProxy}
 
 func TestOpenFailsClosed(t *testing.T) {
 	_, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir(t), Host: mitm})
@@ -120,13 +108,13 @@ func TestOpenFailsClosed(t *testing.T) {
 }
 
 func TestBootstrapAndCatalog(t *testing.T) {
-	ctl, _ := open(t, mitm)
+	ctl := open(t, mitm)
 	b := ctl.Current()
-	if b.Revision != 1 || b.Mode != "mask" || len(b.Policy.RuleSets) != 1 {
-		t.Fatalf("bundle = rev %d mode %s sets %d", b.Revision, b.Mode, len(b.Policy.RuleSets))
+	if b.Version != 1 || len(b.Policy.RuleSets) != 1 {
+		t.Fatalf("bundle = version %d sets %d", b.Version, len(b.Policy.RuleSets))
 	}
 	cat := ctl.Catalog(map[string]int64{"acme_token": 3})
-	if len(cat.Rules) != 2 || len(cat.Groups) != 2 {
+	if cat.Version != 1 || len(cat.Rules) != 2 || len(cat.Groups) != 2 {
 		t.Fatalf("catalog = %+v", cat)
 	}
 	for _, r := range cat.Rules {
@@ -138,7 +126,7 @@ func TestBootstrapAndCatalog(t *testing.T) {
 		}
 	}
 	v := ctl.PolicyView()
-	if v.CompiledRuleCount != 2 || v.ActiveRuleCount != 1 || v.ObserveRuleCount != 1 || v.HostKind != "mitmproxy" {
+	if v.Version != 1 || v.UpdatedAt.IsZero() || v.CompiledRuleCount != 2 || v.ActiveRuleCount != 1 || v.ObserveRuleCount != 1 || v.HostKind != "mitmproxy" {
 		t.Fatalf("view = %+v", v)
 	}
 	rep, err := ctl.HealthAudit(context.Background(), true, false)
@@ -147,176 +135,265 @@ func TestBootstrapAndCatalog(t *testing.T) {
 	}
 }
 
-func TestGroupAndRuleActions(t *testing.T) {
-	ctl, clk := open(t, mitm)
-	ctx := context.Background()
-	if _, err := ctl.SetGroupAction(ctx, policyctl.Change{Actor: "L:test", ExpectedRevision: 99}, "acme-keys", "observe", 0); !errors.Is(err, console.ErrConflict) {
-		t.Fatalf("stale revision: %v", err)
-	}
-	v, err := ctl.SetGroupAction(ctx, ch(ctl), "acme-keys", "observe", 120)
+const triGroupFixture = `version: 4
+rules:
+  - id: r1
+    group: tri-group
+    category: SECRETS
+    action: enforce
+    pattern: tri1_[A-Za-z0-9]{12}
+    layout:
+      value: $match
+      parts:
+        - hide:
+            capture: $value
+            type: secret
+  - id: r2
+    group: tri-group
+    category: SECRETS
+    action: observe
+    pattern: tri2_[A-Za-z0-9]{12}
+    layout:
+      value: $match
+      parts:
+        - hide:
+            capture: $value
+            type: secret
+  - id: r3
+    group: tri-group
+    category: SECRETS
+    action: disabled
+    pattern: tri3_[A-Za-z0-9]{12}
+    layout:
+      value: $match
+      parts:
+        - hide:
+            capture: $value
+            type: secret
+`
+
+func triGroupSet(t *testing.T) ruleset.Subscription {
+	t.Helper()
+	a, err := policyctltest.ArtifactFromYAML("tri", "Tri", "1.0.0", []byte(triGroupFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Revision != 2 || v.ActiveRuleCount != 0 || v.ObserveRuleCount != 2 {
-		t.Fatalf("after group observe: %+v", v)
-	}
-	// A rule override wins over its group.
-	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"acme_noise"}, "disabled", 0); err != nil {
+	a.Groups = []ruleset.GroupMeta{{ID: "tri-group", Title: "Tri Group", Category: "SECRETS"}}
+	subs, err := policyctltest.WriteRuleSets(t.TempDir(), a)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := ctl.Current().CatalogMeta.Rule("acme_noise"); r.EffectiveAction != "disabled" {
-		t.Fatalf("rule override: %+v", r)
-	}
-	// The TTL group override expires and the rule is enforced again.
-	clk.add(3 * time.Minute)
-	if err := ctl.ExpireDue(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ := ctl.Current().CatalogMeta.Rule("acme_token"); r.EffectiveAction != "enforce" {
-		t.Fatalf("after expiry: %+v", r)
-	}
-	if ctl.Current().Record.Actor != policystore.ActorTTL {
-		t.Fatalf("expiry actor = %q", ctl.Current().Record.Actor)
-	}
-	// Clearing an override.
-	if _, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"acme_noise"}, "", 0); err != nil {
-		t.Fatal(err)
-	}
-	if r, _ := ctl.Current().CatalogMeta.Rule("acme_noise"); r.EffectiveAction != "observe" {
-		t.Fatalf("cleared override: %+v", r)
-	}
-	// A rule-set level action through the profile-style key.
-	if _, err := ctl.SetGroupAction(ctx, ch(ctl), "acme", "disabled", 0); err != nil {
-		t.Fatal(err)
-	}
-	if v := ctl.PolicyView(); v.DisabledRuleCount != 2 {
-		t.Fatalf("rule-set action: %+v", v)
+	return subs[0]
+}
+
+func assertActions(t *testing.T, ctl *policyctl.Controller, want map[string]string) {
+	t.Helper()
+	cat := ctl.Current().CatalogMeta
+	for id, wantAction := range want {
+		r, ok := cat.Rule(id)
+		if !ok {
+			t.Fatalf("missing rule %s", id)
+		}
+		if r.EffectiveAction != wantAction {
+			t.Fatalf("rule %s effective action = %q, want %q", id, r.EffectiveAction, wantAction)
+		}
 	}
 }
 
-func TestOverrideTTLAndPublisher(t *testing.T) {
-	ctl, clk := open(t, mitm)
+func TestGroupAndRuleActions(t *testing.T) {
+	ctl := open(t, mitm, triGroupSet(t))
 	ctx := context.Background()
+	if _, err := ctl.SetGroupAction(ctx, 99, "tri-group", "observe"); !errors.Is(err, console.ErrConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+	// Baseline YAML actions: r1=enforce, r2=observe, r3=disabled.
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "observe", "r3": "disabled"})
+
+	// 1. Wildcard "*" = enforce is a downward cap only: r2 stays observe, r3 stays disabled.
+	v, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "*", "enforce")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Version != 2 {
+		t.Fatalf("version = %d, want 2", v.Version)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "observe", "r3": "disabled"})
+
+	// 2. Wildcard "*" = observe lowers r1 to observe and leaves r3 disabled.
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "*", "observe"); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "observe", "r2": "observe", "r3": "disabled"})
+
+	// 3. Explicit GroupOverrides[group] = enforce is a true override: upgrades ALL three (even with "*"=observe).
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "tri-group", "enforce"); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "enforce", "r3": "enforce"})
+
+	// 4. RuleOverrides["r3"] = disabled overrides GroupOverrides[group] = enforce.
+	if _, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"r3"}, "disabled"); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "enforce", "r3": "disabled"})
+
+	// Clearing rule override restores group override (enforce).
+	if _, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"r3"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "enforce", "r3": "enforce"})
+
+	// Clearing group override and wildcard returns to YAML defaults.
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "tri-group", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "*", ""); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "observe", "r3": "disabled"})
+
+	// Explicit ruleset-level override also upgrades/disables all rules in the ruleset.
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "tri", "enforce"); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, ctl, map[string]string{"r1": "enforce", "r2": "enforce", "r3": "enforce"})
+	if v, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "tri", "disabled"); err != nil || v.DisabledRuleCount != 3 {
+		t.Fatalf("ruleset disabled: %+v %v", v, err)
+	}
+
+	// Artifact group.default_action caps an enforce rule downward unless explicitly overridden.
+	a, err := policyctltest.ArtifactFromYAML("defcap", "DefCap", "1.0.0", []byte(triGroupFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Groups = []ruleset.GroupMeta{{ID: "tri-group", Title: "Tri Group", Category: "SECRETS", DefaultAction: policystore.ActionObserve}}
+	subs, err := policyctltest.WriteRuleSets(t.TempDir(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capCtl := open(t, mitm, subs...)
+	assertActions(t, capCtl, map[string]string{"r1": "observe", "r2": "observe", "r3": "disabled"})
+	if _, err := capCtl.SetGroupAction(ctx, capCtl.Current().Version, "tri-group", "enforce"); err != nil {
+		t.Fatal(err)
+	}
+	assertActions(t, capCtl, map[string]string{"r1": "enforce", "r2": "enforce", "r3": "enforce"})
+}
+
+func TestBootstrapGroupActionsAndPublisher(t *testing.T) {
+	ctx := context.Background()
+	ctl, err := policyctl.Open(ctx, policyctl.Config{
+		DataDir: dataDir(t),
+		Host:    mitm,
+		Bootstrap: policyctl.Bootstrap{
+			RuleSets:     []ruleset.Subscription{fixtureSet(t)},
+			GroupActions: map[string]string{"*": policystore.ActionObserve},
+			GroupMasks:   map[string]string{"*": policystore.MaskRedact},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctl.Close()
+	if b := ctl.Current(); b.Policy.GroupOverrides["*"] != policystore.ActionObserve || b.Policy.GroupMasks["*"] != policystore.MaskRedact {
+		t.Fatalf("bootstrap overrides = %+v / %+v", b.Policy.GroupOverrides, b.Policy.GroupMasks)
+	}
+	if r, _ := ctl.Current().CatalogMeta.Rule("acme_token"); r.EffectiveAction != policystore.ActionObserve || r.EffectiveMask != policystore.MaskRedact {
+		t.Fatalf("bootstrapped rule = %+v", r)
+	}
+
 	var published []*policyctl.CompiledBundle
 	ctl.SetPublisher(func(_ context.Context, b *policyctl.CompiledBundle) error {
 		published = append(published, b)
 		return nil
 	})
-	v, err := ctl.SetRuleAction(ctx, ch(ctl), []string{"email"}, policystore.ActionObserve, 600)
+	v, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"acme_token"}, policystore.ActionDisabled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ov := v.Policy.RuleOverrides["email"]; ov.Action != policystore.ActionObserve || ov.ExpiresAt == nil {
-		t.Fatalf("override = %+v", ov)
+	if v.Policy.RuleOverrides["acme_token"] != policystore.ActionDisabled || len(published) != 1 {
+		t.Fatalf("override = %+v, published = %d", v.Policy.RuleOverrides, len(published))
 	}
-	clk.add(11 * time.Minute)
-	if err := ctl.ExpireDue(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if b := ctl.Current(); b.Policy.RuleOverrides != nil || len(published) != 2 {
-		t.Fatalf("after expiry: %+v, %d publications", b.Policy.RuleOverrides, len(published))
-	}
-	// Activating a profile with mode observe switches the compiled default mode,
-	// and deactivating it returns to mask.
-	if _, err := ctl.ActivateProfile(ctx, ch(ctl), policystore.ProfileAuditOnly); err != nil {
-		t.Fatal(err)
-	}
-	if b := ctl.Current(); b.Mode != policystore.ModeObserve || b.DefaultPolicy.Mode() != engine.ObserveMode {
-		t.Fatalf("after audit-only profile: mode=%s engine=%s", b.Mode, b.DefaultPolicy.Mode())
-	}
-	if _, err := ctl.ActivateProfile(ctx, ch(ctl), ""); err != nil {
-		t.Fatal(err)
-	}
-	if b := ctl.Current(); b.Mode != policystore.ModeMask || b.DefaultPolicy.Mode() != engine.MaskMode {
-		t.Fatalf("after clearing profile: mode=%s engine=%s", b.Mode, b.DefaultPolicy.Mode())
-	}
-	// A failing publisher keeps the bundle and reverts the store.
+
+	// A failing publisher keeps the active bundle and reverts the store while
+	// syncing the bundle version with SQLite so future edits can proceed.
 	ctl.SetPublisher(func(context.Context, *policyctl.CompiledBundle) error { return errors.New("host refused") })
 	before := ctl.Current()
-	if _, err := ctl.ActivateProfile(ctx, ch(ctl), policystore.ProfileAuditOnly); err == nil {
+	if _, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "acme-keys", policystore.ActionEnforce); err == nil {
 		t.Fatal("a refused publication succeeded")
 	}
-	if ctl.Current() != before {
-		t.Fatal("the bundle changed after a refused publication")
+	head, err := ctl.Store().Current(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	head, _ := ctl.Store().Current(ctx)
-	if head.Policy.ActiveProfileID != "" || ctl.LastError() == "" {
-		t.Fatalf("store head after refused publication: %q, last error %q", head.Policy.ActiveProfileID, ctl.LastError())
+	cur := ctl.Current()
+	if cur.DefaultPolicy != before.DefaultPolicy || cur.Policy.GroupOverrides["acme-keys"] != "" || cur.Policy.RuleOverrides["acme_token"] != policystore.ActionDisabled {
+		t.Fatalf("the active policy changed after a refused publication: %+v", cur.Policy)
+	}
+	if cur.Version != head.Version || cur.Version != before.Version+2 {
+		t.Fatalf("bundle version = %d, store head version = %d, want %d", cur.Version, head.Version, before.Version+2)
+	}
+	if head.Policy.GroupOverrides["acme-keys"] != "" || head.Policy.RuleOverrides["acme_token"] != policystore.ActionDisabled || ctl.LastError() == "" {
+		t.Fatalf("store head after refused publication: %+v, last error %q", head.Policy, ctl.LastError())
+	}
+
+	// Re-enabling the publisher allows a follow-up mutation using ctl.Current().Version.
+	ctl.SetPublisher(func(_ context.Context, b *policyctl.CompiledBundle) error {
+		published = append(published, b)
+		return nil
+	})
+	v2, err := ctl.SetGroupAction(ctx, ctl.Current().Version, "acme-keys", policystore.ActionEnforce)
+	if err != nil {
+		t.Fatalf("follow-up mutation after publisher recovery failed: %v", err)
+	}
+	if v2.Version != cur.Version+1 || ctl.Current().Version != cur.Version+1 {
+		t.Fatalf("follow-up version = %d / %d, want %d", v2.Version, ctl.Current().Version, cur.Version+1)
+	}
+	if v2.Policy.GroupOverrides["acme-keys"] != policystore.ActionEnforce || ctl.LastError() != "" || len(published) != 2 {
+		t.Fatalf("follow-up view = %+v, lastErr=%q, published=%d", v2.Policy, ctl.LastError(), len(published))
 	}
 }
 
-func TestProfilesRoutesAndEngines(t *testing.T) {
-	ctl, _ := open(t, mitm)
+func TestSingleEngineBeginReloadAndClose(t *testing.T) {
+	ctl := open(t, mitm)
 	ctx := context.Background()
-	if _, err := ctl.SaveProfile(ctx, ch(ctl), policystore.Profile{ID: "quiet", Name: "Quiet", Mode: "observe", GroupActions: map[string]string{"*": "observe"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ctl.SaveProfile(ctx, ch(ctl), policystore.Profile{ID: policystore.ProfileStrict, Name: "x"}); err == nil {
-		t.Fatal("a built-in profile was changed")
-	}
-	routes := []policystore.RoutePolicy{
-		{ID: "chat-observe", Name: "Chat", Enabled: true, Priority: 10, Match: policystore.RouteMatch{Endpoints: []string{"openai-chat"}}, Mode: "observe"},
-		{ID: "corp", Name: "Corp host", Enabled: true, Priority: 5, Match: policystore.RouteMatch{Hosts: []string{"*.corp.example"}}, ProfileID: "quiet"},
-	}
-	if _, err := ctl.SetRoutes(ctx, ch(ctl), routes); err != nil {
-		t.Fatal(err)
-	}
-	b := ctl.Current()
-	if p, id := b.Select(engine.RouteContext{EndpointID: "openai-chat"}); id != "chat-observe" || p.Mode() != engine.ObserveMode {
-		t.Fatalf("select chat = %q %s", id, p.Mode())
-	}
-	if p, id := b.Select(engine.RouteContext{Host: "api.corp.example"}); id != "corp" || p.Mode() != engine.ObserveMode {
-		t.Fatalf("select corp = %q %s", id, p.Mode())
-	}
-	if p, id := b.Select(engine.RouteContext{EndpointID: "anthropic-messages"}); id != "" || p.Mode() != engine.MaskMode {
-		t.Fatalf("select default = %q %s", id, p.Mode())
-	}
-	if _, err := ctl.DeleteProfile(ctx, ch(ctl), "quiet"); !errors.Is(err, console.ErrConflict) {
-		t.Fatalf("deleting a used profile: %v", err)
-	}
-
-	keys := keyProvider{}
-	engs, err := policyctl.NewEngines(b, engine.Options{}, engine.Dependencies{Keys: keys})
+	engs, err := policyctl.NewEngines(ctl.Current(), engine.Options{}, engine.Dependencies{Keys: keyProvider{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer engs.Close(ctx)
 	ctl.SetPublisher(engs.Publish)
-	adm, f := engs.Begin(ctx, engine.RouteContext{EndpointID: "openai-chat"}, beginReq("openai-chat"))
-	if f != nil || adm.RouteID != "chat-observe" || adm.Policy.Mode() != engine.ObserveMode {
-		t.Fatalf("begin chat: %+v %v", adm, f)
+
+	adm, f := engs.Begin(ctx, beginReq("openai-chat"))
+	if f != nil || adm.Policy != ctl.Current().DefaultPolicy || adm.Bundle != ctl.Current() {
+		t.Fatalf("begin initial: %+v %v", adm, f)
 	}
 	adm.Exchange.Finish(ctx, engine.Delivery{Outcome: engine.DeliveryRejected})
-	// Removing the routes publishes a bundle without them.
-	if _, err := ctl.SetRoutes(ctx, ch(ctl), nil); err != nil {
+
+	if _, err := ctl.SetRuleAction(ctx, ctl.Current().Version, []string{"acme_token"}, policystore.ActionObserve); err != nil {
 		t.Fatal(err)
 	}
-	adm, f = engs.Begin(ctx, engine.RouteContext{EndpointID: "openai-chat"}, beginReq("openai-chat"))
-	if f != nil || adm.RouteID != "" || adm.Policy.Mode() != engine.MaskMode {
-		t.Fatalf("begin after routes removed: %+v %v", adm, f)
+	adm, f = engs.Begin(ctx, beginReq("openai-chat"))
+	if f != nil || adm.Policy != ctl.Current().DefaultPolicy || adm.Bundle != ctl.Current() {
+		t.Fatalf("begin after reload: %+v %v", adm, f)
 	}
 	adm.Exchange.Finish(ctx, engine.Delivery{Outcome: engine.DeliveryRejected})
-	if engs.Bundle() != ctl.Current() {
+	if engs.Bundle() != ctl.Current() || engs.Default() == nil {
 		t.Fatal("engines did not receive the published bundle")
 	}
 }
 
 func TestHostCapabilitiesRefuseUnenforceableSettings(t *testing.T) {
-	ctl, _ := open(t, cpa)
+	ctl := open(t, cpa)
 	ctx := context.Background()
-	if _, err := ctl.SetRoutes(ctx, ch(ctl), []policystore.RoutePolicy{{ID: "h", Name: "h", Enabled: true, Match: policystore.RouteMatch{Hosts: []string{"x"}}}}); !errors.Is(err, console.ErrInvalid) {
-		t.Fatalf("host route on cliproxy: %v", err)
-	}
 	sec := policystore.DefaultSecurity()
 	sec.OnUnsupported = policystore.Pass
-	if _, err := ctl.SetSecurity(ctx, ch(ctl), sec); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.SetSecurity(ctx, ctl.Current().Version, sec); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("on_unsupported pass on cliproxy: %v", err)
 	}
-	if _, err := ctl.SetRoutes(ctx, ch(ctl), []policystore.RoutePolicy{{ID: "m", Name: "m", Enabled: true, Match: policystore.RouteMatch{Models: []string{"gpt-*"}}, Mode: "redact"}}); err != nil {
-		t.Fatal(err)
-	}
-	if p, id := ctl.Current().Select(engine.RouteContext{Model: "gpt-5"}); id != "m" || p.Mode() != engine.RedactMode {
-		t.Fatalf("model route: %q", id)
+	sec = policystore.DefaultSecurity()
+	sec.FileOperations = policystore.Allow
+	if _, err := ctl.SetSecurity(ctx, ctl.Current().Version, sec); !errors.Is(err, console.ErrInvalid) {
+		t.Fatalf("file_operations allow on cliproxy: %v", err)
 	}
 }
 
@@ -327,7 +404,7 @@ func token() policystore.CustomRule {
 }
 
 func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
-	ctl, _ := open(t, mitm)
+	ctl := open(t, mitm)
 	ctx := context.Background()
 	r := token()
 	res, err := ctl.PreviewCustomRule(ctx, r, "use zeta_ABCDEFGH12345678 and acme_ABCDEFGH12345678", "", "", "")
@@ -349,7 +426,7 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 	if res, err := ctl.PreviewCustomRule(ctx, bad, "", "", "", ""); err != nil || res.Valid {
 		t.Fatalf("failing skip example: %+v %v", res, err)
 	}
-	if _, err := ctl.SaveCustomRule(ctx, ch(ctl), bad); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.SaveCustomRule(ctx, ctl.Current().Version, bad); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("saving a failing rule: %v", err)
 	}
 	broken := token()
@@ -357,7 +434,7 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 	if res, err := ctl.PreviewCustomRule(ctx, broken, "x", "", "", ""); err != nil || res.Valid || len(res.Errors) == 0 {
 		t.Fatalf("broken recipe: %+v %v", res, err)
 	}
-	if _, err := ctl.SaveCustomRule(ctx, ch(ctl), r); err != nil {
+	if _, err := ctl.SaveCustomRule(ctx, ctl.Current().Version, r); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ctl.CustomRule("zeta_token"); err != nil || got.Rule.ID != "zeta_token" {
@@ -369,10 +446,10 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 	if out, err := ctl.BacktestCustomRule(ctx, r, nil, 50); err != nil || out.Reason != "journal_unavailable" {
 		t.Fatalf("backtest without journal: %+v %v", out, err)
 	}
-	if _, err := ctl.DeleteCustomRule(ctx, ch(ctl), "zeta_token"); err != nil {
+	if _, err := ctl.DeleteCustomRule(ctx, ctl.Current().Version, "zeta_token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ctl.DeleteCustomRule(ctx, ch(ctl), "zeta_token"); !errors.Is(err, console.ErrNotFound) {
+	if _, err := ctl.DeleteCustomRule(ctx, ctl.Current().Version, "zeta_token"); !errors.Is(err, console.ErrNotFound) {
 		t.Fatalf("deleting twice: %v", err)
 	}
 	meta, err := ctl.BuilderMeta(ctx)
@@ -381,57 +458,49 @@ func TestCustomRulePreviewSaveAndBacktestValidation(t *testing.T) {
 	}
 }
 
-func TestExceptionsRevisionsRollbackImportExport(t *testing.T) {
-	ctl, _ := open(t, mitm)
+func TestExceptionsImportExport(t *testing.T) {
+	ctl := open(t, mitm)
 	ctx := context.Background()
 	exception := policystore.PolicyException{
 		Value: "acme_ABCDEFGH12345678", Note: "test key", Enabled: true,
 		Types: []string{"secret"}, Rules: []string{"acme_token"},
 		Endpoints: []string{"openai-chat"}, Paths: []string{"/messages/*/content"},
 	}
-	if _, err := ctl.SaveException(ctx, ch(ctl), exception); err != nil {
+	if _, err := ctl.SaveException(ctx, ctl.Current().Version, exception); err != nil {
 		t.Fatal(err)
 	}
 	list := ctl.Exceptions()
-	if len(list.Items) != 1 || list.Items[0].Exception.ID != "exc-1" || !list.Items[0].Editable {
+	if list.Version != 2 || len(list.Items) != 1 || list.Items[0].Exception.ID != "exc-1" || !list.Items[0].Editable {
 		t.Fatalf("exceptions = %+v", list)
 	}
 	exp, err := ctl.Export(ctx)
-	if err != nil || exp.Revision != 2 {
+	if err != nil || exp.Version != 2 || exp.Format != "yaml" || !strings.Contains(exp.Data, "schema_version: 2") {
 		t.Fatalf("export = %+v %v", exp, err)
 	}
-	if _, err := ctl.DeleteException(ctx, ch(ctl), "exc-1"); err != nil {
+	if _, err := ctl.DeleteException(ctx, ctl.Current().Version, "exc-1"); err != nil {
 		t.Fatal(err)
 	}
-	page, err := ctl.Revisions(ctx, 10, 0)
-	if err != nil || page.Total != 3 || page.CurrentRevision != 3 {
-		t.Fatalf("revisions = %+v %v", page, err)
+	if list := ctl.Exceptions(); list.Version != 3 || len(list.Items) != 0 {
+		t.Fatalf("after delete = %+v", list)
 	}
-	diff, err := ctl.RevisionDiff(ctx, 2, 3)
-	if err != nil || diff.Exceptions == nil {
-		t.Fatalf("diff = %+v %v", diff, err)
-	}
-	if v, err := ctl.Rollback(ctx, ch(ctl), 2); err != nil || len(v.Policy.Exceptions) != 1 || v.Revision != 4 {
-		t.Fatalf("rollback = %+v %v", v, err)
-	}
-	if _, err := ctl.DeleteException(ctx, ch(ctl), "exc-1"); err != nil {
-		t.Fatal(err)
-	}
-	if v, err := ctl.Import(ctx, ch(ctl), exp.Data); err != nil || len(v.Policy.Exceptions) != 1 {
+	if v, err := ctl.Import(ctx, ctl.Current().Version, exp.Data); err != nil || len(v.Policy.Exceptions) != 1 || v.Version != 4 {
 		t.Fatalf("import = %+v %v", v, err)
 	}
+	if _, err := ctl.Import(ctx, ctl.Current().Version, "schema_version: 1\n"); !errors.Is(err, console.ErrInvalid) {
+		t.Fatalf("v1 import: %v", err)
+	}
 	// The last rule-set cannot be removed: the policy would be empty.
-	if _, err := ctl.DeleteRuleSet(ctx, ch(ctl), "acme"); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.DeleteRuleSet(ctx, ctl.Current().Version, "acme"); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("deleting the last rule-set: %v", err)
 	}
 }
 
 func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
-	ctl, _ := open(t, mitm)
+	ctl := open(t, mitm)
 	ctx := context.Background()
 	subs := policyctltest.Builtin(t)
 	for _, s := range subs {
-		if _, err := ctl.UpsertRuleSet(ctx, ch(ctl), s); err != nil {
+		if _, err := ctl.UpsertRuleSet(ctx, ctl.Current().Version, s); err != nil {
 			t.Fatalf("%s: %v", s.ID, err)
 		}
 	}
@@ -449,11 +518,11 @@ func TestRuleSetUpsertAndBuiltinFixture(t *testing.T) {
 	}
 	// A broken subscription is refused and changes nothing.
 	gone := ruleset.Subscription{ID: "gone", Type: ruleset.SourceLocal, Path: filepath.Join(t.TempDir(), "x.yaml"), Enabled: true}
-	rev := ctl.Current().Revision
-	if _, err := ctl.UpsertRuleSet(ctx, ch(ctl), gone); err == nil {
+	ver := ctl.Current().Version
+	if _, err := ctl.UpsertRuleSet(ctx, ctl.Current().Version, gone); err == nil {
 		t.Fatal("a missing rule-set was subscribed")
 	}
-	if ctl.Current().Revision != rev || len(ctl.RuleSets().Current()) != 1+len(subs) {
+	if ctl.Current().Version != ver || len(ctl.RuleSets().Current()) != 1+len(subs) {
 		t.Fatal("a refused subscription changed the policy")
 	}
 }
@@ -462,11 +531,11 @@ func TestTelemetryPolicyCapabilities(t *testing.T) {
 	ctx := context.Background()
 
 	// MITM accepts mask, drop and block.
-	mitmCtl, _ := open(t, mitm)
+	mitmCtl := open(t, mitm)
 	for _, mode := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock, policystore.TelemetryMask} {
 		sec := mitmCtl.Current().Security
 		sec.Telemetry = mode
-		v, err := mitmCtl.SetSecurity(ctx, ch(mitmCtl), sec)
+		v, err := mitmCtl.SetSecurity(ctx, mitmCtl.Current().Version, sec)
 		if err != nil || v.Policy.Security.Telemetry != mode {
 			t.Fatalf("MITM SetSecurity(%s): view=%+v err=%v", mode, v.Policy.Security, err)
 		}
@@ -474,22 +543,22 @@ func TestTelemetryPolicyCapabilities(t *testing.T) {
 	// Empty telemetry in explicit SetSecurity is rejected.
 	secEmpty := mitmCtl.Current().Security
 	secEmpty.Telemetry = ""
-	if _, err := mitmCtl.SetSecurity(ctx, ch(mitmCtl), secEmpty); !errors.Is(err, console.ErrInvalid) {
+	if _, err := mitmCtl.SetSecurity(ctx, mitmCtl.Current().Version, secEmpty); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("MITM SetSecurity(empty) = %v, want ErrInvalid", err)
 	}
 
 	// CPA accepts mask and rejects drop/block with console.ErrInvalid.
-	cpaCtl, _ := open(t, cpa)
+	cpaCtl := open(t, cpa)
 	for _, denied := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock} {
 		sec := cpaCtl.Current().Security
 		sec.Telemetry = denied
-		if _, err := cpaCtl.SetSecurity(ctx, ch(cpaCtl), sec); !errors.Is(err, console.ErrInvalid) {
+		if _, err := cpaCtl.SetSecurity(ctx, cpaCtl.Current().Version, sec); !errors.Is(err, console.ErrInvalid) {
 			t.Fatalf("CPA SetSecurity(%s) = %v, want ErrInvalid", denied, err)
 		}
 	}
 	secMask := cpaCtl.Current().Security
 	secMask.Telemetry = policystore.TelemetryMask
-	if _, err := cpaCtl.SetSecurity(ctx, ch(cpaCtl), secMask); err != nil {
+	if _, err := cpaCtl.SetSecurity(ctx, cpaCtl.Current().Version, secMask); err != nil {
 		t.Fatalf("CPA SetSecurity(mask) failed: %v", err)
 	}
 }
@@ -523,7 +592,7 @@ func TestRuleSetUpsertDerivesID(t *testing.T) {
 	}
 	t.Cleanup(func() { ctl.Close() })
 	sub := ruleset.Subscription{Type: ruleset.SourceRemote, URL: server.URL + "/different-name.yaml", TokenEnv: "TEAM_RULESET_TOKEN", Enabled: true}
-	list, err := ctl.UpsertRuleSet(ctx, ch(ctl), sub)
+	list, err := ctl.UpsertRuleSet(ctx, ctl.Current().Version, sub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,10 +604,10 @@ func TestRuleSetUpsertDerivesID(t *testing.T) {
 	}
 	other := sub
 	other.URL = server.URL + "/other.yaml"
-	if _, err := ctl.UpsertRuleSet(ctx, ch(ctl), other); !errors.Is(err, console.ErrInvalid) {
+	if _, err := ctl.UpsertRuleSet(ctx, ctl.Current().Version, other); !errors.Is(err, console.ErrInvalid) {
 		t.Fatalf("duplicate artifact ID: %v", err)
 	}
-	if current := ctl.RuleSetList(); current.Revision != list.Revision || current.Items[1].Subscription.URL != sub.URL {
+	if current := ctl.RuleSetList(); current.Version != list.Version || current.Items[1].Subscription.URL != sub.URL {
 		t.Fatalf("a duplicate ID changed the subscription: %+v", current)
 	}
 
@@ -548,15 +617,15 @@ func TestRuleSetUpsertDerivesID(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := ruleset.Subscription{Type: ruleset.SourceLocal, Path: path, Enabled: true}
-	list, err = ctl.UpsertRuleSet(ctx, ch(ctl), local)
+	list, err = ctl.UpsertRuleSet(ctx, ctl.Current().Version, local)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(list.Items) != 3 || !strings.HasPrefix(list.Items[2].Subscription.ID, "plain-rules-") || !list.Items[2].Status.Loaded {
 		t.Fatalf("rule-sets = %+v", list.Items)
 	}
-	retry, err := ctl.UpsertRuleSet(ctx, ch(ctl), local)
-	if err != nil || retry.Revision != list.Revision {
+	retry, err := ctl.UpsertRuleSet(ctx, ctl.Current().Version, local)
+	if err != nil || retry.Version != list.Version {
 		t.Fatalf("retry = %+v, %v", retry, err)
 	}
 
@@ -568,7 +637,7 @@ func TestRuleSetUpsertDerivesID(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), folderYAML, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	list, err = ctl.UpsertRuleSet(ctx, ch(ctl), ruleset.Subscription{Type: ruleset.SourceLocal, Path: folder, Enabled: true})
+	list, err = ctl.UpsertRuleSet(ctx, ctl.Current().Version, ruleset.Subscription{Type: ruleset.SourceLocal, Path: folder, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

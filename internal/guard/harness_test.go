@@ -94,7 +94,7 @@ func (r *testRules) SaveRule(source []byte, _ string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = r.ctl.UpsertRuleSet(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: r.ctl.Current().Revision}, sub)
+	_, err = r.ctl.UpsertRuleSet(context.Background(), r.ctl.Current().Version, sub)
 	return fmt.Sprint(v["id"]), err
 }
 
@@ -128,8 +128,8 @@ func (r *testRules) controller(cfg config.Config, capture engine.CapturePolicy) 
 	}
 	sec := cfg.Bootstrap.Security()
 	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir, Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy,
-		SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true},
-		Bootstrap: policyctl.Bootstrap{RuleSets: subs, Profile: cfg.Bootstrap.Profile, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
+		SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true},
+		Bootstrap: policyctl.Bootstrap{RuleSets: subs, GroupActions: cfg.Bootstrap.GroupActions, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Budget:    cfg.Budget(), Capture: capture})
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func controllerOf(t testing.TB, a *Addon) *policyctl.Controller {
 func setPolicy(t testing.TB, a *Addon, fn func(*policystore.RuntimePolicy)) {
 	t.Helper()
 	ctl := controllerOf(t, a)
-	if _, err := ctl.Mutate(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: ctl.Current().Revision}, func(p *policystore.RuntimePolicy) error {
+	if _, err := ctl.Mutate(context.Background(), ctl.Current().Version, func(p *policystore.RuntimePolicy) error {
 		fn(p)
 		return nil
 	}); err != nil {

@@ -74,7 +74,7 @@ type CustomRule struct {
 	Tier        string   `json:"tier,omitempty" yaml:"tier,omitempty"`
 	Priority    int      `json:"priority,omitempty" yaml:"priority,omitempty"`
 	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
-	// MaskMode is how the rule masks in mask mode: token (empty, the
+	// MaskMode is how the rule masks when enforced: token (empty, the
 	// default) or redact. Custom rules have no alias source.
 	MaskMode string     `json:"mask_mode,omitempty" yaml:"mask_mode,omitempty"`
 	Recipe   RuleRecipe `json:"recipe" yaml:"recipe"`
@@ -406,7 +406,7 @@ func validateRuleMeta(r CustomRule) error {
 		return fmt.Errorf("group must match %s", ruleIDPattern)
 	case r.Category != string(rules.CategorySecrets) && r.Category != string(rules.CategoryPII):
 		return fmt.Errorf("category %q is not SECRETS or PII", r.Category)
-	case !validAction(r.Action):
+	case !ValidAction(r.Action):
 		return fmt.Errorf("action %q is not enforce, observe or disabled", r.Action)
 	case r.Tier != "" && !tierPattern.MatchString(r.Tier):
 		return fmt.Errorf("tier must match %s", tierPattern)

@@ -116,11 +116,6 @@ func TestFieldRulesInClassicRedactAndCache(t *testing.T) {
 			}
 		}
 	}
-	tr := Turn{}
-	hits, _, err := tr.Observe(ctx, engine, domain.WireFormatOpenAIResponses, body)
-	if err != nil || len(hits) != 4 {
-		t.Fatalf("observed %d: %v", len(hits), err)
-	}
 }
 
 // Scope, exceptions and observation treat a field rule like any other rule.

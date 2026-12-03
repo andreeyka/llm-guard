@@ -206,13 +206,6 @@ func TestObserveAndUninspectableField(t *testing.T) {
 	if ok, _ := doc.MaskedStreamSupport(domain.WireFormatOpenAIResponses); !ok {
 		t.Fatal("web_search blocked")
 	}
-	hits, _, err := tr.Observe(t.Context(), eng, domain.WireFormatOpenAIResponses, raw)
-	if err != nil || len(hits) != 2 || len(tr.Occurrences) != 0 {
-		t.Fatalf("observe %v %v", hits, err)
-	}
-	if _, ok := tr.Snapshot.Pairs.Lookup(hits[0].Replacement); ok {
-		t.Fatal("observe published a pair")
-	}
 	for _, body := range []string{`{"input":[{"type":"message","content":{"invalid":"ada@lab.test"}}]}`, `{"input":[{"type":"function_call","arguments":42}]}`} {
 		if _, err := tr.Mask(t.Context(), eng, domain.Mask, domain.WireFormatOpenAIResponses, []byte(body)); err == nil {
 			t.Fatal("accepted malformed selected field", body)

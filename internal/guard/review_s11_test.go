@@ -235,35 +235,28 @@ func TestStreamResultsCheckedAtHostBoundary(t *testing.T) {
 	}
 }
 
-// I4: a Mask result leaves the proxy only as a complete, faultless forward
-// action that matches the configured mode.
+// I4: a Mask result leaves the proxy only as a complete, faultless
+// ForwardProtected action.
 func TestMaskResultsCheckedAtHostBoundary(t *testing.T) {
-	mask, _ := fixtureAddon(t)
-	observe, _ := fixtureAddon(t, func(c *config.Config) { c.Bootstrap.Profile = "audit-only" })
 	complete := engine.Coverage{Complete: true}
 	for _, tc := range []struct {
 		name string
-		a    *Addon
 		r    engine.RequestResult
 		ok   bool
 	}{
-		{"protected", mask, engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete}, true},
-		{"protected incomplete", mask, engine.RequestResult{Action: engine.ForwardProtected}, false},
-		{"protected with fault", mask, engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete, Fault: &engine.Fault{Code: "x"}}, false},
-		{"observed in mask mode", mask, engine.RequestResult{Action: engine.ForwardObserved, Coverage: complete}, false},
-		{"observed", observe, engine.RequestResult{Action: engine.ForwardObserved, Coverage: complete}, true},
-		{"observed changed", observe, engine.RequestResult{Action: engine.ForwardObserved, Coverage: complete, Changed: true}, false},
-		{"protected in observe mode", observe, engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete}, false},
-		{"reject", mask, engine.RequestResult{Action: engine.Reject, Coverage: complete}, false},
-		{"unknown", mask, engine.RequestResult{Action: engine.RequestAction(99), Coverage: complete}, false},
+		{"protected", engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete}, true},
+		{"protected incomplete", engine.RequestResult{Action: engine.ForwardProtected}, false},
+		{"protected with fault", engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete, Fault: &engine.Fault{Code: "x"}}, false},
+		{"reject", engine.RequestResult{Action: engine.Reject, Coverage: complete}, false},
+		{"unknown", engine.RequestResult{Action: engine.RequestAction(99), Coverage: complete}, false},
 	} {
-		if got := forwardable(tc.a.bundle().DefaultPolicy.Mode(), tc.r); got != tc.ok {
+		if got := forwardable(tc.r); got != tc.ok {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }
 
-// M1: in observe mode a request without findings is journaled clean.
+// M1: when all rules observe, a request without findings is journaled clean.
 func TestObserveWithoutFindingsIsClean(t *testing.T) {
 	store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
 	if err != nil {
@@ -271,7 +264,7 @@ func TestObserveWithoutFindingsIsClean(t *testing.T) {
 	}
 	defer store.Close()
 	w := journal.NewWriter(store, true, true)
-	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.Profile = "audit-only" })
+	a := journaled(t, nil, w, true, true, func(c *config.Config) { c.Bootstrap.GroupActions = map[string]string{"*": "observe"} })
 	clean := startTurn(a, "/v1/responses", `{"input":"hello"}`)
 	finishJSON(t, a, clean, `{"id":"A","status":"completed","output":[]}`)
 	found := startTurn(a, "/v1/responses", `{"input":"ada@lab.test"}`)

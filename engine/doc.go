@@ -15,14 +15,12 @@
 // Borrowed input is immutable during a call; retained/returned data is detached.
 //
 // Host forwards ForwardProtected only with Complete coverage and nil Fault.
-// ForwardObserved is allowed only for explicitly selected ObserveMode; it means
-// inspected, not protected, and never bypasses a failure. Reject=0 and unknown
-// request actions refuse. Response Abort=0 stops delivery; Hold emits nothing;
-// Deliver emits returned output with nil Fault. PassUpstream alone permits an
-// optional diagnostic Fault: emit exactly its returned upstream bytes, mark
-// partial, and never substitute the host's own buffers or duplicate an emitted
-// prefix. Partial/pass-through responses cannot publish child history. Request
-// fail-open is outside the engine.
+// Reject=0 and unknown request actions refuse. Response Abort=0 stops delivery;
+// Hold emits nothing; Deliver emits returned output with nil Fault. PassUpstream
+// alone permits an optional diagnostic Fault: emit exactly its returned upstream
+// bytes, mark partial, and never substitute the host's own buffers or duplicate
+// an emitted prefix. Partial/pass-through responses cannot publish child history.
+// Request fail-open is outside the engine.
 //
 // Tenant/Client are trusted at Begin. Backend includes actual provider, format and
 // credential identity; it may be bound later with BindBackend for a parentless
