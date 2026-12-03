@@ -13,7 +13,7 @@ import (
 )
 
 func layer(name, rules string) LayerFile {
-	return LayerFile{Name: name, Data: []byte("version: 2\nrules:\n" + rules)}
+	return LayerFile{Name: name, Data: []byte("version: 4\nrules:\n" + rules)}
 }
 
 func rule(t *testing.T, c Catalog, id domain.RuleID) Rule {
@@ -73,18 +73,14 @@ func TestLayerErrorsNameTheFile(t *testing.T) {
 	}
 }
 
-func TestLegacyOriginIsIgnored(t *testing.T) {
-	c, err := LoadLayerFiles(catalogdata.FS, []LayerFile{layer("local.yaml",
+func TestUnknownRuleKeyIsRejected(t *testing.T) {
+	_, err := LoadLayerFiles(catalogdata.FS, []LayerFile{layer("local.yaml",
 		"  - {id: inv, origin: custom, category: PII, action: enforce, pattern: 'INV-[0-9]+', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n")})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("accepted a rule with an unknown key")
 	}
-	src, _ := c.EffectiveYAML()
-	if strings.Contains(src["inv"], "origin") {
-		t.Fatalf("origin kept: %s", src["inv"])
-	}
-	if _, err := DecodeRule([]byte(src["inv"] + "origin: go-baseline\n")); err != nil {
-		t.Fatal(err)
+	if _, err := DecodeRule([]byte("id: inv\norigin: go-baseline\ncategory: PII\naction: enforce\npattern: x\nlayout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n")); err == nil {
+		t.Fatal("accepted origin")
 	}
 }
 

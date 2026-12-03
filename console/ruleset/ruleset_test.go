@@ -137,7 +137,7 @@ func TestToEngineLayerYAML(t *testing.T) {
 	if err := yaml.Unmarshal(out, &doc); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if doc.Version != 3 || len(doc.Rules) != 2 || len(doc.Exceptions) != 1 {
+	if doc.Version != 4 || len(doc.Rules) != 2 || len(doc.Exceptions) != 1 {
 		t.Fatalf("unexpected layer:\n%s", out)
 	}
 	// "on" must stay a string, not become a YAML boolean.
@@ -165,10 +165,10 @@ func TestToEngineLayerYAML(t *testing.T) {
 }
 
 func TestLocalPlainYAMLAndDirectory(t *testing.T) {
-	t.Run("plain v3 yaml file", func(t *testing.T) {
+	t.Run("plain v4 yaml file", func(t *testing.T) {
 		dir := t.TempDir()
 		p := filepath.Join(dir, "team.yaml")
-		doc := `version: 3
+		doc := `version: 4
 wordlists:
   team_words: [demo]
 rules:
@@ -251,8 +251,8 @@ files: [b.yaml, a.yaml]
 		if err := os.MkdirAll(src, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_ = os.WriteFile(filepath.Join(src, "01.yaml"), []byte("version: 3\nrules:\n  - id: r1\n    category: SECRETS\n    action: enforce\n    pattern: 'R1_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
-		_ = os.WriteFile(filepath.Join(src, "02.yml"), []byte("version: 3\nrules:\n  - id: r2\n    category: SECRETS\n    action: enforce\n    pattern: 'R2_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "01.yaml"), []byte("version: 4\nrules:\n  - id: r1\n    category: SECRETS\n    action: enforce\n    pattern: 'R1_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "02.yml"), []byte("version: 4\nrules:\n  - id: r2\n    category: SECRETS\n    action: enforce\n    pattern: 'R2_[0-9]{8}'\n    layout: {value: '$match', parts: [{hide: {capture: '$value', type: secret}}]}\n"), 0o600)
 
 		m := newManager(t, filepath.Join(dir, "cache"))
 		loaded, err := m.Load(context.Background(), []Subscription{{ID: "local-dir", Type: SourceLocal, Path: src, Enabled: true}})

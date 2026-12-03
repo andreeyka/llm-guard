@@ -4,30 +4,29 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"io"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/andreeyka/llm-guard/engine/internal/domain"
 
 	"gopkg.in/yaml.v3"
 )
 
 // Document holds a versioned set of complete rule definitions and the
-// wordlists they refer to.
+// wordlists and datasets they refer to.
 type Document struct {
 	Version   int                 `yaml:"version" json:"version"`
 	Wordlists map[string][]string `yaml:"wordlists,omitempty" json:"wordlists,omitempty"`
+	Datasets  map[string]*Dataset `yaml:"datasets,omitempty" json:"datasets,omitempty"`
 	Rules     []Rule              `yaml:"rules" json:"rules"`
 }
 
-// Version is the current schema version of a rule file. Version 2 files,
-// written before tiers, priorities and wordlists, load unchanged.
-const Version = 3
-
-// supportedVersion reports whether a rule file of this version loads.
-func supportedVersion(v int) bool { return v == 2 || v == Version }
+// Version is the schema version of a rule file. Only this version loads.
+const Version = 4
 
 // Decode reads one document and returns its rules with their wordlist
 // references expanded from the document's own wordlists.
@@ -36,6 +35,9 @@ func Decode(name string, data []byte) ([]Rule, error) {
 	if err == nil {
 		for i, r := range doc.Rules {
 			if doc.Rules[i], err = ExpandWordlists(r, doc.Wordlists); err != nil {
+				break
+			}
+			if doc.Rules[i], err = resolveDatasets(doc.Rules[i], doc.Datasets); err != nil {
 				break
 			}
 		}
@@ -68,13 +70,16 @@ func decode(data []byte) (Document, error) {
 	if err := DecodeStrictDocument(data, &catalog); err != nil {
 		return Document{}, err
 	}
-	if !supportedVersion(catalog.Version) {
+	if catalog.Version != Version {
 		return Document{}, &ConfigError{Kind: ConfigErrorInvalidVersion}
 	}
 	if catalog.Rules == nil {
 		return Document{}, &ConfigError{Kind: ConfigErrorInvalidRule}
 	}
 	if err := validateWordlists(catalog.Wordlists); err != nil {
+		return Document{}, err
+	}
+	if err := compileDatasets(catalog.Datasets); err != nil {
 		return Document{}, err
 	}
 	seen := make(map[domain.RuleID]struct{}, len(catalog.Rules))
@@ -179,15 +184,25 @@ func joinField(path, key string) string {
 	return path + "." + key
 }
 
-// legacyKeys are accepted in project files for compatibility and ignored.
-var legacyKeys = map[string]bool{"origin": true}
-
 type overlayEntry struct {
 	ID       domain.RuleID
 	Override bool
 	Expires  *time.Time
-	// Fields is the rule mapping without the overlay key and legacy keys.
+	// MaskMode switches the mode of the rule, keeping its alias sources.
+	MaskMode MaskMode
+	// Fields is the rule mapping without the overlay keys.
 	Fields *yaml.Node
+}
+
+// GroupOverride switches the action or the mask mode of every rule of a
+// group. A rule entry of the same layer that sets the field wins over its
+// group. An alias mode only reaches the rules of the group that can alias.
+type GroupOverride struct {
+	ID       string            `json:"id"`
+	Action   domain.RuleAction `json:"action,omitempty"`
+	MaskMode MaskMode          `json:"mask_mode,omitempty"`
+	// Expires is allowed in the console layer only, like on rules.
+	Expires *time.Time `json:"expires,omitempty"`
 }
 
 // overlay is one decoded project layer.
@@ -195,68 +210,147 @@ type overlay struct {
 	entries    []overlayEntry
 	exceptions []Exception
 	wordlists  map[string][]string
+	datasets   map[string]*Dataset
+	groups     []GroupOverride
 }
+
+var layerFields = map[string]bool{"version": true, "rules": true, "exceptions": true, "wordlists": true, "datasets": true, "groups": true}
 
 func decodeOverlay(data []byte, console bool) (overlay, error) {
-	entries, exceptions, wordlists, err := decodeOverlayParts(data, console)
-	return overlay{entries, exceptions, wordlists}, err
-}
-
-func decodeOverlayParts(data []byte, console bool) ([]overlayEntry, []Exception, map[string][]string, error) {
 	var doc, extra yaml.Node
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	if err := d.Decode(&doc); err != nil {
 		if console && errors.Is(err, io.EOF) {
-			return nil, nil, nil, nil
+			return overlay{}, nil
 		}
-		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
+		return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: strings.TrimPrefix(err.Error(), "yaml: ")}
 	}
 	if len(doc.Content) != 1 || !errors.Is(d.Decode(&extra), io.EOF) {
-		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
+		return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected one YAML document"}
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" {
-		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a project layer mapping"}
+		return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a project layer mapping"}
 	}
 	fields := map[string]*yaml.Node{}
 	for i := 0; i < len(root.Content); i += 2 {
 		k, v := root.Content[i], root.Content[i+1]
-		if k.ShortTag() != "!!str" || fields[k.Value] != nil || (k.Value != "version" && k.Value != "rules" && k.Value != "exceptions" && k.Value != "wordlists") {
-			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: k.Value, Detail: "unknown or duplicate layer field"}
+		if k.ShortTag() != "!!str" || fields[k.Value] != nil || !layerFields[k.Value] {
+			return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: k.Value, Detail: "unknown or duplicate layer field"}
 		}
 		fields[k.Value] = v
 	}
-	if v := fields["version"]; v == nil || v.ShortTag() != "!!int" || v.Value != "2" && v.Value != "3" {
-		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
+	if v := fields["version"]; v == nil || v.ShortTag() != "!!int" || v.Value != strconv.Itoa(Version) {
+		return overlay{}, &ConfigError{Kind: ConfigErrorInvalidVersion, Field: "version"}
 	}
-	var exceptions []Exception
+	var out overlay
 	var err error
 	if node := fields["exceptions"]; node != nil {
-		if exceptions, err = decodeExceptions(node); err != nil {
-			return nil, nil, nil, err
+		if out.exceptions, err = decodeExceptions(node); err != nil {
+			return overlay{}, err
 		}
 	}
-	var wordlists map[string][]string
 	if node := fields["wordlists"]; node != nil {
 		if path, ok := shapeMismatch(node, reflect.TypeFor[map[string][]string](), "wordlists"); !ok {
-			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: path, Detail: "expected lists of strings"}
+			return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: path, Detail: "expected lists of strings"}
 		}
-		if err := node.Decode(&wordlists); err != nil {
-			return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "wordlists"}
+		if err := node.Decode(&out.wordlists); err != nil {
+			return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "wordlists"}
 		}
-		if err := validateWordlists(wordlists); err != nil {
-			return nil, nil, nil, err
+		if err := validateWordlists(out.wordlists); err != nil {
+			return overlay{}, err
+		}
+	}
+	if node := fields["datasets"]; node != nil {
+		if path, ok := shapeMismatch(node, reflect.TypeFor[map[string]*Dataset](), "datasets"); !ok {
+			return overlay{}, &ConfigError{Kind: ConfigErrorInvalidDataset, Field: path, Detail: "unknown field or wrong value type"}
+		}
+		if err := node.Decode(&out.datasets); err != nil {
+			return overlay{}, &ConfigError{Kind: ConfigErrorInvalidDataset, Field: "datasets"}
+		}
+		if err := compileDatasets(out.datasets); err != nil {
+			return overlay{}, err
+		}
+	}
+	if node := fields["groups"]; node != nil {
+		if out.groups, err = decodeGroups(node, console); err != nil {
+			return overlay{}, err
 		}
 	}
 	rules := fields["rules"]
-	if rules == nil && (fields["exceptions"] != nil || fields["wordlists"] != nil) {
-		return nil, exceptions, wordlists, nil
+	if rules == nil && len(fields) > 1 {
+		return out, nil
 	}
 	if rules == nil || rules.Kind != yaml.SequenceNode || rules.ShortTag() != "!!seq" {
-		return nil, nil, nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
+		return overlay{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "rules"}
 	}
-	entries, err := decodeOverlayRules(rules, console)
-	return entries, exceptions, wordlists, err
+	out.entries, err = decodeOverlayRules(rules, console)
+	return out, err
+}
+
+func decodeGroups(node *yaml.Node, console bool) ([]GroupOverride, error) {
+	if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" {
+		return nil, &ConfigError{Kind: ConfigErrorInvalidYAML, Field: "groups", Detail: "expected a list of group overrides"}
+	}
+	var groups []GroupOverride
+	seen := map[string]bool{}
+	for i, item := range node.Content {
+		field := fmt.Sprintf("groups[%d]", i)
+		invalid := func(at, detail string) error {
+			return &ConfigError{Kind: ConfigErrorInvalidYAML, Field: field + at, Detail: detail}
+		}
+		if item.Kind != yaml.MappingNode {
+			return nil, invalid("", "expected a mapping")
+		}
+		var g GroupOverride
+		values := map[string]*yaml.Node{}
+		for j := 0; j+1 < len(item.Content); j += 2 {
+			key, val := item.Content[j], item.Content[j+1]
+			if key.ShortTag() != "!!str" || values[key.Value] != nil {
+				return nil, invalid("", "expected unique string keys")
+			}
+			values[key.Value] = val
+			switch key.Value {
+			case "id":
+				g.ID = val.Value
+			case "action":
+				g.Action = domain.RuleAction(val.Value)
+				if val.ShortTag() != "!!str" || g.Action.Validate() != nil {
+					return nil, invalid(".action", "expected enforce, observe or disabled")
+				}
+			case "mask_mode":
+				g.MaskMode = MaskMode(val.Value)
+				if val.ShortTag() != "!!str" || g.MaskMode.Description() == "" {
+					return nil, &ConfigError{Kind: ConfigErrorInvalidMask, Field: field + ".mask_mode", Detail: "expected token, alias or redact"}
+				}
+			case "expires":
+				if !console {
+					return nil, invalid(".expires", "only allowed in the console rules file")
+				}
+				if val.Kind != yaml.ScalarNode || (val.ShortTag() != "!!str" && val.ShortTag() != "!!timestamp") || !rfc3339Format.MatchString(val.Value) {
+					return nil, invalid(".expires", "expected an RFC3339 timestamp")
+				}
+				deadline, err := time.Parse(time.RFC3339Nano, val.Value)
+				if err != nil {
+					return nil, invalid(".expires", "expected an RFC3339 timestamp")
+				}
+				g.Expires = &deadline
+			default:
+				return nil, invalid("."+key.Value, "unknown group field")
+			}
+		}
+		switch {
+		case !validGroup(g.ID) || seen[g.ID]:
+			return nil, invalid(".id", "expected a unique group name")
+		case g.Action == "" && g.MaskMode == "":
+			return nil, invalid("", "a group override sets action or mask_mode")
+		case g.Expires != nil && g.Action != "" && g.Action != domain.Disabled && g.Action != domain.Observe:
+			return nil, invalid(".action", "expires requires disabled or observe")
+		}
+		seen[g.ID] = true
+		groups = append(groups, g)
+	}
+	return groups, nil
 }
 
 func decodeOverlayRules(rules *yaml.Node, console bool) ([]overlayEntry, error) {
@@ -278,12 +372,17 @@ func decodeOverlayRules(rules *yaml.Node, console bool) ([]overlayEntry, error) 
 				if !console {
 					return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: key.Value, Detail: "only allowed in the console rules file"}
 				}
+			case key.Value == "mask_mode":
+				mode := MaskMode(val.Value)
+				if val.ShortTag() != "!!str" || mode.Description() == "" {
+					return nil, &ConfigError{Kind: ConfigErrorInvalidMask, RuleID: entryID(node), Field: "mask_mode", Detail: "expected token, alias or redact"}
+				}
+				e.MaskMode = mode
 			case key.Value == "override":
 				if e.Override || val.ShortTag() != "!!bool" || val.Value != "true" {
 					return nil, &ConfigError{Kind: ConfigErrorInvalidRule, RuleID: entryID(node), Field: "override"}
 				}
 				e.Override = true
-			case legacyKeys[key.Value]:
 			default:
 				if key.Value == "id" {
 					e.ID = domain.RuleID(val.Value)
@@ -329,6 +428,10 @@ func entryExpiry(e overlayEntry, values map[string]*yaml.Node) (*time.Time, erro
 		return nil, invalid("expires", "expected an RFC3339 timestamp")
 	}
 	action := values["action"]
+	if action == nil && e.MaskMode != "" && e.Override && restore == nil {
+		// A temporary mask mode.
+		return &deadline, nil
+	}
 	if action == nil || action.ShortTag() != "!!str" || (action.Value != string(domain.Disabled) && action.Value != string(domain.Observe)) {
 		return nil, invalid("action", "expires requires disabled or observe")
 	}
@@ -492,12 +595,5 @@ func DecodeRule(data []byte) (Rule, error) {
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode || !errors.Is(decoder.Decode(&trailing), io.EOF) {
 		return Rule{}, &ConfigError{Kind: ConfigErrorInvalidYAML, Detail: "expected a single rule mapping"}
 	}
-	node := doc.Content[0]
-	clean := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if !legacyKeys[node.Content[i].Value] {
-			clean.Content = append(clean.Content, node.Content[i], node.Content[i+1])
-		}
-	}
-	return decodeRuleNode(clean)
+	return decodeRuleNode(doc.Content[0])
 }

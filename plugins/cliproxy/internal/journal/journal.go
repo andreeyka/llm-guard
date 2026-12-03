@@ -40,16 +40,13 @@ func withExchange(ctx context.Context, ev engine.Event) context.Context {
 		return ctx
 	}
 	cx := &console.Exchange{
-		Started: x.Started, Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, MaskStyle: x.MaskStyle,
+		Started: x.Started, Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format,
 	}
 	if ev.RequestAction == engine.Reject {
 		cx.Sent = console.SentNothing
 	}
 	if x.State != nil {
 		st := x.State()
-		if st.MaskStyle != "" {
-			cx.MaskStyle = st.MaskStyle
-		}
 		cx.Partial = st.Partial
 		if st.Rejected {
 			cx.Status, cx.Reason, cx.Sent = "blocked", st.Reason, console.SentNothing

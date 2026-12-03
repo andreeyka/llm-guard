@@ -39,20 +39,6 @@ func (fl *flow) policy() *engine.Policy {
 // mode is the processing mode of a flow.
 func (fl *flow) mode() engine.Mode { return fl.policy().Mode() }
 
-// maskStyle is the replacement style a flow's route uses in mask mode.
-func (fl *flow) maskStyle() string {
-	if fl.mode() != engine.MaskMode {
-		return ""
-	}
-	b, id := fl.bundle, ""
-	if fl.adm.Bundle != nil {
-		b, id = fl.adm.Bundle, fl.adm.RouteID
-	} else {
-		_, id = b.Select(fl.route)
-	}
-	return b.RouteMaskStyle(id)
-}
-
 // RuleCosts is the sampled scanning cost of the rules of the default policy
 // since it was compiled.
 func (a *Addon) RuleCosts() engine.RuleCosts { return a.bundle().DefaultPolicy.Costs() }

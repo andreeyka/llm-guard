@@ -20,6 +20,7 @@ func TestGETQueryMatchesDTO(t *testing.T) {
 		c.OpJournalSnippet: c.SnippetRequest{}, c.OpAnalyticsCosts: c.Request{}, c.OpCapabilitiesGet: c.Request{},
 		c.OpPolicyGet: c.Request{}, c.OpPolicyRevisions: c.RevisionsRequest{}, c.OpPolicyRevisionDiff: c.RevisionDiffRequest{},
 		c.OpPolicyExport: c.Request{}, c.OpRuleSetsList: c.Request{}, c.OpRulesCatalog: c.Request{}, c.OpRulesHealth: c.RulesHealthRequest{},
+		c.OpRulesDetail: c.RuleRequest{},
 		c.OpBuilderMeta: c.Request{}, c.OpBuilderList: c.Request{}, c.OpBuilderGet: c.CustomRuleRequest{}, c.OpExceptionsList: c.Request{},
 	}
 	var fields func(reflect.Type) []string

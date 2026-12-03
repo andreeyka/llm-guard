@@ -172,9 +172,6 @@ func auditRules(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error:", describeFault(err))
 		return 1
 	}
-	if *noBuiltins {
-		policyctl.FilterAudit(&report)
-	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")

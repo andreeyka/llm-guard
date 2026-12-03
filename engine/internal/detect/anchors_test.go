@@ -276,7 +276,7 @@ func TestAnchorFallbackChargesWork(t *testing.T) {
 }
 
 func TestAnchorChangedRuleAndPrepass(t *testing.T) {
-	source := `version: 2
+	source := `version: 4
 rules:
   - id: address_cyrillic
     action: enforce
@@ -311,7 +311,7 @@ rules:
 func TestMeasuredAllowlistVerification(t *testing.T) {
 	var counts []int
 	for _, allow := range []bool{false, true} {
-		rule := `version: 2
+		rule := `version: 4
 rules:
   - id: review_rule
     category: PII

@@ -18,6 +18,7 @@ var policyOperations = map[console.Operation]bool{
 	console.OpRuleSetsList: true, console.OpRuleSetsUpsert: true, console.OpRuleSetsDelete: true, console.OpRuleSetsCheck: true,
 	console.OpRuleSetsPreview: true, console.OpRuleSetsApply: true, console.OpRuleSetsRollback: true, console.OpRuleSetsManifest: true,
 	console.OpRulesCatalog: true, console.OpRulesGroupAction: true, console.OpRulesAction: true, console.OpRulesHealth: true,
+	console.OpRulesGroupMask: true, console.OpRulesMask: true, console.OpRulesDetail: true, console.OpRulesPlayground: true,
 	console.OpBuilderMeta: true, console.OpBuilderList: true, console.OpBuilderGet: true, console.OpBuilderPreview: true,
 	console.OpBuilderBacktest: true, console.OpBuilderSave: true, console.OpBuilderDelete: true,
 	console.OpExceptionsList: true, console.OpExceptionsSave: true, console.OpExceptionsDelete: true,
@@ -76,7 +77,7 @@ func (s *Services) Policy(ctx context.Context, req console.Request) (console.Pol
 
 func (s *Services) SetMode(ctx context.Context, req console.ModeRequest) (console.PolicyView, error) {
 	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyModeSet, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetMode(ctx, ch, req.Mode, req.MaskStyle, req.AliasDomain, req.TTLSeconds)
+		return c.SetMode(ctx, ch, req.Mode, req.TTLSeconds)
 	})
 }
 
@@ -214,6 +215,41 @@ func (s *Services) SetGroupAction(ctx context.Context, req console.GroupActionRe
 func (s *Services) SetRuleAction(ctx context.Context, req console.RuleActionRequest) (console.PolicyView, error) {
 	return mutate(s, ctx, req.PolicyMutation, console.OpRulesAction, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
 		return c.SetRuleAction(ctx, ch, req.Rules, req.Action, req.TTLSeconds)
+	})
+}
+
+func (s *Services) SetGroupMask(ctx context.Context, req console.GroupMaskRequest) (console.PolicyView, error) {
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesGroupMask, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
+		return c.SetGroupMask(ctx, ch, strings.TrimSpace(req.Group), req.MaskMode, req.TTLSeconds)
+	})
+}
+
+func (s *Services) SetRuleMask(ctx context.Context, req console.RuleMaskRequest) (console.PolicyView, error) {
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesMask, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
+		return c.SetRuleMask(ctx, ch, req.Rules, req.MaskMode, req.TTLSeconds)
+	})
+}
+
+// RuleDetail adds the journal's hit count to the rule page.
+func (s *Services) RuleDetail(ctx context.Context, req console.RuleRequest) (console.RuleDetail, error) {
+	return call(s, ctx, req.Meta, console.OpRulesDetail, func(c *policyctl.Controller, _ console.Principal) (console.RuleDetail, error) {
+		hits := map[string]int64{}
+		if s.h.reader != nil {
+			rows, err := s.h.reader.Rules(journal.WithoutOriginals(ctx))
+			if err != nil {
+				return console.RuleDetail{}, err
+			}
+			for _, r := range rows {
+				hits[r.ID] += int64(r.Count)
+			}
+		}
+		return c.RuleDetail(strings.TrimSpace(req.Rule), hits)
+	})
+}
+
+func (s *Services) Playground(ctx context.Context, req console.PlaygroundRequest) (console.CatalogPlayground, error) {
+	return call(s, ctx, req.Meta, console.OpRulesPlayground, func(c *policyctl.Controller, _ console.Principal) (console.CatalogPlayground, error) {
+		return c.Playground(ctx, req)
 	})
 }
 

@@ -189,6 +189,22 @@ func (UnimplementedServices) SetRuleAction(context.Context, RuleActionRequest) (
 	return PolicyView{}, ErrNotImplemented
 }
 
+func (UnimplementedServices) SetGroupMask(context.Context, GroupMaskRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) SetRuleMask(context.Context, RuleMaskRequest) (PolicyView, error) {
+	return PolicyView{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) RuleDetail(context.Context, RuleRequest) (RuleDetail, error) {
+	return RuleDetail{}, ErrNotImplemented
+}
+
+func (UnimplementedServices) Playground(context.Context, PlaygroundRequest) (CatalogPlayground, error) {
+	return CatalogPlayground{}, ErrNotImplemented
+}
+
 func (UnimplementedServices) RulesHealth(context.Context, RulesHealthRequest) (RulesHealth, error) {
 	return RulesHealth{}, ErrNotImplemented
 }

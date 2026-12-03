@@ -8,7 +8,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-const auditFixture = `version: 3
+const auditFixture = `version: 4
 rules:
   - id: vendor_key
     title: Vendor key
@@ -69,8 +69,14 @@ func TestAuditCatalog(t *testing.T) {
 	for _, d := range report.DeadRules {
 		dead[d.RuleID] = d
 	}
-	if d, ok := dead["dupe_key"]; !ok || !slices.Equal(d.ShadowedBy, []string{"vendor_key"}) {
-		t.Errorf("dupe_key is not dead: %+v", report.DeadRules)
+	// dupe_key loses only to its higher-tier fallback: that is expected, not
+	// dead; its identical pattern is a critical duplicate instead.
+	if _, ok := dead["dupe_key"]; ok {
+		t.Errorf("a fallback reported dead: %+v", report.DeadRules)
+	}
+	if len(report.Fallbacks) != 2 || report.Fallbacks[0].RuleID != "dupe_key" || report.Fallbacks[0].ShadowedBy != "vendor_key" ||
+		report.Fallbacks[1].RuleID != "loser" || !report.Fallbacks[0].SameType || report.Summary.FallbackCount != 2 {
+		t.Errorf("fallbacks: %+v, summary %+v", report.Fallbacks, report.Summary)
 	}
 	if _, ok := dead["loser"]; !ok {
 		t.Errorf("loser is not dead: %+v", report.DeadRules)
@@ -95,8 +101,8 @@ func TestAuditCatalog(t *testing.T) {
 	// enforced rule it overlaps is reported as covering it.
 	var covered bool
 	for _, s := range report.Shadowed {
-		if s.RuleID == "dupe_key" && (s.ShadowedBy != "vendor_key" || !s.SameType || !s.SameCategory) {
-			t.Errorf("shadowed: %+v", s)
+		if s.RuleID == "dupe_key" {
+			t.Errorf("an expected fallback is a warning: %+v", s)
 		}
 		if s.RuleID == "order_id" {
 			t.Errorf("an observe rule shadowed an enforced one: %+v", s)
@@ -116,6 +122,7 @@ func TestAuditCatalog(t *testing.T) {
 	if len(report.Costs) != 5 || !report.HasCritical() {
 		t.Errorf("costs %d, summary %+v", len(report.Costs), report.Summary)
 	}
+	checkSummary(t, report)
 
 	// Disabled rules join the audit on request.
 	report, err = engine.AuditCatalog(t.Context(), auditPolicy(t), engine.AuditOptions{IncludeDisabled: true})
@@ -126,8 +133,53 @@ func TestAuditCatalog(t *testing.T) {
 	for _, c := range report.Conflicts {
 		found = found || slices.Contains(c.Rules, "sleeper")
 	}
-	if report.Audited != 6 || !found {
+	if report.Audited != 6 || report.Audited != report.TotalRules || !found {
 		t.Errorf("disabled rule not audited: %d %+v", report.Audited, report.Conflicts)
+	}
+	checkSummary(t, report)
+}
+
+// checkSummary holds the summary to the lists it counts.
+func checkSummary(t *testing.T, r engine.AuditReport) {
+	t.Helper()
+	want := engine.AuditSummary{CriticalCount: len(r.DeadRules) + len(r.ExampleFailures),
+		WarningCount: len(r.Shadowed) + len(r.MissingMetadata), FallbackCount: len(r.Fallbacks)}
+	for _, c := range r.Conflicts {
+		if c.Critical {
+			want.CriticalCount++
+		} else {
+			want.WarningCount++
+		}
+	}
+	if r.Summary != want {
+		t.Errorf("summary %+v, lists count %+v", r.Summary, want)
+	}
+	filtered := r
+	filtered.MissingMetadata = nil
+	filtered.Summarize()
+	if filtered.Summary.WarningCount != want.WarningCount-len(r.MissingMetadata) {
+		t.Errorf("Summarize after a filter: %+v", filtered.Summary)
+	}
+}
+
+// A policy of layers alone needs no placeholder rule: its built-in catalog
+// may be empty, and the audit counts only the rules it has.
+func TestAuditWithoutBuiltins(t *testing.T) {
+	pol := compile(t, engine.PolicySpec{Budget: engine.DefaultBudget(), Builtins: fstest.MapFS{},
+		Layers: []engine.Layer{{Name: "set.yaml", YAML: []byte(auditFixture)}}})
+	for _, include := range []bool{false, true} {
+		report, err := engine.AuditCatalog(t.Context(), pol, engine.AuditOptions{IncludeDisabled: include})
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := report.EnforceRules + report.ObserveRules
+		if include {
+			active = report.TotalRules
+		}
+		if report.TotalRules != 6 || report.Audited != active {
+			t.Errorf("include disabled %v: audited %d of %d", include, report.Audited, report.TotalRules)
+		}
+		checkSummary(t, report)
 	}
 }
 

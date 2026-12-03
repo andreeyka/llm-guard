@@ -65,7 +65,7 @@ rulesets:
     enabled: false
 bootstrap:                      # seeds an empty policy.db; the console owns these afterwards
   mode: mask
-  mask_style: classic           # classic | aliases
+  # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   on_unsupported: block         # default; pass forwards unmasked requests (unsafe)
   provider_credentials: block   # no credential the provider uses itself (MCP tokens) leaves in a body
 ca_dir: .llm-guard-ca

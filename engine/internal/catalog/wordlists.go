@@ -96,6 +96,9 @@ func (c *Catalog) setRule(at int, raw Rule) (int, error) {
 	if err != nil {
 		return at, err
 	}
+	if expanded, err = resolveDatasets(expanded, c.Datasets); err != nil {
+		return at, err
+	}
 	if raw.HasWordlistRefs() {
 		if c.unexpanded == nil {
 			c.unexpanded = map[domain.RuleID]Rule{}

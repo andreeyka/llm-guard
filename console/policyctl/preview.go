@@ -32,7 +32,7 @@ type evaluator struct {
 
 func (c *Controller) engine(ctx context.Context) (*engine.Engine, error) {
 	c.eval.once.Do(func() {
-		p, err := engine.Compile(ctx, engine.PolicySpec{Builtins: placeholderBuiltins, Mode: engine.ObserveMode, Budget: c.settings.Load().Budget})
+		p, err := engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Mode: engine.ObserveMode, Budget: c.settings.Load().Budget})
 		if err != nil {
 			c.eval.err = err
 			return
@@ -62,19 +62,38 @@ func (c *Controller) Evaluate(ctx context.Context, p *engine.Policy, req engine.
 	return res, nil
 }
 
-// fieldOf locates a recipe error for the builder form.
-func fieldOf(err error) string {
+// Builder form fields of recipe errors: the first word of a recipe error
+// names the field it is about.
+var (
+	ruleFields   = []string{"id", "group", "category", "action", "tier", "title", "description", "tags", "mask_mode"}
+	recipeFields = []string{"kind", "entity_type", "boundary", "min_length", "min_entropy", "keywords", "negative_keywords", "context_dampeners",
+		"allowlist", "banlist", "stopwords", "checks", "scope", "examples"}
+)
+
+// fieldOf locates a recipe error for the builder form: a rule field, a
+// shared recipe field or a parameter of the recipe kind.
+func fieldOf(err error, kind string) string {
 	msg := err.Error()
-	for _, f := range []struct{ needle, field string }{
-		{"examples", "recipe.examples"}, {"pattern", "recipe.pattern"}, {"boundary", "recipe.boundary"},
-		{"entity_type", "recipe.entity_type"}, {"capture", "recipe.custom_regex.value_capture"}, {"id ", "id"},
-		{"category", "category"}, {"action", "action"}, {"tier", "tier"}, {"title", "title"}, {"tag", "tags"},
-	} {
-		if strings.Contains(msg, f.needle) {
-			return f.field
-		}
+	if _, detail, ok := strings.Cut(msg, "\": "); ok {
+		msg = detail
 	}
-	return "recipe"
+	word := msg
+	if i := strings.IndexFunc(msg, func(r rune) bool { return !(r == '_' || r >= 'a' && r <= 'z') }); i >= 0 {
+		word = msg[:i]
+	}
+	switch {
+	case word == "":
+		return "recipe"
+	case slices.Contains(ruleFields, word):
+		return word
+	case word == "value" || word == "generated":
+		return "recipe." + kind + ".pattern"
+	case slices.Contains(recipeFields, word):
+		return "recipe." + word
+	case strings.HasPrefix(msg, word+" parameters are missing"), word == "exactly":
+		return "recipe.kind"
+	}
+	return "recipe." + kind + "." + word
 }
 
 // singleLayer renders one custom rule alone.
@@ -86,13 +105,19 @@ func singleLayer(r policystore.CustomRule) (engine.Layer, error) {
 	return engine.Layer{Name: policystore.CustomLayerName, YAML: data}, nil
 }
 
-func (c *Controller) compileSingle(ctx context.Context, r policystore.CustomRule, mode, style string) (*engine.Policy, error) {
+// compilePreview compiles rule layers in mask mode with finding values
+// captured, for previews only.
+func (c *Controller) compilePreview(ctx context.Context, layers []engine.Layer, mode engine.Mode) (*engine.Policy, error) {
+	return engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Layers: layers, Mode: mode,
+		Budget: c.settings.Load().Budget, Capture: previewCapture})
+}
+
+func (c *Controller) compileSingle(ctx context.Context, r policystore.CustomRule) (*engine.Policy, error) {
 	layer, err := singleLayer(r)
 	if err != nil {
 		return nil, err
 	}
-	return engine.Compile(ctx, engine.PolicySpec{Builtins: placeholderBuiltins, Layers: []engine.Layer{layer}, Mode: engine.Mode(mode),
-		Style: engine.Style{Aliases: style == policystore.StyleAliases, AliasDomain: c.Current().AliasDomain}, Budget: c.settings.Load().Budget, Capture: previewCapture})
+	return c.compilePreview(ctx, []engine.Layer{layer}, engine.MaskMode)
 }
 
 // CandidatePolicy compiles the current default policy with r added (or
@@ -110,7 +135,7 @@ func (c *Controller) CandidatePolicy(ctx context.Context, r policystore.CustomRu
 	if err != nil {
 		return nil, err
 	}
-	return c.compileSpec(ctx, p, layers, b.Mode, b.MaskStyle, b.AliasDomain)
+	return c.compileSpec(ctx, p, layers, b.Mode)
 }
 
 // PreviewCustomRule compiles a custom rule, validates it alone and in the
@@ -129,7 +154,7 @@ func (c *Controller) PreviewCustomRule(ctx context.Context, r policystore.Custom
 	}
 	compiled, err := policystore.CompileRecipe(r)
 	if err != nil {
-		return bad(fieldOf(err), err.Error()), nil
+		return bad(fieldOf(err, r.Recipe.Kind), err.Error()), nil
 	}
 	pattern, _ := compiled["pattern"].(string)
 	out.GeneratedPattern = pattern
@@ -163,7 +188,7 @@ func (c *Controller) PreviewCustomRule(ctx context.Context, r policystore.Custom
 	alone.Action = policystore.ActionEnforce
 	examples := alone.Recipe.Examples
 	alone.Recipe.Examples = nil
-	single, err := c.compileSingle(ctx, alone, policystore.ModeMask, policystore.StyleClassic)
+	single, err := c.compileSingle(ctx, alone)
 	if err != nil {
 		return bad(faultField(err, "recipe"), faultMessage(err)), nil
 	}
@@ -219,13 +244,8 @@ func (c *Controller) PreviewCustomRule(ctx context.Context, r policystore.Custom
 	if err != nil {
 		return out, mapError(err)
 	}
-	classic := c.masks(ctx, single, sample, endpoint, key)
-	var aliases map[[2]int]string
-	if r.Category == "PII" || r.Recipe.EntityType != "" && r.Recipe.EntityType != "secret" {
-		if alias, err := c.compileSingle(ctx, alone, policystore.ModeMask, policystore.StyleAliases); err == nil {
-			aliases = c.masks(ctx, alias, sample, endpoint, key)
-		}
-	}
+	masked := c.roundTrip(ctx, single, sample)
+	mode := cmpOr(r.MaskMode, policystore.MaskToken)
 	for _, f := range ruleFindings {
 		sp, ok := spanOf(f)
 		if f.RuleID != r.ID || !ok {
@@ -233,7 +253,7 @@ func (c *Controller) PreviewCustomRule(ctx context.Context, r policystore.Custom
 		}
 		span := [2]int{sp.Start, sp.End}
 		out.Playground.RuleFindings = append(out.Playground.RuleFindings, console.PlaygroundFinding{RuleID: f.RuleID, Start: span[0], End: span[1],
-			Text: slice(sample, span), EntityType: f.EntityType, ClassicMask: classic[span], AliasMask: aliases[span], Observed: f.Observed})
+			Text: slice(sample, span), EntityType: f.EntityType, Mask: masked.replacements[span], MaskMode: mode, Observed: f.Observed})
 	}
 	if catalog == nil {
 		return out, nil
@@ -369,10 +389,30 @@ func (s *eventCatcher) Emit(_ context.Context, e engine.Event) error {
 	return nil
 }
 
-// masks masks sample once with a mask-mode policy and returns each
-// replacement by source span.
-func (c *Controller) masks(ctx context.Context, p *engine.Policy, sample, endpoint, key string) map[[2]int]string {
-	out := map[[2]int]string{}
+// trip is one sample masked and restored by a real exchange.
+type trip struct {
+	replacements map[[2]int]string // replacement by source span
+	modes        map[[2]int]string // mask mode by source span
+	masked       string
+	restored     string
+	ok           bool
+}
+
+// previewChat wraps text as the only message of a chat request.
+func previewChat(text string) ([]byte, error) {
+	return json.Marshal(map[string]any{"model": "preview", "messages": []any{map[string]any{"role": "user", "content": text}}})
+}
+
+// previewAnswer is a chat completion whose answer is text.
+func previewAnswer(text string) ([]byte, error) {
+	return json.Marshal(map[string]any{"id": "preview", "object": "chat.completion", "model": "preview",
+		"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": text}}}})
+}
+
+// roundTrip masks sample as a chat request with p, returns each replacement
+// by source span, and restores the masked text as the provider's answer.
+func (c *Controller) roundTrip(ctx context.Context, p *engine.Policy, sample string) trip {
+	out := trip{replacements: map[[2]int]string{}, modes: map[[2]int]string{}}
 	k := make([]byte, 32)
 	_, _ = rand.Read(k)
 	sink := &eventCatcher{}
@@ -381,29 +421,47 @@ func (c *Controller) masks(ctx context.Context, p *engine.Policy, sample, endpoi
 		return out
 	}
 	defer e.Close(context.WithoutCancel(ctx))
-	if endpoint == "" {
-		endpoint = engine.CompatibleEndpoint
-	}
-	if key == "" {
-		key = "text"
-	}
-	body, err := json.Marshal(map[string]string{key: sample})
+	body, err := previewChat(sample)
 	if err != nil {
 		return out
 	}
-	begin := e.Begin(ctx, engine.BeginRequest{Scope: engine.Scope{Tenant: "preview", Client: "preview"}, Format: engine.JSON, Operation: engine.Store, EndpointID: endpoint})
+	begin := e.Begin(ctx, engine.BeginRequest{Scope: engine.Scope{Tenant: "preview", Client: "preview"}, Format: engine.OpenAIChat,
+		Operation: engine.Generate, EndpointID: engine.CompatibleEndpoint})
 	if begin.Fault != nil || begin.Exchange == nil {
 		return out
 	}
 	x := begin.Exchange
-	x.Mask(ctx, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: body})
+	res := x.Mask(ctx, engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: body})
+	if res.Fault == nil {
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(res.Body, &req) == nil && len(req.Messages) == 1 {
+			out.masked = req.Messages[0].Content
+			if answer, err := previewAnswer(out.masked); err == nil {
+				back := x.Restore(ctx, engine.ResponseInfo{Format: engine.OpenAIChat, StatusCode: 200, Framing: engine.JSONDocument, MediaType: "application/json"}, answer)
+				var resp struct {
+					Choices []struct {
+						Message struct {
+							Content string `json:"content"`
+						} `json:"message"`
+					} `json:"choices"`
+				}
+				if back.Fault == nil && json.Unmarshal(back.Body, &resp) == nil && len(resp.Choices) == 1 {
+					out.restored, out.ok = resp.Choices[0].Message.Content, true
+				}
+			}
+		}
+	}
 	x.Finish(ctx, engine.Delivery{Outcome: engine.DeliveryRejected})
 	sink.mu.Lock()
 	defer sink.mu.Unlock()
 	for _, ev := range sink.ev {
 		for _, f := range ev.Findings {
 			if sp, ok := spanOf(f); ok && f.Direction == "request" && !f.Observed && f.Replacement != "" {
-				out[[2]int{sp.Start, sp.End}] = f.Replacement
+				out.replacements[[2]int{sp.Start, sp.End}] = f.Replacement
 			}
 		}
 	}
@@ -416,31 +474,5 @@ func (c *Controller) HealthAudit(ctx context.Context, includeDisabled, runCost b
 	if err != nil {
 		return engine.AuditReport{}, mapError(err)
 	}
-	filterAudit(&rep)
 	return rep, nil
-}
-
-// filterAudit removes the placeholder rule from a report.
-func filterAudit(r *engine.AuditReport) {
-	r.TotalRules--
-	r.DisabledRules--
-	r.DeadRules = slices.DeleteFunc(r.DeadRules, func(d engine.AuditDeadRule) bool { return d.RuleID == placeholderRule })
-	r.MissingMetadata = slices.DeleteFunc(r.MissingMetadata, func(d engine.AuditMissingMetadata) bool { return d.RuleID == placeholderRule })
-	r.Costs = slices.DeleteFunc(r.Costs, func(d engine.AuditRuleCost) bool { return d.RuleID == placeholderRule })
-	r.ExampleFailures = slices.DeleteFunc(r.ExampleFailures, func(d engine.AuditExampleFailure) bool { return d.RuleID == placeholderRule })
-	if r.DeadRules == nil {
-		r.DeadRules = []engine.AuditDeadRule{}
-	}
-	if r.MissingMetadata == nil {
-		r.MissingMetadata = []engine.AuditMissingMetadata{}
-	}
-	if r.ExampleFailures == nil {
-		r.ExampleFailures = []engine.AuditExampleFailure{}
-	}
-	if r.Shadowed == nil {
-		r.Shadowed = []engine.AuditShadowed{}
-	}
-	if r.Conflicts == nil {
-		r.Conflicts = []engine.AuditConflict{}
-	}
 }

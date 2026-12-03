@@ -32,7 +32,7 @@ func TestStructurePolicy(t *testing.T) {
 			return r.ID == "coordinates_point" || r.ID == "coordinates_bbox"
 		})
 		for _, endpoint := range []string{"openai-responses", "compatible"} {
-			tr := Turn{Endpoint: endpoint}
+			tr := Turn{Endpoint: endpoint, Masks: builtinMasks(t)}
 			got, err := tr.Mask(t.Context(), engine, domain.Mask, domain.WireFormatOpenAIResponses, body)
 			if err != nil {
 				t.Fatal(err)

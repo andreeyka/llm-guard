@@ -10,11 +10,11 @@ import (
 )
 
 func TestEnhancedCityCapacityAndSnapshot(t *testing.T) {
-	turn := Turn{Style: Style{Aliases: true}}
+	turn := Turn{Masks: aliasMasks(t)}
 	names := make(map[domain.Placeholder]bool)
 	for i := 0; i < 101; i++ {
 		original, _ := domain.NewSecretText(fmt.Sprintf("Город%dск", i))
-		v := domain.Value{Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: original}
+		v := domain.Value{Rule: "city_label", Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: original}
 		p, err := turn.Mint(t.Context(), v)
 		if err != nil || names[p] || strings.HasPrefix(string(p), "[dlp:") != (i == 100) {
 			t.Fatalf("unexpected alias at %d: %s, %v", i, p, err)
@@ -28,10 +28,10 @@ func TestEnhancedCityCapacityAndSnapshot(t *testing.T) {
 }
 
 func TestAliasTimestampKeepsInstant(t *testing.T) {
-	turn := Turn{Style: Style{Aliases: true}}
+	turn := Turn{Masks: aliasMasks(t)}
 	for _, original := range []string{"2024-01-01T00:10:00.120000+03:00", "2024-01-01t00:10-03:00", "2024-01-01 16:05+03:00"} {
 		v, _ := domain.NewSecretText(original)
-		p, err := turn.Mint(t.Context(), domain.Value{Type: domain.EntityTypeTimezone, Category: domain.CategoryPII, Original: v})
+		p, err := turn.Mint(t.Context(), domain.Value{Rule: "timezone_field", Type: domain.EntityTypeTimezone, Category: domain.CategoryPII, Original: v})
 		if err != nil || string(p) == original {
 			t.Fatal(original, err)
 		}
@@ -50,10 +50,10 @@ func TestAliasTimestampKeepsInstant(t *testing.T) {
 
 func TestCollisionWithLiteralInAnotherField(t *testing.T) {
 	engine := testEngine(t)
-	tr := Turn{Style: Style{Aliases: true}}
+	tr := Turn{Masks: aliasMasks(t)}
 	baseline := tr
 	v, _ := domain.NewSecretText("Москве")
-	probe, err := baseline.mint(t.Context(), domain.Value{Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: v}, "в ")
+	probe, err := baseline.mint(t.Context(), domain.Value{Rule: "city_label", Type: domain.EntityTypeCity, Category: domain.CategoryPII, Original: v}, "в ")
 	if err != nil {
 		t.Fatal(err)
 	}

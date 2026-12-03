@@ -174,7 +174,6 @@ type FlowSummary struct {
 	Reason           string    `json:"reason"`
 	Revision         string    `json:"revision"`
 	Mode             string    `json:"mode"`
-	MaskStyle        string    `json:"mask_style"`
 	Started          time.Time `json:"started"`
 	Finished         time.Time `json:"finished"`
 	RequestBodyBytes *int64    `json:"request_body_bytes,omitempty"`

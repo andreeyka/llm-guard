@@ -105,7 +105,7 @@ func cmpOr(a, b string) string {
 
 func summaryOf(r journal.Record) console.FlowSummary {
 	s := console.FlowSummary{ID: r.ID, RequestID: r.RequestID, AttemptID: r.AttemptID, Endpoint: r.Endpoint, Format: r.Format, Method: r.Method,
-		Status: r.Status, Reason: r.Reason, Revision: r.Revision, Mode: r.Mode, MaskStyle: r.MaskStyle, Started: r.Started.UTC(), Finished: r.Finished.UTC(),
+		Status: r.Status, Reason: r.Reason, Revision: r.Revision, Mode: r.Mode, Started: r.Started.UTC(), Finished: r.Finished.UTC(),
 		RequestBodyBytes: r.RequestBodyBytes, RequestFindings: r.RequestFindings, ObservedFindings: r.ObservedFindings,
 		Timing:  console.Timing{ProcessingNS: r.RequestProcessingNS, MaskNS: r.MaskNS, ObserveNS: r.ObserveNS, CacheNS: r.CacheNS, CacheHit: r.CacheHit},
 		Partial: r.Partial}

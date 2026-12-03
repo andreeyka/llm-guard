@@ -15,7 +15,7 @@ console.log('L cookie survives reload PASS');
 const screens = {
   'policy': 'Политика и режимы', 'rules': 'Группы и правила', 'rules?tab=health': 'Здоровье и конфликты',
   'rulesets': 'Источники правил', 'rules/builder': 'Live Playground', 'exceptions': 'Исключения',
-  'rule-report': 'Анализ правил по журналу', 'stats': 'Обработка запросов',
+  'rule-report': 'Анализ правил по журналу', 'stats': 'Обработка запросов', 'playground?sample=mail%20ada%40lab.example.com&rules=email': 'Playground каталога',
 };
 for (const [route, heading] of Object.entries(screens)) {
   await page.goto(urls.l + '#/' + route);
@@ -29,15 +29,17 @@ for (const [route, heading] of Object.entries(screens)) {
 assert.deepEqual(errors, []);
 console.log('L Web UI v2 screens PASS');
 
-// GlobalModeBar: switch Mask · Classic to Observe for an hour, then roll the
-// policy back to revision #1 from #/policy.
+// Gateway mode: the header has no mask style selector; #/policy switches
+// the gateway to Observe for an hour, the header warns, and a rollback to
+// revision #1 clears it.
 const header = page.locator('header.top'), pill = header.locator('.mode-pill');
 await page.goto(urls.l + '#/policy');
-await pill.filter({ hasText: 'Mask · Classic' }).waitFor();
 await header.getByRole('link', { name: 'rev #1', exact: true }).waitFor();
-await pill.click();
-const switcher = page.getByRole('dialog', { name: 'Быстрая смена режима' });
-await switcher.getByRole('radio', { name: 'Observe (Dry-Run)', exact: true }).click();
+assert.equal(await pill.count(), 0);
+assert(!(await header.innerText()).includes('Classic'));
+await page.locator('.gateway-mode').getByRole('button', { name: 'Сменить', exact: true }).click();
+const switcher = page.getByRole('form', { name: 'Смена режима шлюза' });
+await switcher.getByRole('radio', { name: 'Observe', exact: true }).click();
 await switcher.getByLabel('Срок действия').selectOption({ label: '1 час' });
 await switcher.getByLabel('Причина (в журнал аудита)').fill('browser e2e observe');
 await switcher.getByRole('button', { name: 'Применить', exact: true }).click();
@@ -45,7 +47,7 @@ await switcher.waitFor({ state: 'detached' });
 await pill.filter({ hasText: 'Observe' }).locator('.ttl').waitFor();
 await header.getByRole('link', { name: 'rev #2', exact: true }).waitFor();
 assert.equal(await pill.locator('strong').innerText(), 'Observe');
-console.log('L GlobalModeBar Observe with TTL PASS');
+console.log('L gateway mode Observe with TTL PASS');
 await page.goto(urls.l + '#/policy?section=revisions');
 const revisions = page.locator('main table tbody');
 await revisions.locator('tr', { hasText: 'текущая' }).filter({ hasText: '#2' }).waitFor();
@@ -53,8 +55,7 @@ await revisions.getByRole('button', { name: 'Откатить к #1', exact: tru
 await page.getByLabel('Причина отката').fill('browser e2e rollback');
 await revisions.getByRole('button', { name: 'Откатить к #1?', exact: true }).click();
 await header.getByRole('link', { name: 'rev #3', exact: true }).waitFor();
-await pill.filter({ hasText: 'Mask · Classic' }).waitFor();
-assert.equal(await pill.locator('.ttl').count(), 0);
+await pill.waitFor({ state: 'detached' });
 const rollbackRow = revisions.locator('tr', { hasText: 'текущая' });
 await rollbackRow.filter({ hasText: 'browser e2e rollback' }).waitFor();
 assert.match(await rollbackRow.innerText(), /^#3/);

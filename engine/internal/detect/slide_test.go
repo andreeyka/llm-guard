@@ -31,7 +31,7 @@ func TestLibpqFields(t *testing.T) {
 
 // A structured rule obeys its context dampeners like any other rule.
 func TestStructuredRuleContextDampeners(t *testing.T) {
-	g := fixtureEngine(t, `version: 3
+	g := fixtureEngine(t, `version: 4
 rules:
 - id: test_pair
   category: SECRETS

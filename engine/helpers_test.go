@@ -367,7 +367,7 @@ func mapFS(files map[string]string) fstest.MapFS {
 	return fs
 }
 
-const inventoryRule = `version: 2
+const inventoryRule = `version: 4
 rules:
   - id: inventory
     category: PII

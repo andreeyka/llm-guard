@@ -3,7 +3,8 @@
 // them to RE2 and validates examples. There is no raw YAML anywhere.
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
 import { html, href, apiGet, apiMutate, useApi, useMutation, useDebounced, can, Chips, Field, Segmented, ReasonField, ErrorNotice, Notice, Loading,
-  opts, slug, byteSlices, formatCount, actionTitles, categoryLabels } from './lib.js'
+  opts, uniqueOpts, slug, formatCount, actionTitles, categoryLabels, maskLabels, maskTitles } from './lib.js'
+import { Highlighted, conflictText, conflictDetail } from './playground.js'
 
 const recipes = [
   ['token_prefix', 'Префикс / Токен', 'sk-live-…, ghp_…: известный префикс и случайный хвост'],
@@ -27,7 +28,7 @@ const defaults = {
 const fallbackChecks = ['luhn', 'mixed_chars', 'not_fqcn', 'inn_person', 'inn_org', 'snils', 'iban', 'ogrn']
 
 const blankRule = () => ({
-  id: '', group: '', title: '', description: '', category: 'SECRETS', action: 'enforce', tier: 'contextual', priority: 0, tags: [],
+  id: '', group: '', title: '', description: '', category: 'SECRETS', action: 'enforce', tier: 'contextual', priority: 0, tags: [], mask_mode: '',
   recipe: { kind: 'token_prefix', token_prefix: { ...defaults.token_prefix }, entity_type: '', boundary: '', min_length: 0, min_entropy: 0,
     keywords: [], negative_keywords: [], use_default_dampeners: true, context_dampeners: [], allowlist: [], banlist: [], stopwords: [], checks: [],
     scope: { endpoints: [], paths: [], exclude_paths: [] }, examples: { match: [], skip: [] } },
@@ -134,14 +135,6 @@ function RecipeBody({ kind, body, set, errors, captures }) {
 
 // --- Playground rendering ------------------------------------------------------------
 
-function Highlighted({ text, spans, tone }) {
-  if (!text) return html`<p class="muted small">Введите текст в поле выше, чтобы увидеть совпадения.</p>`
-  return html`<pre class="code playground-text">${byteSlices(text, spans).map((s, i) => s.mark
-    ? html`<mark key=${i} class=${'hit ' + (s.tone || tone)} title=${[s.rule_id, s.entity_type, s.classic_mask].filter(Boolean).join(' · ')}>${s.text}</mark>` : s.text)}</pre>`
-}
-
-const conflictText = c => c.kind === 'shadowed' ? `⚠ Перекрыто правилом ${c.by_rule}` : c.kind === 'type_mismatch' ? `⚠ Конфликт типа сущности с ${c.by_rule}` : c.kind === 'merged' ? `ℹ Объединено с ${c.by_rule}` : `⚠ ${c.kind}: ${c.by_rule}`
-
 function Inspector({ sample, result, pending }) {
   const pg = result?.playground
   const mine = pg?.rule_findings || []
@@ -150,14 +143,14 @@ function Inspector({ sample, result, pending }) {
   return html`<div class="inspector">
     <section><h3>Слой 1 — Это правило ${pending && html`<span class="muted small">· обновление…</span>`}</h3>
       <${Highlighted} text=${sample} spans=${mine} tone="mine"/>
-      ${mine.length > 0 && html`<table class="grid compact static"><thead><tr><th>Найдено</th><th>Тип</th><th>Classic</th><th>Alias</th></tr></thead>
-        <tbody>${mine.map((f, i) => html`<tr key=${i}><td><code>${f.text}</code></td><td>${f.entity_type}</td><td><span class="ph">${f.classic_mask}</span></td><td><span class="ph alias">${f.alias_mask || '—'}</span></td></tr>`)}</tbody></table>`}
+      ${mine.length > 0 && html`<table class="grid compact static"><thead><tr><th>Найдено</th><th>Тип</th><th>Маскирование</th><th>Замена</th></tr></thead>
+        <tbody>${mine.map((f, i) => html`<tr key=${i}><td><code>${f.text}</code></td><td>${f.entity_type}</td><td>${maskLabels[f.mask_mode] || '—'}</td><td><span class="ph">${f.mask || '—'}</span></td></tr>`)}</tbody></table>`}
       ${sample && result && !mine.length && html`<p class="muted small">Правило ничего не нашло в этом тексте.</p>`}
     </section>
     <section><h3>Слой 2 — Весь каталог и конфликты</h3>
       <${Highlighted} text=${sample} spans=${catalog.map(f => ({ ...f, tone: f.observed ? 'observed' : f.rule_id === result?.rule_id ? 'mine' : 'other' }))} tone="other"/>
       <ul class="callouts">
-        ${conflicts.map((c, i) => html`<li key=${i} class="warn"><strong>${conflictText(c)}</strong>${c.detail && html`<span class="muted small"> — ${c.detail}</span>`}</li>`)}
+        ${conflicts.map((c, i) => html`<li key=${i} class=${c.kind === 'merged' ? 'info' : 'warn'}><strong>${conflictText(c)}</strong>${c.detail && html`<span class="muted small"> — ${conflictDetail(c.detail)}</span>`}</li>`)}
         ${result && mine.length > 0 && !conflicts.length && html`<li class="ok"><strong>✓ Правило побеждает чисто</strong></li>`}
         ${catalog.filter(f => f.covered_by).map((f, i) => html`<li key=${'c' + i} class="info"><code>${f.rule_id}</code> скрыто правилом <code>${f.covered_by}</code></li>`)}
       </ul>
@@ -198,6 +191,10 @@ export function RuleBuilder({ query }) {
   const [rule, setRule] = useState(null)
   const [loadError, setLoadError] = useState(null)
   const [idTouched, setIdTouched] = useState(false)
+  // A new rule shows no validation errors until the user edits it or tries
+  // to save it; a loaded rule shows them at once.
+  const [touched, setTouched] = useState(false)
+  const pristine = useRef('')
   const [sample, setSample] = useState(query.get('sample') || '')
   const [ctx, setCtx] = useState({ endpoint_id: query.get('endpoint') || '', path: query.get('path') || '', key: '' })
   const [result, setResult] = useState(null)
@@ -211,11 +208,12 @@ export function RuleBuilder({ query }) {
   const seq = useRef(0)
   useEffect(() => {
     const id = editID || copyID
-    if (!id) { setRule(blankRule()); return }
+    if (!id) { const b = blankRule(); pristine.current = JSON.stringify(b); setRule(b); return }
     apiGet('builder.get', { id }).then(d => {
       const r = normalize(d.rule)
       setRule(copyID ? { ...r, id: '', title: (r.title || r.id) + ' (копия)' } : r)
       if (copyID) setIdTouched(false)
+      setTouched(true)
     }, setLoadError)
   }, [editID, copyID])
   const wired = rule && wire(rule)
@@ -231,7 +229,8 @@ export function RuleBuilder({ query }) {
   if (loadError) return html`<section class="page"><${ErrorNotice} error=${loadError}/><a href="#/rules">← К правилам</a></section>`
   if (!rule) return html`<section class="page"><${Loading}/></section>`
   const md = meta.data || {}
-  const errors = result?.errors || []
+  const dirty = touched || (!!pristine.current && JSON.stringify(rule) !== pristine.current)
+  const errors = dirty ? result?.errors || [] : []
   const set = (k, v) => setRule(r => ({ ...r, [k]: v }))
   const setRec = (k, v) => setRule(r => ({ ...r, recipe: { ...r.recipe, [k]: v } }))
   const setBody = (k, v) => setRule(r => ({ ...r, recipe: { ...r.recipe, [r.recipe.kind]: { ...r.recipe[r.recipe.kind], [k]: v } } }))
@@ -239,15 +238,17 @@ export function RuleBuilder({ query }) {
   const setEx = (k, v) => setRec('examples', { ...rule.recipe.examples, [k]: v })
   const kind = rule.recipe.kind
   const chooseKind = k => setRule(r => ({ ...r, recipe: { ...r.recipe, kind: k, [k]: r.recipe[k] || { ...defaults[k] } } }))
-  const exResults = result?.example_results || []
+  const exResults = dirty ? result?.example_results || [] : []
   const exResult = (text, want) => exResults.find(x => x.text === text && x.want_match === want)
   const failing = exResults.filter(x => !x.passed)
   const blocked = !result || pending || !result.valid || errors.length > 0 || failing.length > 0 || !wired.id || !rule.title.trim()
   const entityTypes = opts(md.entity_types)
   const sampleType = rule.recipe.entity_type || 'secret'
   const firstFinding = result?.playground?.rule_findings?.[0]
+  const maskMode = rule.mask_mode || 'token'
   const save = async () => {
     setSaved('')
+    setTouched(true)
     try {
       await m.run('builder.save', { rule: wired, reason })
       setSaved(wired.id)
@@ -281,9 +282,13 @@ export function RuleBuilder({ query }) {
               <input class="mono" type="text" value=${editID || idTouched ? rule.id : slug(rule.title)} disabled=${!!editID} onInput=${e => { setIdTouched(true); set('id', e.currentTarget.value) }}/><//>
             <${Field} label="Группа" error=${errs(errors, 'group')}><input type="text" list="builder-groups" value=${rule.group} placeholder="custom" onInput=${e => set('group', e.currentTarget.value)}/>
               <datalist id="builder-groups">${opts(md.groups).map(g => html`<option value=${g.id}>${g.label}</option>`)}</datalist><//>
-            <${Field} label="Категория"><${Segmented} small value=${rule.category} onChange=${v => set('category', v)} options=${(md.categories ? opts(md.categories).map(o => o.id) : ['SECRETS', 'PII']).map(c => [c, categoryLabels[c] || c])}/><//>
-            <${Field} label="Уровень приоритета" hint="vendor > contextual > generic при перекрытии"><${Segmented} small value=${rule.tier} onChange=${v => set('tier', v)} options=${(md.tiers ? opts(md.tiers).map(o => o.id) : ['vendor', 'contextual', 'generic']).map(t => [t, t])}/><//>
-            <${Field} label="Действие"><${Segmented} small value=${rule.action} onChange=${v => set('action', v)} options=${[['enforce', 'Enforce', 'mask'], ['observe', 'Observe', 'observe'], ['disabled', 'Off']].map(([v, l, t]) => [v, l, t, actionTitles[v]])}/><//>
+            <${Field} label="Категория" group labelId="builder-category"><${Segmented} small labelledBy="builder-category" value=${rule.category} onChange=${v => set('category', v)}
+              options=${(md.categories ? uniqueOpts(md.categories).map(o => o.id) : ['SECRETS', 'PII']).map(c => [c, categoryLabels[c] || c])}/><//>
+            <${Field} label="Уровень приоритета" group labelId="builder-tier" hint="structured > vendor > contextual > generic при перекрытии">
+              <${Segmented} small labelledBy="builder-tier" value=${rule.tier} onChange=${v => set('tier', v)}
+                options=${(md.tiers ? uniqueOpts(md.tiers) : opts(['vendor', 'contextual', 'generic'])).map(t => [t.id, t.id, '', t.hint])}/><//>
+            <${Field} label="Действие" group labelId="builder-action"><${Segmented} small labelledBy="builder-action" value=${rule.action} onChange=${v => set('action', v)}
+              options=${[['enforce', 'Enforce', 'mask'], ['observe', 'Observe', 'observe'], ['disabled', 'Off']].map(([v, l, t]) => [v, l, t, actionTitles[v]])}/><//>
             <${Field} label="Описание" wide><input type="text" value=${rule.description} onInput=${e => set('description', e.currentTarget.value)}/><//>
             <${Field} label="Теги" wide><${Chips} value=${rule.tags} onChange=${v => set('tags', v)}/><//>
           </div>
@@ -302,9 +307,11 @@ export function RuleBuilder({ query }) {
             <${Field} label="Тип сущности" error=${errs(errors, 'recipe.entity_type')}>
               <select value=${rule.recipe.entity_type} onChange=${e => setRec('entity_type', e.currentTarget.value)}>
                 <option value="">— по категории —</option>${entityTypes.map(t => html`<option value=${t.id}>${t.label}</option>`)}</select><//>
+            <${Field} label="Маскирование" group labelId="builder-mask" hint=${maskTitles[maskMode] + '. Alias недоступен: у своих правил нет пула или генератора псевдонимов'}>
+              <${Segmented} small labelledBy="builder-mask" value=${maskMode} onChange=${v => set('mask_mode', v === 'token' ? '' : v)}
+                options=${[['token', maskLabels.token, '', maskTitles.token], ['redact', maskLabels.redact, '', maskTitles.redact]]}/><//>
             <div class="field mask-preview"><span class="field-label">Как будет замаскировано</span>
-              <div><span class="muted small">Classic</span> <span class="ph">${firstFinding?.classic_mask || `[dlp:${sampleType}:a1B2c3]`}</span></div>
-              <div><span class="muted small">Alias</span> <span class="ph alias">${firstFinding?.alias_mask || entityTypes.find(t => t.id === sampleType)?.alias_example || 'правдоподобная замена'}</span></div></div>
+              <div><span class="ph">${firstFinding?.mask || (maskMode === 'redact' ? `[${sampleType.toUpperCase()}]` : `[dlp:${sampleType}:a1B2c3]`)}</span></div></div>
             <${Field} label="Граница"><select value=${rule.recipe.boundary} onChange=${e => setRec('boundary', e.currentTarget.value)}>
               <option value="">по умолчанию</option>${opts(md.boundaries).map(b => html`<option value=${b.id}>${b.label}</option>`)}</select><//>
             <${Field} label="Мин. длина"><input type="number" min="0" value=${rule.recipe.min_length} onInput=${e => setRec('min_length', num(e.currentTarget.value, 0))}/><//>
@@ -329,7 +336,7 @@ export function RuleBuilder({ query }) {
         <${Card} n="4" title="Встроенные юнит-тесты" hint=${exResults.length ? `${exResults.length - failing.length}/${exResults.length} проходят` : ''}>
           <div class="examples-grid">${exampleList('match', true, 'Должно сработать (Match)')}${exampleList('skip', false, 'Должно пропустить (Skip)')}</div>
         <//>
-        <div class="savebar sticky-bottom">
+        <div class="savebar sticky-bottom" role="region" aria-label="Сохранение правила">
           ${errors.length > 0 && html`<ul class="error-list">${errors.map((e, i) => html`<li key=${i}>${e.field && html`<code>${e.field}</code> `}${e.message}</li>`)}</ul>`}
           ${failing.length > 0 && html`<span class="danger-text small">Не проходят примеры: ${failing.length}</span>`}
           <${ReasonField} value=${reason} onChange=${setReason}/>
@@ -340,15 +347,15 @@ export function RuleBuilder({ query }) {
       </div>
       <aside class="builder-right">
         <section class="builder-card playground">
-          <header><h2>Live Playground</h2>${pending ? html`<span class="muted small">проверка…</span>` : result && html`<span class=${'badge ' + (result.valid ? 'ok' : 'danger')}>${result.valid ? 'валидно' : 'ошибка'}</span>`}</header>
+          <header><h2>Live Playground</h2>${pending ? html`<span class="muted small">проверка…</span>` : result && dirty && html`<span class=${'badge ' + (result.valid ? 'ok' : 'danger')}>${result.valid ? 'валидно' : 'ошибка'}</span>`}</header>
           <textarea class="mono" rows="7" placeholder="Текст / код / JSON для проверки" value=${sample} onInput=${e => setSample(e.currentTarget.value)}></textarea>
           <div class="inline-trio">
             <select value=${ctx.endpoint_id} onChange=${e => setCtx({ ...ctx, endpoint_id: e.currentTarget.value })} aria-label="Эндпоинт">
-              <option value="">Эндпоинт: любой</option>${opts(md.endpoints).map(e => html`<option value=${e.id}>${e.label}</option>`)}</select>
+              <option value="">Эндпоинт: любой</option>${uniqueOpts(md.endpoints).map(e => html`<option value=${e.id}>${e.label}</option>`)}</select>
             <input class="mono" type="text" placeholder="JSON Path" value=${ctx.path} onInput=${e => setCtx({ ...ctx, path: e.currentTarget.value })}/>
             <input class="mono" type="text" placeholder="Key" value=${ctx.key} onInput=${e => setCtx({ ...ctx, key: e.currentTarget.value })}/>
           </div>
-          ${!can('builder.preview') ? html`<${Notice}>Для Playground нужен доступ edit.<//>` : html`<${Inspector} sample=${sample} result=${result} pending=${pending}/>`}
+          ${!can('builder.preview') ? html`<${Notice}>Для Playground нужен доступ edit.<//>` : html`<${Inspector} sample=${sample} result=${dirty ? result : result && { ...result, errors: [] }} pending=${pending}/>`}
           <${Backtest} rule=${wired} disabled=${!result?.valid || !can('builder.backtest')}/>
         </section>
       </aside>

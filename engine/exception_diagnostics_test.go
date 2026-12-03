@@ -23,7 +23,7 @@ func TestIgnoreExceptionsDiagnosticsDoNotRevealEntries(t *testing.T) {
 		for _, ignore := range []bool{false, true} {
 			spec := ignoreExceptionsSpec()
 			spec.IgnoreExceptions = ignore
-			spec.Layers[0].YAML = []byte("version: 2\nexceptions:\n  - " + entry + "\n")
+			spec.Layers[0].YAML = []byte("version: 4\nexceptions:\n  - " + entry + "\n")
 			_, err := engine.Compile(bg, spec)
 			var fault *engine.Fault
 			if !errors.As(err, &fault) || len(fault.Diagnostics) != 1 {

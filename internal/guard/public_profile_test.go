@@ -45,7 +45,7 @@ func publicProfiles(t *testing.T) map[string]config.Config {
 	vars := map[string]string{
 		"proxy_listen": "0.0.0.0:8080", "admin_listen": "0.0.0.0:443", "ip": "203.0.113.10",
 		"directory": "https://acme-v02.api.letsencrypt.org/directory", "ACME_EMAIL:-": "",
-		"bypass": "", "mask_style": "classic", "mask_domain": "example.invalid",
+		"bypass": "", "mask_mode": "token",
 		"trusted_client": "owner",
 	}
 	generated := os.Expand(string(m[1]), func(name string) string {

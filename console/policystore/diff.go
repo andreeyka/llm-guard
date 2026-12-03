@@ -18,6 +18,8 @@ const (
 	SectionRuleSets       = "rulesets"
 	SectionGroupOverrides = "group_overrides"
 	SectionRuleOverrides  = "rule_overrides"
+	SectionGroupMasks     = "group_masks"
+	SectionRuleMasks      = "rule_masks"
 	SectionCustomRules    = "custom_rules"
 	SectionExceptions     = "exceptions"
 )
@@ -50,6 +52,8 @@ type PolicyDiff struct {
 	RuleSets       *SetChange   `json:"rulesets,omitempty"`
 	GroupOverrides *SetChange   `json:"group_overrides,omitempty"`
 	RuleOverrides  *SetChange   `json:"rule_overrides,omitempty"`
+	GroupMasks     *SetChange   `json:"group_masks,omitempty"`
+	RuleMasks      *SetChange   `json:"rule_masks,omitempty"`
 	CustomRules    *SetChange   `json:"custom_rules,omitempty"`
 	Exceptions     *SetChange   `json:"exceptions,omitempty"`
 }
@@ -93,6 +97,8 @@ func DiffPolicies(from, to RuntimePolicy) PolicyDiff {
 	d.RuleSets = set(SectionRuleSets, diffByID(from.RuleSets, to.RuleSets, func(r ruleset.Subscription) string { return r.ID }))
 	d.GroupOverrides = set(SectionGroupOverrides, diffMap(from.GroupOverrides, to.GroupOverrides))
 	d.RuleOverrides = set(SectionRuleOverrides, diffMap(from.RuleOverrides, to.RuleOverrides))
+	d.GroupMasks = set(SectionGroupMasks, diffMap(from.GroupMasks, to.GroupMasks))
+	d.RuleMasks = set(SectionRuleMasks, diffMap(from.RuleMasks, to.RuleMasks))
 	d.CustomRules = set(SectionCustomRules, diffByID(from.CustomRules, to.CustomRules, func(r CustomRule) string { return r.ID }))
 	d.Exceptions = set(SectionExceptions, diffByID(from.Exceptions, to.Exceptions, func(e PolicyException) string { return e.ID }))
 	return d

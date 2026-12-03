@@ -11,11 +11,11 @@ import (
 
 func TestExceptionLayers(t *testing.T) {
 	var c Catalog
-	if err := c.Apply(LayerFile{Name: "a.yaml", Data: []byte("version: 2\nexceptions: [{value: fixture, types: [asset_id], rules: [later], note: known}]")}); err != nil {
+	if err := c.Apply(LayerFile{Name: "a.yaml", Data: []byte("version: 4\nexceptions: [{value: fixture, types: [asset_id], rules: [later], note: known}]")}); err != nil {
 		t.Fatal(err)
 	}
 	clone := c.Clone()
-	if err := clone.Apply(LayerFile{Name: ConsoleFile, Data: []byte("version: 2\nrules: []\nexceptions: [{pattern: '^demo'}]")}); err != nil {
+	if err := clone.Apply(LayerFile{Name: ConsoleFile, Data: []byte("version: 4\nrules: []\nexceptions: [{pattern: '^demo'}]")}); err != nil {
 		t.Fatal(err)
 	}
 	want := []Exception{{Value: "fixture", Types: []domain.EntityType{domain.EntityTypeAssetID}, Rules: []domain.RuleID{"later"}, Note: "known"}, {Pattern: "^demo"}}
@@ -45,7 +45,7 @@ func TestExceptionLayerErrors(t *testing.T) {
 		{"[{value: fixture, note: 123}]", "exceptions[0].note"},
 	} {
 		var c Catalog
-		err := c.Apply(LayerFile{Name: "local.yaml", Data: []byte("version: 2\nexceptions: " + tc.entries)})
+		err := c.Apply(LayerFile{Name: "local.yaml", Data: []byte("version: 4\nexceptions: " + tc.entries)})
 		var ce *ConfigError
 		var le *LayerError
 		if !errors.As(err, &le) || le.File != "local.yaml" || !errors.As(err, &ce) || ce.Field != tc.field || strings.Contains(err.Error(), "PRIVATE") {

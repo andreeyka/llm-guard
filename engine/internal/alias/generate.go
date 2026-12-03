@@ -1,8 +1,9 @@
+// Package alias renders reversible, human-readable replacements: the
+// generators of the registry and the pools of the datasets a rule names.
 package alias
 
 import (
 	"cmp"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -12,110 +13,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
-	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
 )
-
-// Candidate contains only complete renderings. Register every form together so a
-// declined city can never resolve to another city's original.
-type Candidate struct {
-	Display string
-	Forms   map[string]string
-}
-
-// Attempts bounds collision resolution and covers both inflection pools.
-const Attempts = cityPoolPerClass
-
-// seedFor depends only on the project key and the value, like a classic
-// marker. A history resent in a later request keeps its upstream bytes, so the
-// provider's prompt cache still applies to the unchanged prefix.
-func seedFor(key domain.SessionKey, kind domain.EntityType, canonical string) [32]byte {
-	k := key.Reveal()
-	h := hmac.New(sha256.New, k[:])
-	for _, part := range []string{"enhanced/v2", string(kind), canonical} {
-		var prefix [8]byte
-		binary.BigEndian.PutUint64(prefix[:], uint64(len(part)))
-		h.Write(prefix[:])
-		h.Write([]byte(part))
-	}
-	return [32]byte(h.Sum(nil))
-}
-
-// Generate is independent of issued aliases. The caller selects the first
-// candidate whose surface forms do not conflict with its private snapshot.
-func Generate(key domain.SessionKey, v domain.Value, before, suffix string, attempt int) (Candidate, bool) {
-	original := v.Original.Reveal()
-	if original == "" || v.Category != domain.CategoryPII {
-		return Candidate{}, false
-	}
-	kind := v.Type
-	if kind == domain.EntityTypeEmailLocalPart {
-		kind = domain.EntityTypeUsername
-	}
-	if kind == domain.EntityTypeCity {
-		source, c, ok := lookupCity(original, before)
-		if !ok {
-			return Candidate{}, false
-		}
-		seed := seedFor(key, kind, source[0])
-		target := inventedCity((int(seed[0])+attempt)%cityPoolPerClass, source[0] != source[3])
-		forms := make(map[string]string, 6)
-		first, _ := utf8.DecodeRuneInString(original)
-		for i := range source {
-			if first < 128 {
-				target[i] = transliterate.Replace(target[i])
-			}
-			target[i] = matchCase(target[i], original)
-			from := matchCase(source[i], original)
-			forms[target[i]] = from
-			forms[strings.ToUpper(target[i])] = strings.ToUpper(from)
-			forms[strings.ToLower(target[i])] = strings.ToLower(from)
-			proper := source[i]
-			if proper == strings.ToUpper(proper) || proper == strings.ToLower(proper) {
-				proper = titleFirst(proper)
-			}
-			forms[titleFirst(target[i])] = proper
-		}
-		forms[target[c]] = original
-		return Candidate{target[c], forms}, true
-	}
-	seed := retried(seedFor(key, kind, original), attempt)
-	id := binary.BigEndian.Uint32(seed[:4])
-	var display string
-	switch kind {
-	case domain.EntityTypeUsername, domain.EntityTypeDomainName:
-		stems := [...]string{"mira", "lavi", "sela", "rivo", "navi", "vare", "tari", "veli", "rava", "savi", "yali", "nelo"}
-		name := stems[int(seed[4])%len(stems)] + fmt.Sprintf("%06x", id&0xffffff)
-		if kind == domain.EntityTypeDomainName && strings.Contains(original, ".") {
-			if suffix == "" {
-				suffix = "example.invalid"
-			}
-			name += "." + suffix
-		}
-		display = name
-	case domain.EntityTypeTimezone:
-		display = timezone(original, id, retried(seedFor(key, kind, "utc-offset-cycle"), attempt))
-	case domain.EntityTypeCoordinates:
-		if v.Structure == domain.GeoBox {
-			display = box(original, seed)
-		} else {
-			display = coordinates(original, seed)
-		}
-	default:
-		return Candidate{}, false
-	}
-	if display == "" {
-		return Candidate{}, false
-	}
-	forms := map[string]string{display: original}
-	// A JSON serializer may respell the numbers of a decimal alias.
-	if v.Structure != "" || decimalPair.MatchString(display) {
-		forms[geocoord.Canonical(display)] = original
-	}
-	return Candidate{display, forms}, true
-}
 
 // The counter creates an independent retry candidate for large namespaces.
 func retried(seed [32]byte, attempt int) [32]byte {
@@ -312,11 +212,6 @@ func decimalLike(original string, value float64) string {
 		return "+" + s
 	}
 	return s
-}
-
-func titleFirst(s string) string {
-	r, n := utf8.DecodeRuneInString(s)
-	return string(unicode.ToUpper(r)) + strings.ToLower(s[n:])
 }
 
 // box replaces both corners of a bounding box "south, west; north, east". It

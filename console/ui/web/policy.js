@@ -3,7 +3,7 @@
 // through Portal API v2 with compare-and-set on the policy revision.
 import { useState } from './vendor/preact-htm.js'
 import { html, href, apiGet, useApi, useMutation, can, Chips, Field, Modal, Toggle, TriSwitch, Segmented, ReasonField, ErrorNotice, Notice, Loading, Kpi,
-  formatStamp, formatCount, modeLabel, modeTone, actionLabels, download, slug } from './lib.js'
+  formatStamp, formatCount, formatLeft, useNow, modeLabel, modeTone, actionLabels, maskLabels, ttlOptions, download, slug } from './lib.js'
 
 const sections = [['profiles', 'Профили'], ['routes', 'Маршрутные режимы'], ['security', 'Безопасность хоста'], ['revisions', 'Ревизии и бэкап']]
 const operations = ['generate', 'complete', 'embed', 'count_tokens']
@@ -31,12 +31,55 @@ function GroupActions({ value = {}, onChange, groups }) {
 }
 
 const modeOptions = [['', 'Наследовать'], ['mask', 'Mask'], ['redact', 'Redact'], ['observe', 'Observe']]
-const styleOptions = [['', 'Наследовать'], ['classic', 'Classic'], ['aliases', 'Aliases']]
+const maskOptions = [['', 'Как в правилах'], ['token', maskLabels.token], ['alias', maskLabels.alias], ['redact', maskLabels.redact]]
+
+// AllMasks edits the '*' entry of group_masks: how every group masks.
+function AllMasks({ value = {}, onChange, labelId }) {
+  const set = v => { const n = { ...value }; if (v) n['*'] = v; else delete n['*']; onChange(Object.keys(n).length ? n : undefined) }
+  return html`<${Segmented} value=${value['*'] || ''} onChange=${set} options=${maskOptions} labelledBy=${labelId} small/>`
+}
+
+// The gateway mode applies to every rule at once: Mask lets each rule mask
+// as its own mode says; Redact and Observe are emergency switches.
+const gatewayModes = [
+  ['mask', 'Mask', 'mask', 'Каждое правило маскирует по своему режиму (Token, Alias или Redact)'],
+  ['redact', 'Redact', 'redact', 'Все правила вымарывают значения без восстановления'],
+  ['observe', 'Observe', 'observe', 'Только журнал, трафик не меняется'],
+]
+
+function GatewayMode({ data, reload }) {
+  const g = data.policy.global_mode || {}
+  const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState(g.mode || 'mask')
+  const [ttl, setTTL] = useState(0)
+  const [reason, setReason] = useState('')
+  const now = useNow(1000, !!g.expires_at)
+  const m = useMutation()
+  const apply = async e => {
+    e.preventDefault()
+    try { await m.run('policy.mode_set', { mode, ttl_seconds: ttl || undefined, reason }); setOpen(false); reload() } catch { /* shown */ }
+  }
+  return html`<div class="kpi gateway-mode"><dt>Режим шлюза</dt>
+    <dd><span class=${'mode-tag tone-' + modeTone(g.mode)}>${modeLabel(g.mode)}</span>
+      ${can('policy.mode_set') && html` <button type="button" class="btn small" aria-expanded=${open} onClick=${() => setOpen(!open)}>Сменить</button>`}</dd>
+    <small class="muted">${g.expires_at ? `ещё ${formatLeft(g.expires_at, now)}, затем ${modeLabel(g.restore_mode)}` : 'постоянно'}</small>
+    ${open && html`<form class="mode-switcher" onSubmit=${apply} aria-label="Смена режима шлюза">
+      <${Segmented} label="Режим шлюза" value=${mode} onChange=${setMode} options=${gatewayModes}/>
+      <p class="muted small">${gatewayModes.find(x => x[0] === mode)?.[3]}</p>
+      <label class="field"><span class="field-label">Срок действия</span>
+        <select value=${ttl} onChange=${e => setTTL(Number(e.currentTarget.value))}>${ttlOptions.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></label>
+      <${ReasonField} value=${reason} onChange=${setReason}/>
+      <${ErrorNotice} error=${m.error}/>
+      <div class="row-actions"><button type="submit" class="btn primary" disabled=${m.busy}>Применить</button>
+        <button type="button" class="btn" onClick=${() => setOpen(false)}>Отмена</button></div>
+    </form>`}
+  </div>`
+}
 
 // --- A. Profiles ----------------------------------------------------------------
 
 function ProfileEditor({ initial, groups, onClose, onSaved }) {
-  const [p, setP] = useState(() => ({ id: '', name: '', description: '', mode: 'mask', mask_style: 'classic', group_actions: { '*': 'enforce' }, ...initial, built_in: false }))
+  const [p, setP] = useState(() => ({ id: '', name: '', description: '', mode: 'mask', group_actions: { '*': 'enforce' }, ...initial, built_in: false }))
   const [reason, setReason] = useState('')
   const m = useMutation()
   const creating = !initial?.id
@@ -45,7 +88,7 @@ function ProfileEditor({ initial, groups, onClose, onSaved }) {
     e.preventDefault()
     const profile = { ...p, id: p.id || slug(p.name) }
     if (!profile.mode) delete profile.mode
-    if (!profile.mask_style) delete profile.mask_style
+    if (!profile.group_masks) delete profile.group_masks
     try { await m.run('policy.profile_save', { profile, reason }); onSaved() } catch { /* shown */ }
   }
   return html`<${Modal} title=${creating ? 'Новый профиль' : 'Профиль ' + p.name} onClose=${onClose} wide>
@@ -54,8 +97,9 @@ function ProfileEditor({ initial, groups, onClose, onSaved }) {
       <${Field} label="ID" hint=${creating ? 'Строчные буквы, цифры, - и _' : 'Не меняется'}>
         <input class="mono" type="text" value=${p.id || slug(p.name)} disabled=${!creating} onInput=${e => set('id', e.currentTarget.value)}/><//>
       <${Field} label="Описание" wide><input type="text" value=${p.description || ''} onInput=${e => set('description', e.currentTarget.value)}/><//>
-      <${Field} label="Режим"><${Segmented} value=${p.mode || ''} onChange=${v => set('mode', v)} options=${modeOptions} small/><//>
-      <${Field} label="Стиль маскирования"><${Segmented} value=${p.mask_style || ''} onChange=${v => set('mask_style', v)} options=${styleOptions} small/><//>
+      <${Field} label="Режим" group labelId="profile-mode"><${Segmented} value=${p.mode || ''} onChange=${v => set('mode', v)} options=${modeOptions} labelledBy="profile-mode" small/><//>
+      <${Field} label="Маскирование всех групп" group labelId="profile-masks" hint="Alias достаётся только правилам с источником псевдонима">
+        <${AllMasks} value=${p.group_masks || {}} onChange=${v => set('group_masks', v)} labelId="profile-masks"/><//>
       <div class="field wide"><span class="field-label">Действия групп правил</span>
         <${GroupActions} value=${p.group_actions || {}} groups=${groups} onChange=${v => set('group_actions', v)}/></div>
       <div class="wide"><${ReasonField} value=${reason} onChange=${setReason}/></div>
@@ -76,7 +120,7 @@ function Profiles({ data, groups, reload }) {
   const activate = async id => { try { await m.run('policy.profile_activate', { profile_id: id, reason }); setReason(''); reload() } catch { /* shown */ } }
   const remove = async id => { try { await m.run('policy.profile_delete', { id, reason }, { id }); setConfirmDelete(''); reload() } catch { /* shown */ } }
   return html`<section>
-    <div class="section-head"><p class="muted">Профиль задаёт режим, стиль маскирования и действия групп правил одним переключением.</p>
+    <div class="section-head"><p class="muted">Профиль задаёт режим, действия и режимы маскирования групп правил одним переключением.</p>
       <span class="spacer"></span>
       ${can('policy.profile_save') && html`<button class="btn primary" type="button" onClick=${() => setEditing({})}>+ Создать профиль</button>`}</div>
     <${ErrorNotice} error=${m.error}/>
@@ -88,7 +132,8 @@ function Profiles({ data, groups, reload }) {
           ${p.built_in ? html`<span class="badge">Встроенный</span>` : html`<span class="badge accent">Свой</span>`}</header>
         <p class="muted small">${p.description || '—'}</p>
         <div class="profile-meta">
-          ${p.mode && html`<span class=${'mode-tag tone-' + modeTone(p.mode, p.mask_style)}>${modeLabel(p.mode, p.mask_style)}</span>`}
+          ${p.mode && html`<span class=${'mode-tag tone-' + modeTone(p.mode)}>${modeLabel(p.mode)}</span>`}
+          ${p.group_masks?.['*'] && html`<span class="tag" title="Режим маскирования всех групп">маскирование: ${maskLabels[p.group_masks['*']]}</span>`}
           ${p.security && html`<span class="badge warn" title="Профиль меняет политику безопасности хоста">Безопасность</span>`}
           ${actions.slice(0, 4).map(([g, a]) => html`<span class=${'tag act-' + a}>${g === '*' ? 'все' : g}: ${actionLabels[a]}</span>`)}
           ${actions.length > 4 && html`<span class="muted small">+${actions.length - 4}</span>`}
@@ -118,7 +163,7 @@ function matchSummary(match = {}) {
 
 function RouteEditor({ initial, data, groups, onClose, onSave }) {
   const caps = data.host_capabilities || {}
-  const [r, setR] = useState(() => ({ id: '', name: '', enabled: true, priority: 0, match: {}, mode: '', mask_style: '', profile_id: '', group_actions: {}, ...initial }))
+  const [r, setR] = useState(() => ({ id: '', name: '', enabled: true, priority: 0, match: {}, mode: '', profile_id: '', group_actions: {}, ...initial }))
   const set = (k, v) => setR(x => ({ ...x, [k]: v }))
   const setMatch = (k, v) => setR(x => ({ ...x, match: { ...x.match, [k]: v } }))
   const endpoints = (data.endpoints || []).map(e => ({ id: e.id, label: e.label || e.provider || e.id }))
@@ -141,8 +186,8 @@ function RouteEditor({ initial, data, groups, onClose, onSave }) {
           onChange=${e => setMatch('operations', e.currentTarget.checked ? [...(r.match.operations || []), o] : (r.match.operations || []).filter(x => x !== o))}/> <code>${o}</code></label>`)}
       </div></div>
       <h3 class="wide">Действие</h3>
-      <${Field} label="Режим"><${Segmented} value=${r.mode || ''} onChange=${v => set('mode', v)} options=${modeOptions} small/><//>
-      <${Field} label="Стиль маскирования"><${Segmented} value=${r.mask_style || ''} onChange=${v => set('mask_style', v)} options=${styleOptions} small/><//>
+      <${Field} label="Режим" group labelId="route-mode"><${Segmented} value=${r.mode || ''} onChange=${v => set('mode', v)} options=${modeOptions} labelledBy="route-mode" small/><//>
+      <${Field} label="Маскирование всех групп" group labelId="route-masks"><${AllMasks} value=${r.group_masks || {}} onChange=${v => set('group_masks', v)} labelId="route-masks"/><//>
       <${Field} label="Профиль" hint="Применить действия групп профиля">
         <select value=${r.profile_id || ''} onChange=${e => set('profile_id', e.currentTarget.value)}>
           <option value="">— не менять —</option>${(data.policy.profiles || []).map(p => html`<option value=${p.id}>${p.name}</option>`)}
@@ -182,7 +227,8 @@ function Routes({ data, groups, reload }) {
       <div class="route-main"><strong>${r.name || r.id}</strong> <span class="muted mono small">${r.id}</span>
         <div class="small">${matchSummary(r.match).map(([k, v]) => html`<span class="match"><span class="muted">${k}${v.length ? ':' : ''}</span> ${v.map(x => html`<span class="tag mono">${x}</span>`)}</span>`)}</div></div>
       <div class="route-action">
-        ${r.mode ? html`<span class=${'mode-tag tone-' + modeTone(r.mode, r.mask_style)}>${modeLabel(r.mode, r.mask_style)}</span>` : r.mask_style ? html`<span class="tag">${r.mask_style}</span>` : html`<span class="muted small">режим наследуется</span>`}
+        ${r.mode ? html`<span class=${'mode-tag tone-' + modeTone(r.mode)}>${modeLabel(r.mode)}</span>` : html`<span class="muted small">режим наследуется</span>`}
+        ${r.group_masks?.['*'] && html`<span class="tag">маскирование: ${maskLabels[r.group_masks['*']]}</span>`}
         ${r.profile_id && html`<span class="tag">профиль ${r.profile_id}</span>`}
         ${Object.keys(r.group_actions || {}).length > 0 && html`<span class="tag">${Object.keys(r.group_actions).length} групп</span>`}
       </div>
@@ -228,7 +274,7 @@ function Security({ data, reload }) {
 
 // --- D. Revisions, rollback, backup ---------------------------------------------------
 
-const sectionNames = { global_mode: 'Режим', security: 'Безопасность', active_profile: 'Активный профиль', profiles: 'Профили', routes: 'Маршруты', rulesets: 'Наборы правил', group_overrides: 'Группы', rule_overrides: 'Правила', custom_rules: 'Свои правила', exceptions: 'Исключения' }
+const sectionNames = { global_mode: 'Режим', security: 'Безопасность', active_profile: 'Активный профиль', profiles: 'Профили', routes: 'Маршруты', rulesets: 'Наборы правил', group_overrides: 'Группы', rule_overrides: 'Правила', group_masks: 'Маскирование групп', rule_masks: 'Маскирование правил', custom_rules: 'Свои правила', exceptions: 'Исключения' }
 const kindNames = { mode: 'режим', security: 'безопасность', profile: 'профиль', routes: 'маршруты', rollback: 'откат', import: 'импорт', rules: 'правила', ruleset: 'набор правил', exception: 'исключения', custom_rule: 'своё правило', bootstrap: 'начальная' }
 const show = v => v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v)
 
@@ -325,8 +371,7 @@ export function Policy({ query, onChanged }) {
     <header class="page-head"><div><h1>Политика и режимы</h1>
       ${d && html`<p class="muted">Ревизия <strong>#${d.revision}</strong> · ${formatStamp(d.created_at)}${d.actor ? ' · ' + d.actor : ''}${d.reason ? ' · «' + d.reason + '»' : ''}</p>`}</div></header>
     ${d && html`<dl class="kpis">
-      <${Kpi} label="Глобальный режим" value=${html`<span class=${'mode-tag tone-' + modeTone(d.policy.global_mode?.mode, d.policy.global_mode?.mask_style)}>${modeLabel(d.policy.global_mode?.mode, d.policy.global_mode?.mask_style)}</span>`}
-        note=${d.policy.global_mode?.expires_at ? 'до ' + formatStamp(d.policy.global_mode.expires_at) : 'постоянно'}/>
+      <${GatewayMode} key=${d.revision} data=${d} reload=${reload}/>
       <${Kpi} label="Правил в каталоге" value=${formatCount(d.compiled_rule_count)} note=${`${formatCount(d.active_rule_count)} enforce · ${formatCount(d.observe_rule_count)} observe · ${formatCount(d.disabled_rule_count)} off`}/>
       <${Kpi} label="Маршрутов" value=${formatCount((d.policy.routes || []).filter(r => r.enabled).length)} note=${`из ${formatCount((d.policy.routes || []).length)}`}/>
       <${Kpi} label="Скомпилировано" value=${html`<code class="small">${(d.compiled_revision || '—').slice(0, 19)}</code>`} tone=${d.last_error ? 'danger' : ''} note=${d.last_error || ''}/>

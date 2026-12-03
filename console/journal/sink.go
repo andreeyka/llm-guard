@@ -28,8 +28,7 @@ type Exchange struct {
 	// Sent is what the host forwarded upstream when it overrode the engine
 	// result: nothing (a refusal) or the original request (an explicit pass).
 	// Empty means the engine's protected request, as the event reports it.
-	Sent      Sent
-	MaskStyle string
+	Sent Sent
 	// RuleSources maps rule IDs to the YAML of the pinned policy revision, so
 	// the journal can show the version that produced a hit.
 	RuleSources map[string]string
@@ -94,7 +93,7 @@ func Translate(ev engine.Event, x *Exchange) Record {
 		ID: ev.Correlation.ExchangeID, Revision: string(ev.Revision), Mode: string(ev.Mode),
 		Reason: cmp.Or(x.Reason, ev.Reason), Partial: ev.Partial || x.Partial, Started: x.Started, Finished: ev.At,
 		Method: x.Method, Path: x.Path, Endpoint: x.Endpoint, Format: x.Format, Status: cmp.Or(x.Status, eventStatus(ev)),
-		MaskStyle: x.MaskStyle, RuleYAML: x.RuleSources,
+		RuleYAML:       x.RuleSources,
 		ObserveSkipped: ev.Coverage.ObserveSkipped > 0,
 	}
 	r.RequestID, r.AttemptID = ev.Correlation.HostRequestID, ev.Correlation.AttemptID

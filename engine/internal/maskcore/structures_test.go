@@ -2,6 +2,7 @@ package maskcore
 
 import (
 	"encoding/json"
+	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,8 +17,8 @@ import (
 func TestStructuresInEveryStyle(t *testing.T) {
 	const input = `{"lat":55.750,"lon":37.6,"box":{"type":"Feature","bbox":[37.3,55.5,37.9,55.9]}}`
 	body := `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"1","name":"map","input":` + input + `}]}]}`
-	for _, style := range []Style{{}, {Aliases: true}} {
-		tr := Turn{Style: style}
+	for _, style := range []*alias.Set{builtinMasks(t), aliasMasks(t)} {
+		tr := Turn{Masks: style}
 		out, err := tr.Mask(t.Context(), testEngine(t), domain.Mask, domain.WireFormatClaude, []byte(body))
 		if err != nil || len(tr.Occurrences) != 6 {
 			t.Fatalf("%+v: %s, %d hits, %v", style, out, len(tr.Occurrences), err)

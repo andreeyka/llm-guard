@@ -134,9 +134,13 @@ func TestUpdateCASAndValidation(t *testing.T) {
 
 	// Invalid policies are rejected and create nothing.
 	invalid := map[string]func(p *RuntimePolicy){
-		"mode":             func(p *RuntimePolicy) { p.GlobalMode.Mode = "yolo" },
-		"style":            func(p *RuntimePolicy) { p.GlobalMode.MaskStyle = "fancy" },
-		"alias domain":     func(p *RuntimePolicy) { p.GlobalMode.AliasDomain = "not a domain" },
+		"mode":           func(p *RuntimePolicy) { p.GlobalMode.Mode = "yolo" },
+		"rule mask mode": func(p *RuntimePolicy) { p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: "fancy"}} },
+		"group mask key": func(p *RuntimePolicy) { p.GroupMasks = map[string]MaskOverride{"a b": {MaskMode: MaskAlias}} },
+		"mask restore": func(p *RuntimePolicy) {
+			p.RuleMasks = map[string]MaskOverride{"email": {MaskMode: MaskAlias, RestoreMaskMode: MaskToken}}
+		},
+		"profile masks":    func(p *RuntimePolicy) { p.Profiles[0].GroupMasks = map[string]string{"*": "classic"} },
 		"ttl without mode": func(p *RuntimePolicy) { p.GlobalMode.ExpiresAt = ptr(time.Now()) },
 		"security":         func(p *RuntimePolicy) { p.Security.ProviderCredentials = "maybe" },
 		"active profile":   func(p *RuntimePolicy) { p.ActiveProfileID = "ghost" },
@@ -356,7 +360,9 @@ func TestExportImport(t *testing.T) {
 	// A hand-written YAML policy (bare, without the envelope).
 	yamlDoc := `
 schema_version: 1
-global_mode: {mode: redact, mask_style: aliases, alias_domain: corp.example}
+global_mode: {mode: redact}
+group_masks:
+  "*": {mask_mode: alias}
 security: {provider_credentials: block, on_unsupported: pass, file_operations: allow}
 group_overrides:
   ru-identity: {action: observe, expires_at: 2026-12-03T00:00:00Z, restore_action: enforce}
@@ -367,7 +373,7 @@ rulesets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Policy.GlobalMode.Mode != ModeRedact || rec.Policy.RuleSets[0].UpdateInterval != time.Hour || rec.Policy.GroupOverrides["ru-identity"].RestoreAction != ActionEnforce {
+	if rec.Policy.GlobalMode.Mode != ModeRedact || rec.Policy.GroupMasks["*"].MaskMode != MaskAlias || rec.Policy.RuleSets[0].UpdateInterval != time.Hour || rec.Policy.GroupOverrides["ru-identity"].RestoreAction != ActionEnforce {
 		t.Fatalf("yaml import = %+v", rec.Policy)
 	}
 
@@ -376,6 +382,7 @@ rulesets:
 		"wrong format":    `{"format":"other","schema_version":1,"policy":{}}`,
 		"invalid policy":  `{"schema_version":1,"global_mode":{"mode":"nope"},"security":{"provider_credentials":"allow","on_unsupported":"block","file_operations":"block"}}`,
 		"unknown yaml":    "schema_version: 1\nextra: true\n",
+		"legacy style":    "schema_version: 1\nglobal_mode: {mode: mask, mask_style: aliases}\n",
 		"empty":           "  ",
 		"trailing json":   `{"schema_version":1} {}`,
 		"bad schema vers": `{"format":"llm-guard-policy","schema_version":2,"policy":{}}`,
@@ -391,7 +398,7 @@ func TestExpireDue(t *testing.T) {
 	now := c.Now()
 	soon, later := now.Add(time.Hour), now.Add(3*time.Hour)
 	r2, err := s.Update(ctx, 1, "alice", "temporary audit", func(p *RuntimePolicy) error {
-		p.GlobalMode = GlobalMode{Mode: ModeObserve, MaskStyle: StyleClassic, ExpiresAt: &soon, RestoreMode: ModeMask, RestoreStyle: StyleAliases}
+		p.GlobalMode = GlobalMode{Mode: ModeObserve, ExpiresAt: &soon, RestoreMode: ModeMask}
 		p.GroupOverrides = map[string]ActionOverride{
 			"geolocation": {Action: ActionDisabled, ExpiresAt: &soon},                               // removed on expiry
 			"ru-identity": {Action: ActionObserve, ExpiresAt: &soon, RestoreAction: ActionEnforce},  // restored
@@ -399,6 +406,8 @@ func TestExpireDue(t *testing.T) {
 			"permanent":   {Action: ActionDisabled},                                                 // never
 		}
 		p.RuleOverrides = map[string]ActionOverride{"email": {Action: ActionDisabled, ExpiresAt: &soon}}
+		p.GroupMasks = map[string]MaskOverride{"geolocation": {MaskMode: MaskAlias, ExpiresAt: &soon, RestoreMaskMode: MaskRedact}}
+		p.RuleMasks = map[string]MaskOverride{"phone": {MaskMode: MaskRedact, ExpiresAt: &soon}, "kept": {MaskMode: MaskAlias, ExpiresAt: &later}}
 		return nil
 	})
 	if err != nil {
@@ -416,12 +425,15 @@ func TestExpireDue(t *testing.T) {
 		t.Fatalf("expiry: %v, %v", rec, err)
 	}
 	if rec.Actor != ActorTTL || rec.Kind != KindTTL || rec.ParentRev != r2.Rev ||
-		rec.Reason != "expired: global_mode, group_overrides.geolocation, group_overrides.ru-identity, rule_overrides.email" {
+		rec.Reason != "expired: global_mode, group_overrides.geolocation, group_overrides.ru-identity, rule_overrides.email, group_masks.geolocation, rule_masks.phone" {
 		t.Fatalf("ttl revision = %+v", rec.RevisionSummary)
 	}
 	p := rec.Policy
-	if p.GlobalMode.Mode != ModeMask || p.GlobalMode.MaskStyle != StyleAliases || p.GlobalMode.ExpiresAt != nil || p.GlobalMode.RestoreMode != "" {
+	if p.GlobalMode.Mode != ModeMask || p.GlobalMode.ExpiresAt != nil || p.GlobalMode.RestoreMode != "" {
 		t.Fatalf("global mode = %+v", p.GlobalMode)
+	}
+	if g, r := p.GroupMasks["geolocation"], p.RuleMasks; g.MaskMode != MaskRedact || g.ExpiresAt != nil || len(r) != 1 || r["kept"].MaskMode != MaskAlias {
+		t.Fatalf("masks = %+v %+v", p.GroupMasks, p.RuleMasks)
 	}
 	if _, ok := p.GroupOverrides["geolocation"]; ok {
 		t.Fatal("expired override without restore_action was kept")

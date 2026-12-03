@@ -19,7 +19,6 @@ var ErrInvalidPolicy = errors.New("invalid runtime policy")
 var (
 	slugPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 	overridePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$`)
-	domainPattern   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
 func validAction(a string) bool {
@@ -28,7 +27,8 @@ func validAction(a string) bool {
 
 func validMode(m string) bool { return m == ModeMask || m == ModeRedact || m == ModeObserve }
 
-func validStyle(s string) bool { return s == StyleClassic || s == StyleAliases }
+// ValidMaskMode reports whether m is token, alias or redact.
+func ValidMaskMode(m string) bool { return m == MaskToken || m == MaskAlias || m == MaskRedact }
 
 // Validate checks the whole policy: enums, unique IDs, references between
 // sections, regexes, compiled custom rules and rule-set subscriptions.
@@ -59,13 +59,11 @@ func Validate(p RuntimePolicy) error {
 		if pr.Mode != "" && !validMode(pr.Mode) {
 			bad("%s.mode %q is not mask, redact or observe", at, pr.Mode)
 		}
-		if pr.MaskStyle != "" && !validStyle(pr.MaskStyle) {
-			bad("%s.mask_style %q is not classic or aliases", at, pr.MaskStyle)
-		}
 		if pr.Security != nil {
 			validateSecurity(at+".security", *pr.Security, bad)
 		}
 		validateGroupActions(at+".group_actions", pr.GroupActions, bad)
+		validateGroupMasks(at+".group_masks", pr.GroupMasks, bad)
 	}
 	if p.ActiveProfileID != "" && !profiles[p.ActiveProfileID] {
 		bad("active_profile_id %q names no profile", p.ActiveProfileID)
@@ -87,9 +85,6 @@ func Validate(p RuntimePolicy) error {
 		if r.Mode != "" && !validMode(r.Mode) {
 			bad("%s.mode %q is not mask, redact or observe", at, r.Mode)
 		}
-		if r.MaskStyle != "" && !validStyle(r.MaskStyle) {
-			bad("%s.mask_style %q is not classic or aliases", at, r.MaskStyle)
-		}
 		if r.ProfileID != "" && !profiles[r.ProfileID] {
 			bad("%s.profile_id %q names no profile", at, r.ProfileID)
 		}
@@ -103,6 +98,7 @@ func Validate(p RuntimePolicy) error {
 			}
 		}
 		validateGroupActions(at+".group_actions", r.GroupActions, bad)
+		validateGroupMasks(at+".group_masks", r.GroupMasks, bad)
 	}
 
 	for _, o := range []struct {
@@ -123,6 +119,28 @@ func Validate(p RuntimePolicy) error {
 			}
 			if ov.RestoreAction != "" && ov.ExpiresAt == nil {
 				bad("%s.restore_action requires expires_at", at)
+			}
+		}
+	}
+
+	for _, o := range []struct {
+		name string
+		m    map[string]MaskOverride
+	}{{"group_masks", p.GroupMasks}, {"rule_masks", p.RuleMasks}} {
+		for _, key := range sortedKeys(o.m) {
+			ov := o.m[key]
+			at := o.name + "." + key
+			if !overridePattern.MatchString(key) && (o.name != "group_masks" || key != GroupWildcard) {
+				bad("%s: key must match %s", at, overridePattern)
+			}
+			if !ValidMaskMode(ov.MaskMode) {
+				bad("%s.mask_mode %q is not token, alias or redact", at, ov.MaskMode)
+			}
+			if ov.RestoreMaskMode != "" && !ValidMaskMode(ov.RestoreMaskMode) {
+				bad("%s.restore_mask_mode %q is not token, alias or redact", at, ov.RestoreMaskMode)
+			}
+			if ov.RestoreMaskMode != "" && ov.ExpiresAt == nil {
+				bad("%s.restore_mask_mode requires expires_at", at)
 			}
 		}
 	}
@@ -195,19 +213,11 @@ func validateGlobalMode(g GlobalMode, bad func(string, ...any)) {
 	if !validMode(g.Mode) {
 		bad("global_mode.mode %q is not mask, redact or observe", g.Mode)
 	}
-	if g.MaskStyle != "" && !validStyle(g.MaskStyle) {
-		bad("global_mode.mask_style %q is not classic or aliases", g.MaskStyle)
-	}
-	if g.AliasDomain != "" && (len(g.AliasDomain) > 253 || !domainPattern.MatchString(g.AliasDomain)) {
-		bad("global_mode.alias_domain %q is not a DNS name", g.AliasDomain)
-	}
 	switch {
-	case g.ExpiresAt == nil && (g.RestoreMode != "" || g.RestoreStyle != ""):
-		bad("global_mode.restore_mode and restore_style require expires_at")
+	case g.ExpiresAt == nil && g.RestoreMode != "":
+		bad("global_mode.restore_mode requires expires_at")
 	case g.ExpiresAt != nil && !validMode(g.RestoreMode):
 		bad("global_mode.restore_mode %q is not mask, redact or observe", g.RestoreMode)
-	case g.RestoreStyle != "" && !validStyle(g.RestoreStyle):
-		bad("global_mode.restore_style %q is not classic or aliases", g.RestoreStyle)
 	}
 }
 
@@ -230,6 +240,17 @@ func validateGroupActions(at string, m map[string]string, bad func(string, ...an
 		}
 		if !validAction(m[key]) {
 			bad("%s.%s %q is not enforce, observe or disabled", at, key, m[key])
+		}
+	}
+}
+
+func validateGroupMasks(at string, m map[string]string, bad func(string, ...any)) {
+	for _, key := range sortedKeys(m) {
+		if key != GroupWildcard && !slugPattern.MatchString(key) {
+			bad("%s: group %q must be %q or match %s", at, key, GroupWildcard, slugPattern)
+		}
+		if !ValidMaskMode(m[key]) {
+			bad("%s.%s %q is not token, alias or redact", at, key, m[key])
 		}
 	}
 }
@@ -259,10 +280,22 @@ func normalize(p *RuntimePolicy) {
 			m[k] = ov
 		}
 	}
+	for _, m := range []map[string]MaskOverride{p.GroupMasks, p.RuleMasks} {
+		for k, ov := range m {
+			ov.ExpiresAt = utc(ov.ExpiresAt)
+			m[k] = ov
+		}
+	}
 	if len(p.GroupOverrides) == 0 {
 		p.GroupOverrides = nil
 	}
 	if len(p.RuleOverrides) == 0 {
 		p.RuleOverrides = nil
+	}
+	if len(p.GroupMasks) == 0 {
+		p.GroupMasks = nil
+	}
+	if len(p.RuleMasks) == 0 {
+		p.RuleMasks = nil
 	}
 }

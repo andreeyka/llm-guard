@@ -8,7 +8,7 @@ import (
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
-const layer = `version: 2
+const layer = `version: 4
 rules:
   - id: inventory
     category: PII
@@ -21,7 +21,7 @@ rules:
 // agree on what is valid; the Set describes the rules without running them.
 func TestCompileDescribesLayers(t *testing.T) {
 	set, err := rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "local.yaml", Data: []byte(layer)}},
-		Console: &rules.LayerFile{Name: rules.ConsoleFile, Data: []byte("version: 2\nrules:\n  - {id: inventory, override: true, action: observe}\n")}})
+		Console: &rules.LayerFile{Name: rules.ConsoleFile, Data: []byte("version: 4\nrules:\n  - {id: inventory, override: true, action: observe}\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestCompileDescribesLayers(t *testing.T) {
 }
 
 func TestInvalidRulesAreRefusedWithLocation(t *testing.T) {
-	bad := []byte("version: 2\nrules:\n  - id: broken\n    category: PII\n    action: enforce\n    pattern: '(['\n")
+	bad := []byte("version: 4\nrules:\n  - id: broken\n    category: PII\n    action: enforce\n    pattern: '(['\n")
 	_, err := rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "bad.yaml", Data: bad}}})
 	var le *rules.LayerError
 	if !errors.As(err, &le) || le.File != "bad.yaml" {

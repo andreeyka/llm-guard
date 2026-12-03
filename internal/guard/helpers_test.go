@@ -184,5 +184,5 @@ func revealing(t testing.TB, a *Addon, format engine.Format, body string) bool {
 	return r.PrivateCopy.Contains
 }
 
-// enhanced selects mask_style: aliases.
-func enhanced(c *config.Config) { c.Bootstrap.MaskStyle = config.MaskStyleAliases }
+// enhanced masks with aliases every rule that has an alias source.
+func enhanced(c *config.Config) { c.Bootstrap.GroupMasks = map[string]string{"*": "alias"} }

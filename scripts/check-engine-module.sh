@@ -69,6 +69,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -117,7 +118,12 @@ func main() {
 // control and engine.Compile for data.
 func declare() int {
 	minimum := 3
-	doc := rules.Document{Version: rules.Version, Rules: []rules.Rule{{
+	doc := rules.Document{Version: rules.Version, Datasets: map[string]*rules.Dataset{
+		"check_towns": {Arity: 2, Templates: map[string][]string{"a": {"a", "y"}}, Entries: []rules.DatasetEntry{
+			{Stem: "Lun", Template: "a"}, {Forms: []string{"Nova Vila", "Novoy Vily"}}}},
+		"check_aliases": {Arity: 2, Templates: map[string][]string{"a": {"a", "y"}}, Entries: []rules.DatasetEntry{
+			{Template: "a", Stems: []string{"Mir", "Sel"}}}, CaseVariants: true},
+	}, Rules: []rules.Rule{{
 		ID: "check_ticket", Title: "Ticket", Tags: []string{"check"}, Category: rules.CategoryPII, Action: rules.Enforce,
 		Scope:   rules.Scope{Paths: []string{"/messages/*/content"}},
 		Pattern: `TCK-[0-9]{6}`, Flags: []rules.RegexFlag{rules.RegexFlagIgnoreCase, rules.RegexFlagMultiline},
@@ -129,6 +135,15 @@ func declare() int {
 		MinLength: minimum,
 		Checks:    []rules.Check{{ID: rules.CheckID("mixed_chars")}},
 		Examples:  &rules.Examples{Match: []string{"ticket TCK-123456"}, Skip: []string{"ticket TCK-12"}},
+		Mask:      &rules.MaskSpec{Mode: rules.MaskRedact},
+	}, {
+		ID: "check_town", Category: rules.CategoryPII, Action: rules.Enforce, Lexicon: "check_towns",
+		Boundary: rules.BoundaryIdentifier, NotPrecededBy: `name=`,
+		Layout: rules.Layout{Value: rules.CaptureMatch, Parts: []rules.LayoutPart{
+			{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: rules.EntityType("city")}},
+		}},
+		Mask:     &rules.MaskSpec{Mode: rules.MaskAlias, AliasSource: rules.AliasSource{Pool: "check_aliases"}},
+		Examples: &rules.Examples{Match: []string{"from Luny"}, Skip: []string{"name=Luna"}},
 	}, {
 		ID: "check_point", Category: rules.CategoryPII, Action: rules.Observe,
 		Field:   &rules.FieldSelector{Structure: rules.GeoPoint},
@@ -136,6 +151,8 @@ func declare() int {
 		Layout: rules.Layout{Value: rules.CaptureMatch, Parts: []rules.LayoutPart{
 			{Hide: &rules.Hide{Capture: rules.CaptureValue, Type: rules.EntityType("coordinates")}},
 		}},
+		Mask: &rules.MaskSpec{Mode: rules.MaskAlias, Types: map[rules.EntityType]rules.AliasSource{
+			"coordinates": {Generator: rules.GeneratorCoordinates}}},
 	}, {
 		ID: "check_assignment", Category: rules.CategorySecrets, Action: rules.Disabled,
 		Pattern: `key=([0-9a-f]{32,64})`, Boundary: rules.BoundaryNone,
@@ -148,6 +165,9 @@ func declare() int {
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		fail(err)
+	}
+	if !slices.Contains(rules.Generators(), rules.GeneratorCoordinates) || rules.MaskModes()[0] != rules.MaskToken {
+		fail(errors.New("mask registries"))
 	}
 	for _, r := range doc.Rules {
 		if err := r.Validate(); err != nil {
@@ -162,7 +182,7 @@ func declare() int {
 		fail(fmt.Errorf("declared rules, policy: %w", err))
 	}
 	var e *rules.ConfigError
-	_, err = rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "bad.yaml", Data: []byte("version: 2\nrules:\n  - {id: x, category: PII, action: enforce, pattern: '([', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n")}}})
+	_, err = rules.Compile(rules.Input{Layers: []rules.LayerFile{{Name: "bad.yaml", Data: []byte("version: 4\nrules:\n  - {id: x, category: PII, action: enforce, pattern: '([', layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}}\n")}}})
 	if !errors.As(err, &e) || e.Kind != rules.ConfigErrorInvalidRegex {
 		fail(fmt.Errorf("invalid rule: %v", err))
 	}

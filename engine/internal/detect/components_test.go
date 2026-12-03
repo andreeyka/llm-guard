@@ -41,7 +41,7 @@ func checkParts(t *testing.T, g *Engine, input string, want ...string) {
 	}
 }
 func TestComponentCoverage(t *testing.T) {
-	g := fixtureEngine(t, `version: 2
+	g := fixtureEngine(t, `version: 4
 rules:
 - id: wide
   action: enforce
@@ -55,7 +55,7 @@ rules:
 	checkParts(t, g, "~gZ12345678~")
 }
 func TestKeepCapture(t *testing.T) {
-	g := fixtureEngine(t, `version: 2
+	g := fixtureEngine(t, `version: 4
 rules:
 - id: spaced
   action: enforce
@@ -67,7 +67,7 @@ rules:
 }
 
 func TestObserveRulesRunApart(t *testing.T) {
-	rules, err := catalog.Decode("fixture", []byte(`version: 2
+	rules, err := catalog.Decode("fixture", []byte(`version: 4
 rules:
   - id: inv
     category: PII

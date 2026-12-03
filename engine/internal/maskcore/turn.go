@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/andreeyka/llm-guard/engine/internal/alias"
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/detect"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
@@ -26,9 +27,10 @@ import (
 // response be restored and records what the rules found.
 type Turn struct {
 	ExchangeID, RuleVersion string
-	Style                   Style
-	Occurrences             []domain.Occurrence
-	Shadowed                []domain.Shadowed
+	// Masks is how each rule replaces what it finds; nil masks with markers.
+	Masks       *alias.Set
+	Occurrences []domain.Occurrence
+	Shadowed    []domain.Shadowed
 	// Observed are matches of rules in observe mode: recorded, never applied.
 	Observed []domain.Occurrence
 	Key      domain.SessionKey
@@ -76,12 +78,12 @@ func (t *Turn) Resolve(ctx context.Context, k domain.Placeholder) (domain.Secret
 
 // mint issues the reversible replacement of one value. A structure always
 // gets an alias of its own shape: a marker cannot stand in for a number. Text
-// gets an alias when the style asks for one and a generator exists.
+// gets an alias when its rule masks with aliases and its source renders one.
 func (t *Turn) mint(ctx context.Context, v domain.Value, before string) (domain.Placeholder, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if v.Structure != "" || t.Style.Aliases {
+	if v.Structure != "" || t.Masks.Mode(v.Rule) == catalog.MaskAlias {
 		token, ok, err := t.alias(ctx, v, before)
 		if ok || err != nil {
 			return token, err
@@ -101,7 +103,7 @@ func (t *Turn) mint(ctx context.Context, v domain.Value, before string) (domain.
 // nor a word of the request, nor a form another value already owns.
 func (t *Turn) alias(ctx context.Context, v domain.Value, before string) (domain.Placeholder, bool, error) {
 	for n := range alias.Attempts {
-		c, ok := alias.Generate(t.Key, v, before, t.Style.AliasDomain, n)
+		c, ok := t.Masks.Generate(t.Key, v, before, n)
 		if !ok {
 			return "", false, nil
 		}
@@ -158,9 +160,9 @@ func (t *Turn) Mask(ctx context.Context, engine *detect.Engine, mode domain.Mode
 
 // maskBody prefers cached fragments. Fragment paths are relative until replay,
 // so scoped rules need the whole document. Fragments hold markers only, so a
-// request that needs an alias is masked as one document too.
+// policy with a rule that aliases or redacts masks each request as one document.
 func (t *Turn) maskBody(ctx context.Context, engine *detect.Engine, mode domain.Mode, format domain.WireFormat, body []byte, budget *domain.WorkBudget) ([]byte, []domain.Occurrence, *Turn, error) {
-	if t.Cache != nil && mode == domain.Mask && !engine.HasScope() && !t.Style.Aliases && t.issued == nil {
+	if t.Cache != nil && mode == domain.Mask && !engine.HasScope() && t.Masks.TokensOnly() && t.issued == nil {
 		stage := t.stage()
 		out, hits, handled, err := t.maskFragments(ctx, engine, stage, format, body, budget)
 		if handled && !errors.Is(err, errNeedsDocument) {

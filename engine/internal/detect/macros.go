@@ -4,15 +4,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
-	"strings"
 
-	"github.com/andreeyka/llm-guard/engine/internal/alias"
 	"github.com/andreeyka/llm-guard/engine/internal/geocoord"
 )
 
 // Macro is a named expression that a rule pattern writes as {{name}}. Long
-// grammars, such as coordinate notation or the city dictionary, live next to
+// grammars, such as coordinate notation, live next to
 // the parsers and renderers that read the same values.
 type Macro struct {
 	Name, Description string
@@ -20,7 +17,6 @@ type Macro struct {
 }
 
 var macros = []Macro{
-	{"known_city", "Every inflected form in the city dictionary, longest first", knownCityPattern()},
 	{"geojson_position", "GeoJSON position: [longitude, latitude] with optional height", geocoord.GeoJSONPositionPattern},
 	{"angular_coordinates", "A pair of angles with hemispheres or degree, minute and second units", geocoord.AngularPattern},
 	{"plain_coordinates", "Two decimal or integer degrees, for labelled values", geocoord.PlainPattern},
@@ -59,15 +55,4 @@ func expandMacros(pattern string) (string, error) {
 		return "", fmt.Errorf("unknown macro {{%s}}", unknown)
 	}
 	return expanded, nil
-}
-
-// Prefer longer forms at the same offset, so a whole name such as «Москвой»
-// wins over a matching prefix.
-func knownCityPattern() string {
-	forms := alias.KnownCityForms()
-	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
-	for i, form := range forms {
-		forms[i] = regexp.QuoteMeta(form)
-	}
-	return strings.Join(forms, "|")
 }

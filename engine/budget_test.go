@@ -16,7 +16,7 @@ import (
 const budgetRule = "id: budget_probe\ncategory: PII\naction: enforce\npattern: 'prefix(?P<value>INV-[0-9]+)'\nlayout: {value: value, parts: [{hide: {capture: value, type: asset_id}}]}\n"
 
 func budgetSpec() PolicySpec {
-	return PolicySpec{Budget: DefaultBudget(), Builtins: fstest.MapFS{"probe.yaml": &fstest.MapFile{Data: []byte("version: 2\nrules:\n  - " + strings.ReplaceAll(strings.TrimSpace(budgetRule), "\n", "\n    ") + "\n")}}}
+	return PolicySpec{Budget: DefaultBudget(), Builtins: fstest.MapFS{"probe.yaml": &fstest.MapFile{Data: []byte("version: 4\nrules:\n  - " + strings.ReplaceAll(strings.TrimSpace(budgetRule), "\n", "\n    ") + "\n")}}}
 }
 
 func budgetPolicy(t *testing.T, spec PolicySpec) *Policy {
@@ -229,7 +229,7 @@ func TestConsoleLayerMustBeLast(t *testing.T) {
 		t.Run(strings.Join(names, "+"), func(t *testing.T) {
 			spec := budgetSpec()
 			for _, name := range names {
-				spec.Layers = append(spec.Layers, Layer{Name: name, YAML: []byte("version: 2\nrules: []\n")})
+				spec.Layers = append(spec.Layers, Layer{Name: name, YAML: []byte("version: 4\nrules: []\n")})
 			}
 			_, err := Compile(t.Context(), spec)
 			if names[0] == catalog.ConsoleFile {

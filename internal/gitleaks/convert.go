@@ -171,7 +171,7 @@ func Convert(data []byte, base rules.Catalog, prefix string, action rules.RuleAc
 		Version int          `yaml:"version"`
 		Rules   []*yaml.Node `yaml:"rules"`
 	}
-	layer.Version = 2
+	layer.Version = rules.Version
 	seen := map[rules.RuleID]bool{}
 	for _, s := range c.Rules {
 		name := snakeCase(s.ID)
