@@ -61,7 +61,7 @@ func newController(t *testing.T) *policyctl.Controller {
 		t.Fatal(err)
 	}
 	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir, Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t)},
-		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}})
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +110,8 @@ func as(t *testing.T, scopes ...console.Scope) context.Context {
 
 var meta = console.Meta{Schema: console.SchemaV1, InstanceID: instance}
 
-func mutation(rev int64) console.PolicyMutation {
-	return console.PolicyMutation{Meta: meta, ExpectedRevision: rev, Note: console.ChangeNote{Reason: "test", Label: "ticket-1"}}
+func mutation(ver int64) console.PolicyMutation {
+	return console.PolicyMutation{Meta: meta, ExpectedVersion: ver}
 }
 
 func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
@@ -133,7 +133,7 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal("snippet without reveal:", err)
 	}
 	h, err := f.svc.Status(read, console.Request{Meta: meta})
-	if err != nil || h.HostKind != "mitmproxy" || !h.Capture.StoreOriginals || h.PolicyRevision != 1 || h.Mode != "mask" ||
+	if err != nil || h.HostKind != "mitmproxy" || !h.Capture.StoreOriginals || h.PolicyVersion != 1 ||
 		h.RuleControl || !h.HostCapabilities.SupportsOnUnsupported || h.CompiledRevision != "" || h.Meta != meta {
 		t.Fatalf("%+v %v", h, err)
 	}
@@ -145,14 +145,14 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range caps.Operations {
-		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicyProfileActivate {
+		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicySecuritySet {
 			t.Fatalf("read principal offered %s", op)
 		}
 	}
 	if !caps.Replay || !slices.Contains(caps.Operations, console.OpPolicyGet) {
 		t.Fatalf("capabilities %+v", caps)
 	}
-	if _, err := f.svc.ActivateProfile(read, console.ProfileActivateRequest{PolicyMutation: mutation(1), ProfileID: policystore.ProfileAuditOnly}); !errors.Is(err, console.ErrForbidden) {
+	if _, err := f.svc.SetRuleAction(read, console.RuleActionRequest{PolicyMutation: mutation(1), Rules: []string{"email"}, Action: "observe"}); !errors.Is(err, console.ErrForbidden) {
 		t.Fatal("mutation as reader:", err)
 	}
 	bare := NewServices(instance, "mitmproxy", f.store, nil)
@@ -168,18 +168,18 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 	f := newServiceFixture(t)
 	edit := as(t, console.ScopeRead, console.ScopeEdit)
 	v, err := f.svc.Policy(as(t, console.ScopeRead), console.Request{Meta: meta})
-	if err != nil || v.Revision != 1 || v.Meta != meta || v.CompiledRuleCount < 300 || v.HostKind != "mitmproxy" {
-		t.Fatalf("policy %+v %v", v.Revision, err)
+	if err != nil || v.Version != 1 || v.Meta != meta || v.CompiledRuleCount < 300 || v.HostKind != "mitmproxy" {
+		t.Fatalf("policy %+v %v", v.Version, err)
 	}
-	if _, err := f.svc.ActivateProfile(edit, console.ProfileActivateRequest{PolicyMutation: mutation(7), ProfileID: policystore.ProfileAuditOnly}); !errors.Is(err, console.ErrConflict) {
-		t.Fatal("stale revision:", err)
+	if _, err := f.svc.SetGroupAction(edit, console.GroupActionRequest{PolicyMutation: mutation(7), Group: "pii", Action: "observe"}); !errors.Is(err, console.ErrConflict) {
+		t.Fatal("stale version:", err)
 	}
-	v, err = f.svc.ActivateProfile(edit, console.ProfileActivateRequest{PolicyMutation: mutation(1), ProfileID: policystore.ProfileAuditOnly})
-	if err != nil || v.Revision != 2 || v.Policy.ActiveProfileID != policystore.ProfileAuditOnly || v.Actor != "L:tester" || !strings.Contains(v.Reason, "ticket-1") {
-		t.Fatalf("activate profile %+v %v", v, err)
+	v, err = f.svc.SetGroupAction(edit, console.GroupActionRequest{PolicyMutation: mutation(1), Group: "pii", Action: "observe"})
+	if err != nil || v.Version != 2 || v.Policy.GroupOverrides["pii"] != "observe" {
+		t.Fatalf("group action %+v %v", v, err)
 	}
-	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.Mode != "observe" || h.ActiveProfileID != policystore.ProfileAuditOnly || h.PolicyRevision != 2 {
-		t.Fatalf("status after profile activation %+v", h)
+	if h, _ := f.svc.Status(edit, console.Request{Meta: meta}); h.PolicyVersion != 2 {
+		t.Fatalf("status after group action %+v", h)
 	}
 	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(2), Rules: []string{"email"}, Action: "observe"}); err != nil {
 		t.Fatal(err)
@@ -189,18 +189,21 @@ func TestServicesPolicyMutationsAreCompareAndSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(cat.Rules, func(r console.CatalogRule) bool { return r.ID == "email" })
-	if i < 0 || cat.Rules[i].EffectiveAction != "observe" || cat.Rules[i].Override == nil || cat.Rules[i].Hits != 1 || cat.Revision != 3 {
+	if i < 0 || cat.Rules[i].EffectiveAction != "observe" || cat.Rules[i].Override != "observe" || cat.Rules[i].Hits != 1 || cat.Version != 3 {
 		t.Fatalf("catalog email %+v", cat.Rules[i])
 	}
 	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(3), Rules: []string{"email"}, Action: "bogus"}); !errors.Is(err, console.ErrInvalid) {
 		t.Fatal("invalid action:", err)
 	}
-	page, err := f.svc.Revisions(as(t, console.ScopeRead), console.RevisionsRequest{Meta: meta})
-	if err != nil || page.Total != 3 || page.CurrentRevision != 3 || page.Items[0].Actor != "L:tester" {
-		t.Fatalf("revisions %+v %v", page, err)
+	exp, err := f.svc.Export(as(t, console.ScopeRead), console.Request{Meta: meta})
+	if err != nil || exp.Format != "yaml" || exp.Version != 3 {
+		t.Fatalf("export %+v %v", exp, err)
 	}
-	if v, err := f.svc.Rollback(edit, console.RollbackRequest{PolicyMutation: mutation(3), TargetRevision: 1}); err != nil || v.Revision != 4 || v.Policy.ActiveProfileID != "" {
-		t.Fatalf("rollback %+v %v", v, err)
+	if _, err := f.svc.SetRuleAction(edit, console.RuleActionRequest{PolicyMutation: mutation(3), Rules: []string{"email"}, Action: ""}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.svc.Import(edit, console.ImportRequest{PolicyMutation: mutation(4), Data: exp.Data}); err != nil || v.Version != 5 || v.Policy.RuleOverrides["email"] != "observe" {
+		t.Fatalf("import %+v %v", v, err)
 	}
 	health, err := f.svc.RulesHealth(as(t, console.ScopeRead), console.RulesHealthRequest{Meta: meta})
 	if err != nil || health.TotalRules < 300 || health.Meta != meta {
@@ -225,7 +228,7 @@ func TestServicesBuilderAndExceptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, err := f.svc.CustomRules(as(t, console.ScopeRead), console.Request{Meta: meta})
-	if err != nil || len(list.Items) != 1 || list.Revision != 2 {
+	if err != nil || len(list.Items) != 1 || list.Version != 2 {
 		t.Fatalf("custom rules %+v %v", list, err)
 	}
 	bt, err := f.svc.BacktestCustomRule(as(t, console.ScopeRead, console.ScopeEdit, console.ScopeReveal), console.BuilderBacktestRequest{PolicyMutation: mutation(2), Rule: rule, Limit: 50})
@@ -239,7 +242,7 @@ func TestServicesBuilderAndExceptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex, err := f.svc.Exceptions(as(t, console.ScopeRead), console.Request{Meta: meta})
-	if err != nil || len(ex.Items) == 0 || ex.Revision != 3 {
+	if err != nil || len(ex.Items) == 0 || ex.Version != 3 {
 		t.Fatalf("exceptions %+v %v", ex, err)
 	}
 	if _, err := f.svc.DeleteCustomRule(edit, console.IDRequest{PolicyMutation: mutation(3), ID: "inv_code"}); err != nil {
@@ -300,7 +303,7 @@ func TestContractTransport(t *testing.T) {
 		t.Fatalf("policy: %d %s", w.Code, w.Body)
 	}
 	// A write route is mounted, but a read principal is refused on it.
-	body := `{"schema":1,"instance_id":"` + instance + `","expected_revision":1,"note":{"reason":""},"rules":["email"],"action":"observe"}`
+	body := `{"schema":1,"instance_id":"` + instance + `","expected_version":1,"rules":["email"],"action":"observe"}`
 	if w := do("PUT", "/console/rules/action", body, true); w.Code != 403 {
 		t.Fatalf("write as reader: %d %s", w.Code, w.Body)
 	}
@@ -320,22 +323,22 @@ func TestContractTransport(t *testing.T) {
 	edit := as(t, console.ScopeRead, console.ScopeEdit)
 	res, err = f.svc.Call(edit, console.OperationRequest{Operation: console.OpRulesAction, Body: json.RawMessage(body)})
 	var v console.PolicyView
-	if err != nil || res.Problem != nil || json.Unmarshal(res.Body, &v) != nil || v.Revision != 2 {
+	if err != nil || res.Problem != nil || json.Unmarshal(res.Body, &v) != nil || v.Version != 2 {
 		t.Fatalf("rules/action: %+v %v", res, err)
 	}
 	// Trailing bytes after the document are refused before anything runs.
-	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpRulesAction, Body: json.RawMessage(strings.Replace(body, `"expected_revision":1`, `"expected_revision":2`, 1) + "}")})
-	if res.Problem == nil || res.Problem.Code != console.CodeInvalid || f.ctl.Current().Revision != 2 {
+	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpRulesAction, Body: json.RawMessage(strings.Replace(body, `"expected_version":1`, `"expected_version":2`, 1) + "}")})
+	if res.Problem == nil || res.Problem.Code != console.CodeInvalid || f.ctl.Current().Version != 2 {
 		t.Fatalf("trailing garbage accepted: %+v", res)
 	}
 	// DELETE takes its id from the query.
-	del := `{"schema":1,"instance_id":"` + instance + `","expected_revision":2,"note":{"reason":"r"}}`
+	del := `{"schema":1,"instance_id":"` + instance + `","expected_version":2}`
 	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpExceptionsDelete, Query: map[string][]string{"id": {"missing"}}, Body: json.RawMessage(del)})
 	if res.Problem == nil || res.Problem.Code != console.CodeNotFound {
 		t.Fatalf("delete by query id: %+v", res)
 	}
-	// A verdict names its rule in the query; the revision may be a number.
-	verdict := `{"schema":1,"instance_id":"` + instance + `","expected_revision":2,"note":{"reason":"r"},"verdict":{"fingerprint":"0123456789abcdef","verdict":"confirmed","flow_id":"masked","hit_id":"h1"}}`
+	// A verdict names its rule in the query; the version may be a number.
+	verdict := `{"schema":1,"instance_id":"` + instance + `","expected_version":2,"verdict":{"fingerprint":"0123456789abcdef","verdict":"confirmed","flow_id":"masked","hit_id":"h1"}}`
 	res, _ = f.svc.Call(edit, console.OperationRequest{Operation: console.OpVerdictsSet, Query: map[string][]string{"rule": {"email"}}, Body: json.RawMessage(verdict)})
 	if res.Problem != nil {
 		t.Fatalf("rule-verdicts?rule=email: %+v", res.Problem)
@@ -372,7 +375,6 @@ func TestEveryRouteIsBound(t *testing.T) {
 			t.Errorf("%s has no service binding", r.Operation)
 		}
 	}
-	_ = engine.ObserveMode
 }
 
 func TestServicesJournalPrivacy(t *testing.T) {
@@ -467,7 +469,7 @@ func TestServicesSentRequestNeedsReveal(t *testing.T) {
 
 func TestServicesObservedOriginalsNeedReveal(t *testing.T) {
 	f := newServiceFixture(t)
-	if _, err := f.ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "L:test", ExpectedRevision: f.ctl.Current().Revision}, []string{"email"}, "observe", 0); err != nil {
+	if _, err := f.ctl.SetRuleAction(context.Background(), f.ctl.Current().Version, []string{"email"}, "observe"); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -530,7 +532,7 @@ func TestServicesKeepEngineEventData(t *testing.T) {
 	w := journal.NewWriter(f.store, true, true)
 	ms, hit := time.Millisecond, true
 	ev := engine.Event{
-		Correlation: engine.Correlation{ExchangeID: "ev1", HostRequestID: "req-7", AttemptID: "try-2"}, Revision: "r", Mode: engine.MaskMode, At: time.Now(),
+		Correlation: engine.Correlation{ExchangeID: "ev1", HostRequestID: "req-7", AttemptID: "try-2"}, Revision: "r", RequestAction: engine.ForwardProtected, At: time.Now(),
 		Coverage:        engine.Coverage{Complete: false, Reason: "budget", FieldsVisited: 3, FieldsSkipped: 1, Work: engine.WorkCounters{ScanBytes: 99}},
 		Timing:          engine.Timing{Processing: &ms, Mask: &ms, Observe: &ms, Cache: &ms, CacheHit: &hit},
 		RequestFindings: 1, ShadowedTruncated: true, ConfirmedThrough: 12, ConfirmationKnown: true,
