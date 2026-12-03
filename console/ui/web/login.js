@@ -25,7 +25,7 @@ export function Login() {
   return html`<main class="login">
     <form class="login-card" onSubmit=${submit}>
       <img src="favicon.svg" alt="" width="32" height="32"/>
-      <h1>Журнал LLM Guard</h1>
+      <h1>LLM Guard</h1>
       <p class="muted">${hint}</p>
       <input type="text" name="username" autocomplete="username" value="llm-guard" hidden/>
       <label for="console-key">Ключ</label>

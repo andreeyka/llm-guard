@@ -35,17 +35,10 @@ const (
 	OpTicketRevoke        Operation = "ticket.revoke"
 
 	// Policy control plane (Portal API v2).
-	OpPolicyGet             Operation = "policy.get"
-	OpPolicySecuritySet     Operation = "policy.security_set"
-	OpPolicyProfileActivate Operation = "policy.profile_activate"
-	OpPolicyProfileSave     Operation = "policy.profile_save"
-	OpPolicyProfileDelete   Operation = "policy.profile_delete"
-	OpPolicyRoutesSet       Operation = "policy.routes_set"
-	OpPolicyRevisions       Operation = "policy.revisions"
-	OpPolicyRevisionDiff    Operation = "policy.revision_diff"
-	OpPolicyRollback        Operation = "policy.rollback"
-	OpPolicyExport          Operation = "policy.export"
-	OpPolicyImport          Operation = "policy.import"
+	OpPolicyGet         Operation = "policy.get"
+	OpPolicySecuritySet Operation = "policy.security_set"
+	OpPolicyExport      Operation = "policy.export"
+	OpPolicyImport      Operation = "policy.import"
 
 	OpRuleSetsList     Operation = "rulesets.list"
 	OpRuleSetsUpsert   Operation = "rulesets.upsert"
@@ -160,13 +153,6 @@ func routeTable() []Route {
 
 		get(OpPolicyGet, "policy", "PolicyService.Policy", q(), read),
 		mut("PUT", OpPolicySecuritySet, "policy/security", "PolicyService.SetSecurity", nil, edit),
-		mut("PUT", OpPolicyProfileActivate, "policy/profile", "PolicyService.ActivateProfile", nil, edit),
-		mut("POST", OpPolicyProfileSave, "policy/profiles", "PolicyService.SaveProfile", nil, edit),
-		mut("DELETE", OpPolicyProfileDelete, "policy/profiles", "PolicyService.DeleteProfile", []string{"id"}, edit),
-		mut("PUT", OpPolicyRoutesSet, "policy/routes", "PolicyService.SetRoutes", nil, edit),
-		get(OpPolicyRevisions, "policy/revisions", "PolicyService.Revisions", q("limit", "offset"), read),
-		get(OpPolicyRevisionDiff, "policy/revisions/diff", "PolicyService.RevisionDiff", q("from", "to"), read),
-		mut("POST", OpPolicyRollback, "policy/rollback", "PolicyService.Rollback", nil, edit),
 		get(OpPolicyExport, "policy/export", "PolicyService.Export", q(), read),
 		mut("POST", OpPolicyImport, "policy/import", "PolicyService.Import", nil, edit),
 

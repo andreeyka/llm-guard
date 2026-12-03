@@ -19,10 +19,11 @@
   означает schema 0.
 - **Версия ABI плагина CPA** для M/S — negotiated plugin ABI schema ≥ 6
   (`console.MinCPAPluginSchema`, см. «Транспорт»). Это третья, независимая версия.
-- **Документ политики** — `policystore.SchemaVersion = 1` (`schema_version` в
-  `policy.db` и в экспорте `llm-guard-policy`).
+- **Документ политики** — `policystore.SchemaVersion = 2` (`schema_version` в
+  `policy.db` и в YAML-экспорте `llm-guard-policy`; старые `policy.db` v1 и
+  импорт с `schema_version != 2` отклоняются явной ошибкой без миграции).
 - **Формат rule-set** — `ruleset.FormatVersion = 1` (YAML-наборы и `manifest.yaml`);
-  правила внутри — схема движка `version: 3`.
+  правила внутри — схема движка `version: 4`.
 - **Схема SQLite журнала** — 5 ([journal.md](journal.md)); старая схема не
   сбрасывается, запуск останавливается.
 
@@ -31,8 +32,8 @@
 | Пакет | Что |
 |---|---|
 | `console` (корень) | DTO, сервисные интерфейсы, manifest операций `Routes`, вход (`IdentityProvider`, `Principal`, `LocalIdentity`, `TicketBroker`), ошибки |
-| `console/policyctl` | **единый control plane** каждого хоста (прокси, плагин CPA): владеет `policy.db` и кешем rule-sets, компилирует их в `CompiledBundle` (политика по умолчанию, по одной политике на маршрут, `engine.PolicyRouter`), публикует через `Publisher` хоста; `Engines` держит по движку на политику бандла |
-| `console/policystore` | документ политики времени работы `RuntimePolicy` в SQLite `policy.db`: неизменяемые ревизии, CAS, откат, экспорт/импорт, TTL-откат; профили, маршруты, рецепты конструктора (`CompileRecipe`), исключения |
+| `console/policyctl` | **единый control plane** каждого хоста (прокси, плагин CPA): владеет `policy.db` и кешем rule-sets, компилирует единый `CompiledBundle` (`DefaultPolicy *engine.Policy`), публикует через `Publisher` хоста; `Engines` держит текущий `*engine.Engine` (закреплённые обмены доживают на прежнем движке) |
+| `console/policystore` | документ политики времени работы `RuntimePolicy` (`SchemaVersion = 2`) в SQLite `policy.db`: одна строка состояния `policy_state`, CAS по `expected_version`, экспорт/импорт YAML v2; рецепты конструктора (`CompileRecipe`), исключения |
 | `console/ruleset` | внешние YAML rule-sets (HTTPS с `token_env` или локальный файл/директория), `manifest.yaml`, кеш по содержимому с ETag, `current`/`available`/`previous`, планировщик обновлений |
 | `console/inspector` | `Services` — реализация всех сервисов и `UITransport.Call` поверх журнала и `policyctl`; `BearerL` (вход L) |
 | `console/portal` | адаптеры доставки: `Portal` (HTTP listener L/S и M), `CPA` (маршруты management и resource), `Listener` (TLS, drain, rebind), `Broker` (билеты и сессии S) |
@@ -50,74 +51,81 @@
 
 `policyctl.Open(ctx, Config)` открывает (или создаёт) `DataDir/policy.db` и
 кеш `DataDir/rulesets/`, засевает пустой store из `Config.Bootstrap`
-(подписки rule-sets, режим, стиль, домен вымышленных значений, безопасность),
-загружает каждый включённый rule-set и компилирует первый бандл.
+(подписки rule-sets, `group_actions`, `group_masks`, безопасность),
+загружает каждый включённый rule-set и компилирует единую политику бандла
+(`CompiledBundle.DefaultPolicy`).
 
 - **Cold start fail-closed.** Без включённых rule-sets `Open` возвращает
   `ErrNoRuleSets`; если хотя бы один включённый rule-set не дал проверенного
   артефакта (из проверенного кеша или, на холодном старте, из источника),
   `Open` возвращает его ошибку (`ruleset.Manager.Load` строгий). Встроенного запасного каталога нет: база движка —
-  `EmptyBuiltins()` с одним выключенным правилом-заглушкой, которое каталоги,
-  счётчики и аудит не показывают.
-- **Публикация.** Любое изменение — правка в портале, откат, импорт, истечение
-  TTL, применённое обновление rule-set — сначала компилирует полный бандл,
+  `EmptyBuiltins()` без встроенных правил, все правила приходят из
+  rule-sets и конструктора.
+- **Публикация.** Любое изменение — правка в портале, импорт, применённое
+  обновление rule-set — сначала компилирует полный бандл,
   передаёт его `Publisher` хоста и только после успеха делает текущим.
   Некомпилируемый бандл не публикуется; если публикация упала, store
-  откатывается к прежней ревизии (актор `system:publish`).
+  возвращает прежнее содержимое `Policy`.
 - **Возможности хоста.** `HostCapabilities{host_kind, supports_on_unsupported,
-  supports_file_operations, supports_host_routes, supports_provider_routes,
-  supports_model_routes, supports_caller_routes}`. Настройка, которую хост не
-  исполняет, отклоняется (`invalid`), а не молча игнорируется. Прокси
-  (`mitmproxy`) исполняет `on_unsupported`, `file_operations` и маршруты по
-  хосту; плагин (`cliproxy`) — маршруты по провайдеру, модели и вызывающему,
-  а `on_unsupported: pass` и `file_operations: allow` у него запрещены.
-- **Настройки хоста** (бюджет и захват журнала, `HostSettings`) общие для всех
-  политик бандла и меняются `PrepareSettings` без записи в `policy.db`.
-- **Фоновая работа** (`Controller.Run`): TTL-откаты (по умолчанию раз в 15 s) и
-  планировщик rule-sets (тик 30 s, минимальный интервал 1 мин).
+  supports_file_operations, supports_telemetry_policy}`. Настройка, которую хост
+  не исполняет, отклоняется (`invalid`), а не молча игнорируется. Прокси
+  (`mitmproxy`) исполняет `on_unsupported`, `file_operations` и `telemetry`;
+  у плагина (`cliproxy`) `on_unsupported: pass`, `file_operations: allow` и
+  не-`mask` политика телеметрии запрещены.
+- **Настройки хоста** (бюджет и захват журнала, `HostSettings`) применяются
+  к политике бандла и меняются через `PrepareSettings` без записи в `policy.db`.
+- **Фоновая работа** (`Controller.Run`): планировщик rule-sets (тик 30 s,
+  минимальный интервал 1 мин).
 
-Слои каждой политики бандла: rule-sets в порядке подписок (каждый рендерится
-слоем `<id>@<version>.yaml` с эффективными действиями), затем
-`console-custom.yaml` — правила конструктора и включённые исключения политики.
+Слои политики бандла: rule-sets в порядке подписок (каждый рендерится
+слоем `<id>@<version>.yaml` с эффективными действиями и режимами маскирования),
+затем `console-custom.yaml` — правила конструктора и включённые исключения
+политики.
 
-**Эффективное действие правила.** Начало — `action` правила в rule-set
-(пусто — `enforce`). Явное действие правила (`rule_overrides`) заменяет его
-целиком. Иначе действуют **ограничения групп**: `default_action` группы из
-артефакта, затем слои `group_actions` активного профиля (или профиля маршрута),
-`group_overrides` политики и `group_actions` маршрута; в каждом слое ключом
-служит ID группы, ID rule-set или `*`, последний слой, назвавший группу,
-главнее. Ограничение только понижает действие (`enforce` > `observe` >
-`disabled`) и никогда не включает выключенное правило.
+**Эффективное действие и режим маскирования правила (3 уровня).**
+1. Базовый дефолт правила из YAML rule-set (пусто — `enforce`), ограниченный
+   сверху вниз (`min`: `enforce` > `observe` > `disabled`) параметром
+   `default_action` группы в артефакте и глобальным wildcard `group_overrides["*"]`
+   (потолок вниз не включает YAML-`disabled` правила).
+2. Явный `group_overrides[group]` или `group_overrides[ruleset]` — **прямое
+   переопределение**: переводит все правила группы (без индивидуального
+   `rule_overrides`) в выбранное действие, включая правила с YAML `observe`
+   или `disabled`. `group_masks[group|ruleset|"*"]` задаёт режим маскирования
+   (`token` | `alias` | `redact`); `alias` группы достаётся только правилам с
+   источником псевдонима.
+3. Индивидуальные `rule_overrides[id]` и `rule_masks[id]` имеют наивысший
+   приоритет.
 
 ## Политика времени работы: `policystore`
 
-`RuntimePolicy` — один версионированный документ:
+`RuntimePolicy` (`SchemaVersion = 2`) — плоский документ текущего состояния:
 
 | Поле | Что |
 |---|---|
-| `group_masks`, `rule_masks` | `{id: {mask_mode: token\|alias\|redact, expires_at?, restore_mask_mode?}}`; ключ `group_masks` — группа, rule-set или `*`. Слои: режим правила < `group_masks` профиля < политики < маршрута < `rule_masks`; `alias` группы достаётся только правилам с источником псевдонима |
-| `security` | `provider_credentials` (`allow`/`block`), `on_unsupported` (`block`/`pass`), `file_operations` (`block`/`allow`), `observe_strict`, `audit_required` |
-| `active_profile_id`, `profiles` | профили; четыре встроенных только для чтения: `dev-code` (секреты в enforce, шумный PII прозы в observe), `corporate-pii` (всё в enforce, стиль `aliases`), `strict` (всё в enforce, `aliases`, блок учётных данных провайдера, строгий observe и обязательный аудит), `audit-only` (режим `observe`, всё в observe). Активация профиля применяет его режим, стиль и безопасность |
-| `routes` | `RoutePolicy{id, name, enabled, priority, match{endpoints, hosts, providers, models, operations, callers}, mode, profile_id, group_actions, group_masks}`; больший `priority` проверяется раньше |
-| `group_overrides`, `rule_overrides` | `ActionOverride{action, expires_at, restore_action}` по ID группы (или `*`) и правила |
-| `custom_rules` | правила конструктора: метаданные (`id`, `group`, `title`, `category`, `action`, `tier`, `priority`, `tags`) и типизированный `recipe` одного из шести видов: `token_prefix`, `key_value`, `phrase_value`, `json_field`, `dictionary`, `custom_regex`. `CompileRecipe` детерминированно строит правило `version: 3` |
+| `schema_version` | `2` (обязательно; v1 не поддерживается) |
+| `security` | `provider_credentials` (`allow`/`block`), `on_unsupported` (`block`/`pass`), `file_operations` (`block`/`allow`), `telemetry` (`mask`/`drop`/`block`), `observe_strict`, `audit_required` |
+| `group_overrides`, `rule_overrides` | `map[string]string` со значениями `enforce` \| `observe` \| `disabled`; ключ `group_overrides` — группа, rule-set или `"*"` |
+| `group_masks`, `rule_masks` | `map[string]string` со значениями `token` \| `alias` \| `redact`; ключ `group_masks` — группа, rule-set или `"*"` |
+| `custom_rules` | правила конструктора: метаданные (`id`, `group`, `title`, `category`, `action`, `tier`, `priority`, `tags`, `mask_mode`) и типизированный `recipe` одного из шести видов: `token_prefix`, `key_value`, `phrase_value`, `json_field`, `dictionary`, `custom_regex`. `CompileRecipe` детерминированно строит правило `version: 4` |
 | `exceptions` | `PolicyException{id, value | pattern, types, rules, endpoints, paths, note, enabled}` |
 | `rulesets` | подписки `ruleset.Subscription` |
 
-Каждая запись — новая **неизменяемая ревизия** (целое число) с актором,
-причиной, видом (`seed`, `update`, `rollback`, `import`, `ttl`) и ссылкой на
-источник. `Update` — compare-and-swap по `expected_revision` (иначе `conflict`),
-`Rollback` восстанавливает старую ревизию новой записью, история не
-переписывается. `Export` отдаёт JSON `llm-guard-policy`, `Import` принимает его
-или голый `RuntimePolicy` в JSON/YAML (строго, до 8 MiB). TTL-откаты пишутся
-ревизией вида `ttl` от `system:ttl`. `Validate` проверяет перечисления,
-уникальность ID, ссылки между разделами, regexp, рецепты и подписки.
+Состояние хранится в одной строке SQLite-таблицы `policy_state (id INTEGER
+PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, updated_at TEXT NOT NULL,
+policy TEXT NOT NULL)`. При обнаружении старой таблицы `policy_revisions` без
+`policy_state` или `schema_version != 2` `Open` возвращает явную ошибку с
+подсказкой пересоздать `policy.db`. `Update` — compare-and-swap по
+`expected_version` (иначе `conflict`; no-op не увеличивает `version`).
+`Export` отдаёт YAML (`format: llm-guard-policy`, `schema_version: 2`), `Import`
+принимает YAML/JSON строго с `schema_version: 2` (`KnownFields(true)`, до
+8 MiB). `Validate` проверяет перечисления, уникальность ID, ссылки между
+разделами, regexp, рецепты и подписки.
 
 ## Rule-sets: `ruleset`
 
 Rule-set — YAML-документ `{format: 1, id, name, version, description,
 min_engine_version, wordlists, groups[], rules[], exceptions[]}` до 16 MiB (для
-локальных источников также принимается обычный `version: 2|3` YAML или
+локальных источников также принимается обычный `version: 4` YAML или
 директория YAML-файлов). Подписка `Subscription{id, type: remote|local, url,
 path, token_env, update_interval, auto_apply, enabled}`. Доступ к приватным
 репозиториям контролируется учётными данными Git через `token_env`
@@ -162,14 +170,9 @@ path, token_env, update_interval, auto_apply, enabled}`. Доступ к при�
   `not_implemented` 501, `unavailable` 503, дедлайн 504. Внутренние ошибки,
   пути с секретами, ключи и stack trace клиенту не выдаются.
   `ErrNotImplemented` — всегда 501, никогда пустой 200.
-- **Мутации политики** (`PolicyMutation`): `expected_revision` — ревизия
-  `policy.db`, прочитанная клиентом (CAS; операции, которые политику не меняют,
-  принимают и игнорируют её), и `note{reason ≤ 500, label ≤ 64}`. Ревизия
-  записывается с актором `<model>:<subject>` из аутентификации
-  (`L:console-key`, `M:cpa-management`, S — субъект билета) и причиной
-  `[label] reason`; метка — подпись, а не проверенная личность.
-- TTL временных переключений (`ttl_seconds` режима, групп и правил): 0 —
-  постоянно, 60…2592000 s — временно, иначе `invalid`.
+- **Мутации политики** (`PolicyMutation`): `expected_version` — целая
+  `version` `policy.db`, прочитанная клиентом (CAS; операции, которые политику
+  не меняют, принимают и игнорируют её).
 - В диалоге `Part.Text` для структурированных значений содержит компактный JSON без отступов; исходные строки сохраняются.
 - Общий предел входного JSON — 2 MiB. HTTP-операции с телом требуют
   `Content-Type: application/json` (параметры вроде `charset=utf-8` допустимы).
@@ -181,10 +184,10 @@ path, token_env, update_interval, auto_apply, enabled}`. Доступ к при�
 
 | Сервис | Что |
 |---|---|
-| `PolicyService` | Portal API v2: политика, режим, безопасность, профили, маршруты, ревизии и diff, откат, экспорт/импорт; rule-sets (список, подписка, удаление, проверка, предпросмотр с аудитом, применение, откат, manifest); каталог правил по группам, действия групп и правил, здоровье каталога (`engine.AuditCatalog`); конструктор (реестры, список, предпросмотр с песочницей, прогон по журналу, сохранение, удаление); исключения |
+| `PolicyService` | Portal API v2: политика, безопасность, экспорт/импорт YAML v2; rule-sets (список, подписка, удаление, проверка, предпросмотр с аудитом, применение, откат, manifest); каталог правил по группам, действия и маски групп и правил, здоровье каталога (`engine.AuditCatalog`); конструктор (реестры, список, предпросмотр с песочницей, прогон по журналу, сохранение, удаление); исключения |
 | `JournalReader` | статистика, flows и facets, детали, тела и разговор, находки, версия исходника правила, фрагмент находки |
 | `Analytics`, `Verdicts` | агрегаты, пути и примеры с фильтром приватности, keyed fingerprints, стоимость правил, разметка |
-| `Health`, `Capabilities`, `Alerts` | состояние хоста (`host_kind`, `compiled_revision`, `policy_revision`, режим и срок, активный профиль, `rulesets_updates_available`, `host_capabilities`), capture policy, потери очереди, размер БД, TLS; доступные операции; алерты |
+| `Health`, `Capabilities`, `Alerts` | состояние хоста (`host_kind`, `compiled_revision`, `policy_version`, `rulesets_updates_available`, `host_capabilities`, `rule_control`), capture policy, потери очереди, размер БД, TLS; доступные операции; алерты |
 | `Sessions`, `TicketBroker` | вход L; билеты и сессии S |
 
 Сервис получает context с проверенным principal (`WithPrincipal` /
@@ -215,7 +218,7 @@ SQLite и атомарной публикацией бандла. Останов
 ## Rule-sets, конструктор и здоровье каталога
 
 **Rule-sets.** `rulesets.upsert` и `rulesets.delete` — мутации политики
-(ревизия `policy.db`); последний включённый rule-set удалить нельзя.
+(версия `policy.db`); последний включённый rule-set удалить нельзя.
 `rulesets.check` проверяет одну подписку или все включённые remote; обновление
 с `auto_apply` публикуется сразу (`system:ruleset`). `rulesets.preview` — diff
 доступного артефакта и `engine.AuditCatalog` каталога, который получится после
@@ -233,7 +236,7 @@ alias, redact, alias_capable}, hits}`) и правила
 effective_action, override, default_mask_mode, mask_mode, mask_modes,
 alias_capable, mask_override, entity_types, has_examples, hits}`).
 `rules.group_action` и `rules.action` ставят или снимают (`action: ""`)
-переопределение с необязательным TTL; `rules.group_mask` и `rules.mask` — то же
+строковое переопределение; `rules.group_mask` и `rules.mask` — то же
 для режима маскирования (`mask_mode: token|alias|redact|""`); правило
 отклоняет режим, которого не поддерживает (`alias` без источника псевдонима).
 `rules.detail` (`rule`) — `RuleDetail`: запись каталога, группа, шаблон или
@@ -338,13 +341,6 @@ management) с аутентификацией `session`.
 | `POST ticket/revoke` | `ticket.revoke` | `TicketBroker.Revoke` | — | read, `session_or_management` |
 | `GET policy` | `policy.get` | `PolicyService.Policy` | — | read |
 | `PUT policy/security` | `policy.security_set` | `PolicyService.SetSecurity` | — | read,edit |
-| `PUT policy/profile` | `policy.profile_activate` | `PolicyService.ActivateProfile` | — | read,edit |
-| `POST policy/profiles` | `policy.profile_save` | `PolicyService.SaveProfile` | — | read,edit |
-| `DELETE policy/profiles` | `policy.profile_delete` | `PolicyService.DeleteProfile` | `id` | read,edit |
-| `PUT policy/routes` | `policy.routes_set` | `PolicyService.SetRoutes` | — | read,edit |
-| `GET policy/revisions` | `policy.revisions` | `PolicyService.Revisions` | `limit`, `offset` | read |
-| `GET policy/revisions/diff` | `policy.revision_diff` | `PolicyService.RevisionDiff` | `from`, `to` | read |
-| `POST policy/rollback` | `policy.rollback` | `PolicyService.Rollback` | — | read,edit |
 | `GET policy/export` | `policy.export` | `PolicyService.Export` | — | read |
 | `POST policy/import` | `policy.import` | `PolicyService.Import` | — | read,edit |
 | `GET rulesets` | `rulesets.list` | `PolicyService.RuleSets` | — | read |
@@ -380,8 +376,8 @@ management) с аутентификацией `session`.
 curl -s -H "Authorization: Bearer $KEY" \
   'http://127.0.0.1:9081/api/policy?schema=1&instance_id=local'
 curl -s -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d '{"schema":1,"instance_id":"local","expected_revision":7,"note":{"reason":"обкатка"},"profile_id":"audit-only"}' \
-  http://127.0.0.1:9081/api/policy/profile
+  -d '{"schema":1,"instance_id":"local","expected_version":7,"group":"people","action":"observe"}' \
+  http://127.0.0.1:9081/api/rules/group-action
 ```
 
 Scopes в manifest — необходимый минимум, а не обход проверок reveal, владения и
@@ -485,11 +481,11 @@ Origin привязан). Делегируемые scopes — `portal.scopes` (�
 | M | плагин CPA | `portal.New(Model: M)` → `Portal.CPA(abiSchema)`; хост регистрирует `CPA.ManagementRoutes()` и `CPA.ResourceRoutes()` | `/v0/management/llm-guard/…`, ассеты `/v0/resource/plugins/llm-guard/console/…` |
 | S | плагин CPA + патч MC | `portal.NewBroker` + `portal.New(Model: S, Broker)` на listener; issuer — на management | listener HTTPS `portal.listener_url` (UI `/console/`, API `/api/`); MC — меню «LLM Guard · Scoped» |
 
-Прокси и плагин собирают один и тот же control plane: `policy.db`, кеш
-rule-sets, бандл и `PolicyRouter` устроены одинаково, различаются только
-`HostCapabilities` и то, какие поля `engine.RouteContext` хост заполняет
-(прокси — эндпоинт, хост, операция; плагин — эндпоинт, провайдер, модель,
-операция, вызывающий). Плагин может заменить сервисы через
+Прокси и плагин собирают один и тот же control plane: `policy.db` (схема v2),
+кеш rule-sets и `CompiledBundle` устроены одинаково, различается только
+`HostCapabilities` (прокси — `mitmproxy` с поддержкой `on_unsupported`,
+`file_operations`, `telemetry`; плагин — `cliproxy`, где эти опции
+фиксированы). Плагин может заменить сервисы через
 `guard.Options.Console`. Регистрацию M/S подтверждает хост (патч CPA 0008,
 `host_confirmed`) или самопроверка (`self_checked`) —
 [docs/plugins/cliproxy.md](../plugins/cliproxy.md).
@@ -500,11 +496,12 @@ rule-sets, бандл и `PolicyRouter` устроены одинаково, р�
   HTTP-клиента без Origin; Origin binding ограничивает только браузер.
 - **M** — полномочия общего ключа CPA: аудит удостоверяет ключ, а не человека.
 - **Нет SSE**: обновления только polling.
-- **Старые записи.** Журнал schema 2 не открывается (явная очистка
-  `journal-maintain --action clear-legacy`); фрагмент без декодированных
-  координат — 404 `snippet_unavailable`.
-- **Две ревизии.** `policy_revision` в статусе и `expected_revision` мутаций —
-  целая ревизия `policy.db`; ревизия в записях журнала и `compiled_revision` —
+- **Старые записи и старый policy.db.** Журнал schema 2 не открывается (явная
+  очистка `journal-maintain --action clear-legacy`); `policy.db` v1 (таблица
+  `policy_revisions`) не мигрируется и возвращает ошибку при открытии; фрагмент
+  без декодированных координат — 404 `snippet_unavailable`.
+- **Версия и ревизия.** `policy_version` в статусе и `expected_version` мутаций —
+  целая версия `policy.db`; ревизия в записях журнала и `compiled_revision` —
   строковая ревизия скомпилированной политики движка. Они не взаимозаменяемы
   ([контракт движка, «Две ревизии»](../engine/contract.md#две-ревизии)).
 - **Холодный старт без сети** невозможен без проверенного кеша rule-sets:
@@ -521,5 +518,6 @@ rule-sets, бандл и `PolicyRouter` устроены одинаково, р�
 маршрутизацию manifest, перенос query-параметров, наличие методов сервисов,
 fail-closed заглушек, отсутствие credentials в generic JSON и CAS мутаций;
 `policyctl`, `policystore` и `ruleset` покрыты своими тестами (fail-closed
-старт, публикация, TTL, подпись, кеш, токен). Браузерные проверки —
+старт, публикация, явное переопределение группы vs wildcard-потолок, отказ на
+v1 `policy.db`, подпись, кеш, токен). Браузерные проверки —
 [browser-tests.md](browser-tests.md).

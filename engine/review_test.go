@@ -130,10 +130,6 @@ func TestReviewRegressions(t *testing.T) {
 			if res.Accepted || res.Fault == nil || res.Fault.Code != engine.CodeWorkBudget {
 				t.Fatalf("mode %d ignored the policy budget: %+v", s.Mode, res.Fault)
 			}
-			d := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Draft: &engine.DraftRequest{Draft: w.pol, Cases: []engine.EvaluationCase{{Sample: &s}}}})
-			if !d.Accepted || d.Draft[0].Current[0].Coverage.Work.Candidates == 0 {
-				t.Fatalf("mode %d reports no work: %+v", s.Mode, d.Fault)
-			}
 		}
 	})
 	t.Run("I6_split_keep_alive_is_no_progress", func(t *testing.T) {

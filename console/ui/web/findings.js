@@ -58,7 +58,7 @@ function Side({ flow, kind, label, hit, output }) {
 export function FoundValue({ hit, originalsOmitted = false }) {
   if (hit.original) return html`<code>${hit.original}</code>`
   if (originalsOmitted) return html`<span class="muted">Не сохранено</span>`
-  return html`<span class="muted" title="Включите «Раскрыть значения» в шапке">Скрыто</span>`
+  return html`<span class="muted" title="Включите «Раскрыть значения» в тулбаре «Обменов»">Скрыто</span>`
 }
 
 // Replacement says what happened to a value: its placeholder, or why it has none.
@@ -80,7 +80,7 @@ export function QuickActions({ hit, flow, onExclude }) {
   if (!exclude && !play) return null
   return html`<span class="quick-actions" onClick=${e => e.stopPropagation()}>
     ${exclude && html`<button type="button" class="btn small" title="Добавить в исключения" onClick=${() => onExclude(hit)}>Исключить</button>`}
-    ${play && html`<a class="btn small" title="Открыть в Playground конструктора правил" href=${playgroundLink(hit, flow)}>В Playground</a>`}
+    ${play && html`<a class="btn small" title="Открыть в «Проверке» конструктора правил" href=${playgroundLink(hit, flow)}>В «Проверке»</a>`}
   </span>`
 }
 

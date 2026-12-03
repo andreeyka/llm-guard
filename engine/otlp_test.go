@@ -171,21 +171,31 @@ rules:
 func TestOTLPModesObserveRulesAndAliases(t *testing.T) {
 	protoBody := buildOTLPLogsProto("ok", "contact "+email+" today")
 
-	// RedactMode
-	wr := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Mode = engine.RedactMode }))
+	// Redact layer
+	redactLayer := allRulesLayer(t, "mask: {mode: redact}")
+	wr := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Layers = []engine.Layer{redactLayer} }))
 	exR := wr.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OTLPLogs, Operation: engine.Store, EndpointID: "otlp"}).Exchange
 	resR := exR.Mask(bg, engine.Document{Format: engine.OTLPLogs, Operation: engine.Store, MediaType: "application/x-protobuf", Body: protoBody})
 	if resR.Fault != nil || resR.Action != engine.ForwardProtected || !resR.Changed || bytes.Contains(resR.Body, []byte(email)) {
-		t.Fatalf("RedactMode proto failed: %+v", resR)
+		t.Fatalf("Redact layer proto failed: %+v", resR)
+	}
+	evR := wr.sink.last(t, engine.EventRequest)
+	if evR.RequestFindings == 0 || evR.RedactedFindings != evR.RequestFindings {
+		t.Fatalf("Redact layer counts: req=%d redacted=%d", evR.RequestFindings, evR.RedactedFindings)
 	}
 	exR.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
 
-	// ObserveMode
-	wo := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Mode = engine.ObserveMode }))
+	// Observe layer
+	observeLayer := allRulesLayer(t, "action: observe")
+	wo := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Layers = []engine.Layer{observeLayer} }))
 	exO := wo.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.OTLPLogs, Operation: engine.Store, EndpointID: "otlp"}).Exchange
 	resO := exO.Mask(bg, engine.Document{Format: engine.OTLPLogs, Operation: engine.Store, MediaType: "application/x-protobuf", Body: protoBody})
-	if resO.Fault != nil || resO.Action != engine.ForwardObserved || resO.Changed || resO.Coverage.FieldsProtected != 0 {
-		t.Fatalf("ObserveMode proto failed: %+v", resO)
+	if resO.Fault != nil || resO.Action != engine.ForwardProtected || resO.Changed || resO.Coverage.FieldsProtected != 0 {
+		t.Fatalf("Observe layer proto failed: %+v", resO)
+	}
+	evO := wo.sink.last(t, engine.EventRequest)
+	if evO.RequestFindings != 0 || evO.ObservedFindings == 0 {
+		t.Fatalf("Observe layer counts: req=%d observed=%d", evO.RequestFindings, evO.ObservedFindings)
 	}
 	exO.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
 
@@ -264,7 +274,7 @@ func TestOTLPValidationBudgetAndEvaluate(t *testing.T) {
 	}
 	exB.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected})
 
-	// Evaluate: Examples works on OTLP protobuf; PrivateCopy & HitExample refuse binary.
+	// Evaluate: Examples works on OTLP protobuf; HitExample refuses binary.
 	protoDoc := engine.Document{Format: engine.OTLPLogs, Operation: engine.Store, MediaType: "application/x-protobuf", Body: rawBin}
 	exRes := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{
 		Kind: engine.EvaluateExamples,
@@ -274,14 +284,6 @@ func TestOTLPValidationBudgetAndEvaluate(t *testing.T) {
 	})
 	if !exRes.Accepted || len(exRes.Examples) != 1 || !exRes.Examples[0].Passed {
 		t.Fatalf("EvaluateExamples on OTLP protobuf failed: %+v", exRes)
-	}
-
-	pcRes := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{
-		Kind:        engine.EvaluatePrivateCopy,
-		PrivateCopy: &engine.PrivateCopyRequest{Document: protoDoc, EndpointID: "otlp"},
-	})
-	if pcRes.Accepted || pcRes.Fault == nil || pcRes.Fault.Code != engine.CodeInvalidInput {
-		t.Fatalf("EvaluatePrivateCopy accepted binary protobuf: %+v", pcRes)
 	}
 
 	hitRes := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{

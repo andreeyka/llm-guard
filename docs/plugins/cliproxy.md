@@ -217,7 +217,7 @@ request.complete    → Exchange.Finish(outcome) после окончания �
 
 Дедлайны: на `Begin`, `Mask` и `Verify` — `limits.mask_timeout`, на `Restore`, `StartStream` и операции запасного потока — `limits.restore_timeout`. Поток исполнителя ограничен `stream_idle_timeout` (сбрасывается только полезным прогрессом, пустые keep-alive чтения его не продлевают) и `stream_timeout`. Если срок вышел, хост сразу получает отказ, но операция движка продолжает принадлежать обмену: слот и обмен освобождаются, только когда она действительно вернулась, в том числе после поздней panic. Движок не прерывается принудительно: его дедлайны кооперативные, а фоновая работа ограничена слотами (одна операция на обмен). Поток при отмене, дедлайне и panic всегда закрывает `host.model.stream_close`. Отмена, пришедшая, пока вложенный поток ещё открывается, не теряется.
 
-Результаты движка проверяет один валидатор: `Deliver` и `Hold` допустимы только без `Fault`, `Hold` — без байтов и только для `Push`. Единственное исключение — `PassUpstream`. Всё прочее, включая неизвестные действия, — отказ. `ForwardObserved` допускается только в режиме `observe`, `ForwardProtected` — только в `mask` и `redact`.
+Результаты движка проверяет один валидатор: `Deliver` и `Hold` допустимы только без `Fault`, `Hold` — без байтов и только для `Push`. Единственное исключение — `PassUpstream`. Всё прочее, включая неизвестные действия, — отказ. Единственное допустимое действие запроса при успехе — `ForwardProtected`.
 
 Неизвестный протокол получает 415, неизвестная операция — 501. Режима «пропустить без защиты» нет.
 
@@ -247,8 +247,8 @@ plugins:
           auto_apply: false     # true — применять проверенные обновления сразу
           enabled: true
       bootstrap:                # засевает пустой policy.db; дальше этим владеет портал
-        # profile: dev-code     # встроенный профиль: dev-code | corporate-pii | strict | audit-only
-        # group_masks: {'*': alias}  # режим маскирования групп: token | alias | redact
+        # group_actions: {'*': observe} # потолок действий по группам: enforce | observe | disabled
+        # group_masks: {'*': alias}     # режим маскирования групп: token | alias | redact
         provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
         observe_strict: false   # false (по умолчанию): сбой observe-правил записывается, маскирование остаётся; true — отказ
         audit_required: false   # true: каждое событие долговечно записано в журнал до продолжения обмена; требует journal.store: console
@@ -300,12 +300,12 @@ EndpointID для правил со `scope.endpoints` — реестр движ�
 уровня удалены: конфигурация с ними отклоняется с подсказкой (`config: rules was
 removed; use rulesets (subscriptions) and console custom rules` и т. п.), а
 плагин отказывает во всём трафике. `bootstrap` и `rulesets` действуют только
-на пустой `policy.db`: после первого старта режим, стиль, безопасность,
-профили, маршруты, действия, правила конструктора, исключения и подписки
-меняются в портале (ревизии `policy.db`), и reconfigure их не перезаписывает.
+на пустой `policy.db`: после первого старта безопасность, действия и способы
+замены групп и правил, правила конструктора, исключения и подписки меняются в
+портале (`policy.db`, схема v2), и reconfigure их не перезаписывает.
 CLIProxyAPI всегда отказывает в том, что нельзя замаскировать, и в файловых
-операциях: `on_unsupported: pass` и `file_operations: allow` плагин не
-принимает.
+операциях и не поддерживает смену политики телеметрии хоста: `on_unsupported: pass`,
+`file_operations: allow` и `telemetry != mask` плагин не принимает.
 
 Каталоги файлов БД (включая `data_dir` для `policy.db`) не должны
 разрешать запись группе и остальным (рекомендуется `chmod 700 <data_dir>`);
@@ -319,7 +319,7 @@ CLIProxyAPI всегда отказывает в том, что нельзя з�
 
 В `data_dir/keys/marker.key` хранится ключ маркеров: 32 байта, права 0600. Каталог `data_dir/keys` должен быть настоящим каталогом с правами не шире 0700; симлинки на каталог и файлы ключей отвергаются. Ключ создаётся при первом старте и не попадает ни в статус, ни в события.
 
-Management Center видит только начальные настройки через `ConfigFields`: `data_dir`, `strict`, `fallback`, `tenant`. Rule-sets, лимиты и бюджеты задаются в YAML; политика (режим, правила, исключения, маршруты) — в портале.
+Management Center видит только начальные настройки через `ConfigFields`: `data_dir`, `strict`, `fallback`, `tenant`. Rule-sets, лимиты и бюджеты задаются в YAML; политика (безопасность, группы и правила, исключения) — в портале.
 
 ### История (продолжения диалога)
 
@@ -383,42 +383,29 @@ Management Center видит только начальные настройки 
 
 | Путь | Содержимое |
 |---|---|
-| `data_dir/policy.db` | политика времени работы (`console/policystore`): неизменяемые ревизии с актором и причиной, CAS, откат, экспорт/импорт |
+| `data_dir/policy.db` | единый документ `policy_state` схемы v2 (`console/policystore`): оптимистическая блокировка по `expected_version`, экспорт/импорт YAML v2 |
 | `data_dir/rulesets/` | кеш YAML rule-sets по SHA-256, индекс `current`/`previous`/`available`, ETag |
 | `data_dir/keys/` | ключ маркеров и ключи истории |
 
-Слои каждой политики: rule-sets в порядке подписок, затем слой консоли
+Слои политики: rule-sets в порядке подписок, затем слой консоли
 `console-custom.yaml` (правила конструктора и исключения). Перекрытия правил
-решаются по `tier`/`priority`/`merge` схемы v3 и не зависят от порядка слоёв
-([контракт движка](../engine/contract.md#схема-правил-v3)). Каждое изменение —
-правка в портале, откат ревизии, импорт, истечение TTL, применённое
-обновление rule-set — компилирует полный бандл (политика по умолчанию и по
-политике на каждый включённый маршрут) и публикуется в **работающие** движки
-(`policyctl.Engines`): история, кеш и ключи сохраняются, а каждый обмен
-остаётся на политике, с которой начался (`Begin` её закрепляет). Ошибка
-компиляции или публикации оставляет прежнюю политику (счётчик
-`policy_not_applied:<код>`, успешная публикация — `policy_published`).
+решаются по `tier`/`priority`/`merge` схемы v4 и не зависят от порядка слоёв
+([контракт движка](../engine/contract.md#схема-правил-v4)), а действия правил
+вычисляются по 3-уровневому приоритету (явное правило > явное переопределение
+группы > действие YAML с потолком `group_overrides["*"]`, включая
+`bootstrap.group_actions`). Каждое изменение — правка в портале, импорт,
+применённое обновление rule-set — компилирует единую политику движка и
+публикуется в **работающие** движки (`policyctl.Engines`): история, кеш и ключи
+сохраняются, а каждый обмен остаётся на политике, с которой начался (`Begin`
+её закрепляет). Ошибка компиляции или публикации оставляет прежнюю политику
+(счётчик `policy_not_applied:<код>`, успешная публикация — `policy_published`).
 
-**Маршрутные политики.** Плагин выбирает политику обмена через
-`engine.PolicyRouter` по `engine.RouteContext` с полями `EndpointID`,
-`Provider` (исходный формат запроса), `Model` (запрошенная модель),
-`Operation` (`generate`, `count_tokens`…) и `Caller` (область API-ключа
-клиента, `caller_scope`). Маршрут `policy.db` (`routes[]`) с `match.providers`,
-`match.models`, `match.operations`, `match.callers` или `match.endpoints`
-задаёт свой режим, стиль, профиль и действия групп. Маршрут по `hosts` плагин
-отклоняет: CPA не маршрутизирует по хосту (`supports_host_routes: false`).
-Пример — наблюдать без маскирования для одной модели:
-
-```json
-{"id": "gpt-observe", "name": "GPT в наблюдении", "enabled": true, "priority": 10,
- "match": {"providers": ["openai"], "models": ["gpt-*"]}, "mode": "observe"}
-```
-
-Значения `match.endpoints` — те же EndpointID реестра движка, что и у `scope.endpoints` (см. «Конфигурация»).
+EndpointID для правил со `scope.endpoints` — значения реестра движка `engine.DefaultEndpoint` (см. «Конфигурация»).
 
 **Rule-sets.** Планировщик проверяет подписки с `update_interval > 0`;
-найденное обновление ждёт в «Источниках» портала (предпросмотр с diff и аудитом
-каталога, применение, откат), а с `auto_apply: true` применяется сразу.
+найденное обновление ждёт в разделе «Правила → Наборы правил» портала
+(`#/rules?view=rulesets`, предпросмотр с diff и аудитом каталога, применение,
+откат), а с `auto_apply: true` применяется сразу.
 Офлайн-перезапуск читает проверенный кеш; холодный старт без сети или без
 `LLM_GUARD_RULES_TOKEN` (при `token_env`) не загружает правила, и плагин
 отказывает во всём трафике.
@@ -480,7 +467,7 @@ spec:
 
 | Метод | Путь | Ответ |
 |---|---|---|
-| GET | `/v0/management/llm-guard/status` | готовность, причина отказа, ревизия политики, режим, аттестация, активные обмены (плагина и движка), история, счётчики (отказы по кодам, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), время операций (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms) и события (по видам, находки, приёмники с отброшенными). Без секретов |
+| GET | `/v0/management/llm-guard/status` | готовность, причина отказа, версия и ревизия политики, аттестация, активные обмены (плагина и движка), история, счётчики (отказы по кодам, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), время операций (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms) и события (по видам, находки, приёмники с отброшенными). Без секретов |
 | GET | `/v0/management/llm-guard/health` | 200, если плагин готов и не в дренаже, иначе 503 |
 
 Точка расширения для портала (S13) — `(*guard.Plugin).AddManagement(guard.ManagementEndpoint{...})` до `plugin.register`.
@@ -539,7 +526,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ### Единый control plane (policy.db и rule-sets)
 
-- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{profile, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. Ключи `bootstrap.mode`, `bootstrap.mask_style` и `bootstrap.alias_domain` тоже удалены: режим маскирования задаётся группам и правилам, общий режим — профилями и маршрутами, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
+- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`, `mode: observe` → `bootstrap.group_actions: {'*': observe}`. Ключи `bootstrap.mode`, `bootstrap.mask_style`, `bootstrap.alias_domain` и `bootstrap.profile` тоже удалены: действия и способы замены задаются группам и правилам, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
 - `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
 - Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `andreeyka/llm-guard-rules`.
 - Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным подписанным rule-set.
@@ -616,13 +603,12 @@ LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html;
 cpa-management; список scopes S ограничивает делегирование (по умолчанию read).
 
 Портал обслуживает Portal API v2 поверх control plane плагина
-(`inspector.WithPolicy` с `policyctl.Controller` рабочего runtime): режим,
-профили, маршруты, безопасность, действия групп и правил, конструктор,
-исключения и rule-sets меняют `policy.db` и публикуются в работающие движки
-(см. «Политика и правила»). История — ревизии `policy.db` с проверенным
-актором (`M:cpa-management`, `L:console-key`, субъект билета S) и причиной;
-remount не добавляет повторных подписок. `guard.Options.Console` позволяет
-заменить сборку сервисов.
+(`inspector.WithPolicy` с `policyctl.Controller` рабочего runtime): безопасность,
+действия и способы замены групп и правил, конструктор, исключения и rule-sets
+меняют `policy.db` (схема v2) и публикуются в работающие движки (см. «Политика
+и правила»); во встроенном iframe S шапка консоли переходит в компактный
+режим `.embedded` без кнопки «Выйти». Remount не добавляет повторных подписок.
+`guard.Options.Console` позволяет заменить сборку сервисов.
 
 При замене runtime портал прекращает приём, отзывает сессии, дожидается HTTP и
 management-операций, освобождает listener и только затем разрешает rebind. Timeout

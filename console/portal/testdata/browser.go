@@ -35,7 +35,7 @@ func main() {
 	subs, e := policyctltest.WriteBuiltin(dir + "/rulesets-src")
 	must(e)
 	ctl, e := policyctl.Open(context.Background(), policyctl.Config{DataDir: dir + "/policy", Bootstrap: policyctl.Bootstrap{RuleSets: subs},
-		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true}})
+		Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true}})
 	must(e)
 	defer ctl.Close()
 	now := time.Now()

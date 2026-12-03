@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from './vendor/preact-htm.js'
 import { html, href, parseRoute, apiGet, useApi, stored, store, formatBytes, formatDuration, formatCount, formatTime, elapsedMs, statusLabel, Status, Notice, Loading } from './lib.js'
+import { reveal, setReveal, scopes } from './transport.js'
 
 export const pageSizes = [20, 50, 100]
 
@@ -50,8 +51,9 @@ function Filters({ query, size, setSize, onRefresh, loading }) {
         <option value="">Все</option>
         ${f.endpoints.map(s => html`<option value=${s}>${s}</option>`)}
       </select></label>
-    <label class="check"><input type="checkbox" checked=${query.get('findings') === '1'} onChange=${e => setQuery(query, 'findings', e.target.checked ? '1' : '')}/><span>Только с PII</span></label>
-    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" checked=${query.get('findings') === '1'} onChange=${e => setQuery(query, 'findings', e.target.checked ? '1' : '')}/><span>Только с находками</span></label>
+    ${scopes().includes('reveal') && html`<label class="check" title="Показывать исходные значения и переписку (если сохранены в журнале)">
+      <input type="checkbox" checked=${reveal} onChange=${e => setReveal(e.currentTarget.checked)}/><span>Раскрыть значения</span></label>`}
     <label><span>На странице</span>
       <select value=${size} onChange=${e => setSize(Number(e.target.value))}>
         ${pageSizes.map(n => html`<option value=${n}>${n}</option>`)}

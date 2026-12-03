@@ -14,7 +14,7 @@ import (
 // cache state.
 func (c *Controller) RuleSetList() console.RuleSetList {
 	b := c.Current()
-	out := console.RuleSetList{Revision: b.Revision, Items: []console.RuleSetItem{}}
+	out := console.RuleSetList{Version: b.Version, Items: []console.RuleSetItem{}}
 	metas := map[string]RuleSetMeta{}
 	for _, m := range b.CatalogMeta.RuleSets {
 		metas[m.ID] = m
@@ -50,14 +50,14 @@ func (c *Controller) UpdatesAvailable() int {
 }
 
 // UpsertRuleSet adds or replaces a subscription and loads it (fail-closed).
-func (c *Controller) UpsertRuleSet(ctx context.Context, ch Change, sub ruleset.Subscription) (console.RuleSetList, error) {
+func (c *Controller) UpsertRuleSet(ctx context.Context, expectedVersion int64, sub ruleset.Subscription) (console.RuleSetList, error) {
 	if sub.ID == "" {
-		return c.connectRuleSet(ctx, ch, sub)
+		return c.connectRuleSet(ctx, expectedVersion, sub)
 	}
 	if err := sub.Validate(); err != nil {
 		return console.RuleSetList{}, mapError(err)
 	}
-	if _, err := c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+	if _, err := c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		for i := range p.RuleSets {
 			if p.RuleSets[i].ID == sub.ID {
 				p.RuleSets[i] = sub
@@ -73,10 +73,10 @@ func (c *Controller) UpsertRuleSet(ctx context.Context, ch Change, sub ruleset.S
 }
 
 // connectRuleSet resolves a new subscription's ID without replacing an
-// existing subscription. The revision check runs before reading the source.
-func (c *Controller) connectRuleSet(ctx context.Context, ch Change, sub ruleset.Subscription) (console.RuleSetList, error) {
+// existing subscription. The version check runs before reading the source.
+func (c *Controller) connectRuleSet(ctx context.Context, expectedVersion int64, sub ruleset.Subscription) (console.RuleSetList, error) {
 	var resolved ruleset.ResolvedSubscription
-	if _, err := c.mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+	if _, err := c.mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		for _, existing := range p.RuleSets {
 			if existing.Type == sub.Type && existing.URL == sub.URL && existing.Path == sub.Path {
 				sub.ID = existing.ID
@@ -104,8 +104,8 @@ func (c *Controller) connectRuleSet(ctx context.Context, ch Change, sub ruleset.
 }
 
 // DeleteRuleSet removes a subscription. The last enabled one cannot go.
-func (c *Controller) DeleteRuleSet(ctx context.Context, ch Change, id string) (console.RuleSetList, error) {
-	if _, err := c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+func (c *Controller) DeleteRuleSet(ctx context.Context, expectedVersion int64, id string) (console.RuleSetList, error) {
+	if _, err := c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		i := slices.IndexFunc(p.RuleSets, func(s ruleset.Subscription) bool { return s.ID == id })
 		if i < 0 {
 			return &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown rule-set " + id}
@@ -145,7 +145,7 @@ func (c *Controller) CheckRuleSets(ctx context.Context, id string) (console.Rule
 		return console.RuleSetList{}, &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown rule-set " + id}
 	}
 	if applied {
-		if err := c.Republish(ctx, "system:ruleset", "auto-applied rule-set update"); err != nil {
+		if err := c.Republish(ctx); err != nil {
 			return console.RuleSetList{}, mapError(err)
 		}
 	}
@@ -171,7 +171,7 @@ func (c *Controller) PreviewRuleSet(ctx context.Context, id string) (console.Rul
 			loaded[i] = staged
 		}
 	}
-	nb, err := c.compile(ctx, recordOf(b), loaded)
+	nb, err := c.compile(ctx, stateOf(b), loaded)
 	if err != nil {
 		return console.RuleSetPreview{}, mapError(err)
 	}
@@ -188,22 +188,22 @@ func (c *Controller) stagedArtifact(id, digest string) (ruleset.LoadedRuleSet, e
 	return c.sets.Cached(id, digest)
 }
 
-func recordOf(b *CompiledBundle) policystore.RevisionRecord {
-	return policystore.RevisionRecord{RevisionSummary: b.Record, Policy: b.Policy}
+func stateOf(b *CompiledBundle) policystore.PolicyState {
+	return policystore.PolicyState{Version: b.Version, UpdatedAt: b.UpdatedAt, Policy: b.Policy}
 }
 
 // ApplyRuleSet promotes the staged update (the previewed digest) and
 // publishes it. The update must compile, or nothing changes.
 func (c *Controller) ApplyRuleSet(ctx context.Context, id, digest string) (console.RuleSetList, error) {
-	return c.swapRuleSet(ctx, "applied rule-set "+id, func() (ruleset.LoadedRuleSet, error) { return c.sets.ApplyUpdate(id, digest) }, func() { _, _ = c.sets.Rollback(id) })
+	return c.swapRuleSet(ctx, func() (ruleset.LoadedRuleSet, error) { return c.sets.ApplyUpdate(id, digest) }, func() { _, _ = c.sets.Rollback(id) })
 }
 
 // RollbackRuleSet swaps a subscription back to its previous artifact.
 func (c *Controller) RollbackRuleSet(ctx context.Context, id string) (console.RuleSetList, error) {
-	return c.swapRuleSet(ctx, "rolled back rule-set "+id, func() (ruleset.LoadedRuleSet, error) { return c.sets.Rollback(id) }, func() { _, _ = c.sets.Rollback(id) })
+	return c.swapRuleSet(ctx, func() (ruleset.LoadedRuleSet, error) { return c.sets.Rollback(id) }, func() { _, _ = c.sets.Rollback(id) })
 }
 
-func (c *Controller) swapRuleSet(ctx context.Context, reason string, swap func() (ruleset.LoadedRuleSet, error), undo func()) (console.RuleSetList, error) {
+func (c *Controller) swapRuleSet(ctx context.Context, swap func() (ruleset.LoadedRuleSet, error), undo func()) (console.RuleSetList, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, err := swap(); err != nil {

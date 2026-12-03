@@ -402,41 +402,39 @@ func TestKeepAliveDoesNotExtendIdle(t *testing.T) {
 	}
 }
 
-// V9: the permitting action must match the pinned mode.
+// V9: only a complete, faultless ForwardProtected result may leave the plugin.
 func TestForwardActionMustMatchMode(t *testing.T) {
-	observed := &engine.RequestResult{Action: engine.ForwardObserved, Coverage: engine.Coverage{Complete: true}}
-	protected := &engine.RequestResult{Action: engine.ForwardProtected, Coverage: engine.Coverage{Complete: true}}
-	t.Run("observed in mask mode", func(t *testing.T) {
-		h := newHarness(t, "")
-		h.eng.maskResult = observed
-		if out := h.before("r1", "openai", nil); !out.Terminate {
-			t.Fatal("ForwardObserved accepted in mask mode")
-		}
-		md := meta("r2", mdSelected, "llm-guard", mdRouteKind, routeKindPluginExecutor, mdRouteID, "x")
-		h.before("r2", "openai", md)
-		if perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq("r2", "openai", reqBody("openai"), md), nil); perr == nil {
-			t.Fatal("strict executor forwarded ForwardObserved in mask mode")
-		}
-		if len(h.host.upstreamBodies()) != 0 {
-			t.Fatal("upstream reached")
-		}
-	})
-	t.Run("protected in observe mode", func(t *testing.T) {
-		h := newHarness(t, "bootstrap: {profile: audit-only}\n")
-		h.register("bootstrap: {profile: audit-only}\n")
-		h.eng.maskResult = protected
-		if out := h.before("r1", "openai", nil); !out.Terminate {
-			t.Fatal("ForwardProtected accepted in observe mode")
-		}
-	})
-	t.Run("observed in observe mode", func(t *testing.T) {
-		h := newHarness(t, "bootstrap: {profile: audit-only}\n")
-		h.register("bootstrap: {profile: audit-only}\n")
-		h.eng.maskResult = observed
-		if out := h.before("r1", "openai", nil); out.Terminate {
-			t.Fatalf("%s", out.ResponseBody)
-		}
-	})
+	complete := engine.Coverage{Complete: true}
+	for _, tc := range []struct {
+		name string
+		res  engine.RequestResult
+		ok   bool
+	}{
+		{"protected", engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete}, true},
+		{"incomplete", engine.RequestResult{Action: engine.ForwardProtected}, false},
+		{"fault", engine.RequestResult{Action: engine.ForwardProtected, Coverage: complete, Fault: &engine.Fault{Code: "x"}}, false},
+		{"reject", engine.RequestResult{Action: engine.Reject, Coverage: complete}, false},
+		{"unknown", engine.RequestResult{Action: engine.RequestAction(99), Coverage: complete}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, "")
+			r := tc.res
+			h.eng.maskResult = &r
+			out := h.before("r1", "openai", nil)
+			if out.Terminate == tc.ok {
+				t.Fatalf("before Terminate=%v, want %v (%+v)", out.Terminate, !tc.ok, out)
+			}
+			md := meta("r2", mdSelected, "llm-guard", mdRouteKind, routeKindPluginExecutor, mdRouteID, "x")
+			h.before("r2", "openai", md)
+			perr := h.call(pluginabi.MethodExecutorExecute, h.executorReq("r2", "openai", reqBody("openai"), md), nil)
+			if (perr == nil) != tc.ok {
+				t.Fatalf("strict executor perr=%+v, want ok=%v", perr, tc.ok)
+			}
+			if !tc.ok && len(h.host.upstreamBodies()) != 0 {
+				t.Fatal("upstream reached")
+			}
+		})
+	}
 }
 
 // M2: an exchange keeps the fallback setting of the runtime it was admitted on.

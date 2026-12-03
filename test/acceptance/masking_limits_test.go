@@ -71,8 +71,8 @@ func newLimitsTLS(t *testing.T, yaml string, originals bool, handler http.Handle
 	dataDir := filepath.Join(t.TempDir(), "data")
 	must(t, os.Mkdir(dataDir, 0o700))
 	sec := cfg.Bootstrap.Security()
-	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir, Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true, SupportsHostRoutes: true},
-		Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t), Profile: cfg.Bootstrap.Profile, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
+	ctl, err := policyctl.Open(context.Background(), policyctl.Config{DataDir: dataDir, Host: policyctl.HostCapabilities{HostKind: policyctl.HostMITMProxy, SupportsOnUnsupported: true, SupportsFileOperations: true, SupportsTelemetryPolicy: true},
+		Bootstrap: policyctl.Bootstrap{RuleSets: policyctltest.Builtin(t), GroupActions: cfg.Bootstrap.GroupActions, GroupMasks: cfg.Bootstrap.GroupMasks, Security: &sec},
 		Budget:    cfg.Budget(), Capture: guard.JournalCapture(originals, true)})
 	must(t, err)
 	t.Cleanup(func() { ctl.Close() })

@@ -104,7 +104,7 @@ func TestCredentialsNotInGenericJSON(t *testing.T) {
 }
 
 func TestMutationWireSchemaAndScope(t *testing.T) {
-	input := console.RuleActionRequest{PolicyMutation: console.PolicyMutation{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: "instance-a"}, ExpectedRevision: 7}, Rules: []string{"rule-a"}, Action: "observe"}
+	input := console.RuleActionRequest{PolicyMutation: console.PolicyMutation{Meta: console.Meta{Schema: console.SchemaV1, InstanceID: "instance-a"}, ExpectedVersion: 7}, Rules: []string{"rule-a"}, Action: "observe"}
 	data, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +117,8 @@ func TestMutationWireSchemaAndScope(t *testing.T) {
 		t.Fatalf("lost mutation preconditions: %s", data)
 	}
 	var legacy console.Mutation
-	if err := json.Unmarshal([]byte(`{"expected_revision":42}`), &legacy); err != nil || legacy.ExpectedRevision != "42" {
-		t.Fatalf("numeric revision: %+v %v", legacy, err)
+	if err := json.Unmarshal([]byte(`{"expected_version":42}`), &legacy); err != nil || legacy.ExpectedVersion != "42" {
+		t.Fatalf("numeric version: %+v %v", legacy, err)
 	}
 	for _, route := range console.Routes {
 		if route.Operation != console.OpJournalSnippet && route.Operation != console.OpBuilderBacktest {

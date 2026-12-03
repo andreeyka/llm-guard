@@ -28,21 +28,6 @@ func budgetPolicy(t *testing.T, spec PolicySpec) *Policy {
 	return p
 }
 
-func TestPrivateCopyHonorsPolicyBudget(t *testing.T) {
-	spec := budgetSpec()
-	spec.Mode = RedactMode
-	spec.Budget.ScanBytes = ScalingLimit{Base: 64, HardCap: 64}
-	p := budgetPolicy(t, spec)
-	e, err := New(p, Options{}, Dependencies{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := e.Evaluate(t.Context(), nil, EvaluationRequest{Kind: EvaluatePrivateCopy, PrivateCopy: &PrivateCopyRequest{Document: Document{Format: OpenAIChat, Operation: Generate, Body: []byte(`{"messages":[{"role":"user","content":"` + strings.Repeat("a", 6000) + `"}]}`)}, EndpointID: "openai-chat"}})
-	if result.Fault == nil || result.Fault.Code != CodeWorkBudget || result.PrivateCopy != nil || result.Accepted {
-		t.Fatalf("private copy returned=%v fault=%+v", result.PrivateCopy != nil, result.Fault)
-	}
-}
-
 type cancelReadFS struct {
 	fs.FS
 	cancel context.CancelFunc
@@ -204,26 +189,6 @@ func TestEvaluateExamplesReportsReason(t *testing.T) {
 	}
 }
 
-func TestPrivateCopyKeepsIndependentObserverBudget(t *testing.T) {
-	spec := budgetSpec()
-	data := spec.Builtins.(fstest.MapFS)["probe.yaml"].Data
-	observer := strings.ReplaceAll(strings.ReplaceAll(budgetRule, "budget_probe", "observer_probe"), "enforce", "observe")
-	spec.Builtins.(fstest.MapFS)["probe.yaml"].Data = append(data, []byte("  - "+strings.ReplaceAll(strings.TrimSpace(observer), "\n", "\n    ")+"\n")...)
-	// Each detector reads the eight-byte member name plus its per-field charge.
-	spec.Budget.NewTextBytes = 9
-	ev := evaluation{ctx: t.Context(), primary: budgetPolicy(t, spec)}
-	request := PrivateCopyRequest{Document: Document{Format: OpenAIChat, Operation: Generate, Body: []byte(`{"messages":[]}`)}, EndpointID: "openai-chat"}
-	out, fault := ev.privateCopy(request)
-	if fault != nil || out == nil || out.Contains {
-		t.Fatalf("out=%+v fault=%+v", out, fault)
-	}
-	// Budgets are shared across fields, not reset for each field.
-	request.Document.Body = []byte(`{"a":"bbbb","c":"dddd"}`)
-	if _, fault := ev.privateCopy(request); fault == nil || fault.Code != CodeWorkBudget {
-		t.Fatalf("fault=%+v", fault)
-	}
-}
-
 func TestConsoleLayerMustBeLast(t *testing.T) {
 	for _, names := range [][]string{{catalog.ConsoleFile, "project.yaml"}, {catalog.ConsoleFile, catalog.ConsoleFile}, {"project.yaml", catalog.ConsoleFile}, {"project.yaml"}} {
 		t.Run(strings.Join(names, "+"), func(t *testing.T) {
@@ -266,9 +231,5 @@ func TestEvaluateCasesCheckContextBeforeInput(t *testing.T) {
 	_, _, fault := ev.examples(ExamplesRequest{Cases: []ExampleCase{{}}})
 	if fault == nil || fault.Code != CodeCanceled {
 		t.Errorf("examples fault=%+v", fault)
-	}
-	_, fault = ev.draft(DraftRequest{Draft: p, Cases: []EvaluationCase{{}}})
-	if fault == nil || fault.Code != CodeCanceled {
-		t.Errorf("draft fault=%+v", fault)
 	}
 }

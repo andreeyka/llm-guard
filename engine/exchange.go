@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andreeyka/llm-guard/engine/internal/catalog"
 	"github.com/andreeyka/llm-guard/engine/internal/domain"
 	"github.com/andreeyka/llm-guard/engine/internal/maskcore"
 	"github.com/andreeyka/llm-guard/engine/internal/protocol"
@@ -120,7 +121,6 @@ type RequestAction uint8
 const (
 	Reject           RequestAction = iota // Safe zero: do not forward any bytes.
 	ForwardProtected                      // Forward exactly the returned Body, even when Changed is false.
-	ForwardObserved                       // Explicit ObserveMode only: inspected but unprotected; never an error fallback.
 )
 
 // ResponseAction is deliberately distinct from RequestAction.
@@ -162,8 +162,8 @@ type BeginResult struct {
 	Fault    *Fault
 }
 
-// Begin pins the current policy, the trusted scope and, in mask mode, the
-// current marker key, before the request body is read.
+// Begin pins the current policy, the trusted scope and the current marker key,
+// before the request body is read.
 func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 	refuse := func(f *Fault) BeginResult { return BeginResult{Fault: f} }
 	if !e.ready() || e.closed.Load() {
@@ -190,13 +190,11 @@ func (e *Engine) Begin(ctx context.Context, r BeginRequest) BeginResult {
 	if x.corr.ExchangeID == "" {
 		x.corr.ExchangeID = rand.Text()
 	}
-	if p.mode == MaskMode {
-		km, err := e.deps.Keys.Current(ctx, r.Scope)
-		if err != nil || len(km.Bytes) != 32 {
-			return refuse(fault(CodeKeyUnavailable, StageBegin))
-		}
-		x.key, x.keyID = domain.NewSessionKey([32]byte(km.Bytes)), km.ID
+	km, err := e.deps.Keys.Current(ctx, r.Scope)
+	if err != nil || len(km.Bytes) != 32 {
+		return refuse(fault(CodeKeyUnavailable, StageBegin))
 	}
+	x.key, x.keyID = domain.NewSessionKey([32]byte(km.Bytes)), km.ID
 	x.capture = [4]capturedStage{newStage(p.capture), newStage(p.capture), newStage(p.capture), newStage(p.capture)}
 	e.active.Add(1)
 	return BeginResult{Exchange: x}
@@ -344,8 +342,7 @@ func (x *Exchange) Revision() Revision {
 	return x.p.revision
 }
 
-// RequestResult requires complete coverage and no fault. ForwardObserved requires
-// explicit ObserveMode and does not claim protection; all failures still Reject.
+// RequestResult requires complete coverage and no fault; all failures still Reject.
 type RequestResult struct {
 	Action   RequestAction
 	Body     []byte
@@ -465,7 +462,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	x.meta = meta
 	wf := domain.WireFormat(x.format)
 	// Only a restored operation checks its stream; another one passes as is.
-	if (x.streaming || meta.stream) && p.mode == MaskMode && x.op.restored() {
+	if (x.streaming || meta.stream) && x.op.restored() {
 		doc, err := protocol.PrepareRequestDocument(body)
 		if err != nil {
 			return &Fault{Code: CodeUnsupported, Stage: StageMask, Reason: "invalid_document"}
@@ -478,7 +475,7 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	}
 	turn := maskcore.Turn{ExchangeID: x.corr.ExchangeID, RuleVersion: string(p.revision), Key: x.key, Endpoint: x.endpoint,
 		Masks: p.set.Masks, Protobuf: isProto}
-	if p.mode == MaskMode && meta.parent != "" {
+	if meta.parent != "" {
 		if f := x.loadParent(ctx, &turn); f != nil {
 			return f
 		}
@@ -489,38 +486,25 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 		return fault(CodeInvalidState, StageMask)
 	}
 	turn.Budget = budget
-	cached := x.e.cache != nil && p.mode == MaskMode && x.scope.Backend != ""
+	cached := x.e.cache != nil && x.scope.Backend != ""
 	if cached {
 		turn.Cache = x.e.cache
 		turn.Revision = revisionKey(string(p.revision), x.scope.Tenant, x.scope.Client, x.scope.Backend, x.keyID)
 	}
 	engine := p.set.Engine
-	var out []byte
 	began := time.Now()
-	if p.mode == ObserveMode {
-		hits, shadowed, err := turn.Observe(ctx, engine, wf, body)
-		x.timing.Mask = durationPtr(time.Since(began))
-		if err != nil {
-			return x.budgetFault(coreFault(StageMask, err), budget)
-		}
-		turn.Occurrences, turn.Shadowed = hits, shadowed
-		out = body
-	} else {
-		out, err = turn.Mask(ctx, engine, domain.Mode(p.mode), wf, body)
-		x.timing.Mask = durationPtr(time.Since(began))
-		cacheTiming(&x.timing, turn.CacheUse(), cached)
-		if err != nil {
-			turn.DiscardCache()
-			return x.budgetFault(coreFault(StageMask, err), budget)
-		}
-		// The process cache memoizes deterministic replacements, not exchange
-		// acceptance. Publish now to release pins before observation and host I/O.
-		turn.PublishCache()
+	out, err := turn.Mask(ctx, engine, domain.Mask, wf, body)
+	x.timing.Mask = durationPtr(time.Since(began))
+	cacheTiming(&x.timing, turn.CacheUse(), cached)
+	if err != nil {
+		turn.DiscardCache()
+		return x.budgetFault(coreFault(StageMask, err), budget)
 	}
-	x.coverage = Coverage{Complete: true, FieldsVisited: uint64(turn.Fields), Work: work(budget.Used())}
-	if p.mode != ObserveMode {
-		x.coverage.FieldsProtected = protectedFields(turn.Occurrences)
-	}
+	// The process cache memoizes deterministic replacements, not exchange
+	// acceptance. Publish now to release pins before observation and host I/O.
+	turn.PublishCache()
+	x.coverage = Coverage{Complete: true, FieldsVisited: uint64(turn.Fields),
+		FieldsProtected: protectedFields(turn.Occurrences), Work: work(budget.Used())}
 	if observer := engine.Observer(); observer != nil {
 		began := time.Now()
 		observed, err := turn.ObserveRules(ctx, observer, wf, body, limits)
@@ -546,9 +530,6 @@ func (x *Exchange) mask(ctx context.Context, d Document) *Fault {
 	}
 	x.turn, x.body, x.digest, x.masked = turn, out, sha256.Sum256(out), true
 	x.action = ForwardProtected
-	if p.mode == ObserveMode {
-		x.action = ForwardObserved
-	}
 	// Masking only replaces text with markers: a request located free of
 	// credentials is sent free of them, and needs no second search.
 	// Binary protobuf is measured only so raw binary bytes never enter text capture.
@@ -648,7 +629,7 @@ func (x *Exchange) Digest() [32]byte {
 	return x.digest
 }
 
-// VerificationResult verifies protected/observed payload handoff, not permission
+// VerificationResult verifies protected payload handoff, not permission
 // to bypass admission. Scope, backend binding and executor ownership remain host duties.
 type VerificationResult struct {
 	Verified bool
@@ -839,9 +820,9 @@ func (x *Exchange) respond(ctx context.Context, info ResponseInfo, stage string)
 	return nil
 }
 
-// restores reports whether a response is restored at all: masked generation
-// in mask mode. Other responses carry no markers this exchange issued.
-func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op.restored() }
+// restores reports whether a response is restored at all: Generate and Complete
+// requests carry markers; other responses carry no markers this exchange issued.
+func (x *Exchange) restores() bool { return x.op.restored() }
 
 // Restore processes one buffered response after a successful Mask, exclusively
 // of StartStream. Non-2xx or media types outside JSON/SSE pass upstream unchanged without
@@ -851,8 +832,8 @@ func (x *Exchange) restores() bool { return x.p.mode == MaskMode && x.op.restore
 // refuses; the host must supply actual response metadata, never infer another body.
 // Explicit framing selects JSON or SSE after media admission. Auto sniffs the
 // first significant byte, just like StartStream; buffered SSE is a complete stream.
-// Responses of count_tokens, embed and store, redact and observe exchanges
-// carry nothing to restore and are delivered unchanged.
+// Responses of count_tokens, embed and store carry nothing to restore and are
+// delivered unchanged.
 func (x *Exchange) Restore(ctx context.Context, info ResponseInfo, body []byte) ResponseResult {
 	if !x.usable() {
 		return ResponseResult{Fault: fault(CodeUnavailable, StageRestore)}
@@ -1064,7 +1045,7 @@ func (x *Exchange) publish(ctx context.Context, d Delivery) (string, *Fault) {
 	r := x.resp
 	store := x.e.deps.State
 	if d.Outcome != DeliverySucceeded || !r.delivered || r.partial || r.completedID == "" || x.terminal != nil ||
-		store == nil || x.scope.Backend == "" || x.p.mode != MaskMode {
+		store == nil || x.scope.Backend == "" {
 		return "", nil
 	}
 	var err error
@@ -1133,10 +1114,19 @@ func (x *Exchange) event(ctx context.Context, kind, stage string, responseHits [
 	p := x.p
 	cp := p.capture
 	values := cp.Mode == CaptureOriginals && cp.IncludeFindingValues
-	ev := Event{Schema: EventSchema, InstanceID: x.e.instance, Correlation: x.corr, Revision: p.revision, Mode: p.mode,
+	var redacted uint64
+	if p.set != nil {
+		for _, o := range x.turn.Occurrences {
+			if o.Direction == "request" && !o.Observed && p.set.Masks.Mode(o.RuleID) == catalog.MaskRedact {
+				redacted++
+			}
+		}
+	}
+	ev := Event{Schema: EventSchema, InstanceID: x.e.instance, Correlation: x.corr, Revision: p.revision,
 		RequestAction: x.action, At: x.e.deps.Clock(), Kind: kind, Stage: stage, Reason: x.reason, Coverage: x.coverage,
-		Timing: cloneTiming(x.timing), RequestFindings: uint64(len(x.turn.Occurrences)), ObservedFindings: uint64(len(x.turn.Observed)),
-		ResponseFindings: uint64(len(x.resp.hits)), Delivery: d, Partial: x.resp.partial}
+		Timing: cloneTiming(x.timing), RequestFindings: uint64(len(x.turn.Occurrences)), RedactedFindings: redacted,
+		ObservedFindings: uint64(len(x.turn.Observed)), ResponseFindings: uint64(len(x.resp.hits)),
+		Delivery: d, Partial: x.resp.partial}
 	if confirmed {
 		ev.ConfirmationKnown, ev.ConfirmedThrough = true, d.WrittenBytes
 	}
@@ -1149,11 +1139,6 @@ func (x *Exchange) event(ctx context.Context, kind, stage string, responseHits [
 				break
 			}
 			f := finding(o, p.revision, values)
-			if p.mode == ObserveMode && o.Direction == "request" && !o.Observed {
-				// The forwarded body is the input: a proposed replacement
-				// has no place in it, so its output span is the source.
-				f.Output = f.Source
-			}
 			x.fingerprint(ctx, &f, o)
 			ev.Findings = append(ev.Findings, f)
 		}

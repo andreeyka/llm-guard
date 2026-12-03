@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/andreeyka/llm-guard/engine"
+	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
 // TestConformance is the implementation acceptance table of the contract:
@@ -46,7 +48,7 @@ func TestConformance(t *testing.T) {
 		{"provider_retains", "ProviderRetains publishes a store:false response, without it nothing is published; Completion names what was published", providerRetains},
 		{"provider_credentials", "A provider credential reaches the provider as sent, never a captured body or finding; block refuses it", providerCredentials},
 		{"transport_continues", "Continues names the parent of a body without one; the body's own parent takes precedence", transportContinues},
-		{"policy_pinning", "Reload affects later Begin only, including mode/style/budget/capture", policyPinning},
+		{"policy_pinning", "Reload affects later Begin only, including rule mode/style/budget/capture", policyPinning},
 		{"coverage_unknown_fields", "Unknown potentially model-visible fields never get false Complete", coverageUnknownFields},
 		{"observe_best_effort", "Observe exhaustion is counted without discarding completed masking", observeBestEffort},
 		{"context_deadline", "Canceled/deadline contexts refuse at checkpoints and cleanup stays bounded", contextDeadline},
@@ -55,8 +57,6 @@ func TestConformance(t *testing.T) {
 		{"audit_required", "Durable sink failure aborts/rejects and is not reported as successful delivery", auditRequired},
 		{"evaluate_replay", "Compare two compiled policies over identical contextual fields", evaluateReplay},
 		{"evaluate_examples", "Evaluate positive/negative examples without recompiling the full catalog", evaluateExamples},
-		{"evaluate_draft", "Compare current and draft/alone rules over corpus without changing live policy", evaluateDraft},
-		{"evaluate_private_copy", "Scan all member names/values including metadata, exempt issued aliases; faults are not clean", evaluatePrivateCopy},
 		{"evaluate_editor", "Validate/expand patterns and expose named template/macro metadata", evaluateEditor},
 		{"evaluate_no_side_effects", "No portal operation publishes/renews history or leaks uncaptured values", evaluateNoSideEffects},
 		{"zero_and_unknown_actions", "Host refuses zero/unknown actions and any fault without forwarding input", zeroAndUnknownActions},
@@ -64,9 +64,9 @@ func TestConformance(t *testing.T) {
 		{"response_passthrough_exact", "Non-2xx/non-JSON and provider error/refusal return exact upstream bytes; rollback never duplicates emitted prefixes", responsePassthroughExact},
 		{"response_passthrough_fault", "Only PassUpstream permits diagnostic Fault and output; cancellation/audit failure still Abort", responsePassthroughFault},
 		{"deferred_backend", "Parentless Mask may precede binding; parent requires backend; different credential retry refuses", deferredBackend},
-		{"observe_action", "Observe success is ForwardObserved, FieldsProtected=0; any failure Rejects", observeAction},
+		{"observe_action", "Observe-only rules succeed with ForwardProtected, FieldsProtected=0; any failure Rejects", observeAction},
 		{"coverage_configuration", "Provider fixtures tolerate extra scalar config, but unknown model-visible item types are uncovered", coverageConfiguration},
-		{"evaluate_document_walker", "Replay/examples/backtest internally walk Document with Endpoint/Path/Key/Structure, including numeric structures and observer rules", evaluateDocumentWalker},
+		{"evaluate_document_walker", "Replay/examples internally walk Document with Endpoint/Path/Key/Structure, including numeric structures and observer rules", evaluateDocumentWalker},
 		{"evaluate_hit_snippet", "Hit snippet expands decoded context without foreign findings and enforces capture policy", evaluateHitSnippet},
 		{"evaluate_full_editor", "Rule YAML flags/macros validate; capture names and all editor registries are returned", evaluateFullEditor},
 		{"written_findings", "Known engine-output byte offset filters only fully delivered restorations; unknown remains unknown", writtenFindings},
@@ -74,7 +74,7 @@ func TestConformance(t *testing.T) {
 		{"verify_handoff", "Verify rejects mutation/format/operation mismatch without remasking", verifyHandoff},
 		{"invalid_framing", "Zero FramingInvalid refuses; Auto requires explicit opt-in", invalidFraming},
 		{"key_length", "Begin refuses marker material not exactly 32 bytes", keyLength},
-		{"field_sample_context", "Draft/examples scan raw text with literal EndpointID/Path/Key, without synthetic protocol JSON", fieldSampleContext},
+		{"field_sample_context", "Examples scan raw text with literal EndpointID/Path/Key, without synthetic protocol JSON", fieldSampleContext},
 		{"field_sample_selector_only", "Explicit legacy mode bypasses contextual scopes but keeps selector/checks/budget; contextual input cannot silently choose it", fieldSampleSelectorOnly},
 		{"field_sample_union", "Reject Document plus Sample and conflicting outer context; a nonnil empty-text Sample is valid", fieldSampleUnion},
 		{"fingerprint_before_redaction", "Metadata/redacted findings get host-keyed fingerprints before originals are removed; sink never receives forbidden originals", fingerprintBeforeRedaction},
@@ -86,8 +86,8 @@ func TestConformance(t *testing.T) {
 		{"control_policy_revision", "Control exposes only the source snapshot bound to the successfully compiled policy revision, never a failed reload candidate", controlPolicyRevision},
 		{"json_array_document", "WireFormatJSON masks top-level JSON arrays in store operations while refusing primitives and refusing arrays for LLM formats", jsonArrayDocument},
 	}
-	if len(cases) != 64 {
-		t.Fatalf("conformance table has %d scenarios, want 64", len(cases))
+	if len(cases) != 62 {
+		t.Fatalf("conformance table has %d scenarios, want 62", len(cases))
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -718,7 +718,7 @@ func policyPinning(t *testing.T) {
 	w := newWorld(t)
 	pinned := w.begin(engine.OpenAIChat, false)
 	spec := w.spec
-	spec.Mode = engine.RedactMode
+	spec.Layers = []engine.Layer{allRulesLayer(t, "mask: {mode: redact}")}
 	spec.Budget.Candidates = engine.ScalingLimit{Base: 1, HardCap: 1}
 	redact := compile(t, spec)
 	if err := w.eng.Reload(bg, redact); err != nil {
@@ -974,64 +974,6 @@ func evaluateExamples(t *testing.T) {
 	}
 }
 
-func evaluateDraft(t *testing.T) {
-	w := newWorld(t)
-	alone := compile(t, engine.PolicySpec{Builtins: mapFS(map[string]string{"draft.yaml": inventoryRule}), Budget: engine.DefaultBudget()})
-	before := w.eng.Status().Revision
-	res := evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateDraft, Draft: &engine.DraftRequest{Draft: alone, Cases: []engine.EvaluationCase{
-		{ID: "flow-1", Document: doc(engine.OpenAIChat, chatRequest("INV-7 for "+email, false)), EndpointID: "openai-chat"},
-		{ID: "sample", Sample: &engine.FieldSample{Text: "INV-8", Mode: engine.SelectorOnlySample}},
-	}}})
-	d := res.Draft
-	if len(d) != 2 || d[0].ID != "flow-1" {
-		t.Fatalf("draft: %+v", d)
-	}
-	has := func(fs []engine.FieldEvaluation, rule string) bool {
-		for _, f := range fs {
-			for _, g := range f.Findings {
-				if g.RuleID == rule {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if !has(d[0].Draft, "inventory") || has(d[0].Draft, "email") || !has(d[0].Current, "email") || has(d[0].Current, "inventory") || !has(d[1].Draft, "inventory") {
-		t.Fatalf("draft comparison wrong: %+v", d)
-	}
-	if w.eng.Status().Revision != before {
-		t.Fatal("evaluation changed the live policy")
-	}
-}
-
-func evaluatePrivateCopy(t *testing.T) {
-	w := newWorld(t)
-	pc := func(body string, snap engine.StateSnapshot, only bool) *engine.PrivateCopyResult {
-		return evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{
-			Document: doc(engine.OpenAIChat, body), EndpointID: "openai-chat", Snapshot: snap, ContainsOnly: only}}).PrivateCopy
-	}
-	meta := `{"model":"m","metadata":{"owner":"` + email + `"},"messages":[{"role":"user","content":"hi"}]}`
-	if r := pc(meta, engine.StateSnapshot{}, false); !r.Contains || r.Body.Available || r.Body.Body != nil {
-		t.Fatalf("metadata value missed: %+v", r)
-	}
-	clean := chatRequest("hello there", false)
-	if r := pc(clean, engine.StateSnapshot{}, false); r.Contains || !r.Body.Available || string(r.Body.Body) != clean {
-		t.Fatalf("clean body: %+v", r)
-	}
-	if r := pc(clean, engine.StateSnapshot{}, true); r.Body.Body != nil {
-		t.Fatal("contains-only copied the body")
-	}
-	alias := engine.StateSnapshot{Pairs: []engine.ReplacementPair{{Marker: "Ivan Petrov", Original: "Real Name", AliasType: "person_name", Group: "Ivan Petrov"}}}
-	if r := pc(chatRequest("hello Ivan Petrov", false), alias, true); r.Contains {
-		t.Fatal("issued alias counted as sensitive")
-	}
-	bad := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{
-		Document: doc(engine.OpenAIChat, `{"broken`), EndpointID: "openai-chat"}})
-	if bad.Accepted || bad.Fault == nil || bad.PrivateCopy != nil {
-		t.Fatal("parse failure reported clean")
-	}
-}
-
 func evaluateEditor(t *testing.T) {
 	w := newWorld(t)
 	res := evaluate(t, w, nil, engine.EvaluationRequest{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{
@@ -1064,20 +1006,27 @@ func evaluateNoSideEffects(t *testing.T) {
 	for _, r := range []engine.EvaluationRequest{
 		{Kind: engine.EvaluateReplay, Replay: &engine.ReplayRequest{Against: w.pol, Document: doc(engine.OpenAIResponses, body), EndpointID: "x", IncludeObserve: true}},
 		{Kind: engine.EvaluateExamples, Examples: &engine.ExamplesRequest{Cases: []engine.ExampleCase{{Document: doc(engine.OpenAIResponses, body), EndpointID: "x"}}}},
-		{Kind: engine.EvaluateDraft, Draft: &engine.DraftRequest{Draft: w.pol, Cases: []engine.EvaluationCase{{Document: doc(engine.OpenAIResponses, body), EndpointID: "x"}}}},
-		{Kind: engine.EvaluatePrivateCopy, PrivateCopy: &engine.PrivateCopyRequest{Document: doc(engine.OpenAIResponses, body), EndpointID: "x"}},
 		{Kind: engine.EvaluateEditor, Editor: &engine.EditorRequest{IncludeRegistries: true}},
 	} {
 		res := evaluate(t, w, nil, r)
-		for _, f := range res.Draft {
-			for _, fe := range f.Current {
-				if fe.Field.Text != "" {
-					t.Fatal("uncaptured text returned")
-				}
-				for _, g := range fe.Findings {
-					if g.Original != "" {
-						t.Fatal("uncaptured value returned")
+		if res.Replay != nil {
+			for _, fs := range [][]engine.FieldEvaluation{res.Replay.Current, res.Replay.Against} {
+				for _, fe := range fs {
+					if fe.Field.Text != "" {
+						t.Fatal("uncaptured text returned")
 					}
+					for _, g := range fe.Findings {
+						if g.Original != "" {
+							t.Fatal("uncaptured value returned")
+						}
+					}
+				}
+			}
+		}
+		for _, ex := range res.Examples {
+			for _, g := range ex.Findings {
+				if g.Original != "" {
+					t.Fatal("uncaptured value returned")
 				}
 			}
 		}
@@ -1140,7 +1089,7 @@ func zeroAndUnknownActions(t *testing.T) {
 
 func concurrentEngine(t *testing.T) {
 	w := newWorld(t)
-	other := compile(t, engine.PolicySpec{Budget: engine.DefaultBudget(), Mode: engine.RedactMode})
+	other := compile(t, engine.PolicySpec{Budget: engine.DefaultBudget(), Layers: []engine.Layer{allRulesLayer(t, "mask: {mode: redact}")}})
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
@@ -1292,21 +1241,46 @@ func deferredBackend(t *testing.T) {
 	}
 }
 
+func allRulesLayer(t *testing.T, patch string) engine.Layer {
+	t.Helper()
+	cat, err := rules.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("version: 4\nrules:\n")
+	for _, r := range cat.Rules {
+		if r.Action == rules.Disabled {
+			continue
+		}
+		fmt.Fprintf(&b, "  - {id: %s, override: true, %s}\n", r.ID, patch)
+	}
+	return engine.Layer{Name: "override-all.yaml", YAML: []byte(b.String())}
+}
+
 func observeAction(t *testing.T) {
-	w := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Mode = engine.ObserveMode }), withDeps(func(d *engine.Dependencies) { d.Keys = nil }))
+	obsLayer := allRulesLayer(t, "action: observe")
+	w := newWorld(t, withSpec(func(s *engine.PolicySpec) {
+		s.Layers = []engine.Layer{obsLayer}
+	}))
+	if _, err := engine.New(w.pol, engine.Options{}, engine.Dependencies{}); err == nil {
+		t.Fatal("engine without key provider accepted")
+	}
 	x := w.begin(engine.OpenAIChat, false)
 	body := chatRequest(email, false)
-	r := x.Mask(bg, doc(engine.OpenAIChat, body))
-	if r.Action != engine.ForwardObserved || r.Fault != nil || r.Coverage.FieldsProtected != 0 || !r.Coverage.Complete || string(r.Body) != body || r.Changed {
-		t.Fatalf("observe: %+v", r)
+	res := x.Mask(bg, doc(engine.OpenAIChat, body))
+	if res.Action != engine.ForwardProtected || res.Fault != nil || res.Coverage.FieldsProtected != 0 || !res.Coverage.Complete || string(res.Body) != body || res.Changed {
+		t.Fatalf("observe: %+v", res)
 	}
 	ev := w.sink.last(t, engine.EventRequest)
-	if ev.Mode != engine.ObserveMode || ev.RequestAction != engine.ForwardObserved || ev.RequestFindings == 0 {
+	if ev.RequestAction != engine.ForwardProtected || ev.RequestFindings != 0 || ev.ObservedFindings == 0 {
 		t.Fatalf("observe event: %+v", ev)
 	}
-	y := w.begin(engine.OpenAIChat, false)
-	if r := y.Mask(bg, doc(engine.OpenAIChat, `{"messages":[{"role":"user","content":[{"type":"mystery"}]}]}`)); r.Action != engine.Reject {
-		t.Fatal("observe failure forwarded")
+	for _, bad := range []string{`{"messages":[{"role":"user","content":[{"type":"mystery"}]}]}`, `{"broken`} {
+		y := w.begin(engine.OpenAIChat, false)
+		if r := y.Mask(bg, doc(engine.OpenAIChat, bad)); r.Action != engine.Reject {
+			t.Fatalf("observe failure forwarded for %q: %+v", bad, r)
+		}
 	}
 }
 
@@ -1446,6 +1420,38 @@ func shadowedTotals(t *testing.T) {
 	ev := w.sink.last(t, engine.EventRequest)
 	if len(ev.Shadowed) != 1 || ev.Shadowed[0].Count != 3 || !ev.ShadowedTruncated || ev.RequestFindings != 3 || len(ev.Findings) != 1 || !ev.Capture.FindingsTruncated {
 		t.Fatalf("shadowed %+v truncated=%v findings %d/%d", ev.Shadowed, ev.ShadowedTruncated, len(ev.Findings), ev.RequestFindings)
+	}
+
+	redactOnly := inventoryRule + "    mask: {mode: redact}\n"
+	wr := newWorld(t, withSpec(func(s *engine.PolicySpec) {
+		s.Builtins = mapFS(map[string]string{"r.yaml": redactOnly})
+		s.Capture = engine.CapturePolicy{Mode: engine.CaptureMetadata, MaxFindings: 0}
+	}))
+	xr := wr.begin(engine.OpenAIChat, false)
+	res := xr.Mask(bg, doc(engine.OpenAIChat, chatRequest("INV-1 INV-2", false)))
+	if res.Action != engine.ForwardProtected || res.Fault != nil || !res.Changed || !res.Coverage.Complete {
+		t.Fatalf("redact metadata mask: %+v", res)
+	}
+	evR := wr.sink.last(t, engine.EventRequest)
+	if evR.RequestFindings == 0 || evR.RedactedFindings != evR.RequestFindings || len(evR.Findings) != 0 || !evR.Capture.FindingsTruncated {
+		t.Fatalf("redact metadata event: req=%d redacted=%d findings=%d cap=%+v", evR.RequestFindings, evR.RedactedFindings, len(evR.Findings), evR.Capture)
+	}
+
+	mixed := redactOnly +
+		"  - id: tok\n    category: PII\n    action: enforce\n    pattern: 'TOK-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n" +
+		"  - id: obs\n    category: PII\n    action: observe\n    pattern: 'OBS-[0-9]+'\n    layout: {value: $match, parts: [{hide: {capture: $value, type: asset_id}}]}\n"
+	wm := newWorld(t, withSpec(func(s *engine.PolicySpec) {
+		s.Builtins = mapFS(map[string]string{"m.yaml": mixed})
+		s.Capture = engine.CapturePolicy{Mode: engine.CaptureMetadata, MaxFindings: 0}
+	}))
+	xm := wm.begin(engine.OpenAIChat, false)
+	resM := xm.Mask(bg, doc(engine.OpenAIChat, chatRequest("INV-1 TOK-2 OBS-3", false)))
+	if resM.Action != engine.ForwardProtected || resM.Fault != nil {
+		t.Fatalf("mixed metadata mask: %+v", resM)
+	}
+	evM := wm.sink.last(t, engine.EventRequest)
+	if evM.RequestFindings != 2 || evM.RedactedFindings != 1 || evM.ObservedFindings != 1 {
+		t.Fatalf("mixed metadata event: req=%d redacted=%d observed=%d", evM.RequestFindings, evM.RedactedFindings, evM.ObservedFindings)
 	}
 }
 
@@ -1804,7 +1810,7 @@ func providerCredentials(t *testing.T) {
 func jsonArrayDocument(t *testing.T) {
 	body := `[{"message":"mail ` + email + `","tags":["` + email + `"]}]`
 
-	// MaskMode: masks strings in array, returns valid JSON array, response passes through unrestored.
+	// Default masking: masks strings in array, returns valid JSON array, response passes through unrestored.
 	w := newWorld(t)
 	br := w.eng.Begin(bg, engine.BeginRequest{
 		Scope:      engine.Scope{Tenant: "t", Client: "c"},
@@ -1848,18 +1854,25 @@ func jsonArrayDocument(t *testing.T) {
 	}
 	emptyEx.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
 
-	// RedactMode & ObserveMode.
-	for _, mode := range []engine.Mode{engine.RedactMode, engine.ObserveMode} {
-		wm := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Mode = mode }))
+	// Per-rule redact & observe layers.
+	for _, tc := range []struct {
+		name  string
+		layer engine.Layer
+	}{
+		{"redact", allRulesLayer(t, "mask: {mode: redact}")},
+		{"observe", allRulesLayer(t, "action: observe")},
+	} {
+		wm := newWorld(t, withSpec(func(s *engine.PolicySpec) { s.Layers = []engine.Layer{tc.layer} }))
 		ex := wm.eng.Begin(bg, engine.BeginRequest{Scope: engine.Scope{Tenant: "t", Client: "c"}, Format: engine.JSON, Operation: engine.Store, EndpointID: "datadog-logs"}).Exchange
 		r := ex.Mask(bg, engine.Document{Format: engine.JSON, Operation: engine.Store, Body: []byte(body)})
-		if mode == engine.RedactMode {
-			if r.Fault != nil || r.Action != engine.ForwardProtected || !r.Changed || strings.Contains(string(r.Body), email) {
-				t.Fatalf("redact array: %+v (%s)", r, r.Body)
+		evM := wm.sink.last(t, engine.EventRequest)
+		if tc.name == "redact" {
+			if r.Fault != nil || r.Action != engine.ForwardProtected || !r.Changed || strings.Contains(string(r.Body), email) || evM.RedactedFindings == 0 {
+				t.Fatalf("redact array: %+v (%s) ev=%+v", r, r.Body, evM)
 			}
 		} else {
-			if r.Fault != nil || r.Action != engine.ForwardObserved || r.Changed || r.Coverage.FieldsProtected != 0 {
-				t.Fatalf("observe array: %+v", r)
+			if r.Fault != nil || r.Action != engine.ForwardProtected || r.Changed || r.Coverage.FieldsProtected != 0 || evM.RequestFindings != 0 || evM.ObservedFindings == 0 {
+				t.Fatalf("observe array: %+v ev=%+v", r, evM)
 			}
 		}
 		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliverySucceeded, StatusCode: 200})
@@ -1875,7 +1888,7 @@ func jsonArrayDocument(t *testing.T) {
 		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected})
 	}
 
-	// Top-level arrays are refused for all LLM formats and for EvaluatePrivateCopy.
+	// Top-level arrays are refused for all LLM formats.
 	for _, format := range []engine.Format{engine.OpenAIChat, engine.OpenAIResponses, engine.Claude, engine.Gemini} {
 		ex := w.begin(format, false)
 		r := ex.Mask(bg, doc(format, `[{"role":"user","content":"hi"}]`))
@@ -1883,15 +1896,5 @@ func jsonArrayDocument(t *testing.T) {
 			t.Fatalf("LLM format %s accepted array: %+v", format, r)
 		}
 		ex.Finish(bg, engine.Delivery{Outcome: engine.DeliveryRejected})
-	}
-	pc := w.eng.Evaluate(bg, nil, engine.EvaluationRequest{
-		Kind: engine.EvaluatePrivateCopy,
-		PrivateCopy: &engine.PrivateCopyRequest{
-			Document:   engine.Document{Format: engine.OpenAIChat, Operation: engine.Generate, Body: []byte(`["hi"]`)},
-			EndpointID: "openai-chat",
-		},
-	})
-	if pc.Fault == nil || pc.Fault.Code != engine.CodeUnsupported {
-		t.Fatalf("EvaluatePrivateCopy(openai-chat, array): %+v", pc)
 	}
 }

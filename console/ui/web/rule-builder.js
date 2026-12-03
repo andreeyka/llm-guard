@@ -2,8 +2,8 @@
 // and conflict inspector. Rules are composed from recipes; the server compiles
 // them to RE2 and validates examples. There is no raw YAML anywhere.
 import { useEffect, useRef, useState } from './vendor/preact-htm.js'
-import { html, href, apiGet, apiMutate, useApi, useMutation, useDebounced, can, Chips, Field, Segmented, ReasonField, ErrorNotice, Notice, Loading,
-  opts, uniqueOpts, slug, formatCount, actionTitles, categoryLabels, maskLabels, maskTitles } from './lib.js'
+import { html, href, apiGet, apiMutate, useApi, useMutation, useDebounced, can, Chips, Field, Segmented, ErrorNotice, Notice, Loading,
+  opts, uniqueOpts, slug, formatCount, actionLabels, actionTitles, categoryLabels, maskLabels, maskTitles } from './lib.js'
 import { Highlighted, conflictText, conflictDetail } from './playground.js'
 
 const recipes = [
@@ -199,7 +199,6 @@ export function RuleBuilder({ query }) {
   const [ctx, setCtx] = useState({ endpoint_id: query.get('endpoint') || '', path: query.get('path') || '', key: '' })
   const [result, setResult] = useState(null)
   const [pending, setPending] = useState(false)
-  const [reason, setReason] = useState('')
   const [saved, setSaved] = useState('')
   const [showPattern, setShowPattern] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -250,20 +249,20 @@ export function RuleBuilder({ query }) {
     setSaved('')
     setTouched(true)
     try {
-      await m.run('builder.save', { rule: wired, reason })
+      await m.run('builder.save', { rule: wired })
       setSaved(wired.id)
       if (!editID) location.hash = href(['rules', 'builder'], { id: wired.id })
     } catch { /* shown */ }
   }
-  const remove = async () => { try { await m.run('builder.delete', { id: editID, reason }, { id: editID }); location.hash = href(['rules'], { custom: '1' }) } catch { /* shown */ } }
+  const remove = async () => { try { await m.run('builder.delete', { id: editID }, { id: editID }); location.hash = href(['rules']) } catch { /* shown */ } }
   const exampleList = (k, want, label) => html`<div class="examples-col"><h3>${label}</h3>
     ${(rule.recipe.examples[k] || []).map((text, i) => { const r = exResult(text, want); return html`<div class="example-row" key=${i}>
       <span class=${'ex-badge ' + (!r ? 'idle' : r.passed ? 'ok' : 'bad')} title=${r && !r.passed ? 'Сработали: ' + ((r.got_rules || []).join(', ') || 'ничего') : ''}>${!r ? '…' : r.passed ? '✓' : '✗'}</span>
       <input class="mono" type="text" value=${text} onInput=${e => { const n = [...rule.recipe.examples[k]]; n[i] = e.currentTarget.value; setEx(k, n) }}/>
-      <button type="button" class="icon" aria-label="В Playground" title="Подставить в Playground" onClick=${() => setSample(text)}>↗</button>
+      <button type="button" class="icon" aria-label="В «Проверку»" title="Подставить в «Проверку»" onClick=${() => setSample(text)}>↗</button>
       <button type="button" class="icon" aria-label="Удалить" onClick=${() => setEx(k, rule.recipe.examples[k].filter((_, j) => j !== i))}>×</button></div>` })}
     <div class="row-actions"><button type="button" class="btn small" onClick=${() => setEx(k, [...(rule.recipe.examples[k] || []), ''])}>+ Пример</button>
-      ${sample && html`<button type="button" class="btn small" onClick=${() => setEx(k, [...(rule.recipe.examples[k] || []), sample.slice(0, 500)])}>+ Из Playground</button>`}</div>
+      ${sample && html`<button type="button" class="btn small" onClick=${() => setEx(k, [...(rule.recipe.examples[k] || []), sample.slice(0, 500)])}>+ Из «Проверки»</button>`}</div>
   </div>`
   return html`<section class="page full builder-page">
     <header class="page-head"><div><a class="back" href="#/rules">← Правила</a>
@@ -288,7 +287,7 @@ export function RuleBuilder({ query }) {
               <${Segmented} small labelledBy="builder-tier" value=${rule.tier} onChange=${v => set('tier', v)}
                 options=${(md.tiers ? uniqueOpts(md.tiers) : opts(['vendor', 'contextual', 'generic'])).map(t => [t.id, t.id, '', t.hint])}/><//>
             <${Field} label="Действие" group labelId="builder-action"><${Segmented} small labelledBy="builder-action" value=${rule.action} onChange=${v => set('action', v)}
-              options=${[['enforce', 'Enforce', 'mask'], ['observe', 'Observe', 'observe'], ['disabled', 'Off']].map(([v, l, t]) => [v, l, t, actionTitles[v]])}/><//>
+              options=${[['enforce', actionLabels.enforce, 'enforce'], ['observe', actionLabels.observe, 'observe'], ['disabled', actionLabels.disabled]].map(([v, l, t]) => [v, l, t, actionTitles[v]])}/><//>
             <${Field} label="Описание" wide><input type="text" value=${rule.description} onInput=${e => set('description', e.currentTarget.value)}/><//>
             <${Field} label="Теги" wide><${Chips} value=${rule.tags} onChange=${v => set('tags', v)}/><//>
           </div>
@@ -307,9 +306,9 @@ export function RuleBuilder({ query }) {
             <${Field} label="Тип сущности" error=${errs(errors, 'recipe.entity_type')}>
               <select value=${rule.recipe.entity_type} onChange=${e => setRec('entity_type', e.currentTarget.value)}>
                 <option value="">— по категории —</option>${entityTypes.map(t => html`<option value=${t.id}>${t.label}</option>`)}</select><//>
-            <${Field} label="Маскирование" group labelId="builder-mask" hint=${maskTitles[maskMode] + '. Alias недоступен: у своих правил нет пула или генератора псевдонимов'}>
+            <${Field} label="Способ замены" group labelId="builder-mask" hint=${maskTitles[maskMode] + '. «Псевдоним» недоступен: у своих правил нет пула или генератора псевдонимов'}>
               <${Segmented} small labelledBy="builder-mask" value=${maskMode} onChange=${v => set('mask_mode', v === 'token' ? '' : v)}
-                options=${[['token', maskLabels.token, '', maskTitles.token], ['redact', maskLabels.redact, '', maskTitles.redact]]}/><//>
+                options=${[['token', maskLabels.token, 'mask', maskTitles.token], ['redact', maskLabels.redact, 'redact', maskTitles.redact]]}/><//>
             <div class="field mask-preview"><span class="field-label">Как будет замаскировано</span>
               <div><span class="ph">${firstFinding?.mask || (maskMode === 'redact' ? `[${sampleType.toUpperCase()}]` : `[dlp:${sampleType}:a1B2c3]`)}</span></div></div>
             <${Field} label="Граница"><select value=${rule.recipe.boundary} onChange=${e => setRec('boundary', e.currentTarget.value)}>
@@ -339,7 +338,6 @@ export function RuleBuilder({ query }) {
         <div class="savebar sticky-bottom" role="region" aria-label="Сохранение правила">
           ${errors.length > 0 && html`<ul class="error-list">${errors.map((e, i) => html`<li key=${i}>${e.field && html`<code>${e.field}</code> `}${e.message}</li>`)}</ul>`}
           ${failing.length > 0 && html`<span class="danger-text small">Не проходят примеры: ${failing.length}</span>`}
-          <${ReasonField} value=${reason} onChange=${setReason}/>
           <button type="button" class="btn primary" disabled=${blocked || m.busy || !can('builder.save')} onClick=${save}>${m.busy ? 'Сохранение…' : editID ? 'Сохранить правило' : 'Создать правило'}</button>
           <${ErrorNotice} error=${m.error}/>
           ${saved && html`<${Notice} tone="ok">Правило <a href=${href(['rules', saved])}><code>${saved}</code></a> сохранено и применено.<//>`}

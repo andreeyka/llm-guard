@@ -9,36 +9,24 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
-func overrideView(m map[string]policystore.ActionOverride, key string) *console.ActionOverrideView {
-	ov, ok := m[key]
-	if !ok {
-		return nil
-	}
-	return &console.ActionOverrideView{Action: ov.Action, ExpiresAt: ov.ExpiresAt, RestoreAction: ov.RestoreAction}
-}
-
 // Catalog is the grouped rule catalog of the current bundle. hits are the
 // journal counts by rule (nil without a journal).
 func (c *Controller) Catalog(hits map[string]int64) console.RulesCatalog {
 	b := c.Current()
 	m := b.CatalogMeta
-	out := console.RulesCatalog{Revision: b.Revision, CompiledRevision: string(b.DefaultPolicy.Revision()),
+	out := console.RulesCatalog{Version: b.Version, CompiledRevision: string(b.DefaultPolicy.Revision()),
 		Groups: []console.CatalogGroup{}, Rules: []console.CatalogRule{}}
 	groupIndex := map[string]int{}
-	res := newResolver(b.Policy, b.ruleSets, profileByID(b.Policy, b.Policy.ActiveProfileID), nil)
+	res := newResolver(b.Policy, b.ruleSets)
 	for _, g := range m.Groups {
 		def := g.DefaultAction
 		if def == "" {
 			def = policystore.ActionEnforce
 		}
-		eff := res.groupCap(g.ID, g.RuleSetID)
-		if eff == "" {
-			eff = policystore.ActionEnforce
-		}
 		groupIndex[g.ID] = len(out.Groups)
 		out.Groups = append(out.Groups, console.CatalogGroup{ID: g.ID, Title: g.Title, Description: g.Description, Category: g.Category,
-			RuleSetID: g.RuleSetID, DefaultAction: def, EffectiveAction: eff, Override: overrideView(b.Policy.GroupOverrides, g.ID),
-			MaskMode: res.groupMask(g.ID, g.RuleSetID), MaskOverride: maskOverrideView(b.Policy.GroupMasks, g.ID)})
+			RuleSetID: g.RuleSetID, DefaultAction: def, EffectiveAction: res.groupEffectiveAction(g.ID, g.RuleSetID), Override: res.groupOverride[g.ID],
+			MaskMode: res.groupEffectiveMask(g.ID, g.RuleSetID), MaskOverride: res.groupMask[g.ID]})
 	}
 	for _, r := range m.Rules {
 		out.Rules = append(out.Rules, catalogRule(b.Policy, r, hits[r.ID]))
@@ -106,23 +94,21 @@ func (c *Controller) BuilderMeta(ctx context.Context) (console.BuilderMeta, erro
 
 // Status is what the health status reports about the policy.
 type Status struct {
-	Revision          int64
-	CompiledRevision  string
-	Mode              string
-	ActiveProfileID   string
-	ActiveProfileName string
-	UpdatesAvailable  int
-	Host              HostCapabilities
-	LastError         string
+	Version          int64
+	CompiledRevision string
+	UpdatesAvailable int
+	Host             HostCapabilities
+	LastError        string
 }
 
 // Status summarizes the current bundle for the health status.
 func (c *Controller) Status() Status {
 	b := c.Current()
-	s := Status{Revision: b.Revision, CompiledRevision: string(b.DefaultPolicy.Revision()), Mode: b.Mode,
-		ActiveProfileID: b.Policy.ActiveProfileID, UpdatesAvailable: c.UpdatesAvailable(), Host: c.cfg.Host, LastError: c.LastError()}
-	if p := profileByID(b.Policy, b.Policy.ActiveProfileID); p != nil {
-		s.ActiveProfileName = p.Name
+	return Status{
+		Version:          b.Version,
+		CompiledRevision: string(b.DefaultPolicy.Revision()),
+		UpdatesAvailable: c.UpdatesAvailable(),
+		Host:             c.cfg.Host,
+		LastError:        c.LastError(),
 	}
-	return s
 }

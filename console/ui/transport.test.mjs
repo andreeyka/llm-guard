@@ -9,7 +9,7 @@ globalThis.window = globalThis
 globalThis.parent = globalThis
 globalThis.dispatchEvent = () => {}
 const transportModule = await import('./web/transport.js')
-const { login, forget, apiGet, apiMutate, ApiError, routes, setReveal, currentPolicyRevision } = transportModule
+const { login, forget, apiGet, apiMutate, ApiError, routes, setReveal, currentPolicyVersion, embedded } = transportModule
 
 function fakeServer(handler) {
   const calls = []
@@ -21,45 +21,73 @@ function fakeServer(handler) {
   }
   return calls
 }
-const caps = { scopes: ['read', 'reveal', 'edit'], operations: ['policy.get', 'policy.profile_activate', 'builder.preview'] }
+const caps = { scopes: ['read', 'reveal', 'edit'], operations: ['policy.get', 'policy.security_set', 'rules.group_action', 'builder.preview'] }
+const removedOps = [
+  'policy.profile_activate', 'policy.profile_save', 'policy.profile_delete',
+  'policy.routes_set', 'policy.revisions', 'policy.revision_diff', 'policy.rollback',
+]
 
-test('legacy translation shim is gone: only the direct v2 client is exported', () => {
+test('legacy translation shim and removed v1 policy routes are gone', () => {
   assert.equal(transportModule.request, undefined)
   assert.equal(transportModule.present, undefined)
+  assert.equal(transportModule.setActorLabel, undefined)
+  assert.equal(typeof currentPolicyVersion, 'function')
+  assert.equal(typeof embedded, 'boolean')
+  for (const op of removedOps) {
+    assert.equal(routes[op], undefined, op + ' must be removed')
+  }
   for (const [op, r] of Object.entries(routes)) {
     assert(!r.path.startsWith('/') && !r.path.includes('api/v1'), op)
     assert(!['rule-source', 'rule-drafts', 'rule-promote', 'rule-packs/apply', 'mask-style', 'rule'].includes(r.path), op + ' is a legacy route')
   }
 })
 
-test('M key stays in header; GET carries schema and instance_id; policy mutations carry CAS and note', async () => {
-  const calls = fakeServer(path => ({ data: path === 'capabilities' ? caps : path === 'policy' ? { revision: 42, policy: {} } : { revision: 43, policy: {} } }))
+test('M key stays in header; GET carries schema and instance_id; policy mutations carry expected_version without note/reason/actor', async () => {
+  let version = 42
+  const calls = fakeServer(path => ({
+    data: path === 'capabilities' ? caps : { version: path === 'policy' ? version : ++version, policy: {} },
+  }))
   await login('management-key')
   const policy = await apiGet('policy.get')
-  assert.equal(policy.revision, 42)
+  assert.equal(policy.version, 42)
   const get = calls.at(-1)
   assert.equal(get.path, 'policy'); assert.equal(get.query.schema, '1'); assert.equal(get.query.instance_id, 'one'); assert.equal(get.init.method, 'GET')
-  assert.equal(currentPolicyRevision(), 42)
-  await apiMutate('policy.profile_activate', { profile_id: 'audit-only', reason: '  rollout  ' })
-  const put = calls.at(-1)
-  assert.equal(put.path, 'policy/profile'); assert.equal(put.init.method, 'PUT')
-  assert.deepEqual(put.body, { profile_id: 'audit-only', expected_revision: 42, note: { label: '', reason: 'rollout' }, schema: 1, instance_id: 'one' })
-  assert.equal(currentPolicyRevision(), 43)
-  // Explicit expected_revision and query parameters pass through unchanged.
-  await apiMutate('exceptions.delete', { id: 'x1', expected_revision: 7 }, { id: 'x1' })
+  assert.equal(currentPolicyVersion(), 42)
+
+  await apiMutate('rules.group_action', { group: 'secrets', action: 'enforce' })
+  const putGroup = calls.at(-1)
+  assert.equal(putGroup.path, 'rules/group-action'); assert.equal(putGroup.init.method, 'PUT')
+  assert.deepEqual(putGroup.body, { group: 'secrets', action: 'enforce', expected_version: 42, schema: 1, instance_id: 'one' })
+  assert.equal('note' in putGroup.body, false)
+  assert.equal('reason' in putGroup.body, false)
+  assert.equal('actor' in putGroup.body, false)
+  assert.equal('expected_revision' in putGroup.body, false)
+  assert.equal(currentPolicyVersion(), 43)
+
+  await apiMutate('policy.security_set', { security: { observe_strict: true } })
+  const putSecurity = calls.at(-1)
+  assert.equal(putSecurity.path, 'policy/security'); assert.equal(putSecurity.init.method, 'PUT')
+  assert.deepEqual(putSecurity.body, { security: { observe_strict: true }, expected_version: 43, schema: 1, instance_id: 'one' })
+  assert.equal('note' in putSecurity.body, false)
+  assert.equal('reason' in putSecurity.body, false)
+  assert.equal('actor' in putSecurity.body, false)
+  assert.equal(currentPolicyVersion(), 44)
+
+  // Explicit expected_version and query parameters pass through unchanged.
+  await apiMutate('exceptions.delete', { id: 'x1', expected_version: 7 }, { id: 'x1' })
   const del = calls.at(-1)
-  assert.equal(del.init.method, 'DELETE'); assert.equal(del.query.id, 'x1'); assert.equal(del.body.expected_revision, 7); assert.equal(del.body.id, 'x1')
+  assert.equal(del.init.method, 'DELETE'); assert.equal(del.query.id, 'x1'); assert.equal(del.body.expected_version, 7); assert.equal(del.body.id, 'x1')
   for (const c of calls) { assert.equal(c.init.headers.Authorization, 'Bearer management-key'); assert.equal(c.init.credentials, 'omit'); assert(!c.url.includes('management-key')); assert(!c.init.body?.includes('management-key')) }
   forget()
 })
 
-test('evaluations send only their payload; reveal is attached only where the manifest allows it', async () => {
+test('evaluations send only their payload; reveal is attached only where the manifest allows it; removed ops throw', async () => {
   const calls = fakeServer(path => ({ data: path === 'capabilities' ? caps : { valid: true, items: [] } }))
   await login('k')
   await apiMutate('builder.preview', { rule: { id: 'r' }, sample: 'абв', endpoint_id: '', path: '', key: '' })
   const body = calls.at(-1).body
   assert.equal(calls.at(-1).path, 'builder/preview'); assert.equal(calls.at(-1).init.method, 'POST')
-  assert.equal(body.expected_revision, undefined); assert.equal(body.note, undefined); assert.equal(body.schema, 1)
+  assert.equal(body.expected_version, undefined); assert.equal(body.note, undefined); assert.equal(body.schema, 1)
   await apiGet('rules.health', { include_disabled: true, run_cost: undefined })
   assert.equal(calls.at(-1).path, 'rules/health'); assert.equal(calls.at(-1).query.include_disabled, 'true'); assert(!('run_cost' in calls.at(-1).query))
   assert(!('reveal' in calls.at(-1).query))
@@ -67,35 +95,95 @@ test('evaluations send only their payload; reveal is attached only where the man
   await apiGet('journal.flow', { flow: 'f1' })
   assert.equal(calls.at(-1).query.reveal, 'true'); assert.equal(calls.at(-1).query.flow, 'f1')
   await assert.rejects(() => apiGet('rule-drafts'), /Неизвестная операция/)
-  await assert.rejects(() => apiGet('policy.profile_activate'), /не является чтением/)
+  await assert.rejects(() => apiMutate('policy.profile_activate', {}), /Неизвестная операция/)
+  await assert.rejects(() => apiMutate('policy.routes_set', {}), /Неизвестная операция/)
+  await assert.rejects(() => apiGet('policy.revisions'), /Неизвестная операция/)
+  await assert.rejects(() => apiMutate('policy.rollback', {}), /Неизвестная операция/)
+  await assert.rejects(() => apiGet('rules.group_action'), /не является чтением/)
   forget()
 })
 
-test('errors are structured problems; 409 is a revision conflict', async () => {
-  fakeServer((path, init) => path === 'capabilities' ? { data: caps }
-    : path === 'policy/routes' ? { status: 409, data: { error: { code: 'conflict', message: 'policy revision conflict', retryable: false } } }
+test('errors are structured problems; 409 is a version conflict', async () => {
+  fakeServer(path => path === 'capabilities' ? { data: caps }
+    : path === 'policy/security' ? { status: 409, data: { error: { code: 'conflict', message: 'policy version conflict', retryable: false } } }
     : { status: 400, data: { error: { code: 'invalid', message: 'bad recipe', field: 'recipe.pattern', rule: 'r1', detail: 'missing )' } } })
   await login('k')
   const bad = await apiMutate('builder.save', { rule: {} }).catch(e => e)
   assert.equal(bad.constructor, ApiError); assert.equal(bad.status, 400)
   assert.equal(bad.code, 'invalid'); assert.equal(bad.field, 'recipe.pattern'); assert.equal(bad.rule, 'r1'); assert.equal(bad.detail, 'missing )')
-  const conflict = await apiMutate('policy.routes_set', { routes: [] }).catch(e => e)
-  assert.equal(conflict.conflict, true); assert.equal(conflict.message, 'policy revision conflict')
+  const conflict = await apiMutate('policy.security_set', { security: {} }).catch(e => e)
+  assert.equal(conflict.constructor, ApiError)
+  assert.equal(conflict.status, 409)
+  assert.equal(conflict.conflict, true)
+  assert.equal(conflict.code, 'conflict')
+  assert.equal(conflict.message, 'policy version conflict')
   forget()
 })
 
-test('status seeds the policy revision; byte spans render Cyrillic correctly', async () => {
-  fakeServer(path => ({ data: path === 'capabilities' ? caps : { revision: 'catalog-r', policy_revision: 9, mode: 'mask' } }))
+test('health.status seeds policy_version for mutations; lib exports byteSlices and Russian labels', async () => {
+  const calls = fakeServer(path => ({
+    data: path === 'capabilities' ? caps
+      : path === 'status' ? { compiled_revision: 'catalog-r', policy_version: 3 }
+      : { version: 4, policy: {} },
+  }))
   await login('k')
   await apiGet('health.status')
-  assert.equal(currentPolicyRevision(), 9)
-  const { byteSlices, formatLeft, slug, opt } = await import('./web/lib.js')
-  assert.deepEqual(byteSlices('абв', [{ start: 2, end: 4 }]).map(s => s.text), ['а', 'б', 'в'])
-  assert.deepEqual(byteSlices('abc', [{ start: 0, end: 2 }, { start: 1, end: 3 }]).map(s => s.text), ['ab', 'c'])
-  assert.equal(formatLeft(new Date(Date.parse('2026-01-01T00:15:00Z')).toISOString(), Date.parse('2026-01-01T00:00:00Z')), '15:00')
-  assert.equal(slug('Ключ API ACME'), 'klyuch_api_acme')
-  assert.deepEqual([opt('x').id, opt({ name: 'y' }).id, opt({ id: 'z', title: 'Z' }).label], ['x', 'y', 'Z'])
+  assert.equal(currentPolicyVersion(), 3)
+  await apiMutate('rules.group_action', { group: 'pii', action: 'observe' })
+  assert.equal(calls.at(-1).body.expected_version, 3)
+  assert.equal(currentPolicyVersion(), 4)
+
+  const lib = await import('./web/lib.js')
+  assert.deepEqual(lib.byteSlices('абв', [{ start: 2, end: 4 }]).map(s => s.text), ['а', 'б', 'в'])
+  assert.deepEqual(lib.byteSlices('abc', [{ start: 0, end: 2 }, { start: 1, end: 3 }]).map(s => s.text), ['ab', 'c'])
+  assert.equal(lib.slug('Ключ API ACME'), 'klyuch_api_acme')
+  assert.deepEqual([lib.opt('x').id, lib.opt({ name: 'y' }).id, lib.opt({ id: 'z', title: 'Z' }).label], ['x', 'y', 'Z'])
+  assert.deepEqual(lib.actionLabels, { enforce: 'Маскировать', observe: 'Наблюдать', disabled: 'Выкл' })
+  assert.deepEqual(lib.maskLabels, { token: 'Маркер', alias: 'Псевдоним', redact: 'Затереть' })
+  assert.equal(lib.href(['rules'], { group: 'people', q: undefined, custom: undefined, empty: '' }), '#/rules?group=people')
+  for (const removed of ['formatLeft', 'useNow', 'getActor', 'setActor', 'cleanActor', 'modes', 'modeLabel', 'modeTone', 'ttlOptions', 'ReasonField']) {
+    assert.equal(lib[removed], undefined, removed + ' must be removed from lib.js')
+  }
   forget()
+})
+
+test('embedded is true for model S or iframe (parent !== window) and false for standalone L/M', async () => {
+  const previousDocument = globalThis.document
+  const previousParent = globalThis.parent
+  const previousAddEventListener = globalThis.addEventListener
+  const previousFetch = globalThis.fetch
+  try {
+    globalThis.addEventListener = () => {}
+    globalThis.fetch = async () => ({ ok: false, status: 401, headers: new Headers(), json: async () => null })
+
+    globalThis.parent = globalThis.window
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'L', base_path: '/api/' }) }) }
+    const lStandalone = await import('./web/transport.js?embedded=l-standalone')
+    assert.equal(lStandalone.embedded, false)
+
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'M' }) }) }
+    const mStandalone = await import('./web/transport.js?embedded=m-standalone')
+    assert.equal(mStandalone.embedded, false)
+
+    globalThis.parent = { postMessage: () => {} }
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'L', base_path: '/api/' }) }) }
+    const lIframe = await import('./web/transport.js?embedded=l-iframe')
+    assert.equal(lIframe.embedded, true)
+
+    globalThis.parent = globalThis.window
+    globalThis.document = { querySelector: () => ({ content: JSON.stringify({ ...config, model: 'S', base_path: '/api/' }) }) }
+    const sDirect = await import('./web/transport.js?embedded=s-direct')
+    assert.equal(sDirect.embedded, true)
+
+    globalThis.parent = { postMessage: () => {} }
+    const sIframe = await import('./web/transport.js?embedded=s-iframe')
+    assert.equal(sIframe.embedded, true)
+  } finally {
+    globalThis.document = previousDocument
+    globalThis.parent = previousParent
+    globalThis.addEventListener = previousAddEventListener
+    globalThis.fetch = previousFetch
+  }
 })
 
 test('S checks source/origin/nonce, exchanges once, renews and never exposes proof in status', async () => {

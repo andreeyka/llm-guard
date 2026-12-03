@@ -6,7 +6,6 @@ package console
 import (
 	"encoding/json"
 	"errors"
-	"time"
 )
 
 const SchemaV1 uint32 = 1
@@ -68,18 +67,11 @@ type ErrorResponse struct {
 	Error Problem `json:"error"`
 }
 
-// ChangeNote is caller-controlled. It must never supply the authenticated actor.
-type ChangeNote struct {
-	Reason string `json:"reason"`
-	Label  string `json:"label,omitempty"`
-}
-
-// Mutation uses compare-and-set against the effective revision. A missing
-// expected revision is invalid, including deletes, action changes and reloads.
+// Mutation uses compare-and-set against the effective version. A missing
+// expected version is invalid, including deletes, action changes and reloads.
 type Mutation struct {
 	Meta
-	ExpectedRevision RevisionRef `json:"expected_revision"`
-	Note             ChangeNote  `json:"note"`
+	ExpectedVersion RevisionRef `json:"expected_version"`
 }
 
 // RevisionRef is a revision given as a JSON string or integer.
@@ -106,16 +98,4 @@ type ChangeResult struct {
 	Meta
 	Revision string `json:"revision"`
 	AuditID  string `json:"audit_id"`
-}
-
-// Audit is populated by the trusted service from the authenticated context.
-type Audit struct {
-	ID        string      `json:"id"`
-	At        time.Time   `json:"at"`
-	Subject   string      `json:"subject"`
-	Provider  AccessModel `json:"provider"`
-	Note      ChangeNote  `json:"note"`
-	Operation Operation   `json:"operation"`
-	Remote    string      `json:"remote,omitempty"`
-	Outcome   string      `json:"outcome"`
 }

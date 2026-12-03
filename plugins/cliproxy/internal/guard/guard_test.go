@@ -597,26 +597,27 @@ func TestConfig(t *testing.T) {
 	if err != nil || c.Limits.MaskTimeout != 2*time.Second || c.Strict != StrictAuto || !c.FallbackEnabled() || c.budget().MaskTimeout != 2*time.Second {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if c.Bootstrap.Profile != "" || c.Bootstrap.GroupMasks != nil || c.Bootstrap.ProviderCredentials != "allow" {
+	if len(c.Bootstrap.GroupActions) != 0 || c.Bootstrap.GroupMasks != nil || c.Bootstrap.ProviderCredentials != "allow" {
 		t.Fatalf("bootstrap defaults %+v", c.Bootstrap)
 	}
 	if sec := c.Bootstrap.Security(); sec.OnUnsupported != "block" || sec.FileOperations != "block" || sec.Telemetry != "mask" {
 		t.Fatalf("cliproxy security seed %+v", sec)
 	}
-	// Settings that moved into the control plane are refused, not ignored.
-	for _, removed := range []string{"mode: observe", "bootstrap: {mode: observe}", "rules: {layers: []}", "style: {aliases: true}", "failure: {observe_strict: true}", "provider_credentials: block"} {
+	// Settings that moved into the control plane or were retired are refused, not ignored.
+	for _, removed := range []string{"mode: observe", "bootstrap: {mode: observe}", "bootstrap: {profile: audit-only}", "bootstrap: {profile: other}", "rules: {layers: []}", "style: {aliases: true}", "failure: {observe_strict: true}", "provider_credentials: block"} {
 		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + removed + "\n")); err == nil || !strings.Contains(err.Error(), "removed") {
 			t.Fatalf("%s: %v", removed, err)
 		}
 	}
-	for _, bad := range []string{"bootstrap: {profile: other}", "bootstrap: {mask_style: aliases}", "bootstrap: {group_masks: {'*': classic}}", "bootstrap: {provider_credentials: mask}",
+	for _, bad := range []string{"bootstrap: {group_actions: {'*': mask}}", "bootstrap: {group_actions: {contacts: allow}}", "bootstrap: {group_actions: {'': observe}}",
+		"bootstrap: {mask_style: aliases}", "bootstrap: {group_masks: {'*': classic}}", "bootstrap: {provider_credentials: mask}",
 		"rulesets: [{id: x, type: remote, url: 'file:///etc/passwd', enabled: true}]"} {
 		if _, err := ParseConfig([]byte("data_dir: " + dir + "\n" + bad + "\n")); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
 	}
-	c, err = ParseConfig([]byte("data_dir: " + dir + "\nrulesets: [{id: core, type: remote, url: 'https://r.example/core.yaml', token_env: RULES_TOKEN, enabled: true}]\nbootstrap: {profile: audit-only}\n"))
-	if err != nil || len(c.RuleSets) != 1 || c.Bootstrap.Profile != "audit-only" || len(c.Unknown) != 0 {
+	c, err = ParseConfig([]byte("data_dir: " + dir + "\nrulesets: [{id: core, type: remote, url: 'https://r.example/core.yaml', token_env: RULES_TOKEN, enabled: true}]\nbootstrap: {group_actions: {'*': observe, contacts: enforce}}\n"))
+	if err != nil || len(c.RuleSets) != 1 || c.Bootstrap.GroupActions["*"] != "observe" || c.Bootstrap.GroupActions["contacts"] != "enforce" || len(c.Unknown) != 0 {
 		t.Fatalf("%+v %v", c, err)
 	}
 }

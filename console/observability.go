@@ -153,14 +153,11 @@ type HealthStatus struct {
 	EngineVersion string `json:"engine_version"`
 	APIVersion    string `json:"api_version"`
 	UIVersion     string `json:"ui_version"`
-	// CompiledRevision is the engine policy revision of the default route,
-	// the revision journal flows record. PolicyRevision is the PolicyStore
-	// revision mutations compare as expected_revision.
+	// CompiledRevision is the engine policy revision, the revision journal
+	// flows record. PolicyVersion is the PolicyStore version mutations compare
+	// as expected_version.
 	CompiledRevision         string           `json:"compiled_revision,omitempty"`
-	PolicyRevision           int64            `json:"policy_revision"`
-	Mode                     string           `json:"mode,omitempty"`
-	ActiveProfileID          string           `json:"active_profile_id,omitempty"`
-	ActiveProfileName        string           `json:"active_profile_name,omitempty"`
+	PolicyVersion            int64            `json:"policy_version"`
 	RuleSetsUpdatesAvailable int              `json:"rulesets_updates_available"`
 	HostCapabilities         HostCapabilities `json:"host_capabilities"`
 	// RuleControl is true when the caller may edit the policy.

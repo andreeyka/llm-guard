@@ -37,7 +37,7 @@ func (zeroKey) Current(context.Context, engine.Scope) (engine.KeyMaterial, error
 func zeroKeyEmail(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
-	p, err := engine.Compile(ctx, engine.PolicySpec{Mode: engine.MaskMode, Budget: engine.DefaultBudget()})
+	p, err := engine.Compile(ctx, engine.PolicySpec{Budget: engine.DefaultBudget()})
 	must(t, err)
 	e, err := engine.New(p, engine.Options{}, engine.Dependencies{Keys: zeroKey{}})
 	must(t, err)

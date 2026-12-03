@@ -2,13 +2,12 @@
 // proxy, the CLIProxyAPI plugin and any future plugin) runs: it owns the
 // versioned runtime policy (console/policystore, policy.db), the external
 // rule-sets (console/ruleset, rulesets/) and compiles both into one
-// CompiledBundle: a default engine policy and one policy per enabled route,
-// selected per exchange by an engine.PolicyRouter.
+// CompiledBundle with a single active engine policy.
 //
-// Every change (a portal edit, a rollback, an import, a TTL expiry, an
-// applied rule-set update) compiles a complete bundle before anything is
-// published, hands it to the host's Publisher and only then becomes the
-// current bundle. A bundle that does not compile is never published.
+// Every change (a portal edit, an import, an applied rule-set update)
+// compiles a complete bundle before anything is published, hands it to the
+// host's Publisher and only then becomes the current bundle. A bundle that
+// does not compile is never published.
 //
 // Cold start is strictly fail-closed: without at least one enabled rule-set
 // that loads and verifies (from its verified cache or, on a cold start, from
@@ -68,9 +67,9 @@ type Publisher func(ctx context.Context, compiled *CompiledBundle) error
 // Bootstrap seeds an empty policy.db. It never changes an existing policy.
 type Bootstrap struct {
 	RuleSets []ruleset.Subscription
-	// Profile optionally activates one of the built-in profiles (e.g.
-	// audit-only) on seed.
-	Profile string
+	// GroupActions seeds the action overrides of groups, rule-sets or the
+	// wildcard "*": {"*": "observe"} caps every rule downward to observe.
+	GroupActions map[string]string
 	// GroupMasks seeds the mask mode overrides of groups, rule-sets or the
 	// wildcard "*": {"*": "alias"} masks with aliases every rule that has
 	// an alias source.
@@ -82,11 +81,11 @@ type Bootstrap struct {
 type Config struct {
 	// DataDir holds policy.db and the rule-set cache (rulesets/).
 	DataDir string
-	// Bootstrap seeds an empty store (rule-sets, initial profile and security).
+	// Bootstrap seeds an empty store (rule-sets, initial overrides and security).
 	Bootstrap Bootstrap
 	// Host describes the host and what it enforces.
 	Host HostCapabilities
-	// Endpoints are the endpoints routes and custom rules may name.
+	// Endpoints are the endpoints custom rules and exceptions may name.
 	Endpoints []console.EndpointInfo
 	// Budget, Capture and RevisionSalt are host compilation settings shared
 	// by every policy of a bundle. A zero Budget is engine.DefaultBudget().
@@ -99,8 +98,6 @@ type Config struct {
 	// HTTPClient and AllowPlainHTTP configure rule-set downloads.
 	HTTPClient     *http.Client
 	AllowPlainHTTP bool
-	// ExpireInterval is how often TTL overrides are checked (default 15s).
-	ExpireInterval time.Duration
 	// SchedulerTick is how often rule-set subscriptions are checked for
 	// updates (default 30s).
 	SchedulerTick time.Duration
@@ -145,9 +142,6 @@ func Open(ctx context.Context, cfg Config) (*Controller, error) {
 	if cfg.Budget == (engine.BudgetPolicy{}) {
 		cfg.Budget = engine.DefaultBudget()
 	}
-	if cfg.ExpireInterval <= 0 {
-		cfg.ExpireInterval = 15 * time.Second
-	}
 	if cfg.Host.HostKind == "" {
 		return nil, errors.New("policyctl: host kind is required")
 	}
@@ -178,22 +172,20 @@ func Open(ctx context.Context, cfg Config) (*Controller, error) {
 	return c, nil
 }
 
-// seedPolicy is revision 1 of an empty store.
+// seedPolicy is version 1 of an empty store.
 func seedPolicy(b Bootstrap) (policystore.RuntimePolicy, error) {
 	p := policystore.DefaultPolicy()
-	if b.Profile != "" {
-		p.ActiveProfileID = b.Profile
-		if b.Security == nil {
-			if pr := profileByID(p, b.Profile); pr != nil && pr.Security != nil {
-				p.Security = *pr.Security
-			}
+	for k, v := range b.GroupActions {
+		if p.GroupOverrides == nil {
+			p.GroupOverrides = map[string]string{}
 		}
+		p.GroupOverrides[k] = v
 	}
 	for k, v := range b.GroupMasks {
 		if p.GroupMasks == nil {
-			p.GroupMasks = map[string]policystore.MaskOverride{}
+			p.GroupMasks = map[string]string{}
 		}
-		p.GroupMasks[k] = policystore.MaskOverride{MaskMode: v}
+		p.GroupMasks[k] = v
 	}
 	if b.Security != nil {
 		p.Security = *b.Security
@@ -213,7 +205,7 @@ func (c *Controller) start(ctx context.Context) error {
 		return err
 	}
 	if len(head.Policy.RuleSets) == 0 && len(c.cfg.Bootstrap.RuleSets) > 0 {
-		head, err = c.store.Update(ctx, head.Rev, "system:bootstrap", "subscribe the bootstrap rule-sets", func(p *policystore.RuntimePolicy) error {
+		head, err = c.store.Update(ctx, head.Version, func(p *policystore.RuntimePolicy) error {
 			p.RuleSets = append([]ruleset.Subscription(nil), c.cfg.Bootstrap.RuleSets...)
 			return nil
 		})
@@ -221,19 +213,13 @@ func (c *Controller) start(ctx context.Context) error {
 			return fmt.Errorf("policyctl: bootstrap rule-sets: %w", err)
 		}
 	}
-	// Temporary settings that expired while the host was down revert first.
-	if rec, err := c.store.ExpireDue(ctx, c.cfg.Now()); err != nil {
-		return err
-	} else if rec != nil {
-		head = *rec
-	}
 	loaded, err := c.loadRuleSets(ctx, head.Policy.RuleSets, nil)
 	if err != nil {
 		return err
 	}
 	b, err := c.compile(ctx, head, loaded)
 	if err != nil {
-		return fmt.Errorf("policyctl: policy revision %d does not compile: %w", head.Rev, err)
+		return fmt.Errorf("policyctl: policy version %d does not compile: %w", head.Version, err)
 	}
 	c.current.Store(b)
 	return nil
@@ -283,29 +269,11 @@ func (c *Controller) SetPublisher(p Publisher) {
 	c.publisher = p
 }
 
-// Run runs the background loops until ctx ends: TTL expiry every
-// ExpireInterval and the rule-set update scheduler. Every change they make
-// is compiled and published like a portal edit.
+// Run runs the rule-set update scheduler until ctx ends. Every change it
+// makes is compiled and published like a portal edit.
 func (c *Controller) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c.runScheduler(ctx)
-	}()
-	ticker := time.NewTicker(c.cfg.ExpireInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			return ctx.Err()
-		case <-ticker.C:
-			if err := c.ExpireDue(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("policy TTL expiry failed", "error", err)
-			}
-		}
-	}
+	c.runScheduler(ctx)
+	return ctx.Err()
 }
 
 func (c *Controller) runScheduler(ctx context.Context) {
@@ -320,56 +288,27 @@ func (c *Controller) runScheduler(ctx context.Context) {
 			slog.Info("rule-set update available", "ruleset", res.ID, "version", res.Version)
 			return
 		}
-		if err := c.Republish(ctx, "system:ruleset", "auto-applied rule-set "+res.ID+" "+res.Version); err != nil {
+		if err := c.Republish(ctx); err != nil {
 			slog.Error("auto-applied rule-set not published", "ruleset", res.ID, "error", err)
 		}
 	})
 }
 
-// ExpireDue reverts expired temporary settings and publishes the result.
-func (c *Controller) ExpireDue(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	prev, err := c.store.Current(ctx)
-	if err != nil {
-		return err
-	}
-	rec, err := c.store.ExpireDue(ctx, c.cfg.Now())
-	if err != nil || rec == nil {
-		return err
-	}
-	slog.Info("temporary policy settings expired", "revision", rec.Rev, "reason", rec.Reason)
-	return c.publishLocked(ctx, *rec, &prev)
-}
-
-// Republish recompiles the head revision with the currently loaded rule-sets
+// Republish recompiles the head policy with the currently loaded rule-sets
 // (after a rule-set update was applied or rolled back) and publishes it.
-func (c *Controller) Republish(ctx context.Context, actor, reason string) error {
+func (c *Controller) Republish(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	head, err := c.store.Current(ctx)
 	if err != nil {
 		return err
 	}
-	return c.publishLocked(ctx, head, nil)
-}
-
-// publishLocked compiles rec with the loaded rule-sets and publishes it.
-// When prev is set (rec is a new store revision) a failure restores prev
-// in the store as a rollback revision, so the store never runs ahead of the
-// host. The caller holds mu.
-func (c *Controller) publishLocked(ctx context.Context, rec policystore.RevisionRecord, prev *policystore.RevisionRecord) error {
-	b, err := c.compile(ctx, rec, c.sets.Current())
+	b, err := c.compile(ctx, head, c.sets.Current())
 	if err == nil {
 		err = c.install(ctx, b)
 	}
 	if err != nil {
 		c.lastErr.Store(err.Error())
-		if prev != nil && prev.Rev != rec.Rev {
-			if _, rerr := c.store.Rollback(context.WithoutCancel(ctx), rec.Rev, prev.Rev, "system:publish", "revert: the new policy could not be published"); rerr != nil {
-				err = errors.Join(err, rerr)
-			}
-		}
 		return err
 	}
 	return nil
@@ -425,7 +364,7 @@ func (sc *SettingsChange) Commit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if head.Rev != b.Revision || !sameRuleSets(b.ruleSets, c.sets.Current()) {
+	if head.Version != b.Version || !sameRuleSets(b.ruleSets, c.sets.Current()) {
 		if b, err = c.compileWith(ctx, head, c.sets.Current(), sc.settings); err != nil {
 			return err
 		}

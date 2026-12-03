@@ -103,12 +103,11 @@ func TestIgnoreExceptionsCompileExamples(t *testing.T) {
 func TestIgnoreExceptionsDefaultRevisionMatchesBaseline(t *testing.T) {
 	spec := ignoreExceptionsSpec()
 	legacySettings := struct {
-		Mode    engine.Mode
 		Failure engine.FailurePolicy
 		Budget  engine.BudgetPolicy
 		Capture engine.CapturePolicy
 		Creds   engine.CredentialPolicy
-	}{engine.MaskMode, spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
+	}{spec.Failure, spec.Budget, spec.Capture, engine.ProviderCredentialsAllow}
 	baseline, err := ruleset.Compile(ruleset.Input{
 		Builtins: spec.Builtins,
 		Layers:   []catalog.LayerFile{{Name: spec.Layers[0].Name, Data: spec.Layers[0].YAML}},

@@ -3,7 +3,6 @@ package inspector
 import (
 	"context"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/journal"
@@ -12,9 +11,8 @@ import (
 
 // policyOperations are the Portal API v2 policy control plane operations.
 var policyOperations = map[console.Operation]bool{
-	console.OpPolicyGet: true, console.OpPolicySecuritySet: true, console.OpPolicyProfileActivate: true,
-	console.OpPolicyProfileSave: true, console.OpPolicyProfileDelete: true, console.OpPolicyRoutesSet: true, console.OpPolicyRevisions: true,
-	console.OpPolicyRevisionDiff: true, console.OpPolicyRollback: true, console.OpPolicyExport: true, console.OpPolicyImport: true,
+	console.OpPolicyGet: true, console.OpPolicySecuritySet: true,
+	console.OpPolicyExport: true, console.OpPolicyImport: true,
 	console.OpRuleSetsList: true, console.OpRuleSetsUpsert: true, console.OpRuleSetsDelete: true, console.OpRuleSetsCheck: true,
 	console.OpRuleSetsPreview: true, console.OpRuleSetsApply: true, console.OpRuleSetsRollback: true, console.OpRuleSetsManifest: true,
 	console.OpRulesCatalog: true, console.OpRulesGroupAction: true, console.OpRulesAction: true, console.OpRulesHealth: true,
@@ -49,23 +47,10 @@ func call[R any, P stamped[R]](s *Services, ctx context.Context, meta console.Me
 	return out, nil
 }
 
-// change attributes a mutation to the verified principal.
-func change(p console.Principal, m console.PolicyMutation) (policyctl.Change, error) {
-	if utf8.RuneCountInString(m.Note.Reason) > 500 || utf8.RuneCountInString(m.Note.Label) > 64 {
-		return policyctl.Change{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "note", Message: "note too long"}
-	}
-	return policyctl.ChangeOf(principalName(p), m), nil
-}
-
 // mutate runs a policy mutation.
-func mutate[R any, P stamped[R]](s *Services, ctx context.Context, m console.PolicyMutation, op console.Operation, f func(*policyctl.Controller, policyctl.Change) (R, error)) (R, error) {
-	return call[R, P](s, ctx, m.Meta, op, func(c *policyctl.Controller, p console.Principal) (R, error) {
-		ch, err := change(p, m)
-		if err != nil {
-			var zero R
-			return zero, err
-		}
-		return f(c, ch)
+func mutate[R any, P stamped[R]](s *Services, ctx context.Context, m console.PolicyMutation, op console.Operation, f func(*policyctl.Controller, int64) (R, error)) (R, error) {
+	return call[R, P](s, ctx, m.Meta, op, func(c *policyctl.Controller, _ console.Principal) (R, error) {
+		return f(c, m.ExpectedVersion)
 	})
 }
 
@@ -76,50 +61,8 @@ func (s *Services) Policy(ctx context.Context, req console.Request) (console.Pol
 }
 
 func (s *Services) SetSecurity(ctx context.Context, req console.SecurityRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicySecuritySet, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetSecurity(ctx, ch, req.Security)
-	})
-}
-
-func (s *Services) ActivateProfile(ctx context.Context, req console.ProfileActivateRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyProfileActivate, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.ActivateProfile(ctx, ch, req.ProfileID)
-	})
-}
-
-func (s *Services) SaveProfile(ctx context.Context, req console.ProfileSaveRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyProfileSave, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SaveProfile(ctx, ch, req.Profile)
-	})
-}
-
-func (s *Services) DeleteProfile(ctx context.Context, req console.IDRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyProfileDelete, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.DeleteProfile(ctx, ch, req.ID)
-	})
-}
-
-func (s *Services) SetRoutes(ctx context.Context, req console.RoutesRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyRoutesSet, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetRoutes(ctx, ch, req.Routes)
-	})
-}
-
-func (s *Services) Revisions(ctx context.Context, req console.RevisionsRequest) (console.RevisionsPage, error) {
-	return call(s, ctx, req.Meta, console.OpPolicyRevisions, func(c *policyctl.Controller, _ console.Principal) (console.RevisionsPage, error) {
-		return c.Revisions(ctx, req.Limit, req.Offset)
-	})
-}
-
-func (s *Services) RevisionDiff(ctx context.Context, req console.RevisionDiffRequest) (console.RevisionDiff, error) {
-	return call(s, ctx, req.Meta, console.OpPolicyRevisionDiff, func(c *policyctl.Controller, _ console.Principal) (console.RevisionDiff, error) {
-		return c.RevisionDiff(ctx, req.From, req.To)
-	})
-}
-
-func (s *Services) Rollback(ctx context.Context, req console.RollbackRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyRollback, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.Rollback(ctx, ch, req.TargetRevision)
+	return mutate(s, ctx, req.PolicyMutation, console.OpPolicySecuritySet, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SetSecurity(ctx, expectedVersion, req.Security)
 	})
 }
 
@@ -130,8 +73,8 @@ func (s *Services) Export(ctx context.Context, req console.Request) (console.Pol
 }
 
 func (s *Services) Import(ctx context.Context, req console.ImportRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyImport, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.Import(ctx, ch, req.Data)
+	return mutate(s, ctx, req.PolicyMutation, console.OpPolicyImport, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.Import(ctx, expectedVersion, req.Data)
 	})
 }
 
@@ -142,14 +85,14 @@ func (s *Services) RuleSets(ctx context.Context, req console.Request) (console.R
 }
 
 func (s *Services) UpsertRuleSet(ctx context.Context, req console.RuleSetUpsertRequest) (console.RuleSetList, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRuleSetsUpsert, func(c *policyctl.Controller, ch policyctl.Change) (console.RuleSetList, error) {
-		return c.UpsertRuleSet(ctx, ch, req.Subscription)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRuleSetsUpsert, func(c *policyctl.Controller, expectedVersion int64) (console.RuleSetList, error) {
+		return c.UpsertRuleSet(ctx, expectedVersion, req.Subscription)
 	})
 }
 
 func (s *Services) DeleteRuleSet(ctx context.Context, req console.IDRequest) (console.RuleSetList, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRuleSetsDelete, func(c *policyctl.Controller, ch policyctl.Change) (console.RuleSetList, error) {
-		return c.DeleteRuleSet(ctx, ch, req.ID)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRuleSetsDelete, func(c *policyctl.Controller, expectedVersion int64) (console.RuleSetList, error) {
+		return c.DeleteRuleSet(ctx, expectedVersion, req.ID)
 	})
 }
 
@@ -201,26 +144,26 @@ func (s *Services) Catalog(ctx context.Context, req console.Request) (console.Ru
 }
 
 func (s *Services) SetGroupAction(ctx context.Context, req console.GroupActionRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRulesGroupAction, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetGroupAction(ctx, ch, strings.TrimSpace(req.Group), req.Action, req.TTLSeconds)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesGroupAction, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SetGroupAction(ctx, expectedVersion, strings.TrimSpace(req.Group), req.Action)
 	})
 }
 
 func (s *Services) SetRuleAction(ctx context.Context, req console.RuleActionRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRulesAction, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetRuleAction(ctx, ch, req.Rules, req.Action, req.TTLSeconds)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesAction, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SetRuleAction(ctx, expectedVersion, req.Rules, req.Action)
 	})
 }
 
 func (s *Services) SetGroupMask(ctx context.Context, req console.GroupMaskRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRulesGroupMask, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetGroupMask(ctx, ch, strings.TrimSpace(req.Group), req.MaskMode, req.TTLSeconds)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesGroupMask, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SetGroupMask(ctx, expectedVersion, strings.TrimSpace(req.Group), req.MaskMode)
 	})
 }
 
 func (s *Services) SetRuleMask(ctx context.Context, req console.RuleMaskRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpRulesMask, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SetRuleMask(ctx, ch, req.Rules, req.MaskMode, req.TTLSeconds)
+	return mutate(s, ctx, req.PolicyMutation, console.OpRulesMask, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SetRuleMask(ctx, expectedVersion, req.Rules, req.MaskMode)
 	})
 }
 
@@ -295,14 +238,14 @@ func (s *Services) BacktestCustomRule(ctx context.Context, req console.BuilderBa
 }
 
 func (s *Services) SaveCustomRule(ctx context.Context, req console.CustomRuleSaveRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpBuilderSave, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SaveCustomRule(ctx, ch, req.Rule)
+	return mutate(s, ctx, req.PolicyMutation, console.OpBuilderSave, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SaveCustomRule(ctx, expectedVersion, req.Rule)
 	})
 }
 
 func (s *Services) DeleteCustomRule(ctx context.Context, req console.IDRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpBuilderDelete, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.DeleteCustomRule(ctx, ch, req.ID)
+	return mutate(s, ctx, req.PolicyMutation, console.OpBuilderDelete, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.DeleteCustomRule(ctx, expectedVersion, req.ID)
 	})
 }
 
@@ -313,13 +256,13 @@ func (s *Services) Exceptions(ctx context.Context, req console.Request) (console
 }
 
 func (s *Services) SaveException(ctx context.Context, req console.ExceptionSaveRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpExceptionsSave, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.SaveException(ctx, ch, req.Exception)
+	return mutate(s, ctx, req.PolicyMutation, console.OpExceptionsSave, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.SaveException(ctx, expectedVersion, req.Exception)
 	})
 }
 
 func (s *Services) DeleteException(ctx context.Context, req console.IDRequest) (console.PolicyView, error) {
-	return mutate(s, ctx, req.PolicyMutation, console.OpExceptionsDelete, func(c *policyctl.Controller, ch policyctl.Change) (console.PolicyView, error) {
-		return c.DeleteException(ctx, ch, req.ID)
+	return mutate(s, ctx, req.PolicyMutation, console.OpExceptionsDelete, func(c *policyctl.Controller, expectedVersion int64) (console.PolicyView, error) {
+		return c.DeleteException(ctx, expectedVersion, req.ID)
 	})
 }

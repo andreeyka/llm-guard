@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/andreeyka/llm-guard/console/journal"
-	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/google/uuid"
 	"github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -125,31 +124,50 @@ func TestJournalSafeCapture(t *testing.T) {
 	}
 }
 
-// The journal names the mode of a flow.
-func TestJournalRecordsMode(t *testing.T) {
-	for _, tc := range []struct{ mode string }{{"mask"}, {"observe"}} {
-		store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := journal.NewWriter(store, true, true)
-		audit := journaled(t, nil, w, true, true, func(c *config.Config) {
-			if tc.mode == "observe" {
-				c.Bootstrap.Profile = "audit-only"
+// The journal derives flow status from findings: clean, masked, redacted, or observed.
+func TestJournalDerivesStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		actions   map[string]string
+		masks     map[string]string
+		input     string
+		originals bool
+		bodies    bool
+		want      string
+	}{
+		{name: "clean", input: `{"input":"hello"}`, originals: true, bodies: true, want: "clean"},
+		{name: "masked", input: `{"input":"ada@lab.test"}`, originals: true, bodies: true, want: "masked"},
+		{name: "redacted", masks: map[string]string{"*": policystore.MaskRedact}, input: `{"input":"ada@lab.test"}`, originals: true, bodies: true, want: "redacted"},
+		{name: "redacted-metadata-only", masks: map[string]string{"*": policystore.MaskRedact}, input: `{"input":"ada@lab.test"}`, originals: false, bodies: false, want: "redacted"},
+		{name: "observed", actions: map[string]string{"*": policystore.ActionObserve}, input: `{"input":"ada@lab.test"}`, originals: true, bodies: true, want: "observed"},
+		{name: "observed-clean", actions: map[string]string{"*": policystore.ActionObserve}, input: `{"input":"hello"}`, originals: true, bodies: true, want: "clean"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := journal.Open(filepath.Join(t.TempDir(), "journal"), time.Hour, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			w := journal.NewWriter(store, tc.originals, tc.bodies)
+			audit := journaled(t, nil, w, tc.originals, tc.bodies, func(c *config.Config) {
+				c.Bootstrap.GroupActions = tc.actions
+				c.Bootstrap.GroupMasks = tc.masks
+			})
+			f := flowFor("/v1/responses", tc.input)
+			audit.Requestheaders(f)
+			audit.Request(f)
+			f.Response = &proxy.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: []byte(`{"id":"A","status":"completed","output":[]}`)}
+			audit.Responseheaders(f)
+			audit.Response(f)
+			audit.FlowFinished(f, int64(len(f.Response.Body)), true)
+			if err = w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
+			if err != nil || rec.Status != tc.want {
+				t.Fatalf("status=%q, want %q (err=%v)", rec.Status, tc.want, err)
 			}
 		})
-		f := flowFor("/v1/responses", `{"input":"ada@lab.test"}`)
-		audit.Requestheaders(f)
-		audit.Request(f)
-		audit.FlowFinished(f, 0, true)
-		if err = w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		rec, err := store.Flow(journal.WithOriginals(context.Background()), f.Id.String())
-		if err != nil || rec.Mode != tc.mode {
-			t.Fatalf("%s: mode %q, %v", tc.mode, rec.Mode, err)
-		}
-		store.Close()
 	}
 }
 
@@ -285,10 +303,7 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 		})
 		if mode == "observe" {
 			ctl := controllerOf(t, audit)
-			if _, err := ctl.SaveProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, policystore.Profile{ID: "observe-only", Name: "Observe", Mode: policystore.ModeObserve}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := ctl.ActivateProfile(context.Background(), policyctl.Change{Actor: "test", ExpectedRevision: ctl.Current().Revision}, "observe-only"); err != nil {
+			if _, err := ctl.SetGroupAction(context.Background(), ctl.Current().Version, "*", policystore.ActionObserve); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -330,11 +345,11 @@ func TestJournalBlockedAndObserved(t *testing.T) {
 			if rec.Status != "observed" || rec.SentRequest.Text != rec.OriginalRequest.Text || len(rec.Hits) != 2 {
 				t.Fatal(rec)
 			}
-			if rec.RequestFindings == nil || *rec.RequestFindings != 2 {
-				t.Fatal("observe mode lost the request findings")
+			if rec.RequestFindings == nil || *rec.RequestFindings != 0 || rec.ObservedFindings == nil || *rec.ObservedFindings != 2 {
+				t.Fatalf("expected 0 request / 2 observed findings, got %v / %v", rec.RequestFindings, rec.ObservedFindings)
 			}
 			for _, h := range rec.Hits {
-				if h.Start != h.OutputStart || h.End != h.OutputEnd || !strings.HasPrefix(h.Replacement, "[dlp:") {
+				if !h.Observed || h.Replacement != "" || h.End <= h.Start {
 					t.Fatal(h)
 				}
 			}

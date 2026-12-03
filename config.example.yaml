@@ -6,7 +6,7 @@ listen: 127.0.0.1:8080
 max_body_bytes: 33554432
 # Rule-sets: every rule comes from external YAML rule-sets (and custom rules
 # made in the console). They seed an empty policy.db; afterwards manage them
-# in the console (Источники) or with `llm-guard rulesets`. Without an enabled
+# in the console (Правила → Наборы правил) or with `llm-guard rulesets`. Without an enabled
 # rule-set that loads and compiles the proxy refuses to start: there is no
 # built-in fallback.
 # The repository is private: export a GitHub token with read access as
@@ -44,11 +44,11 @@ rulesets:
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false
-# Seeds of an empty policy.db. Afterwards profiles, routes, rule actions,
-# mask modes, custom rules, exceptions and security switches live in the
-# console (policy.db revisions with rollback); this file no longer changes them.
+# Seeds of an empty policy.db. Afterwards rule actions, mask modes, custom
+# rules, exceptions and security switches live in the console (policy.db
+# schema v2); this file no longer changes them.
 bootstrap:
-  # profile: dev-code       # optional built-in profile: dev-code | corporate-pii | strict | audit-only
+  # group_actions: {'*': observe}  # enforce | observe | disabled per group, rule-set or '*' (wildcard caps downward)
   # group_masks: {'*': alias}  # token (default) | alias | redact per group, rule-set or '*'
   # block refuses (HTTP 422 with the reason) whatever cannot be masked: an
   # exhausted work budget, an unknown format, a WebSocket to an AI endpoint.

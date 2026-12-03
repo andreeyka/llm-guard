@@ -46,9 +46,6 @@ func (s *Services) operations() map[console.Operation]operation {
 		console.OpVerdictsSet: bind(s.SetVerdict), console.OpVerdictsList: bind(s.MarkedValues),
 
 		console.OpPolicyGet: bind(s.Policy), console.OpPolicySecuritySet: bind(s.SetSecurity),
-		console.OpPolicyProfileActivate: bind(s.ActivateProfile), console.OpPolicyProfileSave: bind(s.SaveProfile),
-		console.OpPolicyProfileDelete: bind(s.DeleteProfile), console.OpPolicyRoutesSet: bind(s.SetRoutes),
-		console.OpPolicyRevisions: bind(s.Revisions), console.OpPolicyRevisionDiff: bind(s.RevisionDiff), console.OpPolicyRollback: bind(s.Rollback),
 		console.OpPolicyExport: bind(s.Export), console.OpPolicyImport: bind(s.Import),
 		console.OpRuleSetsList: bind(s.RuleSets), console.OpRuleSetsUpsert: bind(s.UpsertRuleSet), console.OpRuleSetsDelete: bind(s.DeleteRuleSet),
 		console.OpRuleSetsCheck: bind(s.CheckRuleSets), console.OpRuleSetsPreview: bind(s.PreviewRuleSet), console.OpRuleSetsApply: bind(s.ApplyRuleSet),

@@ -7,30 +7,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/andreeyka/llm-guard/console"
 	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/console/ruleset"
 	"github.com/andreeyka/llm-guard/engine"
 )
-
-// Change attributes a mutation: the authenticated actor and the caller's
-// note. ExpectedRevision is the compare-and-swap revision.
-type Change struct {
-	Actor            string
-	Reason           string
-	ExpectedRevision int64
-}
-
-// ChangeOf builds the attribution of a v2 mutation.
-func ChangeOf(actor string, m console.PolicyMutation) Change {
-	reason := strings.TrimSpace(m.Note.Reason)
-	if label := strings.TrimSpace(m.Note.Label); label != "" {
-		reason = strings.TrimSpace("[" + label + "] " + reason)
-	}
-	return Change{Actor: actor, Reason: reason, ExpectedRevision: m.ExpectedRevision}
-}
 
 // mapError turns store, rule-set and engine errors into contract errors
 // with safe messages.
@@ -46,9 +28,7 @@ func mapError(err error) error {
 	var fault *engine.Fault
 	switch {
 	case errors.As(err, &conflict):
-		return &console.ServiceError{Kind: console.ErrConflict, Message: conflict.Error(), Field: "expected_revision"}
-	case errors.Is(err, policystore.ErrNotFound):
-		return console.Fail(console.ErrNotFound, err.Error())
+		return &console.ServiceError{Kind: console.ErrConflict, Message: conflict.Error(), Field: "expected_version"}
 	case errors.Is(err, policystore.ErrInvalidPolicy), errors.Is(err, policystore.ErrInvalidRecipe),
 		errors.Is(err, ruleset.ErrInvalidSubscription), errors.Is(err, ruleset.ErrInvalidManifest):
 		return console.Fail(console.ErrInvalid, err.Error())
@@ -80,27 +60,24 @@ func cmpOr(a, b string) string {
 // Mutate applies fn to a copy of the head policy under compare-and-swap,
 // compiles the result (loading changed rule-sets) and only then stores and
 // publishes it. A change that alters nothing returns the head unchanged.
-func (c *Controller) Mutate(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error) (*CompiledBundle, error) {
-	return c.mutate(ctx, ch, fn, nil)
+func (c *Controller) Mutate(ctx context.Context, expectedVersion int64, fn func(*policystore.RuntimePolicy) error) (*CompiledBundle, error) {
+	return c.mutate(ctx, expectedVersion, fn, nil)
 }
 
-func (c *Controller) mutate(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
+func (c *Controller) mutate(ctx context.Context, expectedVersion int64, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b, err := c.mutateLocked(ctx, ch, fn, resolved)
+	b, err := c.mutateLocked(ctx, expectedVersion, fn, resolved)
 	return b, mapError(err)
 }
 
-func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
-	if strings.TrimSpace(ch.Actor) == "" {
-		return nil, console.Fail(console.ErrForbidden, "an authenticated actor is required")
-	}
+func (c *Controller) mutateLocked(ctx context.Context, expectedVersion int64, fn func(*policystore.RuntimePolicy) error, resolved *ruleset.ResolvedSubscription) (*CompiledBundle, error) {
 	head, err := c.store.Current(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if ch.ExpectedRevision != head.Rev {
-		return nil, &policystore.ConflictError{Expected: ch.ExpectedRevision, Current: head.Rev}
+	if expectedVersion != head.Version {
+		return nil, &policystore.ConflictError{Expected: expectedVersion, Current: head.Version}
 	}
 	next := head.Policy.Clone()
 	if err := fn(&next); err != nil {
@@ -117,14 +94,14 @@ func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*polic
 			return nil, err
 		}
 	}
-	candidate, err := c.compile(ctx, policystore.RevisionRecord{RevisionSummary: head.RevisionSummary, Policy: next}, loaded)
+	candidate, err := c.compile(ctx, policystore.PolicyState{Version: head.Version, UpdatedAt: head.UpdatedAt, Policy: next}, loaded)
 	if err != nil {
 		if setsChanged {
 			c.restoreRuleSets(ctx, head.Policy.RuleSets)
 		}
 		return nil, err
 	}
-	rec, err := c.store.Update(ctx, head.Rev, ch.Actor, ch.Reason, func(p *policystore.RuntimePolicy) error {
+	state, err := c.store.Update(ctx, head.Version, func(p *policystore.RuntimePolicy) error {
 		*p = next.Clone()
 		return nil
 	})
@@ -134,14 +111,31 @@ func (c *Controller) mutateLocked(ctx context.Context, ch Change, fn func(*polic
 		}
 		return nil, err
 	}
-	if rec.Rev == head.Rev {
+	if state.Version == head.Version {
 		return c.Current(), nil
 	}
-	candidate.Revision, candidate.Record, candidate.Policy = rec.Rev, rec.RevisionSummary, rec.Policy.Clone()
+	candidate.Version, candidate.UpdatedAt, candidate.Policy = state.Version, state.UpdatedAt, state.Policy.Clone()
 	if err := c.install(ctx, candidate); err != nil {
 		c.lastErr.Store(err.Error())
-		if _, rerr := c.store.Rollback(context.WithoutCancel(ctx), rec.Rev, head.Rev, "system:publish", "revert: the new policy could not be published"); rerr != nil {
+		if reverted, rerr := c.store.Update(context.WithoutCancel(ctx), state.Version, func(p *policystore.RuntimePolicy) error {
+			*p = head.Policy.Clone()
+			return nil
+		}); rerr != nil {
 			err = errors.Join(err, rerr)
+		} else if cur := c.current.Load(); cur != nil {
+			updated := &CompiledBundle{
+				Version:       reverted.Version,
+				UpdatedAt:     reverted.UpdatedAt,
+				Policy:        cur.Policy,
+				DefaultPolicy: cur.DefaultPolicy,
+				Security:      cur.Security,
+				CatalogMeta:   cur.CatalogMeta,
+				CompiledAt:    cur.CompiledAt,
+				ruleSets:      cur.ruleSets,
+				layers:        cur.layers,
+				sources:       cur.sources,
+			}
+			c.current.Store(updated)
 		}
 		if setsChanged {
 			c.restoreRuleSets(ctx, head.Policy.RuleSets)
@@ -163,7 +157,7 @@ func (c *Controller) View(b *CompiledBundle) console.PolicyView {
 	total, enforce, observe, disabled := b.CatalogMeta.counts()
 	endpoints := append([]console.EndpointInfo{}, c.cfg.Endpoints...)
 	return console.PolicyView{
-		Revision: b.Revision, CreatedAt: b.Record.CreatedAt, Actor: b.Record.Actor, Reason: b.Record.Reason, Policy: b.Policy.Clone(),
+		Version: b.Version, UpdatedAt: b.UpdatedAt, Policy: b.Policy.Clone(),
 		HostKind: c.cfg.Host.HostKind, HostCapabilities: c.cfg.Host, Endpoints: endpoints,
 		CompiledRevision: string(b.DefaultPolicy.Revision()), CompiledRuleCount: total, ActiveRuleCount: enforce,
 		ObserveRuleCount: observe, DisabledRuleCount: disabled, LastError: c.LastError(),
@@ -180,134 +174,15 @@ func (c *Controller) viewOf(b *CompiledBundle, err error) (console.PolicyView, e
 	return c.View(b), nil
 }
 
-func ttlExpiry(now time.Time, ttl int64) (*time.Time, error) {
-	if ttl == 0 {
-		return nil, nil
-	}
-	if ttl < console.MinActionTTLSeconds || ttl > console.MaxActionTTLSeconds {
-		return nil, &console.ServiceError{Kind: console.ErrInvalid, Field: "ttl_seconds",
-			Message: fmt.Sprintf("ttl_seconds must be 0 or between %d and %d", console.MinActionTTLSeconds, console.MaxActionTTLSeconds)}
-	}
-	t := now.Add(time.Duration(ttl) * time.Second).UTC()
-	return &t, nil
-}
-
 // SetSecurity replaces the security settings.
-func (c *Controller) SetSecurity(ctx context.Context, ch Change, s policystore.SecurityPolicy) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+func (c *Controller) SetSecurity(ctx context.Context, expectedVersion int64, s policystore.SecurityPolicy) (console.PolicyView, error) {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		p.Security = s
 		return nil
 	}))
 }
 
-// ActivateProfile makes a profile active and applies its security; ""
-// deactivates the active profile.
-func (c *Controller) ActivateProfile(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		if id == "" {
-			p.ActiveProfileID = ""
-			return nil
-		}
-		pr := profileByID(*p, id)
-		if pr == nil {
-			return &console.ServiceError{Kind: console.ErrNotFound, Field: "profile_id", Message: "unknown profile " + id}
-		}
-		p.ActiveProfileID = id
-		if pr.Security != nil {
-			p.Security = *pr.Security
-		}
-		return nil
-	}))
-}
-
-// SaveProfile creates or updates a custom profile. Built-in profiles are
-// read-only.
-func (c *Controller) SaveProfile(ctx context.Context, ch Change, pr policystore.Profile) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		pr.BuiltIn = false
-		for i, existing := range p.Profiles {
-			if existing.ID != pr.ID {
-				continue
-			}
-			if existing.BuiltIn {
-				return &console.ServiceError{Kind: console.ErrInvalid, Field: "profile.id", Message: "built-in profiles cannot be changed"}
-			}
-			p.Profiles[i] = pr
-			return nil
-		}
-		p.Profiles = append(p.Profiles, pr)
-		return nil
-	}))
-}
-
-// DeleteProfile removes a custom profile no route or activation uses.
-func (c *Controller) DeleteProfile(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		i := slices.IndexFunc(p.Profiles, func(pr policystore.Profile) bool { return pr.ID == id })
-		switch {
-		case i < 0:
-			return &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown profile " + id}
-		case p.Profiles[i].BuiltIn:
-			return &console.ServiceError{Kind: console.ErrInvalid, Field: "id", Message: "built-in profiles cannot be deleted"}
-		case p.ActiveProfileID == id:
-			return &console.ServiceError{Kind: console.ErrConflict, Field: "id", Message: "the active profile cannot be deleted"}
-		}
-		for _, r := range p.Routes {
-			if r.ProfileID == id {
-				return &console.ServiceError{Kind: console.ErrConflict, Field: "id", Message: "route " + r.ID + " uses the profile"}
-			}
-		}
-		p.Profiles = slices.Delete(p.Profiles, i, i+1)
-		return nil
-	}))
-}
-
-// SetRoutes replaces the route policies.
-func (c *Controller) SetRoutes(ctx context.Context, ch Change, routes []policystore.RoutePolicy) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		p.Routes = append([]policystore.RoutePolicy(nil), routes...)
-		return nil
-	}))
-}
-
-// Revisions lists revision summaries, newest first.
-func (c *Controller) Revisions(ctx context.Context, limit, offset int) (console.RevisionsPage, error) {
-	if limit < 0 || limit > 500 || offset < 0 {
-		return console.RevisionsPage{}, console.Fail(console.ErrInvalid, "limit must be between 0 and 500 and offset not negative")
-	}
-	items, total, err := c.store.ListRevisions(ctx, limit, offset)
-	if err != nil {
-		return console.RevisionsPage{}, mapError(err)
-	}
-	head, err := c.store.Current(ctx)
-	if err != nil {
-		return console.RevisionsPage{}, mapError(err)
-	}
-	return console.RevisionsPage{Items: items, Total: total, CurrentRevision: head.Rev}, nil
-}
-
-// RevisionDiff compares two revisions.
-func (c *Controller) RevisionDiff(ctx context.Context, from, to int64) (console.RevisionDiff, error) {
-	d, err := c.store.DiffRevisions(ctx, from, to)
-	if err != nil {
-		return console.RevisionDiff{}, mapError(err)
-	}
-	return console.RevisionDiff{PolicyDiff: d}, nil
-}
-
-// Rollback restores an earlier revision as a new one.
-func (c *Controller) Rollback(ctx context.Context, ch Change, target int64) (console.PolicyView, error) {
-	target_, err := c.store.GetRevision(ctx, target)
-	if err != nil {
-		return console.PolicyView{}, mapError(err)
-	}
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
-		*p = target_.Policy.Clone()
-		return nil
-	}))
-}
-
-// Export renders the head policy as a portable JSON backup.
+// Export renders the current policy as a portable YAML backup.
 func (c *Controller) Export(ctx context.Context) (console.PolicyExport, error) {
 	data, err := c.store.Export(ctx)
 	if err != nil {
@@ -317,16 +192,16 @@ func (c *Controller) Export(ctx context.Context) (console.PolicyExport, error) {
 	if err != nil {
 		return console.PolicyExport{}, mapError(err)
 	}
-	return console.PolicyExport{Revision: head.Rev, Format: "json", Data: string(data)}, nil
+	return console.PolicyExport{Version: head.Version, Format: "yaml", Data: string(data)}, nil
 }
 
 // Import replaces the policy with a validated backup.
-func (c *Controller) Import(ctx context.Context, ch Change, data string) (console.PolicyView, error) {
+func (c *Controller) Import(ctx context.Context, expectedVersion int64, data string) (console.PolicyView, error) {
 	p, err := policystore.DecodeImport([]byte(data))
 	if err != nil {
 		return console.PolicyView{}, mapError(err)
 	}
-	return c.viewOf(c.Mutate(ctx, ch, func(q *policystore.RuntimePolicy) error {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(q *policystore.RuntimePolicy) error {
 		*q = p.Clone()
 		return nil
 	}))
@@ -334,54 +209,37 @@ func (c *Controller) Import(ctx context.Context, ch Change, data string) (consol
 
 // SetGroupAction overrides (or, with action "", clears the override of) a
 // group, rule-set or the wildcard "*".
-func (c *Controller) SetGroupAction(ctx context.Context, ch Change, group, action string, ttl int64) (console.PolicyView, error) {
-	return c.setOverride(ctx, ch, []string{group}, action, ttl, "group", func(p *policystore.RuntimePolicy) *map[string]policystore.ActionOverride {
+func (c *Controller) SetGroupAction(ctx context.Context, expectedVersion int64, group, action string) (console.PolicyView, error) {
+	return c.setOverride(ctx, expectedVersion, []string{group}, action, "group", func(p *policystore.RuntimePolicy) *map[string]string {
 		return &p.GroupOverrides
 	})
 }
 
 // SetRuleAction overrides (or clears the override of) rules.
-func (c *Controller) SetRuleAction(ctx context.Context, ch Change, rules []string, action string, ttl int64) (console.PolicyView, error) {
-	return c.setOverride(ctx, ch, rules, action, ttl, "rules", func(p *policystore.RuntimePolicy) *map[string]policystore.ActionOverride {
+func (c *Controller) SetRuleAction(ctx context.Context, expectedVersion int64, rules []string, action string) (console.PolicyView, error) {
+	return c.setOverride(ctx, expectedVersion, rules, action, "rules", func(p *policystore.RuntimePolicy) *map[string]string {
 		return &p.RuleOverrides
 	})
 }
 
-func (c *Controller) setOverride(ctx context.Context, ch Change, keys []string, action string, ttl int64, field string, target func(*policystore.RuntimePolicy) *map[string]policystore.ActionOverride) (console.PolicyView, error) {
+func (c *Controller) setOverride(ctx context.Context, expectedVersion int64, keys []string, action, field string, target func(*policystore.RuntimePolicy) *map[string]string) (console.PolicyView, error) {
 	if len(keys) == 0 || slices.Contains(keys, "") {
 		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: field, Message: "name at least one " + field}
 	}
-	if action != "" && !ruleset.ValidAction(action) {
+	if action != "" && !policystore.ValidAction(action) {
 		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "action", Message: "action must be enforce, observe, disabled or empty"}
 	}
-	expires, err := ttlExpiry(c.cfg.Now(), ttl)
-	if err != nil {
-		return console.PolicyView{}, err
-	}
-	if action == "" && expires != nil {
-		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "ttl_seconds", Message: "clearing an override takes no ttl"}
-	}
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		m := target(p)
 		if *m == nil {
-			*m = map[string]policystore.ActionOverride{}
+			*m = map[string]string{}
 		}
 		for _, key := range keys {
 			if action == "" {
 				delete(*m, key)
 				continue
 			}
-			ov := policystore.ActionOverride{Action: action}
-			if expires != nil {
-				ov.ExpiresAt = expires
-				if prev, ok := (*m)[key]; ok {
-					ov.RestoreAction = prev.Action
-					if prev.ExpiresAt != nil {
-						ov.RestoreAction = prev.RestoreAction
-					}
-				}
-			}
-			(*m)[key] = ov
+			(*m)[key] = action
 		}
 		return nil
 	}))
@@ -389,8 +247,8 @@ func (c *Controller) setOverride(ctx context.Context, ch Change, keys []string, 
 
 // SetGroupMask overrides (or, with mode "", clears the override of) the mask
 // mode of a group, rule-set or the wildcard "*".
-func (c *Controller) SetGroupMask(ctx context.Context, ch Change, group, mode string, ttl int64) (console.PolicyView, error) {
-	return c.setMask(ctx, ch, []string{group}, mode, ttl, "group", func(p *policystore.RuntimePolicy) *map[string]policystore.MaskOverride {
+func (c *Controller) SetGroupMask(ctx context.Context, expectedVersion int64, group, mode string) (console.PolicyView, error) {
+	return c.setMask(ctx, expectedVersion, []string{group}, mode, "group", func(p *policystore.RuntimePolicy) *map[string]string {
 		return &p.GroupMasks
 	})
 }
@@ -398,7 +256,7 @@ func (c *Controller) SetGroupMask(ctx context.Context, ch Change, group, mode st
 // SetRuleMask overrides (or clears the override of) the mask mode of rules.
 // Every rule must support the mode: alias needs an alias source and a
 // structure rule never masks with a marker.
-func (c *Controller) SetRuleMask(ctx context.Context, ch Change, rules []string, mode string, ttl int64) (console.PolicyView, error) {
+func (c *Controller) SetRuleMask(ctx context.Context, expectedVersion int64, rules []string, mode string) (console.PolicyView, error) {
 	if mode != "" {
 		meta := c.Current().CatalogMeta
 		for _, id := range rules {
@@ -412,46 +270,29 @@ func (c *Controller) SetRuleMask(ctx context.Context, ch Change, rules []string,
 			}
 		}
 	}
-	return c.setMask(ctx, ch, rules, mode, ttl, "rules", func(p *policystore.RuntimePolicy) *map[string]policystore.MaskOverride {
+	return c.setMask(ctx, expectedVersion, rules, mode, "rules", func(p *policystore.RuntimePolicy) *map[string]string {
 		return &p.RuleMasks
 	})
 }
 
-func (c *Controller) setMask(ctx context.Context, ch Change, keys []string, mode string, ttl int64, field string, target func(*policystore.RuntimePolicy) *map[string]policystore.MaskOverride) (console.PolicyView, error) {
+func (c *Controller) setMask(ctx context.Context, expectedVersion int64, keys []string, mode, field string, target func(*policystore.RuntimePolicy) *map[string]string) (console.PolicyView, error) {
 	if len(keys) == 0 || slices.Contains(keys, "") {
 		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: field, Message: "name at least one " + field}
 	}
 	if mode != "" && !policystore.ValidMaskMode(mode) {
 		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "mask_mode", Message: "mask_mode must be token, alias, redact or empty"}
 	}
-	expires, err := ttlExpiry(c.cfg.Now(), ttl)
-	if err != nil {
-		return console.PolicyView{}, err
-	}
-	if mode == "" && expires != nil {
-		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: "ttl_seconds", Message: "clearing an override takes no ttl"}
-	}
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		m := target(p)
 		if *m == nil {
-			*m = map[string]policystore.MaskOverride{}
+			*m = map[string]string{}
 		}
 		for _, key := range keys {
 			if mode == "" {
 				delete(*m, key)
 				continue
 			}
-			ov := policystore.MaskOverride{MaskMode: mode}
-			if expires != nil {
-				ov.ExpiresAt = expires
-				if prev, ok := (*m)[key]; ok {
-					ov.RestoreMaskMode = prev.MaskMode
-					if prev.ExpiresAt != nil {
-						ov.RestoreMaskMode = prev.RestoreMaskMode
-					}
-				}
-			}
-			(*m)[key] = ov
+			(*m)[key] = mode
 		}
 		return nil
 	}))
@@ -459,14 +300,14 @@ func (c *Controller) setMask(ctx context.Context, ch Change, keys []string, mode
 
 // SaveCustomRule creates or updates a custom rule. The rule must compile,
 // pass its own examples and compile into the full catalog.
-func (c *Controller) SaveCustomRule(ctx context.Context, ch Change, r policystore.CustomRule) (console.PolicyView, error) {
+func (c *Controller) SaveCustomRule(ctx context.Context, expectedVersion int64, r policystore.CustomRule) (console.PolicyView, error) {
 	if res, err := c.PreviewCustomRule(ctx, r, "", "", "", ""); err != nil {
 		return console.PolicyView{}, err
 	} else if !res.Valid {
 		e := res.Errors[0]
 		return console.PolicyView{}, &console.ServiceError{Kind: console.ErrInvalid, Field: e.Field, Message: e.Message, Rule: r.ID}
 	}
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		for i := range p.CustomRules {
 			if p.CustomRules[i].ID == r.ID {
 				p.CustomRules[i] = r
@@ -479,8 +320,8 @@ func (c *Controller) SaveCustomRule(ctx context.Context, ch Change, r policystor
 }
 
 // DeleteCustomRule removes a custom rule and its rule overrides.
-func (c *Controller) DeleteCustomRule(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+func (c *Controller) DeleteCustomRule(ctx context.Context, expectedVersion int64, id string) (console.PolicyView, error) {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		i := slices.IndexFunc(p.CustomRules, func(r policystore.CustomRule) bool { return r.ID == id })
 		if i < 0 {
 			return &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown custom rule " + id}
@@ -496,7 +337,7 @@ func (c *Controller) DeleteCustomRule(ctx context.Context, ch Change, id string)
 func (c *Controller) CustomRules() console.CustomRuleList {
 	b := c.Current()
 	items := append([]policystore.CustomRule{}, b.Policy.Clone().CustomRules...)
-	return console.CustomRuleList{Revision: b.Revision, Items: items}
+	return console.CustomRuleList{Version: b.Version, Items: items}
 }
 
 // CustomRule returns one custom rule.
@@ -504,7 +345,7 @@ func (c *Controller) CustomRule(id string) (console.CustomRuleView, error) {
 	b := c.Current()
 	for _, r := range b.Policy.Clone().CustomRules {
 		if r.ID == id {
-			return console.CustomRuleView{Revision: b.Revision, Rule: r}, nil
+			return console.CustomRuleView{Version: b.Version, Rule: r}, nil
 		}
 	}
 	return console.CustomRuleView{}, &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown custom rule " + id}
@@ -513,12 +354,12 @@ func (c *Controller) CustomRule(id string) (console.CustomRuleView, error) {
 // Exceptions lists policy exceptions (editable) and rule-set exceptions.
 func (c *Controller) Exceptions() console.ExceptionList {
 	b := c.Current()
-	return console.ExceptionList{Revision: b.Revision, Items: append([]console.ExceptionItem{}, b.CatalogMeta.Exceptions...)}
+	return console.ExceptionList{Version: b.Version, Items: append([]console.ExceptionItem{}, b.CatalogMeta.Exceptions...)}
 }
 
 // SaveException creates (empty ID) or updates an exception.
-func (c *Controller) SaveException(ctx context.Context, ch Change, e policystore.PolicyException) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+func (c *Controller) SaveException(ctx context.Context, expectedVersion int64, e policystore.PolicyException) (console.PolicyView, error) {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		if e.ID == "" {
 			e.ID = nextExceptionID(p.Exceptions)
 			p.Exceptions = append(p.Exceptions, e)
@@ -548,8 +389,8 @@ func nextExceptionID(list []policystore.PolicyException) string {
 }
 
 // DeleteException removes a policy exception.
-func (c *Controller) DeleteException(ctx context.Context, ch Change, id string) (console.PolicyView, error) {
-	return c.viewOf(c.Mutate(ctx, ch, func(p *policystore.RuntimePolicy) error {
+func (c *Controller) DeleteException(ctx context.Context, expectedVersion int64, id string) (console.PolicyView, error) {
+	return c.viewOf(c.Mutate(ctx, expectedVersion, func(p *policystore.RuntimePolicy) error {
 		i := slices.IndexFunc(p.Exceptions, func(e policystore.PolicyException) bool { return e.ID == id })
 		if i < 0 {
 			return &console.ServiceError{Kind: console.ErrNotFound, Field: "id", Message: "unknown exception " + id}

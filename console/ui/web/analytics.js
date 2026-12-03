@@ -1,10 +1,10 @@
 // Rule analytics: what one rule finds over the journal window, and a report
 // over all rules that points at the ones worth a look.
 import { useState } from './vendor/preact-htm.js'
-import { html, href, useApi, useMutation, can, formatCount, formatDuration, formatTime, actionTitles, maskLabels, maskTitles, sentence, plural,
+import { html, href, useApi, useMutation, can, formatCount, formatDuration, formatTime, actionLabels, actionTitles, maskLabels, maskTitles, sentence, plural,
   ErrorNotice, Notice, Loading } from './lib.js'
 import { QuickException } from './exceptions.js'
-import { RuleHits, TierBadge, RuleControls, OverrideNote } from './rules.js'
+import { RuleHits, TierBadge, RuleControls } from './rules.js'
 import { playgroundLink } from './health.js'
 
 const pct = (n, d) => d > 0 ? Math.round(n / d * 100) : 0
@@ -136,7 +136,7 @@ function ValueRow({ v, rule, total, control, onChanged, onExclude }) {
       <button type="button" class=${'btn small' + (v.verdict === 'confirmed' ? ' pressed' : '')} disabled=${m.busy} aria-pressed=${v.verdict === 'confirmed'} onClick=${() => mark('confirmed')}
         title="Правило нашло то, что нужно">Верное</button>
       ${v.example && can('exceptions.save') && html`<button type="button" class="btn small" onClick=${() => onExclude(v)}>Исключить</button>`}
-      ${v.example && can('rules.playground') && html`<a class="btn small" href=${playgroundLink(v.example, [rule.id])}>В Playground</a>`}
+      ${v.example && can('rules.playground') && html`<a class="btn small" href=${playgroundLink(v.example, [rule.id])}>В «Проверке»</a>`}
       ${m.error && html`<span class="small danger-text">${m.error.message}</span>`}
     </td>`}
   </tr>`
@@ -244,7 +244,7 @@ function Definition({ d }) {
         ${!d.examples.match.length && !d.examples.skip.length ? html`<p class="muted small">У правила нет примеров.</p>` : html`<div class="examples-grid">
           ${[['match', 'Должно сработать (Match)'], ['skip', 'Должно пропустить (Skip)']].map(([k, label]) => html`<div class="examples-col"><h3>${label}</h3>
             <ul class="example-list">${d.examples[k].map((x, i) => html`<li key=${i}><code>${x}</code>
-              ${can('rules.playground') && html` <a class="link small" href=${playgroundLink(x, [r.id])}>Playground</a>`}</li>`)}</ul></div>`)}</div>`}
+              ${can('rules.playground') && html` <a class="link small" href=${playgroundLink(x, [r.id])}>В «Проверке»</a>`}</li>`)}</ul></div>`)}</div>`}
       </section>
     </div>
     ${d.yaml && html`<details class="compiled"><summary class="muted small">YAML правила в текущей политике</summary><pre class="code small">${d.yaml}</pre></details>`}
@@ -278,7 +278,7 @@ export function RulePage({ id, tab }) {
     <a class="back" href="#/rules">← Все правила</a>
     <header class="page-head"><div><h1>${rule.title || id}${rule.title && html` <code class="muted small">${id}</code>`}</h1>
       <div class="card-sub">
-        ${known ? html`<span class=${'badge act-' + rule.effective_action}>${actionTitles[rule.effective_action]}</span>` : catalog.data && html`<span class="badge warn">Нет в каталоге</span>`}
+        ${known ? html`<span class=${'badge act-' + rule.effective_action}>${actionLabels[rule.effective_action] || actionTitles[rule.effective_action]}</span>` : catalog.data && html`<span class="badge warn">Нет в каталоге</span>`}
         <${TierBadge} tier=${rule.tier}/>
         ${rule.custom ? html`<span class="badge accent">Custom</span>` : rule.ruleset_id && html`<span class="tag mono" title="Набор правил">${rule.ruleset_id}</span>`}
         ${d?.group && html`<a class="tag" href=${href(['rules'], { group: d.group.id })} title="Группа">${d.group.title || d.group.id}</a>`}
@@ -287,14 +287,14 @@ export function RulePage({ id, tab }) {
       ${tags.length > 0 && html`<p class="label-row small"><span class="muted">Теги:</span> ${tags.map(t => html`<span class="tag">#${t}</span>`)}</p>`}
       ${rule.description && html`<p class="muted small">${rule.description}</p>`}</div>
       <span class="spacer"></span>
-      ${can('rules.playground') && html`<a class="btn" href=${playgroundLink(sample, [id])}>Открыть в Playground</a>`}
+      ${can('rules.playground') && html`<a class="btn" href=${playgroundLink(sample, [id])}>Открыть в «Проверке»</a>`}
       ${rule.custom && can('builder.save') && html`<a class="btn primary" href=${href(['rules', 'builder'], { id })}>Редактировать в конструкторе</a>`}
     </header>
     ${d && html`<div class="rule-page-controls">
       <${RuleControls} r=${rule} control=${can('rules.action')} busy=${m.busy} onAction=${(r, action) => change('rules.action', { rules: [r.id], action })}
         onMask=${(r, mask_mode) => change('rules.mask', { rules: [r.id], mask_mode })} onReset=${reset}/>
-      <${OverrideNote} o=${rule.override} restore=${actionTitles[rule.override?.restore_action]}/>
-      <${OverrideNote} o=${rule.mask_override} restore=${maskLabels[rule.mask_override?.restore_mask_mode]} what="Маскирование"/>
+      ${rule.override && html`<span class="r-custom-tag" title="Действие переопределено вручную">действие: своё (${actionLabels[rule.override] || rule.override})</span>`}
+      ${rule.mask_override && html`<span class="r-custom-tag" title="Способ замены переопределён вручную">замена: своя (${maskLabels[rule.mask_override] || rule.mask_override})</span>`}
     </div>`}
     <${ErrorNotice} error=${m.error}/>
     <${ErrorNotice} error=${catalog.problem || catalog.error || detail.problem || detail.error}/>
@@ -352,7 +352,7 @@ export function RuleReport() {
   const expensive = [...(costs?.rules || [])].sort((a, b) => b.ns - a.ns).slice(0, 10)
   const since = costs && formatTime(costs.since)
   return html`<section class="page report-page">
-    <a class="back" href="#/rules?tab=health">← Здоровье правил</a>
+    <a class="back" href="#/rules?view=health">← Диагностика правил</a>
     <h1>Анализ правил по журналу</h1>
     <p class="muted">По журналу за срок хранения: ${formatCount(report.data.flows)} ${plural(report.data.flows, 'обмен', 'обмена', 'обменов')}. Правило открывается со своей аналитикой.</p>
     <dl class="metrics">

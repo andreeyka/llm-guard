@@ -102,7 +102,7 @@ func (s *socket) message(size int) *flow {
 	n := s.n
 	s.mu.Unlock()
 	up := s.fl
-	fl := &flow{bundle: s.a.bundle(), route: up.route, endpoint: up.endpoint, ctx: up.ctx, cancel: func() {}, format: engine.Format(s.proto.Format)}
+	fl := &flow{bundle: s.a.bundle(), endpoint: up.endpoint, ctx: up.ctx, cancel: func() {}, format: engine.Format(s.proto.Format)}
 	fl.corr = engine.Correlation{ExchangeID: cmp.Or(up.corr.ExchangeID, "websocket") + "/" + strconv.Itoa(n), HostRequestID: up.corr.ExchangeID}
 	fl.record = journal.Exchange{Started: time.Now(), Method: websocketMethod, Path: s.upgrade.URL.EscapedPath(), Endpoint: up.record.Endpoint}
 	fl.requestBytes = new(uint64(size))
@@ -154,7 +154,7 @@ func (s *socket) mask(fl *flow, data []byte, continues bool, send proxy.WebSocke
 	r := engine.BeginRequest{Scope: s.a.scope(s.upgrade, fl.format, s.a.catalog), Correlation: fl.corr, Format: fl.format, Operation: engine.Generate,
 		EndpointID: fl.record.Endpoint, Streaming: true, ProviderRetains: s.proto.RetainsResponses}
 	if continues {
-		if s.lost && fl.mode() == engine.MaskMode {
+		if s.lost {
 			s.mu.Unlock()
 			return s.refused(fl, websocket.TextMessage, data, engine.CodeMissingParent, send)
 		}

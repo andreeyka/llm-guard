@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,9 +25,8 @@ import (
 // engine.Exchange and carries out the engine's decisions on the wire. What is
 // sensitive, masking, restoration, history and events belong to the engine;
 // the addon owns transport, content codings and the on_unsupported policy.
-// The policy of every exchange is selected per request by the published
-// bundle's router (endpoint, host, operation) and runs on that route's
-// engine; mode and security switch at runtime without a restart.
+// The policy of every exchange is the published bundle's default policy;
+// rules, actions, mask modes and security switch at runtime without a restart.
 type Addon struct {
 	proxy.BaseAddon
 	cfg     config.Config
@@ -104,7 +102,6 @@ func (a *Addon) Close() {
 type flow struct {
 	bundle   *policyctl.CompiledBundle // the bundle published when the flow was admitted
 	adm      policyctl.Admission       // the exchange and the policy it runs (Begin)
-	route    engine.RouteContext       // what selects the flow's policy
 	endpoint endpoints.Entry
 	ctx      context.Context // outlives the client request until release
 	cancel   context.CancelFunc
@@ -179,7 +176,6 @@ func (a *Addon) Requestheaders(f *proxy.Flow) {
 		fl.corr.ExchangeID = f.Id.String()
 	}
 	fl.record = journal.Exchange{Started: f.StartTime, Method: r.Method, Path: r.URL.EscapedPath(), Endpoint: endpointID(endpoint)}
-	fl.route = engine.RouteContext{EndpointID: fl.record.Endpoint, Host: strings.ToLower(r.URL.Hostname()), Operation: string(cmp.Or(endpoint.Operation, engine.Generate))}
 	a.flows.Store(f, fl)
 	if done := f.Done(); done != nil {
 		go func() {
@@ -413,23 +409,17 @@ func (a *Addon) Request(f *proxy.Flow) {
 	fl.forwarded = true
 }
 
-// masked records the journal status of a Mask result the host may forward
-// (forwardable), or names the reason a refused one cannot be forwarded.
+// masked records the provisional journal status of a Mask result the host may
+// forward (forwardable), or names the reason a refused one cannot be forwarded.
+// When a journal sink is attached, hostEvents.Emit derives the final status
+// (redacted / masked / observed / clean) from EventFinish findings.
 func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
-	switch {
-	case !forwardable(fl.mode(), res):
-	case res.Action == engine.ForwardProtected:
-		fl.status = statusClean
+	if forwardable(res) {
 		if res.Changed {
 			fl.status = statusMasked
-			if fl.mode() == engine.RedactMode {
-				fl.status = statusRedacted
-			}
+		} else {
+			fl.status = statusClean
 		}
-		return "", true
-	default:
-		// Clean when the final event reports no findings (hostEvents).
-		fl.status = statusObserved
 		return "", true
 	}
 	reason := "unsupported_or_mask_failed"
@@ -443,20 +433,10 @@ func (a *Addon) masked(fl *flow, res engine.RequestResult) (string, bool) {
 }
 
 // forwardable checks a Mask result at the host boundary: only a complete,
-// faultless ForwardProtected, or ForwardObserved in observe mode, may leave
-// the proxy. Anything else, unknown actions included, is a refusal. mode is
-// the mode of the policy the exchange pinned.
-func forwardable(mode engine.Mode, r engine.RequestResult) bool {
-	if r.Fault != nil || !r.Coverage.Complete {
-		return false
-	}
-	switch r.Action {
-	case engine.ForwardProtected:
-		return mode != engine.ObserveMode
-	case engine.ForwardObserved:
-		return mode == engine.ObserveMode && !r.Changed
-	}
-	return false
+// faultless ForwardProtected may leave the proxy. Anything else, unknown
+// actions included, is a refusal.
+func forwardable(r engine.RequestResult) bool {
+	return r.Fault == nil && r.Coverage.Complete && r.Action == engine.ForwardProtected
 }
 
 // begin opens the exchange on the current bundle: scope, endpoint and
@@ -467,10 +447,9 @@ func (a *Addon) begin(f *proxy.Flow, fl *flow, streaming bool) *engine.Fault {
 	return a.beginWith(flowContext(f), fl, r)
 }
 
-// beginWith opens the exchange of a flow on the engine of the policy its
-// route selects in the current bundle.
+// beginWith opens the exchange of a flow on the engine of the current bundle.
 func (a *Addon) beginWith(ctx context.Context, fl *flow, r engine.BeginRequest) *engine.Fault {
-	adm, fault := a.engines.Begin(ctx, fl.route, r)
+	adm, fault := a.engines.Begin(ctx, r)
 	if fault != nil {
 		return fault
 	}

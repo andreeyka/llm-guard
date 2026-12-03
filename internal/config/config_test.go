@@ -12,10 +12,10 @@ func TestConfig(t *testing.T) {
 	if e != nil || cfg.Listen != "127.0.0.1:8080" || cfg.State.TTL != 24*time.Hour || cfg.MaxBodyBytes != 33554432 {
 		t.Fatal(cfg, e)
 	}
-	if cfg.DataDir != ".llm-guard" || len(cfg.RuleSets) != 0 || cfg.Bootstrap.Profile != "" {
+	if cfg.DataDir != ".llm-guard" || len(cfg.RuleSets) != 0 || len(cfg.Bootstrap.GroupActions) != 0 {
 		t.Fatal(cfg)
 	}
-	for _, bad := range []string{"state: {session_ttl: 0s}", "bootstrap: {mode: mask}", "bootstrap: {profile: other}", "max_body_bytes: 0", "bad: field", "listen: ':8080'",
+	for _, bad := range []string{"state: {session_ttl: 0s}", "bootstrap: {mode: mask}", "bootstrap: {profile: audit-only}", "bootstrap: {profile: other}", "max_body_bytes: 0", "bad: field", "listen: ':8080'",
 		"mode: mask", "rules: {console: write}", "on_unsupported: block", "data_dir: ''"} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Fatal("accepted", bad)
@@ -186,6 +186,39 @@ func TestRuleSetSubscriptions(t *testing.T) {
 	} {
 		if _, err := Read(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestBootstrapGroupActions(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  map[string]string
+	}{
+		{"{}", nil},
+		{"bootstrap: {group_actions: {'*': observe, contacts: enforce, core-secrets: disabled}}", map[string]string{"*": "observe", "contacts": "enforce", "core-secrets": "disabled"}},
+	} {
+		cfg, err := Read(strings.NewReader(tc.input))
+		if err != nil {
+			t.Fatalf("%s: err=%v", tc.input, err)
+		}
+		if len(cfg.Bootstrap.GroupActions) != len(tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.input, cfg.Bootstrap.GroupActions, tc.want)
+		}
+		for k, v := range tc.want {
+			if cfg.Bootstrap.GroupActions[k] != v {
+				t.Fatalf("%s: key %q got %q, want %q", tc.input, k, cfg.Bootstrap.GroupActions[k], v)
+			}
+		}
+	}
+	for _, in := range []string{
+		"bootstrap: {profile: corporate-pii}",
+		"bootstrap: {group_actions: {'*': mask}}",
+		"bootstrap: {group_actions: {contacts: allow}}",
+		"bootstrap: {group_actions: {'': observe}}",
+	} {
+		if _, err := Read(strings.NewReader(in)); err == nil {
+			t.Fatalf("accepted %q", in)
 		}
 	}
 }

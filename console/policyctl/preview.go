@@ -32,12 +32,12 @@ type evaluator struct {
 
 func (c *Controller) engine(ctx context.Context) (*engine.Engine, error) {
 	c.eval.once.Do(func() {
-		p, err := engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Mode: engine.ObserveMode, Budget: c.settings.Load().Budget})
+		p, err := engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Budget: c.settings.Load().Budget})
 		if err != nil {
 			c.eval.err = err
 			return
 		}
-		c.eval.e, c.eval.err = engine.New(p, engine.Options{}, engine.Dependencies{})
+		c.eval.e, c.eval.err = engine.New(p, engine.Options{}, engine.Dependencies{Keys: previewKeys{make([]byte, 32)}})
 	})
 	return c.eval.e, c.eval.err
 }
@@ -105,10 +105,10 @@ func singleLayer(r policystore.CustomRule) (engine.Layer, error) {
 	return engine.Layer{Name: policystore.CustomLayerName, YAML: data}, nil
 }
 
-// compilePreview compiles rule layers in mask mode with finding values
-// captured, for previews only.
-func (c *Controller) compilePreview(ctx context.Context, layers []engine.Layer, mode engine.Mode) (*engine.Policy, error) {
-	return engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Layers: layers, Mode: mode,
+// compilePreview compiles rule layers with finding values captured, for
+// previews only.
+func (c *Controller) compilePreview(ctx context.Context, layers []engine.Layer) (*engine.Policy, error) {
+	return engine.Compile(ctx, engine.PolicySpec{Builtins: emptyBuiltins, Layers: layers,
 		Budget: c.settings.Load().Budget, Capture: previewCapture})
 }
 
@@ -117,7 +117,7 @@ func (c *Controller) compileSingle(ctx context.Context, r policystore.CustomRule
 	if err != nil {
 		return nil, err
 	}
-	return c.compilePreview(ctx, []engine.Layer{layer}, engine.MaskMode)
+	return c.compilePreview(ctx, []engine.Layer{layer})
 }
 
 // CandidatePolicy compiles the current default policy with r added (or
@@ -130,12 +130,12 @@ func (c *Controller) CandidatePolicy(ctx context.Context, r policystore.CustomRu
 	} else {
 		p.CustomRules = append(p.CustomRules, r)
 	}
-	res := newResolver(p, b.ruleSets, profileByID(p, p.ActiveProfileID), nil)
+	res := newResolver(p, b.ruleSets)
 	layers, err := renderLayers(p, b.ruleSets, res)
 	if err != nil {
 		return nil, err
 	}
-	return c.compileSpec(ctx, p, layers, b.Mode)
+	return c.compileSpec(ctx, p, layers)
 }
 
 // PreviewCustomRule compiles a custom rule, validates it alone and in the

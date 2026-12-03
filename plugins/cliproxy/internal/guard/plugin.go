@@ -494,8 +494,8 @@ func metadata() pluginapi.Metadata {
 }
 
 // configFields lists the initial settings exposed to Management Center.
-// Rule-sets, limits and budgets are edited in YAML; the policy (mode, rules,
-// exceptions, routes) in the portal.
+// Rule-sets, limits and budgets are edited in YAML; the policy (rules,
+// exceptions) in the portal.
 func configFields() []pluginapi.ConfigField {
 	return []pluginapi.ConfigField{
 		{Name: "data_dir", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute directory for the marker key, policy.db and the rule-set cache. Required."},

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/andreeyka/llm-guard/console"
-	"github.com/andreeyka/llm-guard/console/policyctl"
 	"github.com/andreeyka/llm-guard/console/policystore"
 	"github.com/andreeyka/llm-guard/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -33,7 +32,7 @@ func TestControlLoopPublishesRuleEdits(t *testing.T) {
 	}
 	h.before("old", "openai", nil)
 	oldRev := revisionOf(t, h, "old")
-	if _, err := ctl.SetRuleAction(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, []string{"github_token"}, "disabled", 0); err != nil {
+	if _, err := ctl.SetRuleAction(context.Background(), ctl.Current().Version, []string{"github_token"}, "disabled"); err != nil {
 		t.Fatal(err)
 	}
 	h.before("new", "openai", nil)
@@ -170,7 +169,7 @@ func TestCliproxyRejectsNonMaskTelemetry(t *testing.T) {
 	for _, mode := range []string{policystore.TelemetryDrop, policystore.TelemetryBlock} {
 		sec := ctl.Current().Security
 		sec.Telemetry = mode
-		if _, err := ctl.SetSecurity(context.Background(), policyctl.Change{Actor: "M:test", ExpectedRevision: ctl.Current().Revision}, sec); !errors.Is(err, console.ErrInvalid) {
+		if _, err := ctl.SetSecurity(context.Background(), ctl.Current().Version, sec); !errors.Is(err, console.ErrInvalid) {
 			t.Fatalf("cliproxy SetSecurity(telemetry=%s) = %v, want ErrInvalid", mode, err)
 		}
 	}
