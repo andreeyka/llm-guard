@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 
@@ -11,10 +12,12 @@ import (
 type exceptionScope struct {
 	rules []domain.RuleID
 	types []domain.EntityType
+	field *compiledScope
 }
 
-func (s exceptionScope) applies(id domain.RuleID) bool {
-	return len(s.rules) == 0 || slices.Contains(s.rules, id)
+func (s exceptionScope) applies(id domain.RuleID, field *FieldContext) bool {
+	return (len(s.rules) == 0 || slices.Contains(s.rules, id)) &&
+		(s.field == nil || field != nil && !field.sample && s.field.matches(*field))
 }
 
 type exceptionPattern struct {
@@ -25,6 +28,7 @@ type exceptionPattern struct {
 type exceptions struct {
 	values   map[string][]exceptionScope
 	patterns []exceptionPattern
+	scoped   bool
 }
 
 func compileExceptions(entries []catalog.Exception) (*exceptions, error) {
@@ -37,7 +41,12 @@ func compileExceptions(entries []catalog.Exception) (*exceptions, error) {
 		if err != nil {
 			return nil, err
 		}
-		scope := exceptionScope{rules: slices.Clone(e.Rules), types: slices.Clone(e.Types)}
+		fieldScope, field := compileScope(catalog.Scope{Endpoints: e.Endpoints, Paths: e.Paths})
+		if field != "" {
+			return nil, &catalog.ConfigError{Kind: catalog.ConfigErrorInvalidScope, Field: fmt.Sprintf("exceptions[%d].%s", i, field)}
+		}
+		x.scoped = x.scoped || fieldScope != nil
+		scope := exceptionScope{rules: slices.Clone(e.Rules), types: slices.Clone(e.Types), field: fieldScope}
 		if re != nil {
 			x.patterns = append(x.patterns, exceptionPattern{re, scope})
 		} else {
@@ -49,13 +58,13 @@ func compileExceptions(entries []catalog.Exception) (*exceptions, error) {
 }
 
 // filter checks the original layout value once for all its emitted components.
-func (x *exceptions) filter(value string, id domain.RuleID, batch []candidate, budget *domain.WorkBudget) ([]candidate, error) {
+func (x *exceptions) filter(value string, id domain.RuleID, batch []candidate, budget *domain.WorkBudget, field *FieldContext) ([]candidate, error) {
 	var types []domain.EntityType
 	if len(x.values) != 0 {
 		lower, digits := banlistKeys(value)
 		for _, key := range []string{lower, digits} {
 			for _, scope := range x.values[key] {
-				if scope.applies(id) {
+				if scope.applies(id, field) {
 					if len(scope.types) == 0 {
 						return batch[:0], nil
 					}
@@ -68,7 +77,7 @@ func (x *exceptions) filter(value string, id domain.RuleID, batch []candidate, b
 		}
 	}
 	for _, p := range x.patterns {
-		if !p.applies(id) || len(p.types) > 0 && !slices.ContainsFunc(batch, func(c candidate) bool {
+		if !p.applies(id, field) || len(p.types) > 0 && !slices.ContainsFunc(batch, func(c candidate) bool {
 			return slices.Contains(p.types, c.finding.Type)
 		}) {
 			continue

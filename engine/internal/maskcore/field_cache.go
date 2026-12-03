@@ -17,8 +17,8 @@ type fieldRecord struct {
 
 // detect runs the engine over one field, through the turn's cache when it has
 // one. The key, structure and immutability select rules, so they are part of the
-// cache key; the path is too when a rule has a scope. Findings do not depend
-// on the mode, but they do on the engine: the observer keeps its own records.
+// cache key, as is the path when a rule or exception has a scope.
+// Findings depend on the engine, so the observer keeps its own records.
 func (t *Turn) detect(ctx context.Context, engine *detect.Engine, f protocol.Field, b *domain.WorkBudget) (domain.ScanResult, error) {
 	var id [32]byte
 	useCache := t.Cache != nil
