@@ -125,10 +125,11 @@ func compileRule(rule catalog.Rule) (compiledRule, error) {
 	if rule.Scope.Immutable != nil {
 		c.immutable = *rule.Scope.Immutable
 	}
-	c.scope, err = compileScope(rule)
-	if err != nil {
-		return compiledRule{}, err
+	scope, field := compileScope(rule.Scope)
+	if field != "" {
+		return compiledRule{}, &catalog.ConfigError{Kind: catalog.ConfigErrorInvalidScope, RuleID: rule.ID, Field: "scope." + field}
 	}
+	c.scope = scope
 	c.rule.Scope = catalog.Scope{}
 	c.field = compileFieldSelector(rule.Field)
 	c.rule.Field = nil

@@ -130,7 +130,9 @@ func (e *Engine) Observing() bool { return e != nil && e.observeOnly }
 
 // HasScope reports whether scans in this engine depend on the request field.
 // The observer has its own scope and cache policy.
-func (e *Engine) HasScope() bool { return e != nil && e.hasScope }
+func (e *Engine) HasScope() bool {
+	return e != nil && (e.hasScope || e.exceptions != nil && e.exceptions.scoped)
+}
 
 func (e *Engine) Detect(ctx context.Context, text string) (domain.ScanResult, error) {
 	var budget domain.WorkBudget
@@ -241,7 +243,7 @@ func (e *Engine) detect(ctx context.Context, text string, budget *domain.WorkBud
 		if timed {
 			start = time.Now()
 		}
-		candidates, err = e.rules[i].scan(ctx, &boundaries, budget, candidates, s, e.exceptions)
+		candidates, err = e.rules[i].scan(ctx, &boundaries, budget, candidates, s, e.exceptions, field)
 		if err != nil {
 			return domain.ScanResult{}, err
 		}

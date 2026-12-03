@@ -96,6 +96,20 @@ func (s Scope) IsZero() bool {
 	return s.Immutable == nil && len(s.Endpoints) == 0 && len(s.Paths) == 0 && len(s.ExcludePaths) == 0
 }
 
+func (s Scope) invalidPattern() string {
+	for _, list := range []struct {
+		name     string
+		patterns []string
+	}{{"endpoints", s.Endpoints}, {"paths", s.Paths}, {"exclude_paths", s.ExcludePaths}} {
+		for i, pattern := range list.patterns {
+			if strings.TrimSpace(pattern) == "" || !utf8.ValidString(pattern) || list.name != "endpoints" && !strings.HasPrefix(pattern, "/") {
+				return fmt.Sprintf("%s[%d]", list.name, i)
+			}
+		}
+	}
+	return ""
+}
+
 // FieldSelector chooses the values a field rule checks. Exactly one of Keys
 // and Structure is set. The pattern must match the whole value.
 type FieldSelector struct {
@@ -189,15 +203,8 @@ func (r Rule) Validate() error {
 	case r.MinEntropy < 0 || math.IsNaN(r.MinEntropy) || math.IsInf(r.MinEntropy, 0):
 		return invalid("min_entropy")
 	}
-	for _, list := range []struct {
-		name     string
-		patterns []string
-	}{{"endpoints", r.Scope.Endpoints}, {"paths", r.Scope.Paths}, {"exclude_paths", r.Scope.ExcludePaths}} {
-		for i, pattern := range list.patterns {
-			if strings.TrimSpace(pattern) == "" || !utf8.ValidString(pattern) || list.name != "endpoints" && !strings.HasPrefix(pattern, "/") {
-				return (&ConfigError{Kind: ConfigErrorInvalidScope, RuleID: r.ID}).at(fmt.Sprintf("scope.%s[%d]", list.name, i))
-			}
-		}
+	if field := r.Scope.invalidPattern(); field != "" {
+		return (&ConfigError{Kind: ConfigErrorInvalidScope, RuleID: r.ID}).at("scope." + field)
 	}
 	if field := r.Field.problem(); field != "" {
 		return invalid(field)
