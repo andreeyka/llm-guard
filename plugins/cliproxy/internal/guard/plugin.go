@@ -18,6 +18,7 @@ import (
 	"github.com/andreeyka/llm-guard/console/policyctl"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,6 +65,9 @@ type Plugin struct {
 
 	host atomic.Pointer[hostBox]
 	rt   atomic.Pointer[runtime]
+	// configErrors are the problems of the last configuration CPA sent; nil
+	// when it parsed.
+	configErrors atomic.Pointer[[]string]
 
 	mu     sync.Mutex // serializes register/reconfigure/shutdown and endpoints
 	schema atomic.Uint32
@@ -219,8 +223,13 @@ func (p *Plugin) register(ctx context.Context, req lifecycleRequest) (registrati
 	var portalErr error
 	var cand *candidate
 	if configErr != nil {
+		// ParseConfig names keys and fixed reasons, never configured values.
+		slog.Error("configuration rejected", "fault", "config_invalid", "reason", configErr.Error())
+		problems := strings.Split(configErr.Error(), "\n")
+		p.configErrors.Store(&problems)
 		cand = &candidate{rt: newRuntime(cfg, nil, "config_invalid")}
 	} else {
+		p.configErrors.Store(nil)
 		plan, portalErr = planPortal(cfg)
 		if portalErr != nil {
 			slog.Warn("console configuration rejected", "reason", portalErr.Error())
