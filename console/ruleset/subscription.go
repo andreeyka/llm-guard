@@ -57,7 +57,9 @@ func bearerToken(tokenEnv string) (string, error) {
 // ErrInvalidSubscription marks every subscription validation failure.
 var ErrInvalidSubscription = errors.New("invalid rule-set subscription")
 
-// Validate checks one subscription.
+// Validate checks one subscription. Errors name the subscription and the
+// field but never the field's value: hosts log them, and a token pasted
+// into token_env or a URL must not land in a log.
 func (s Subscription) Validate() error {
 	bad := func(format string, args ...any) error {
 		return fmt.Errorf("%w %q: %s", ErrInvalidSubscription, s.ID, fmt.Sprintf(format, args...))
@@ -84,10 +86,10 @@ func (s Subscription) Validate() error {
 			return bad("path is required")
 		}
 	default:
-		return bad("type %q is not remote or local", s.Type)
+		return bad("type must be remote or local")
 	}
 	if s.TokenEnv != "" && !tokenEnvPattern.MatchString(s.TokenEnv) {
-		return bad("token_env %q is not an environment variable name", s.TokenEnv)
+		return bad("token_env must name the environment variable that holds the token")
 	}
 	if s.UpdateInterval < 0 {
 		return bad("update_interval is negative")
@@ -116,9 +118,9 @@ func validHTTPURL(raw string) error {
 	case raw == "":
 		return errors.New("is required")
 	case err != nil:
-		return err
+		return errors.New("is not a valid URL")
 	case u.Scheme != "https" && u.Scheme != "http":
-		return fmt.Errorf("scheme %q is not http or https", u.Scheme)
+		return errors.New("scheme must be http or https")
 	case u.Host == "":
 		return errors.New("host is missing")
 	case u.User != nil:
