@@ -395,6 +395,40 @@ git push origin v0.1.0 release/v0.1.0
   `vcs.revision=9c54c1d…`, `vcs.modified=false`; `engine v0.5.0`, `console v0.5.0`.
   Собран дважды в свежих клонах по разным путям, хеши совпали побайтно.
 
+## Выпуск v0.6.0 (4 декабря 2026)
+
+Упрощение модели политик без legacy (удалены `PolicyRouter`, `Profiles`, `engine.Mode`, `ForwardObserved`, TTL, ревизии/diff/rollback, `EvaluateDraft`/`EvaluatePrivateCopy`; добавлены `Event.RedactedFindings`, `bootstrap.group_actions`, 3-уровневый резолвер правил и `policystore` `SchemaVersion = 2`), редизайн общей консоли Web UI в палитре Zinc (светлая/тёмная темы, `Обмены`, Master-Detail `Правила`, `Проверка`, `Настройки`, безопасная зона во встроенном CLIProxy MC) и CI-сборка MITM-прокси под macOS Apple Silicon (`darwin/arm64`), macOS Intel (`darwin/amd64`) и Linux (`linux/amd64`) (PR #46, merge `897b95a`). Изменились все три модуля и прокси.
+
+> **Breaking change (`SchemaVersion = 2`):** формат `policy.db` обновлён без обратной совместимости с v1; перед обновлением необходимо удалить старый `policy.db`, чтобы он пересоздался из конфигурации.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.6.0` | `897b95a` (слияние #46) | `h1:3ksrXR7lUwfrJQt9VZ10gO8/eygqoxq8YuYKHsY3V3Y=` |
+| `console` | `console/v0.6.0` | `b97030a` | `h1:9fh45MwViOy8TuVQUqGFynWc0xzzIIqyTZ0KLDXgpGs=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.6.0` | `8e7d2f3` | `h1:iw6ihqnv3b/lzjHEZsnjnxGL7my9RC2YKCxvQlQ/jF8=` |
+| корень `llm-guard` (прокси) | `v0.6.0` | `b7c2071` | — (приложение, зависимостью не подключается) |
+
+- `engine`, `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git; внешний
+  модуль собирает `console/...` от v0.6.0 без `replace`. `scripts/check-engine-module.sh`
+  (без `GOPRIVATE`) и все проверки `GOWORK=off` (tidy, сборка, `vet`, `go test -p 1`,
+  acceptance) зелёные.
+- В релизной ветке перед тегом `v0.6.0` добавлен коммит `c1dfb5f`: workflow
+  `.github/workflows/release-proxy.yml` для воспроизводимой сборки и публикации
+  бинарников MITM-прокси на `macos-15` (`darwin/arm64`, `darwin/amd64`) и
+  `ubuntu-24.04` (`linux/amd64`).
+- Плагин (GitHub Release `plugins/cliproxy/v0.6.0`) собран workflow
+  `release-plugin.yml` (Go 1.26.10, `GOWORK=off`, двойная сборка в чистых клонах):
+  - `llm-guard-v0.6.0-darwin-arm64.dylib` (Apple Silicon) — SHA-256 `c3711f8f228cccabbd8d0ba269ed477ee7f3d65574e7b8217d1351022485c9d3` (`llm-guard_0.6.0_darwin_arm64.zip`: `43a67a07d91fb8d2677f56f0f8dbb690d9c45e10b87407e0eed310beae8b2369`);
+  - `llm-guard-v0.6.0-darwin-amd64.dylib` (macOS Intel) — SHA-256 `5ba9d7e113efebe91482974eee1587a8fab3ddbf67971ad10eebeb80a7723972` (`llm-guard_0.6.0_darwin_amd64.zip`: `ef4bccc7d6c31a28aca48a75163bfab15050c3945e1e14eec21200474c95af3c`);
+  - `llm-guard-v0.6.0.so` = `llm-guard-v0.6.0-linux-amd64.so` — SHA-256 `581694951bf9069040880c778cee6b94b0f61c1ecdd6184b8e5e99aa5bed3315` (`llm-guard_0.6.0_linux_amd64.zip`: `8118af24e54b3b058863dc1e1bd657d81156dc51d09c7c3110d62a15d7328110`);
+  - `vcs.revision=8e7d2f3…`, `vcs.modified=false`, `engine v0.6.0`, `console v0.6.0`, экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0.
+- Прокси (GitHub Release `v0.6.0`) собран workflow `release-proxy.yml`
+  (Go 1.26.10, `GOWORK=off`, `-trimpath`, `CGO_ENABLED=1`, двойная сборка в чистых клонах):
+  - `llm-guard-v0.6.0-darwin-arm64` (Apple Silicon) — SHA-256 `cbabd23df38493e9f8192d00ac87fa430b7f415712d2e9ce6bc8e25e0afff4a5` (`llm-guard_0.6.0_darwin_arm64.zip`: `17d6e06dafa148ffd89a397dad97ad686804d677426658a60723a7624e77215f`);
+  - `llm-guard-v0.6.0-darwin-amd64` (macOS Intel) — SHA-256 `fdd5fb5b19e1a70600c2bb7423a303ea15ee4331a54ba834a92d8b29ee368790` (`llm-guard_0.6.0_darwin_amd64.zip`: `8ddac67c5d477eb4088e56dce7a34c3adca4a821def1c5d77c52177334b856da`);
+  - `llm-guard-v0.6.0-linux-amd64` — SHA-256 `3bb166084f2c349837e1d3ef8af0e39ae5d406d0e0eb35ffd3ea71ec4305b4e3` (`llm-guard_0.6.0_linux_amd64.zip`: `8d7ba8805d4bc097fbf8be589326e0bcc64d1c45c82dff5476fe56b46cf20e76`);
+  - `mod llm-guard v0.6.0`, `vcs.revision=b7c2071…`, `vcs.modified=false`, `engine v0.6.0`, `console v0.6.0`.
+
 ## Если что-то пошло не так
 
 Опубликованный тег не переносится и не удаляется: его контрольная сумма уже в
