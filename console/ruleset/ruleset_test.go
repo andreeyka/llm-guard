@@ -701,6 +701,7 @@ func TestSubscriptionErrorsOmitValues(t *testing.T) {
 		"bad url":   func(s *Subscription) { s.URL = "https://example.com/%zz" + secret },
 		"scheme":    func(s *Subscription) { s.URL = secret + "://example.com/a.yaml" },
 		"token_env": func(s *Subscription) { s.TokenEnv = secret },
+		"id":        func(s *Subscription) { s.ID = "Token " + secret },
 	}
 	for name, mutate := range cases {
 		s := ok
