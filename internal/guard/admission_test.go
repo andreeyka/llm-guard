@@ -84,14 +84,14 @@ func TestRouteContinuations(t *testing.T) {
 		}
 	}
 	for body, want := range map[string]string{
-		`{"cachedContent":"cachedContents/1"}`:                                                       "gemini",
-		`{"contents":[{"parts":[{"text":"x"}]}]}`:                                                    "gemini",
-		`{"project":"p","model":"m","request":{"contents":[{"parts":[{"text":"x"}]}]}}`:              "gemini",
-		`{"request":{"cachedContent":"cachedContents/1"}}`:                                           "gemini",
-		`{"request":{"cached_content":"cachedContents/1"}}`:                                          "gemini",
-		`{"request":"bad"}`:                                                                          "",
+		`{"cachedContent":"cachedContents/1"}`:                                          "gemini",
+		`{"contents":[{"parts":[{"text":"x"}]}]}`:                                       "gemini",
+		`{"project":"p","model":"m","request":{"contents":[{"parts":[{"text":"x"}]}]}}`: "gemini",
+		`{"request":{"cachedContent":"cachedContents/1"}}`:                              "gemini",
+		`{"request":{"cached_content":"cachedContents/1"}}`:                             "gemini",
+		`{"request":"bad"}`: "",
 		`{"request":{"contents":[{"parts":[{"text":"x"}]}]},"messages":[{"role":"user","content":"x"}]}`: "",
-		`{"cachedContent":"c","input":"x"}`:                                                          "",
+		`{"cachedContent":"c","input":"x"}`: "",
 	} {
 		var m inputMeta
 		if err := json.Unmarshal([]byte(body), &m); err != nil {

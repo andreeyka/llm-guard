@@ -37,7 +37,7 @@ type inputMeta struct {
 	CachedContentSnake string          `json:"cached_content"`
 	Request            json.RawMessage `json:"request"`
 	Store              *bool           `json:"store"`
-	Thread        struct {
+	Thread             struct {
 		Type     string
 		Previous string `json:"previous_message_id"`
 	} `json:"thread"`
