@@ -691,6 +691,26 @@ func TestSubscriptionValidation(t *testing.T) {
 	}
 }
 
+// Hosts log subscription errors, and a token pasted into token_env or a URL
+// must not reach the log.
+func TestSubscriptionErrorsOmitValues(t *testing.T) {
+	const secret = "s3cr3t-0123456789"
+	ok := Subscription{ID: "a", Type: SourceRemote, URL: "https://example.com/a.yaml", Enabled: true}
+	cases := map[string]func(*Subscription){
+		"type":      func(s *Subscription) { s.Type = secret },
+		"bad url":   func(s *Subscription) { s.URL = "https://example.com/%zz" + secret },
+		"scheme":    func(s *Subscription) { s.URL = secret + "://example.com/a.yaml" },
+		"token_env": func(s *Subscription) { s.TokenEnv = secret },
+	}
+	for name, mutate := range cases {
+		s := ok
+		mutate(&s)
+		if err := s.Validate(); !errors.Is(err, ErrInvalidSubscription) || strings.Contains(err.Error(), secret[:7]) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 func TestRunScheduler(t *testing.T) {
 	r := newRepo()
 	srv := httptest.NewServer(r)

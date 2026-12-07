@@ -299,7 +299,8 @@ EndpointID для правил со `scope.endpoints` — реестр движ�
 Ключи `mode`, `style`, `rules`, `failure` и `provider_credentials` верхнего
 уровня удалены: конфигурация с ними отклоняется с подсказкой (`config: rules was
 removed; use rulesets (subscriptions) and console custom rules` и т. п.), а
-плагин отказывает во всём трафике. `bootstrap` и `rulesets` действуют только
+плагин отказывает во всём трафике. Подсказка попадает в лог хоста CPA и в поле
+`config_errors` статуса (см. «Диагностика отказа» ниже). `bootstrap` и `rulesets` действуют только
 на пустой `policy.db`: после первого старта безопасность, действия и способы
 замены групп и правил, правила конструктора, исключения и подписки меняются в
 портале (`policy.db`, схема v2), и reconfigure их не перезаписывает.
@@ -453,6 +454,17 @@ spec:
 `portal.tls_key: /etc/llm-guard/tls/tls.key`. Пара сертификата
 и ключа проверяется до принятия кандидата и используется без повторного чтения.
 
+**Диагностика отказа.** При `config_invalid` ищите строку `configuration rejected`
+в логе хоста CPA или поле `config_errors` в статусе: по строке на ошибку с
+именем ключа и причиной, для удалённых ключей — с подсказкой замены
+(`config: bootstrap.mode was removed; use ...`). Значения конфигурации туда не
+попадают: ни URL и пути, ни секрет, по ошибке вставленный не в тот ключ
+(например, токен в `token_env`). При первом старте плагин с такой
+конфигурацией отказывает во всём трафике. Отклонённый reconfigure оставляет
+прежнюю конфигурацию (счётчик `reconfigure_rejected:config_invalid`), а
+`config_errors` объясняет, почему новая не применилась. Поле пропадает, как
+только CPA пришлёт конфигурацию без ошибок.
+
 При `engine_unavailable` ищите строку `engine unavailable` в логе хоста CPA:
 она содержит код отказа и причину ошибки файлов/истории БД (например,
 подсказку `chmod 700`); для ошибок правил и компиляции записывается только код,
@@ -467,7 +479,7 @@ spec:
 
 | Метод | Путь | Ответ |
 |---|---|---|
-| GET | `/v0/management/llm-guard/status` | готовность, причина отказа, версия и ревизия политики, аттестация, активные обмены (плагина и движка), история, счётчики (отказы по кодам, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), время операций (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms) и события (по видам, находки, приёмники с отброшенными). Без секретов |
+| GET | `/v0/management/llm-guard/status` | готовность, причина отказа, ошибки последней присланной конфигурации (`config_errors`), версия и ревизия политики, аттестация, активные обмены (плагина и движка), история, счётчики (отказы по кодам, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), время операций (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms) и события (по видам, находки, приёмники с отброшенными). Без секретов |
 | GET | `/v0/management/llm-guard/health` | 200, если плагин готов и не в дренаже, иначе 503 |
 
 Точка расширения для портала (S13) — `(*guard.Plugin).AddManagement(guard.ManagementEndpoint{...})` до `plugin.register`.
@@ -526,7 +538,7 @@ plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка
 
 ### Единый control plane (policy.db и rule-sets)
 
-- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`, `mode: observe` → `bootstrap.group_actions: {'*': observe}`. Ключи `bootstrap.mode`, `bootstrap.mask_style`, `bootstrap.alias_domain` и `bootstrap.profile` тоже удалены: действия и способы замены задаются группам и правилам, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
+- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. Ключ `bootstrap.mode` удалён в v0.6.0; для него и для `mode`: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`, а `mask` — поведение по умолчанию, ключ просто удалите. Ключи `bootstrap.mask_style`, `bootstrap.alias_domain` и `bootstrap.profile` тоже удалены: действия и способы замены задаются группам и правилам, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
 - `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
 - Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `example/llm-rules`.
 - Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным подписанным rule-set.

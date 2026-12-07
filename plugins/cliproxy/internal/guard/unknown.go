@@ -13,7 +13,8 @@ var hostKeys = map[string]bool{"enabled": true, "priority": true, "required": tr
 
 // unknownKeys lists configuration keys the plugin does not know (typos
 // such as audit_requird). They are reported on the status page rather than
-// refused: CPA may add its own keys to the section.
+// refused: CPA may add its own keys to the section. Removed keys are known:
+// ParseConfig refuses them with a hint instead.
 func unknownKeys(raw []byte) []string {
 	var doc map[string]any
 	if yaml.Unmarshal(raw, &doc) != nil {
@@ -37,7 +38,7 @@ func walkKeys(prefix string, doc map[string]any, t reflect.Type, out *[]string) 
 	for k, v := range doc {
 		ft, ok := fields[k]
 		if !ok {
-			if prefix != "" || !hostKeys[k] {
+			if _, removed := removedKeys[prefix+k]; !removed && (prefix != "" || !hostKeys[k]) {
 				*out = append(*out, prefix+k)
 			}
 			continue
