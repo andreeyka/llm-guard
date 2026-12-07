@@ -134,7 +134,7 @@ func TestMutationWireSchemaAndScope(t *testing.T) {
 	}
 	for _, route := range console.Routes {
 		if route.Method != "GET" && route.Authentication == console.AuthSession && len(route.RequiredScopes) > 0 &&
-			route.Operation != console.OpSessionLogout && route.Operation != console.OpRuleSetsPreview && route.Operation != console.OpRuleSetsManifest &&
+			route.Operation != console.OpSessionLogout && route.Operation != console.OpRuleSetsPreview &&
 			route.Operation != console.OpRulesPlayground {
 			edit := false
 			for _, scope := range route.RequiredScopes {
