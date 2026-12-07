@@ -163,7 +163,9 @@ func routeTable() []Route {
 		mut("POST", OpRuleSetsPreview, "rulesets/preview", "PolicyService.PreviewRuleSet", nil, read),
 		mut("POST", OpRuleSetsApply, "rulesets/apply", "PolicyService.ApplyRuleSet", nil, edit),
 		mut("POST", OpRuleSetsRollback, "rulesets/rollback", "PolicyService.RollbackRuleSet", nil, edit),
-		mut("POST", OpRuleSetsManifest, "rulesets/manifest", "PolicyService.RuleSetManifest", nil, read),
+		// The manifest fetch sends the token named by token_env to the given
+		// URL, so it needs edit, like the subscription it prepares.
+		mut("POST", OpRuleSetsManifest, "rulesets/manifest", "PolicyService.RuleSetManifest", nil, edit),
 
 		get(OpRulesCatalog, "rules", "PolicyService.Catalog", q(), read),
 		mut("PUT", OpRulesGroupAction, "rules/group-action", "PolicyService.SetGroupAction", nil, edit),

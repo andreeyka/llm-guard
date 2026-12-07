@@ -341,7 +341,7 @@ func (m *Manager) fetchArtifact(ctx context.Context, sub Subscription, etag stri
 func (m *Manager) getAuth(ctx context.Context, rawURL, etag string, limit int64, token string) (body []byte, newETag string, notModified bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, redactURLError(err)
 	}
 	req.Header.Set("User-Agent", m.opts.UserAgent)
 	if token != "" {
@@ -352,7 +352,7 @@ func (m *Manager) getAuth(ctx context.Context, rawURL, etag string, limit int64,
 	}
 	resp, err := m.opts.HTTPClient.Do(req)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, redactURLError(err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -371,6 +371,9 @@ func (m *Manager) getAuth(ctx context.Context, rawURL, etag string, limit int64,
 	return body, resp.Header.Get("ETag"), false, nil
 }
 
+// redactURL drops what can carry a token (the query, the fragment and user
+// info) from a URL that goes into an error: hosts log rule-set errors, the
+// cache keeps the last one and the portal shows it.
 func redactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -378,6 +381,17 @@ func redactURL(raw string) string {
 	}
 	u.RawQuery, u.Fragment, u.User = "", "", nil
 	return u.String()
+}
+
+// redactURLError redacts the URL that net/http quotes in a *url.Error
+// (Get "https://host/a.yaml?token=...": dial tcp ...), including the target
+// of a redirect.
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = redactURL(urlErr.URL)
+	}
+	return err
 }
 
 // CheckUpdate looks for a new YAML rule-set of one subscription. A remote

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,9 +146,19 @@ func TestServicesAuthorizeMetaAndScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range caps.Operations {
-		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicySecuritySet {
+		if op == console.OpBuilderSave || op == console.OpBuilderBacktest || op == console.OpPolicySecuritySet || op == console.OpRuleSetsManifest {
 			t.Fatalf("read principal offered %s", op)
 		}
+	}
+	// A manifest fetch sends the variable named by token_env to the caller's
+	// URL: a reader must not reach it, or any host variable leaves the host.
+	t.Setenv("LLM_GUARD_TEST_HOST_SECRET", "host-s3cr3t")
+	var leaked atomic.Bool
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Store(true) }))
+	defer sink.Close()
+	manifest := console.ManifestRequest{PolicyMutation: mutation(1), URL: sink.URL + "/manifest.yaml", TokenEnv: "LLM_GUARD_TEST_HOST_SECRET"}
+	if _, err := f.svc.RuleSetManifest(read, manifest); !errors.Is(err, console.ErrForbidden) || leaked.Load() {
+		t.Fatalf("manifest as reader: %v, request sent: %v", err, leaked.Load())
 	}
 	if !caps.Replay || !slices.Contains(caps.Operations, console.OpPolicyGet) {
 		t.Fatalf("capabilities %+v", caps)

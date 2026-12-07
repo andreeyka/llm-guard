@@ -301,23 +301,61 @@ func ParseConfig(raw []byte) (Config, error) {
 	return c, errors.Join(append(removed, c.validate())...)
 }
 
-// decodeError reports a YAML decoding failure without values. Syntax errors
-// carry only a line and a fixed problem; a type error quotes an excerpt of
-// the mistyped value ("line 3: cannot unmarshal !!str `secr...` into int"),
-// which is cut out. The Go type after "into" never contains a backtick.
+// decodeError reports a YAML decoding failure without values, one line per
+// problem (see yamlProblem).
 func decodeError(err error) error {
+	msgs := []string{err.Error()}
 	var typeErr *yaml.TypeError
-	if !errors.As(err, &typeErr) || len(typeErr.Errors) == 0 {
-		return fmt.Errorf("config: %w", err)
+	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
+		msgs = typeErr.Errors
 	}
-	errs := make([]error, len(typeErr.Errors))
-	for i, msg := range typeErr.Errors {
-		if open, end := strings.Index(msg, " `"), strings.LastIndex(msg, "` into "); open >= 0 && end > open {
-			msg = msg[:open] + msg[end+1:]
-		}
-		errs[i] = errors.New("config: " + msg)
+	errs := make([]error, len(msgs))
+	for i, msg := range msgs {
+		errs[i] = errors.New("config: " + yamlProblem(msg))
 	}
 	return errors.Join(errs...)
+}
+
+// yamlProblem rebuilds the yaml.v3 messages that carry configured text from
+// their fixed parts. A type error quotes an excerpt of the value and names
+// its tag, which may be a custom one ("line 3: cannot unmarshal !!str
+// `secr...` into int"); an explicit tag makes yaml.v3 quote the whole value
+// ("yaml: cannot decode !!str `secret` as a !!int"); an alias names its
+// anchor ("yaml: unknown anchor 'secret' referenced"). What is kept is the
+// line, a tag yaml.v3 defines and a Go type. Scanner and parser errors are
+// fixed text with a line, and pass unchanged.
+func yamlProblem(msg string) string {
+	if line, rest, ok := strings.Cut(msg, ": cannot unmarshal "); ok && strings.HasPrefix(line, "line ") {
+		if into := strings.LastIndex(rest, " into "); into >= 0 { // a Go type has no " into "
+			return line + ": cannot unmarshal " + knownTag(rest[:into]) + rest[into:]
+		}
+	}
+	if rest, ok := strings.CutPrefix(msg, "yaml: cannot decode "); ok {
+		// The tag after "as a" is one yaml.v3 resolves itself.
+		if as := strings.LastIndex(rest, " as a "); as >= 0 {
+			return "yaml: cannot decode " + knownTag(rest[:as]) + rest[as:]
+		}
+	}
+	switch {
+	case strings.HasPrefix(msg, "yaml: unknown anchor "):
+		return "yaml: unknown anchor referenced"
+	case strings.HasPrefix(msg, "yaml: anchor ") && strings.HasSuffix(msg, " value contains itself"):
+		return "yaml: anchor value contains itself"
+	}
+	return msg
+}
+
+// yamlTags are the tags yaml.v3 defines; any other tag was written in the
+// configuration and may be a value.
+var yamlTags = map[string]bool{"!!null": true, "!!bool": true, "!!str": true, "!!int": true, "!!float": true, "!!timestamp": true, "!!seq": true, "!!map": true, "!!binary": true, "!!merge": true}
+
+// knownTag keeps the tag that starts "<tag> `<value>`" when yaml.v3 defines
+// it and drops the rest.
+func knownTag(tagAndValue string) string {
+	if tag, _, _ := strings.Cut(tagAndValue, " "); yamlTags[tag] {
+		return tag
+	}
+	return "a value"
 }
 
 func sortedKeys(m map[string]string) []string {
