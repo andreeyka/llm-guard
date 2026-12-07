@@ -25,6 +25,14 @@ func TestConfigErrorsNameKeysWithoutValues(t *testing.T) {
 		{"strict: " + secretValue, "config: strict must be"},
 		{"journal: {capture: " + secretValue + "}", "config: journal.capture must be"},
 		{"limits: {mask_timeout: " + secretValue + "}", "cannot unmarshal !!str into time.Duration"},
+		// An explicit tag makes yaml.v3 quote the whole value, not an excerpt.
+		{"strict: !!int " + secretValue, "config: yaml: cannot decode !!str as a !!int"},
+		{"limits: {max_exchanges: !!float x`" + secretValue + "}", "config: yaml: cannot decode !!str as a !!float"},
+		// A value starting with ! is a custom tag, one starting with * an alias.
+		{"limits: {max_exchanges: !" + secretValue + " }", "config: line 2: cannot unmarshal a value into int"},
+		{"bootstrap: {provider_credentials: *" + secretValue + "}", "config: yaml: unknown anchor referenced"},
+		{"bootstrap: &" + secretValue + " {group_actions: *" + secretValue + "}", "config: yaml: anchor value contains itself"},
+		{"rulesets: [{id: ghp_" + strings.Repeat("A1b2C3", 6) + ", type: remote, url: 'https://r.example/core.yaml', enabled: true}]", "config: rulesets: invalid rule-set subscription: id must match"},
 		{"rulesets: [{id: core, type: " + secretValue + ", enabled: true}]", `config: rulesets: invalid rule-set subscription "core": type must be`},
 		{"rulesets: [{id: core, type: remote, url: 'https://r.example/%zz" + secretValue + "', enabled: true}]", "url: is not a valid URL"},
 		{"rulesets: [{id: core, type: remote, url: '" + secretValue + "://r.example/core.yaml', enabled: true}]", "url: scheme must be http or https"},
@@ -32,7 +40,7 @@ func TestConfigErrorsNameKeysWithoutValues(t *testing.T) {
 	}
 	for _, tc := range cases {
 		_, err := ParseConfig([]byte("data_dir: " + dir + "\n" + tc.yaml + "\n"))
-		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secretValue[:7]) {
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secretValue[:7]) || strings.Contains(err.Error(), "A1b2C3") {
 			t.Errorf("%s: got %v, want %q without the value", tc.yaml, err, tc.want)
 		}
 	}
