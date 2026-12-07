@@ -91,17 +91,21 @@ func (b BootstrapConfig) Security() policystore.SecurityPolicy {
 
 // removedKeys moved into the control plane or were retired; a configuration
 // that still sets them is refused rather than silently running another policy.
+// They are known keys, so the status never lists them as ignored.
 var removedKeys = map[string]string{
-	"mode":                   "bootstrap.group_actions (seed) or rule and group actions in the console",
+	"mode":                   removedModeHint,
 	"style":                  "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
 	"rules":                  "rulesets (subscriptions) and console custom rules",
 	"failure":                "bootstrap.observe_strict/audit_required (seed) or the console",
 	"provider_credentials":   "bootstrap.provider_credentials (seed) or the console",
-	"bootstrap.mode":         "bootstrap.group_actions (seed) or rule and group actions in the console",
+	"bootstrap.mode":         removedModeHint,
 	"bootstrap.profile":      "bootstrap.group_actions and bootstrap.group_masks (seed) or the console",
 	"bootstrap.mask_style":   "bootstrap.group_masks (seed) or per-group and per-rule mask modes in the console",
 	"bootstrap.alias_domain": "the domain_suffix parameter of the rules' alias generators",
 }
+
+// removedModeHint maps the three values of the retired global mode.
+const removedModeHint = "bootstrap.group_actions {'*': observe} for observe or bootstrap.group_masks {'*': redact} for redact (seed), or the console; mask is the default"
 
 // CacheConfig maps to engine.CacheOptions; zero disables the cache.
 type CacheConfig struct {
@@ -267,11 +271,15 @@ const (
 
 // ParseConfig decodes and validates the plugin YAML. Unknown keys are allowed
 // because CPA passes host-owned keys in the same section.
+//
+// Each problem is one "config: ..." line that names the key and a fixed
+// reason but never a configured value: a value in the wrong place can be a
+// secret, and register writes these lines to the host log and the status.
 func ParseConfig(raw []byte) (Config, error) {
 	var c Config
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := yaml.Unmarshal(raw, &c); err != nil {
-			return Config{}, fmt.Errorf("config: %w", err)
+			return Config{}, decodeError(err)
 		}
 	}
 	c.applyDefaults()
@@ -291,6 +299,25 @@ func ParseConfig(raw []byte) (Config, error) {
 		}
 	}
 	return c, errors.Join(append(removed, c.validate())...)
+}
+
+// decodeError reports a YAML decoding failure without values. Syntax errors
+// carry only a line and a fixed problem; a type error quotes an excerpt of
+// the mistyped value ("line 3: cannot unmarshal !!str `secr...` into int"),
+// which is cut out. The Go type after "into" never contains a backtick.
+func decodeError(err error) error {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) || len(typeErr.Errors) == 0 {
+		return fmt.Errorf("config: %w", err)
+	}
+	errs := make([]error, len(typeErr.Errors))
+	for i, msg := range typeErr.Errors {
+		if open, end := strings.Index(msg, " `"), strings.LastIndex(msg, "` into "); open >= 0 && end > open {
+			msg = msg[:open] + msg[end+1:]
+		}
+		errs[i] = errors.New("config: " + msg)
+	}
+	return errors.Join(errs...)
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -367,16 +394,16 @@ func (c Config) validate() error {
 			continue
 		}
 		if !policystore.ValidAction(action) {
-			errs = append(errs, fmt.Errorf("config: bootstrap.group_actions.%s %q is not enforce, observe or disabled", group, action))
+			errs = append(errs, fmt.Errorf("config: bootstrap.group_actions.%s must be enforce, observe or disabled", group))
 		}
 	}
 	for group, mode := range b.GroupMasks {
 		if !policystore.ValidMaskMode(mode) {
-			errs = append(errs, fmt.Errorf("config: bootstrap.group_masks.%s %q is not token, alias or redact", group, mode))
+			errs = append(errs, fmt.Errorf("config: bootstrap.group_masks.%s must be token, alias or redact", group))
 		}
 	}
 	if b.ProviderCredentials != policystore.Allow && b.ProviderCredentials != policystore.Block {
-		errs = append(errs, fmt.Errorf("config: bootstrap.provider_credentials %q is not allow or block", b.ProviderCredentials))
+		errs = append(errs, errors.New("config: bootstrap.provider_credentials must be allow or block"))
 	}
 	if err := ruleset.ValidateSubscriptions(c.RuleSets); err != nil {
 		errs = append(errs, fmt.Errorf("config: rulesets: %w", err))
@@ -384,12 +411,12 @@ func (c Config) validate() error {
 	switch c.Strict {
 	case StrictAuto, StrictOff, StrictRequired:
 	default:
-		errs = append(errs, fmt.Errorf("config: strict %q is not auto, off or required", c.Strict))
+		errs = append(errs, errors.New("config: strict must be auto, off or required"))
 	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("config: data_dir is required"))
 	} else if !filepath.IsAbs(c.DataDir) || filepath.Clean(c.DataDir) != c.DataDir {
-		errs = append(errs, fmt.Errorf("config: data_dir %q must be a clean absolute path", c.DataDir))
+		errs = append(errs, errors.New("config: data_dir must be a clean absolute path"))
 	}
 	if b.AuditRequired && c.Journal.Store == journalOff {
 		errs = append(errs, errors.New("config: bootstrap.audit_required needs a durable journal (journal.store: console)"))
@@ -398,7 +425,7 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("config: journal.audit_timeout and journal.audit_concurrency must be positive"))
 	}
 	if _, ok := captureModes[c.Journal.Capture]; !ok {
-		errs = append(errs, fmt.Errorf("config: journal.capture %q is not metadata, redacted or originals", c.Journal.Capture))
+		errs = append(errs, errors.New("config: journal.capture must be metadata, redacted or originals"))
 	}
 	if c.History.Store == historyMemory && c.History.MaxBytes <= 0 {
 		errs = append(errs, errors.New("config: history.max_bytes must be positive for memory storage"))

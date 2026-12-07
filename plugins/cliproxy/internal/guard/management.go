@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -93,12 +94,16 @@ func (p *Plugin) managementHandle(ctx context.Context, r managementRequest) (plu
 	return jsonResponse(http.StatusNotFound, map[string]string{"error": "not found"}), nil
 }
 
-// Status is the secret-free status document.
+// Status is the secret-free status document. ConfigErrors explains why the
+// last configuration CPA sent was not applied: the plugin then refuses
+// traffic (fault config_invalid) or keeps the previous configuration
+// (counter reconfigure_rejected:config_invalid).
 type Status struct {
 	Plugin             string                 `json:"plugin"`
 	Version            string                 `json:"version"`
 	Ready              bool                   `json:"ready"`
 	Fault              string                 `json:"fault,omitempty"`
+	ConfigErrors       []string               `json:"config_errors,omitempty"`
 	Revision           string                 `json:"revision,omitempty"`
 	Strict             string                 `json:"strict"`
 	Fallback           bool                   `json:"fallback"`
@@ -158,6 +163,9 @@ func (p *Plugin) Status() Status {
 		Counters: p.counters.snapshot(), EngineActive: es.ActiveExchanges,
 		History: p.historyStatus(rt.cfg),
 		Timings: p.table.timings.snapshot(), Events: p.events.stats(), Journal: p.journalStatus(rt.cfg),
+	}
+	if problems := p.configErrors.Load(); problems != nil {
+		s.ConfigErrors = slices.Clone(*problems)
 	}
 	p.portalMu.RLock()
 	s.PortalFault = p.portalFault
