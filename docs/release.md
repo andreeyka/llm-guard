@@ -401,7 +401,7 @@ git push origin v0.1.0 release/v0.1.0
 
 > **Breaking change (`SchemaVersion = 2`):** формат `policy.db` обновлён без обратной совместимости с v1; перед обновлением необходимо удалить старый `policy.db`, чтобы он пересоздался из конфигурации.
 
-> **Breaking change (удалён `bootstrap.mode`):** глобального режима больше нет ни в прокси, ни в плагине. Замена: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`; `mask` — поведение по умолчанию, ключ просто удалите. Прокси с этим ключом не запускается (неизвестный ключ). Плагин v0.6.0 отказывает во всём трафике с `config_invalid` и не сообщает причину ни в логе, ни в статусе (issue #48); исправление пишет её в лог хоста CPA и в поле `config_errors` статуса.
+> **Breaking change (удалён `bootstrap.mode`):** глобального режима больше нет ни в прокси, ни в плагине. Замена: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`; `mask` — поведение по умолчанию, ключ просто удалите. Прокси с этим ключом не запускается (неизвестный ключ). Плагин v0.6.0 отказывает во всём трафике с `config_invalid` и не сообщает причину ни в логе, ни в статусе (issue #48). Исправлено в v0.6.1: причина пишется в лог хоста CPA и в поле `config_errors` статуса.
 
 | Модуль | Тег | Коммит | Контрольная сумма модуля |
 |---|---|---|---|
@@ -430,6 +430,50 @@ git push origin v0.1.0 release/v0.1.0
   - `llm-guard-v0.6.0-darwin-amd64` (macOS Intel) — SHA-256 `fdd5fb5b19e1a70600c2bb7423a303ea15ee4331a54ba834a92d8b29ee368790` (`llm-guard_0.6.0_darwin_amd64.zip`: `8ddac67c5d477eb4088e56dce7a34c3adca4a821def1c5d77c52177334b856da`);
   - `llm-guard-v0.6.0-linux-amd64` — SHA-256 `3bb166084f2c349837e1d3ef8af0e39ae5d406d0e0eb35ffd3ea71ec4305b4e3` (`llm-guard_0.6.0_linux_amd64.zip`: `8d7ba8805d4bc097fbf8be589326e0bcc64d1c45c82dff5476fe56b46cf20e76`);
   - `mod llm-guard v0.6.0`, `vcs.revision=b7c2071…`, `vcs.modified=false`, `engine v0.6.0`, `console v0.6.0`.
+
+## Выпуск v0.6.1 (7 декабря 2026)
+
+Исправления безопасности и диагностики без новых возможностей (PR #49, merge `8ec4d7b`, и PR #50, merge `4745d9e`):
+- загрузка каталога rule-set-ов (`POST rulesets/manifest`) требует права `edit`;
+- плагин пишет причину `config_invalid` в лог хоста CPA и в поле статуса `config_errors` (#48);
+- в ошибках конфигурации плагина, проверки подписок и загрузки rule-set-ов больше нет настроенных значений: ни токена, по ошибке вставленного в `token_env` или `id`, ни query-строки, фрагмента и имени пользователя в URL, ни значения YAML под явным или собственным тегом и в ссылке на якорь.
+
+Модуль `engine` не менялся и остаётся на `engine/v0.6.0`.
+
+> **Безопасность:** в v0.6.0 и раньше `POST rulesets/manifest` требовал только `read`. Это право по умолчанию получает консоль, делегированная в CPA Management Center (`portal.scopes: [read]`). Читатель мог указать в `token_env` имя любой переменной окружения процесса CPA и свой URL, и плагин отправлял её значение туда как `Authorization: Bearer`. Если такая консоль была доступна недоверенным пользователям, смените секреты из окружения CPA. Если токен когда-либо вставлялся в `token_env` вместо имени переменной, отзовите его: он мог остаться в stderr прокси, в `last_error` кеша rule-set-ов и в списке наборов портала.
+
+| Модуль | Тег | Коммит | Контрольная сумма модуля |
+|---|---|---|---|
+| `engine` | `engine/v0.6.0` (без изменений) | `897b95a` | `h1:3ksrXR7lUwfrJQt9VZ10gO8/eygqoxq8YuYKHsY3V3Y=` |
+| `console` | `console/v0.6.1` | `4745d9e` (слияние #50) | `h1:4YQBqEtHRbeyKmkTHXPAqJr9g1+r8vp4Ag6LcyNnkiU=` |
+| `plugins/cliproxy` | `plugins/cliproxy/v0.6.1` | `94716a3` | `h1:k9GWxAxw7KLUrqqWSxTFgaL6lzZO3q7P31jZYiFOjtE=` |
+| корень `llm-guard` (прокси) | `v0.6.1` | `8ca3eab` | — (приложение, зависимостью не подключается) |
+
+- `console` и `plugins/cliproxy` скачаны через `GOPRIVATE` и git; внешний модуль собирает
+  `console/...` от v0.6.1 без `replace`. `console`, `plugins/cliproxy` и корень с `GOWORK=off`
+  от опубликованных версий (tidy, сборка, `vet`, `go test -p 1`, acceptance) зелёные.
+- Матрица на `4745d9e` (всё с `-p 1`) зелёная: `gofmt`, `vet` четырёх модулей и fork, тесты,
+  acceptance, нагрузочные тесты, `scripts/check-engine-module.sh`, сборка `.so` с единственным
+  экспортом, `-race` всех модулей. Корневой пакет `engine` под `-race` прогнан четырьмя
+  процессами: целиком его на загруженной машине дважды убивал OOM (гонок не найдено).
+- Стенд CPA `dbe641f` + 0001–0009 (`EXPECT=mask`) прогнан с локальным rule-set `core-secrets`
+  из `example/llm-rules` (`316a201`), все проверки зелёные, утечек нет.
+  `plugins/cliproxy/scripts/e2e.sh` не подключает rule-sets: без них плагин с v0.2.0 отказывает
+  во всём трафике (`no enabled rule-set`), поэтому стенд в исходном виде не проходит.
+- Плагин (GitHub Release `plugins/cliproxy/v0.6.1`) собран workflow `release-plugin.yml`
+  (Go 1.26.10, `GOWORK=off`, двойная сборка в чистых клонах; все три пары совпали побайтно):
+  - `llm-guard-v0.6.1-darwin-arm64.dylib` (Apple Silicon) — SHA-256 `889d94314a170e806e005e0591155350bcfa2eed090afcd30ff74ef6740ed109` (`llm-guard_0.6.1_darwin_arm64.zip`: `07eaec0d7c4c4381c43b6c69b67868b3efe0af79317cb632f4a5cf767aed19de`);
+  - `llm-guard-v0.6.1-darwin-amd64.dylib` (macOS Intel) — SHA-256 `fbc3463c528b95aaefef62736e80bb647c6645d6eeec092c0d1e983dd921fb7c` (`llm-guard_0.6.1_darwin_amd64.zip`: `ea5659fa6182e289b55585962aa6e4d413a5443563d4128c337ed00a65cafe78`);
+  - `llm-guard-v0.6.1.so` = `llm-guard-v0.6.1-linux-amd64.so` — SHA-256 `f6e431262ac2b92b50b0694ad86ad33b619608eb9998c52343d09aaffd58561e` (`llm-guard_0.6.1_linux_amd64.zip`: `360e9707280f32e7c476dfeecd0468e6a742ea2f338d2f2494f47b23b78da650`);
+  - `vcs.revision=94716a3…`, `vcs.modified=false`, `engine v0.6.0`, `console v0.6.1`, экспорт только `cliproxy_plugin_init`, `sqlite3_*`: 0. Локальная сборка из клона тега (gcc 15.2) даёт другой SHA-256 (`66968be1…`) с тем же buildinfo.
+- Прокси (GitHub Release `v0.6.1`) собран workflow `release-proxy.yml`
+  (Go 1.26.10, `GOWORK=off`, `-trimpath`, `CGO_ENABLED=1`, двойная сборка в чистых клонах;
+  `linux/amd64` и `darwin/amd64` совпали побайтно, для `darwin/arm64` workflow предупредил о
+  расхождении между путями сборки (метаданные тулчейна), как и в v0.6.0):
+  - `llm-guard-v0.6.1-darwin-arm64` (Apple Silicon) — SHA-256 `4d3df683efa7a9b5bd7ff7655d68950b80dcd2d4d0bbdc1417a0f56739fad7ed` (`llm-guard_0.6.1_darwin_arm64.zip`: `2da3bbb8d9264d45805a16c42bffa51d56bc9db5b9fc09772be6ca5a50badf11`);
+  - `llm-guard-v0.6.1-darwin-amd64` (macOS Intel) — SHA-256 `aff77c91f43a841310b4667f8798d2058f63e0287533c0dbbb27136ec5b04b76` (`llm-guard_0.6.1_darwin_amd64.zip`: `64ea76d1e243273276ee6b4e992303b7ef074e331b6c89683a6826f31f0a224f`);
+  - `llm-guard-v0.6.1-linux-amd64` — SHA-256 `7ed8b4a4dd03a0eb565ac28af57ca1b88347e6997070e72710e0fc621ef8d53c` (`llm-guard_0.6.1_linux_amd64.zip`: `c91a894ac2e861417d42c859a028318aaa196dc866a0c41c880ce5b1cca3deab`);
+  - `mod llm-guard v0.6.1`, `vcs.revision=8ca3eab…`, `vcs.modified=false`, `engine v0.6.0`, `console v0.6.1`.
 
 ## Если что-то пошло не так
 
