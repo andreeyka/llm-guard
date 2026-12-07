@@ -39,17 +39,19 @@ type Subscription struct {
 var tokenEnvPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 // ErrMissingToken reports a TokenEnv whose environment variable is empty.
-var ErrMissingToken = errors.New("rule-set token environment variable is empty")
+var ErrMissingToken = errors.New("rule-set token is missing: the variable named in token_env is unset or empty")
 
-// bearerToken resolves TokenEnv: "" without one, an error when it is set
-// but the variable is empty.
+// bearerToken resolves TokenEnv: "" without one, ErrMissingToken when it is
+// set but the variable is empty. The error does not repeat the name: a
+// GitHub token pasted into token_env is a valid variable name, and hosts log
+// the error.
 func bearerToken(tokenEnv string) (string, error) {
 	if tokenEnv == "" {
 		return "", nil
 	}
 	token := strings.TrimSpace(os.Getenv(tokenEnv))
 	if token == "" {
-		return "", fmt.Errorf("%w: %s", ErrMissingToken, tokenEnv)
+		return "", ErrMissingToken
 	}
 	return token, nil
 }
@@ -65,7 +67,8 @@ func (s Subscription) Validate() error {
 		return fmt.Errorf("%w %q: %s", ErrInvalidSubscription, s.ID, fmt.Sprintf(format, args...))
 	}
 	if !idPattern.MatchString(s.ID) {
-		return bad("id must match %s", idPattern)
+		// Not even the ID is repeated when it is invalid: it can be a pasted token.
+		return fmt.Errorf("%w: id must match %s", ErrInvalidSubscription, idPattern)
 	}
 	switch s.Type {
 	case SourceRemote:
