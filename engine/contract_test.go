@@ -36,7 +36,7 @@ func TestContractDefaultBudget(t *testing.T) {
 			continue
 		}
 		name, value := strings.TrimSpace(cells[0]), strings.TrimSpace(cells[1])
-		if name == "Поле" || strings.HasPrefix(name, "---") {
+		if name == "Field" || strings.HasPrefix(name, "---") {
 			continue
 		}
 		if _, dup := rows[name]; dup {
