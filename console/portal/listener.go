@@ -12,6 +12,9 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 )
 
+// ListenerConfig configures a [Listener]. Without TLS the address must be a
+// loopback IP. A Broker requires TLS; it is enabled on Start and disabled on
+// Quiesce, Close and ForceClose.
 type ListenerConfig struct {
 	Address string
 	Handler http.Handler
@@ -32,6 +35,10 @@ type Listener struct {
 	done     chan error
 }
 
+// NewListener validates c and returns a stopped listener. It returns
+// console.ErrInvalid for a missing address or handler, a non-loopback HTTP
+// address, a broker without TLS or a TLS config without certificates. With
+// TLS it adds HSTS and requires at least TLS 1.2.
 func NewListener(c ListenerConfig) (*Listener, error) {
 	if c.Address == "" || c.Handler == nil {
 		return nil, console.ErrInvalid
@@ -63,6 +70,8 @@ func NewListener(c ListenerConfig) (*Listener, error) {
 	return &Listener{cfg: c}, nil
 }
 
+// Start binds the address and serves in the background. It returns
+// console.ErrConflict when the listener is closed or already serving.
 func (l *Listener) Start() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -89,6 +98,7 @@ func (l *Listener) Start() error {
 	return nil
 }
 
+// Addr returns the address bound by the last Start, or nil before it.
 func (l *Listener) Addr() net.Addr { l.mu.Lock(); defer l.mu.Unlock(); return l.addr }
 
 // Quiesce stops accepts immediately and drains admitted requests. Its error

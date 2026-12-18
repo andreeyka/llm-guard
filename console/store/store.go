@@ -32,6 +32,11 @@ var (
 type IndexKeyProvider interface {
 	IndexKey(context.Context) ([]byte, error)
 }
+
+// Options configures [Open]. Path, a positive TTL, Keys and IndexKeys are
+// required; zero limits select defaults (100000 pairs, 32 MiB snapshots,
+// 10000 entries per chain, 100000 per scope, 4 readers, cleanup every
+// min(TTL, 1m)). A nil Clock uses time.Now.
 type Options struct {
 	Path      string
 	TTL       time.Duration
@@ -56,6 +61,9 @@ type Options struct {
 	// Run retries on its next tick and still processes other chains/scopes.
 	OnMaintenanceError func(error)
 }
+
+// Store is an encrypted SQLite implementation of engine.StateStore. It is
+// safe for concurrent use; [Store.Run] performs periodic maintenance.
 type Store struct {
 	db, readDB            *sql.DB
 	readNodes, writeNodes *sql.Stmt
@@ -68,6 +76,10 @@ type Store struct {
 
 var _ engine.StateStore = (*Store)(nil)
 
+// Open opens or creates the database at opts.Path. It returns ErrInvalid for
+// invalid options, ErrKeyUnavailable when the index key is missing or does
+// not match the database, ErrVersion for an unsupported schema and
+// ErrStorage for database failures.
 func Open(opts Options) (*Store, error) {
 	if opts.Path == "" || opts.TTL <= 0 || opts.Keys == nil || opts.IndexKeys == nil {
 		return nil, ErrInvalid
@@ -233,6 +245,9 @@ func (s *Store) verifySchema(q schemaReader) (bool, error) {
 	}
 	return version == schemaVersion, nil
 }
+
+// Close stops maintenance and closes the database. Later calls return the
+// same error.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.done)
@@ -282,6 +297,8 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, scope engine.Scope, id str
 	return p, ok, err
 }
 
+// Load implements engine.StateStore. It returns a detached snapshot without
+// extending the chain TTL, and reports false when id is unknown or expired.
 func (s *Store) Load(ctx context.Context, scope engine.Scope, id string) (engine.StateSnapshot, bool, error) {
 	if err := valid(scope, id); err != nil {
 		return engine.StateSnapshot{}, false, err
@@ -357,6 +374,10 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, scope engine.Scope, id s
 	return databaseError(ctx, err)
 }
 
+// Publish implements engine.StateStore: it stores snapshot p under id if
+// absent, allocating a chain when p.ChainID is empty, and extends the
+// chain's TTL. Republishing identical mappings is a no-op; different ones
+// fail with ErrConflict. It returns ErrLimit when a chain or scope is full.
 func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p engine.StateSnapshot) error {
 	if err := valid(scope, id); err != nil {
 		return err
@@ -408,6 +429,11 @@ func (s *Store) Publish(ctx context.Context, scope engine.Scope, id string, p en
 		return s.insert(ctx, tx, scope, id, p)
 	})
 }
+
+// Renew implements engine.StateStore: it extends the chain of parentID after
+// the delivery of completedID, republishing the parent snapshot if it
+// expired. A completed ID already recorded is a no-op; conflicting parent
+// mappings fail with ErrConflict.
 func (s *Store) Renew(ctx context.Context, scope engine.Scope, parentID, completedID string, p engine.StateSnapshot) error {
 	if err := valid(scope, parentID, completedID, p.ChainID); err != nil {
 		return err

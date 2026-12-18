@@ -193,6 +193,10 @@ func memberOfKind(kind string, v json.Token) bool {
 // Ends reports whether a server event type ends the answer to a masked message.
 func (w WebSocket) Ends(typ string) bool { return slices.Contains(w.End, typ) }
 
+// Catalog is the endpoint registry loaded from YAML layers: registered
+// provider operations, compatible paths, uninspected operations and the
+// path, method, credential and WebSocket policies. It is read-only after
+// [Load].
 type Catalog struct {
 	routes     []route
 	compatible []route
@@ -217,6 +221,8 @@ func (c *Catalog) WebSocket(e Entry) (WebSocket, bool) {
 	return w, ok && e.WebSocket != ""
 }
 
+// Entries returns a copy of the registered endpoints in match order: fewer
+// wildcards first, then by ID. Compatible paths are not included.
 func (c *Catalog) Entries() []Entry {
 	entries := make([]Entry, len(c.routes))
 	for i, r := range c.routes {
@@ -225,6 +231,11 @@ func (c *Catalog) Entries() []Entry {
 	return entries
 }
 
+// Load builds a catalog from the *.yaml files (excluding *.example.yaml) at
+// the root of builtin and then extra; either may be nil. Endpoint IDs must be
+// unique across layers, and a later layer replaces a whole policy rather than
+// merging into it. It returns an error naming the file or entry for unknown
+// fields, invalid entries and overlapping routes.
 func Load(builtin, extra fs.FS) (*Catalog, error) {
 	c := &Catalog{websockets: make(map[string]WebSocket)}
 	ids := make(map[string]bool)

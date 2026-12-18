@@ -3,7 +3,7 @@
 #
 # Builds the c-shared plugin, the fake upstream and CPA from two refs: stock
 # dbe641f and the patched host (dbe641f + git am 0001-0009, docs/plugins/
-# cliproxy.md "Развёртывание с чистого checkout"), each through git archive,
+# cliproxy.md "Deploying from a clean checkout"), each through git archive,
 # so the source trees are never modified. Then runs the scenarios and checks
 # that no secret reaches the upstream.
 #
@@ -462,7 +462,7 @@ scenario_pingpong-patched() {
 	pingpong_config true
 	OBSERVER=1 start "$STAND/bin/cpa-patched" "$RUN/pingpong.yaml"
 	case_one pingpong-strict gen:openai /v1/chat/completions "{\"model\":\"echo\",\"messages\":[{\"role\":\"user\",\"content\":\"$TEXT\"}]}" 403
-	log "== patched CPA, router ping-pong, strict: off — caller-chain skip (patch (г)) and conservative masking"
+	log "== patched CPA, router ping-pong, strict: off — caller-chain skip (patch (d)) and conservative masking"
 	OBSERVER="      priority: 200
       route: \"executor:observer\"
       executor: true" mkconfig "$RUN/pingpong.yaml" "      strict: off" true

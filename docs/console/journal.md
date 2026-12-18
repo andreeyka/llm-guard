@@ -1,274 +1,297 @@
-# Шифрование журнала
+# Journal encryption
 
-`console/journal` хранит schema 5 (версия кодека ciphertext — 3). Политика захвата прежняя: прокси по умолчанию
-сохраняет оригиналы, CPA выбирает `journal.capture`; шифрование включено для
-каждой записи независимо от capture. Права каталога 0700 и файлов 0600 остаются.
+`console/journal` stores schema 5 (ciphertext codec version 3). The capture
+policy is unchanged: by default the proxy stores originals, and CPA chooses
+`journal.capture`; encryption is enabled for every entry regardless of
+capture. Directory permissions 0700 and file permissions 0600 remain.
 
-Общий `sqlitefile` проверяет настоящий каталог `0700` и обычный файл БД `0600`, отклоняет симлинки без `Chmod`; все соединения, включая читателей, используют `secure_delete=ON`, `synchronous=FULL`, `temp_store=MEMORY`.
+The shared `sqlitefile` checks for a real `0700` directory and a regular
+`0600` DB file and rejects symlinks without calling `Chmod`; all connections,
+including readers, use `secure_delete=ON`, `synchronous=FULL`, and
+`temp_store=MEMORY`.
 
-## Данные и граница доступа
+## Data and the access boundary
 
-В `flows` и `hits` остаются метаданные для списков и SQL-аналитики: ID, время,
-статус, endpoint, ревизия, счётчики, размеры, spans, маркеры/синтетические замены,
-keyed fingerprints. Тела в JSON содержат только Available/Truncated/TotalBytes,
-Original и Path находок пусты. `has_original` сообщает только наличие значения.
+`flows` and `hits` keep the metadata needed for lists and SQL analytics: ID,
+time, status, endpoint, revision, counters, sizes, spans, markers/synthetic
+replacements, and keyed fingerprints. The bodies in JSON contain only
+Available/Truncated/TotalBytes; the Original and Path of findings are empty.
+`has_original` reports only whether a value exists.
 
-Таблица `secrets(owner, kind, epoch, data)` хранит AES-256-GCM ciphertext:
+The `secrets(owner, kind, epoch, data)` table stores AES-256-GCM ciphertext
+for:
 
-- все четыре тела: OriginalRequest, SentRequest, ReceivedResponse, ClientResponse;
-- Original и Path каждой находки;
-- путь HTTP-запроса.
+- all four bodies: OriginalRequest, SentRequest, ReceivedResponse, and
+  ClientResponse;
+- the Original and Path of each finding;
+- the HTTP request path.
 
-Snippets отдельно не сохраняются: они строятся из расшифрованных тел и находок
-после проверки reveal. Полные YAML-версии правил в `versions` также зашифрованы:
-примеры правил могут содержать реальные значения. Fingerprinter остаётся HMAC,
-его ключ не используется для шифрования. Метаданные в БД не скрываются; шифрование защищает значения, а не весь факт активности.
+Snippets aren't stored separately: they are built from the decrypted bodies
+and findings after the reveal check. Full YAML rule versions in `versions` are
+also encrypted, because rule examples may contain real values. The
+fingerprinter remains an HMAC, and its key isn't used for encryption. Metadata
+in the DB isn't hidden; encryption protects values, not the fact of activity
+as a whole.
 
-На каждое поле генерируется случайный 96-битный nonce. AAD — однозначный JSON
-массив с доменом `llm-guard/journal`, версией кодека (3), ID обмена, видом поля и
-эпохой. Для находки вид включает её ID, для YAML идентификатор включает rule ID
-и revision. Ciphertext нельзя перенести в другой обмен или поле. Недостающая
-ячейка, неверный тег и обрезанные данные дают ошибку; нет возврата пустого
-оригинала при ошибке ключа. Аутентификация не предотвращает удаление всей записи
-или откат целой БД к прежней согласованной версии.
+A random 96-bit nonce is generated for each field. The AAD is an unambiguous
+JSON array with the `llm-guard/journal` domain, the codec version (3), the
+exchange ID, the field kind, and the epoch. For a finding, the kind includes
+its ID; for YAML, the identifier includes the rule ID and revision.
+Ciphertext can't be moved to another exchange or field. A missing cell, a
+wrong tag, and truncated data produce an error; an empty original is never
+returned on a key error. Authentication doesn't prevent deletion of an entire
+entry or a rollback of the whole DB to an earlier consistent version.
 
-Авторизация — обязанность сервисов консоли. **По умолчанию Store не
-расшифровывает оригиналы** и не обращается к KeyProvider для чтения. Только
-после проверки reveal сервис явно добавляет `journal.WithOriginals(ctx)`.
-Без этой метки Flow/Hits/аналитика возвращают метаданные, RuleVersion —
-ErrRevealRequired. WithoutOriginals снимает ранее выданную метку, например
-в представлениях с запрещённым хранением оригиналов. Списки обменов и
-агрегаты остаются доступны без ключей после открытия Store.
-Для всех тел, включая SentRequest, нужен `reveal=true` и scope `reveal`.
-Исторический `journal.rule_version` тоже требует reveal. Это намеренное
-изменение API: прежняя проверка «безопасности» отправленного тела сама требовала
-прочитать потенциальный оригинал. Нет ключа — `unavailable` с сообщением
-`journal encryption key unavailable`, а не пустой ответ.
+Authorization is the responsibility of the console services. **By default,
+Store doesn't decrypt originals** and doesn't call the KeyProvider for reads.
+Only after the reveal check does the service explicitly add
+`journal.WithOriginals(ctx)`. Without this mark, Flow/Hits/analytics return
+metadata, and RuleVersion returns ErrRevealRequired. WithoutOriginals removes
+a previously granted mark, for example in views where storing originals is
+forbidden. Exchange lists and aggregates remain available without keys once
+the Store is open. All bodies, including SentRequest, require `reveal=true`
+and the `reveal` scope. The historical `journal.rule_version` also requires
+reveal. This is an intentional API change: the previous "safety" check of the
+sent body itself required reading a potential original. With no key, the
+result is `unavailable` with the message `journal encryption key unavailable`,
+not an empty response.
 
-## Ключи и ротация
+## Keys and rotation
 
-`KeyProvider.Current(ctx)` возвращает новую эпоху для записи, `Lookup(ctx,id)` —
-ключ чтения старой. Ключ содержит ID и ровно 32 байта; провайдер должен быть
-безопасен для конкурентных вызовов. Хост может подключить свой провайдер к Open.
+`KeyProvider.Current(ctx)` returns the new epoch for writing, and
+`Lookup(ctx,id)` returns the read key for an old one. A key contains an ID and
+exactly 32 bytes; the provider must be safe for concurrent calls. A host can
+pass its own provider to Open.
 
-Оба штатных хоста используют независимые случайные файлы
-`journal.key_dir/journal-<epoch>.key`. **Каталог ключей обязан находиться вне
-journal.dir**, включая разрешённые symlink-пути; Open отвергает вложенный путь.
-Права каталога — 0700, ключей — 0600. Источники ключей истории, индексов,
-маркеров и журнала остаются раздельными.
+Both built-in hosts use independent random files
+`journal.key_dir/journal-<epoch>.key`. **The key directory must be outside
+journal.dir**, including resolved symlink paths; Open rejects a nested path.
+Directory permissions are 0700, and key permissions are 0600. The key sources
+for history, indexes, markers, and the journal stay separate.
 
-Значение `journal.key_dir` по умолчанию:
+The default value of `journal.key_dir`:
 
-- прокси: `<родитель ca_dir>/.llm-guard-keys/journal`;
-- CPA: `data_dir/keys/journal` (явное значение разрешается относительно data_dir);
-- прямой Open без провайдера: соседний каталог `<journal.dir>-keys`.
+- proxy: `<ca_dir parent>/.llm-guard-keys/journal`;
+- CPA: `data_dir/keys/journal` (an explicit value is resolved relative to
+  data_dir);
+- direct Open without a provider: the sibling directory `<journal.dir>-keys`.
 
-`journal.key_epoch` по умолчанию `"1"`, допустимы 1–64 символа
-`[A-Za-z0-9_-]`. Это настроенная базовая эпоха; автоматическая ротация может
-выбрать её преемника `auto-<случайный ID>`, записанного в БД. ActiveEpoch
-возвращает фактическую текущую эпоху. Новый файл создаётся атомарно с fsync
-файла и каталога, существующие файлы не перезаписываются. Известный ключ не
-воссоздаётся при утрате, даже когда у него уже нет живых записей.
+`journal.key_epoch` defaults to `"1"`; 1–64 characters of `[A-Za-z0-9_-]` are
+allowed. This is the configured base epoch; automatic rotation may choose its
+successor `auto-<random ID>`, recorded in the DB. ActiveEpoch returns the
+actual current epoch. A new file is created atomically with fsync of the file
+and the directory, and existing files are never overwritten. A known key isn't
+recreated if it's lost, even when it no longer has live entries.
 
-**Резервные копии журнала и ключей храните раздельно**, с разными правами доступа
-и отдельными заданиями backup. Снимок всего data_dir или родительского каталога
-может снова объединить их: сам выбор разных подкаталогов этого не предотвращает.
-Резервная копия БД без ключей непригодна для reveal. Шифрование не защищает от
-захвата процесса или одновременной кражи БД и ключей.
+**Store journal backups and key backups separately**, with different access
+permissions and separate backup jobs. A snapshot of the whole data_dir or the
+parent directory can combine them again: choosing different subdirectories by
+itself doesn't prevent that. A DB backup without the keys is useless for
+reveal. Encryption doesn't protect against process compromise or simultaneous
+theft of the DB and the keys.
 
-Очистка временных байтовых буферов при перешифровании — best effort: Go не
-гарантирует стирания строк, внутренних расписаний AES и копий GC. Шифрование
-на диске не защищает от чтения памяти процесса, heap/core dump или swap.
+Clearing temporary byte buffers during re-encryption is best effort: Go
+doesn't guarantee erasure of strings, internal AES schedules, or GC copies.
+Encryption at rest doesn't protect against reading process memory, heap/core
+dumps, or swap.
 
-### Ключ отпечатков и schema 5
+### Fingerprint key and schema 5
 
-В том же key_dir находится независимый 32-байтовый ключ HMAC
-`fingerprint.key` с правами 0600. Он создаётся один раз и не зависит от
-эпох шифрования. Включайте его в резервные копии **ключей**, отдельно от БД.
-Если ключ потерян, подменён, является симлинком или имеет широкие права,
-Open отказывает; известный ключ никогда не создаётся заново.
+The same key_dir contains an independent 32-byte HMAC key `fingerprint.key`
+with permissions 0600. It is created once and doesn't depend on encryption
+epochs. Include it in **key** backups, separately from the DB. If the key is
+lost, replaced, a symlink, or has broad permissions, Open refuses; a known
+key is never recreated.
 
-Open автоматически переносит value_salt из schema 4 в fingerprint.key,
-сохраняя отпечатки и вердикты. В meta остаётся только HMAC-контрольная метка.
-Короткая транзакция и WAL checkpoint удаляют соль из файлов БД без VACUUM.
-Если читатель удерживает checkpoint, Open возвращает ошибку с указанием,
-что schema 5 уже закоммичена, но очистка ещё не закончена. Остановите других
-читателей и повторите запуск: каждый Open повторяет checkpoint, пока в meta
-не записано подтверждение успешной очистки.
-Schema 3 сначала проходит миграцию счётчиков эпох, затем эту миграцию.
-Для переноса нужен доступ на запись в key_dir. Перед переносом проверяется
-принадлежность ключа журналу: ключом эпохи из secrets, versions или
-epoch_usage расшифровывается одна сохранённая ячейка с исходным AAD.
-Одного совпадения имени эпохи в чужом key_dir недостаточно. Если сохранённых
-зашифрованных ячеек нет, проверить принадлежность криптографически невозможно:
-проверяются наличие и формат существующего ключа, а правильный key_dir
-должен подтвердить оператор. Проверка сохранённой эпохи
-позволяет одновременно обновить журнал и выбрать новую key_epoch,
-которую Open создаст обычным путём. Если журнал не упоминает ни одной эпохи,
-для миграции требуется уже существующий ключ настроенной эпохи (либо её
-активного преемника); без него Open отказывает до переноса соли и создания
-файлов. В таком случае укажите существующую эпоху или явно подготовьте ключ
-настроенной эпохи в проверенном key_dir.
-Старые бинарники schema 5 не открывают. Собственные KeyProvider обязаны реализовать
-FingerprintKey(context.Context) ([]byte, error); при миграции он должен
-вернуть прежнюю value_salt, в дальнейшем — тот же стабильный ключ.
+Open automatically moves value_salt from schema 4 to fingerprint.key,
+preserving fingerprints and verdicts. Only an HMAC check tag remains in meta.
+A short transaction and a WAL checkpoint remove the salt from the DB files
+without VACUUM. If a reader holds back the checkpoint, Open returns an error
+stating that schema 5 is already committed but cleanup isn't finished yet.
+Stop the other readers and start again: every Open repeats the checkpoint
+until confirmation of successful cleanup is written to meta. Schema 3 first
+goes through the epoch counter migration and then this migration. The move
+requires write access to key_dir. Before the move, the key is verified to
+belong to the journal: one stored cell is decrypted with its original AAD
+using an epoch key from secrets, versions, or epoch_usage. A matching epoch
+name in someone else's key_dir isn't enough. If there are no stored encrypted
+cells, ownership can't be verified cryptographically: the existence and
+format of the existing key are checked, and the operator must confirm the
+correct key_dir. Verifying a stored epoch lets you upgrade the journal and
+choose a new key_epoch at the same time; Open creates it the usual way. If
+the journal doesn't mention any epoch, the migration requires an existing key
+for the configured epoch (or for its active successor); without it, Open
+refuses before moving the salt and creating files. In that case, specify an
+existing epoch or explicitly prepare a key for the configured epoch in a
+verified key_dir. Old binaries can't open schema 5. Custom KeyProviders must
+implement FingerprintKey(context.Context) ([]byte, error); during migration it
+must return the previous value_salt, and afterwards the same stable key.
 
-Старые резервные копии schema 3/4 всё ещё содержат соль. Если такая копия
-могла утечь, остановите хосты и удалите journal.db (с его WAL/SHM) и
-fingerprint.key, затем создайте новый журнал; история и вердикты теряются.
+Old schema 3/4 backups still contain the salt. If such a backup may have
+leaked, stop the hosts, delete journal.db (with its WAL/SHM) and
+fingerprint.key, and then create a new journal; history and verdicts are
+lost.
 
-### Перенос ключей из первоначальной schema 3
+### Moving keys from the original schema 3
 
-Остановите все экземпляры прокси/CPA. Перенесите **весь** прежний
-`journal.dir/keys` в новый каталог вне журнала, не копируйте его с сохранением
-старого экземпляра. Например, для прокси с новым путём:
+Stop all proxy/CPA instances. Move **the whole** previous `journal.dir/keys`
+to a new directory outside the journal; don't copy it while keeping the old
+instance. For example, for the proxy with a new path:
 
 ```sh
 install -d -m 700 /secure/llm-guard
-# /secure/llm-guard/journal-keys ещё не должен существовать.
+# /secure/llm-guard/journal-keys must not exist yet.
 mv -- .llm-guard-journal/keys /secure/llm-guard/journal-keys
 chmod 700 /secure/llm-guard/journal-keys
 chmod 600 /secure/llm-guard/journal-keys/journal-*.key
 ```
 
-Укажите `journal.key_dir: /secure/llm-guard/journal-keys`, сохранив прежний
-key_epoch, затем запустите хосты. Для CPA переносите в `data_dir/keys/journal`
-или другой настроенный путь внутри data_dir, но вне journal.dir. Open отказывает,
-пока прежний каталог keys внутри журнала непуст, включая временные key-файлы.
-Ciphertext переписывать ради перемещения ключей не нужно; счётчики нового
-формата запускают ротацию старой эпохи, чей прежний nonce-бюджет неизвестен.
-Старые backups, включающие БД вместе с ключами, тоже требуют пересмотра.
+Set `journal.key_dir: /secure/llm-guard/journal-keys`, keeping the previous
+key_epoch, and then start the hosts. For CPA, move the keys to
+`data_dir/keys/journal` or another configured path inside data_dir but outside
+journal.dir. Open refuses while the previous keys directory inside the
+journal isn't empty, including temporary key files. You don't need to rewrite
+ciphertext to move keys; the new-format counters trigger rotation of the old
+epoch, whose previous nonce budget is unknown. Old backups that include the
+DB together with the keys also need to be reviewed.
 
-### Бюджет случайных nonce
+### Random nonce budget
 
-На одну AES-GCM ячейку расходуется случайный 96-битный nonce. Плановый потолок —
-2³² шифрований на один ключ; реализация автоматически меняет ключ **не позже
-2²⁴ попыток** (в 256 раз раньше). Считаются все тела, находки, YAML и Rewrap,
-в том числе лишние резервации, повторные версии и откатившиеся транзакции.
-Счётчик не уменьшается при TTL-очистке. Бюджет резервируется отдельной
-synchronous=FULL транзакцией **до** шифрования, поэтому сбой data commit не
-возвращает потраченные nonce.
+Each AES-GCM cell consumes one random 96-bit nonce. The planned ceiling is
+2³² encryptions per key; the implementation automatically changes the key
+**no later than 2²⁴ attempts** (256 times earlier). All bodies, findings,
+YAML, and Rewrap count, including excess reservations, repeated versions, and
+rolled-back transactions. The counter doesn't decrease on TTL cleanup. The
+budget is reserved in a separate synchronous=FULL transaction **before**
+encryption, so a failed data commit doesn't return the spent nonces.
 
-epoch_usage хранит накопленный расход, epoch_heads — текущего преемника базы.
-Резервации сериализованы между процессами. FileKeys создаёт независимый
-случайный ключ автоматически; внешний RotatingKeyProvider может сделать то же.
-Без поддержки NewEpoch запись возвращает ErrRotationRequired до исчерпания
-бюджета, пока хост не сменит Current. Ключ с неизвестным прошлым расходом
-(старая schema 3, либо файл ключа от другого/удалённого журнала) допускается
-для чтения, но перед следующим шифрованием заменяется свежим.
+epoch_usage stores the accumulated usage, and epoch_heads stores the current
+successor of the base. Reservations are serialized across processes. FileKeys
+creates an independent random key automatically; an external
+RotatingKeyProvider can do the same. Without NewEpoch support, writes return
+ErrRotationRequired before the budget is exhausted until the host changes
+Current. A key with unknown past usage (old schema 3, or a key file from
+another or deleted journal) is allowed for reads but is replaced with a fresh
+one before the next encryption.
 
-Не форкайте живую БД с теми же ключами в независимые писатели и не откатывайте
-счётчики из старого backup при продолжающих работать хостах: это разделило бы
-общий расход. Для восстановления остановите все писатели и задайте **новую**
-базовую key_epoch, сохранив прежние ключи для чтения и Rewrap.
+Don't fork a live DB with the same keys into independent writers, and don't
+roll back the counters from an old backup while hosts keep running: this
+would split the shared usage. To restore, stop all writers and set a **new**
+base key_epoch, keeping the previous keys for reads and Rewrap.
 
-Для ротации смените `journal.key_epoch` на новое имя у всех писателей и
-перезапустите их. Новые записи сразу шифруются новой эпохой. Writer каждую минуту
-(либо чаще при TTL < минуты) удаляет истёкшее и перешифровывает до 128 полей и
-128 YAML-версий за транзакцию. Это обслуживание работает и при audit_required.
-Rewrap сначала читает и расшифровывает кандидатов, затем резервирует ровно
-число подготовленных к перешифрованию ячеек. Нечитаемые ячейки бюджет не
-расходуют; пустой вызов не создаёт новую эпоху даже при исчерпанном бюджете.
-Ротацию по бюджету запускает следующая запись. После коммита резерва Rewrap
-обновляет только ячейки с прежними эпохой и ciphertext: параллельно заменённые
-или удалённые записи пропускаются, уже зарезервированный бюджет не возвращается.
-Повреждённая ячейка не перезаписывается; здоровые соседи ротируются, курсор
-продвигается, а ошибка обслуживания сразу выводится в slog с безопасным кодом и в health
-status консоли: healthy=false, problems[].code=journal_maintenance_error.
-Статус ошибки обслуживания очищается только после полного прохода без ошибок,
-а не на пустом тике после битой ячейки; повторяющиеся одинаковые
-ошибки не заполняют лог. Writer.Close также сохраняет ошибку обслуживания.
+To rotate, change `journal.key_epoch` to a new name on all writers and restart
+them. New entries are encrypted with the new epoch immediately. Every minute
+(or more often when TTL < 1 minute), the Writer deletes expired entries and
+re-encrypts up to 128 fields and 128 YAML versions per transaction. This
+maintenance also runs under audit_required. Rewrap first reads and decrypts
+the candidates, then reserves exactly the number of cells prepared for
+re-encryption. Unreadable cells don't consume budget; an empty call doesn't
+create a new epoch even when the budget is exhausted. Budget-driven rotation
+is triggered by the next write. After the reservation commits, Rewrap updates
+only cells that still have the previous epoch and ciphertext: entries replaced
+or deleted concurrently are skipped, and the already reserved budget isn't
+returned. A corrupted cell isn't overwritten; its healthy neighbors are
+rotated, the cursor advances, and the maintenance error is immediately
+reported to slog with a safe code and to the console health status:
+healthy=false, problems[].code=journal_maintenance_error. The maintenance
+error status is cleared only after a full pass without errors, not on an
+empty tick after a broken cell; repeated identical errors don't flood the
+log. Writer.Close also preserves the maintenance error.
 
-Ускорить ротацию и проверить ссылки можно после остановки хостов:
+To speed up rotation and check references, stop the hosts first:
 
 ```sh
-# Из корня репозитория с go.work; сначала переключите хост на эпоху 2.
+# From the repository root with go.work; first switch the host to epoch 2.
 go run ./console/cmd/journal-maintain --dir .llm-guard-journal --key-dir .llm-guard-keys/journal --epoch 2 --action rewrap
 go run ./console/cmd/journal-maintain --dir .llm-guard-journal --epoch 2 --action epochs
 ```
 
-Старый ключ удаляется только после перевода **всех** писателей на новую эпоху
-и нулевого `EpochReferences` по нему. Счётчик включает и YAML-версии.
-CLI выводит JSON с active_epoch, references (число ссылок по эпохам), schema_version
-и usage (расход nonce по эпохам). epochs только читает: не мигрирует БД,
-не требует ключей и не создаёт их. **Inspect и epochs запускайте только на
-остановленном хосте или на согласованной копии журнала; не вызывайте их при
-работающем хосте.** Immutable-чтение не отслеживает параллельные изменения
-SQLite и при записи хоста может вернуть несогласованный результат.
-При остановленных хостах и пустом либо отсутствующем WAL используется immutable-чтение без создания -wal/-shm.
-Непустой WAL читается вместе с уже существующим -shm; если -shm отсутствует,
-сначала завершите checkpoint, чтобы инспекция не создавала файлов и не
-пропускала записи из WAL. Не запускайте хосты во время offline-инспекции.
-rewrap требует существующий ключ целевой
-эпохи: сначала переключите хост на этот key_epoch.
-Не удаляйте active_epoch даже при нуле ссылок; перед удалением прочих ключей
-остановите все писатели, чтобы не осталось незавершённых резерваций. Open и CLI не удаляют записи по TTL. Автоматическую очистку выполняет только
-Writer хоста, первый тик — не позже min(TTL, 1 мин); встраивающие хосты без
-Writer должны явно вызывать Prune. Флаг CLI --ttl удалён. Ключи резервных
-копий сохраняются до удаления соответствующих копий, даже если в живой БД
-ссылок уже нет.
+Delete an old key only after **all** writers have moved to the new epoch and
+its `EpochReferences` is zero. The counter includes YAML versions too. The CLI
+prints JSON with active_epoch, references (reference counts per epoch),
+schema_version, and usage (nonce usage per epoch). epochs only reads: it
+doesn't migrate the DB, doesn't require keys, and doesn't create them. **Run
+inspect and epochs only on a stopped host or on a consistent copy of the
+journal; don't run them while the host is running.** The immutable read
+doesn't track concurrent SQLite changes and can return an inconsistent result
+while the host writes. With the hosts stopped and an empty or missing WAL, an
+immutable read is used without creating -wal/-shm. A non-empty WAL is read
+together with the existing -shm; if -shm is missing, complete a checkpoint
+first so that inspection doesn't create files and doesn't skip entries from
+the WAL. Don't start the hosts during offline inspection. rewrap requires an
+existing key for the target epoch: switch the host to that key_epoch first.
+Don't delete active_epoch even when it has zero references; before deleting
+other keys, stop all writers so that no unfinished reservations remain. Open
+and the CLI don't delete entries by TTL. Only the host's Writer performs
+automatic cleanup, with the first tick no later than min(TTL, 1 min);
+embedding hosts without a Writer must call Prune explicitly. The CLI --ttl
+flag is removed. Keep the keys for backups until the corresponding backups
+are deleted, even if the live DB no longer references them.
 
-## Миграция schema 2
+## Schema 2 migration
 
-Автоматического reset или смешанного чтения plaintext/ciphertext нет. Open
-отказывает на schema 2. В этой версии выбран явный путь **очистки**, импорт
-старых оригиналов не реализован. Остановите прокси и CPA, затем выполните:
+There is no automatic reset or mixed plaintext/ciphertext reading. Open
+refuses schema 2. This version takes an explicit **clearing** path; importing
+old originals isn't implemented. Stop the proxy and CPA, and then run:
 
 ```sh
 go run ./console/cmd/journal-maintain --dir .llm-guard-journal --action clear-legacy --confirm-delete-plaintext
 ```
 
-Команда принимает только schema 2, требует эксклюзивного доступа SQLite,
-очищает все таблицы (включая verdicts и fingerprint salt), использует
-secure_delete, выходит из WAL и выполняет VACUUM. Новый запуск создаёт schema 5.
-Команда не создаёт plaintext backup. Старые резервные копии, снапшоты файловой
-системы и физические остатки на CoW/SSD нужно учитывать отдельно: SQLite не
-обещает аппаратного стирания. Перенести старый файл рядом с новым журналом —
-не миграция и не устранение открытых оригиналов.
+The command accepts only schema 2, requires exclusive SQLite access, clears
+all tables (including verdicts and the fingerprint salt), uses secure_delete,
+leaves WAL mode, and runs VACUUM. The next start creates schema 5. The command
+doesn't create a plaintext backup. Old backups, filesystem snapshots, and
+physical remnants on CoW/SSD must be handled separately: SQLite doesn't
+promise hardware erasure. Moving the old file next to the new journal is
+neither a migration nor a removal of the plaintext originals.
 
-## Запись и измерения
+## Writes and measurements
 
-В WAL-режиме журнал использует отдельные пулы: одно соединение для записи
-с BEGIN IMMEDIATE и до четырёх соединений только для чтения. Ожидание чужого
-писателя ограничено busy_timeout 5 с. Читательский пул открывается после
-миграций, проверки ключей и checkpoint; аналитика не занимает соединение
-RecordDurable. RuleAnalytics, Report и Facets читают единый снимок с общей
-границей TTL, поэтому параллельный Prune не разрывает агрегаты и примеры.
-При раскрытии Flow/Hits/RuleAnalytics и при Rewrap ключ и AEAD кэшируются
-по эпохе только на время одного вызова, без долгоживущего кэша ключей.
+In WAL mode, the journal uses separate pools: one write connection with BEGIN
+IMMEDIATE and up to four read-only connections. Waiting for another writer is
+limited by a 5 s busy_timeout. The reader pool opens after migrations, key
+checks, and the checkpoint; analytics don't occupy the RecordDurable
+connection. RuleAnalytics, Report, and Facets read a single snapshot with a
+shared TTL boundary, so a concurrent Prune doesn't split aggregates and
+examples. When revealing Flow/Hits/RuleAnalytics and during Rewrap, the key
+and the AEAD are cached per epoch only for the duration of one call, with no
+long-lived key cache.
 
-Асинхронная очередь и лимиты Writer прежние: шифрование выполняется при Put
-в фоне. RecordDurable шифрует и коммитит синхронно. Все подключения теперь используют
-`synchronous=FULL` для надёжности nonce-счётчиков, даже при фоновой записи. Ошибка ключа возвращается в audit_required, успешный аудит
-без зашифрованного commit невозможен. Размеры: по 128 KiB на тело, до 512 находок
-и общий бюджет деталей находок 128 KiB, как до schema 3.
+The Writer's asynchronous queue and limits are unchanged: encryption runs at
+Put in the background. RecordDurable encrypts and commits synchronously. All
+connections now use `synchronous=FULL` for durable nonce counters, even for
+background writes. A key error is returned in audit_required; a successful
+audit without an encrypted commit is impossible. Sizes: 128 KiB per body, up
+to 512 findings, and a total finding details budget of 128 KiB, as before
+schema 3.
 
-На linux/amd64, Xeon Gold 6448H, Go 1.26.10: AES-GCM + nonce + AAD на 128 KiB —
-82–88 мкс (1.50–1.59 GB/s), 10 allocations, около 141 KB/op. Put одного тела
-128 KiB с транзакцией SQLite — 1.31–1.32 мс, около 287 KB/op. Это локальный
-микробенчмарк с in-memory KeyProvider, не SLA для диска или внешнего KMS.
+On linux/amd64, Xeon Gold 6448H, Go 1.26.10: AES-GCM + nonce + AAD on 128 KiB
+takes 82–88 µs (1.50–1.59 GB/s), 10 allocations, about 141 KB/op. A Put of one
+128 KiB body with an SQLite transaction takes 1.31–1.32 ms, about 287 KB/op.
+This is a local microbenchmark with an in-memory KeyProvider, not an SLA for
+disk or an external KMS.
 
-Синхронный RecordDurable с `synchronous=FULL` и prepare на том же стенде:
-4,59–5,18 мс на 128 KiB, около 418 KB/op (181 allocations). Значительную часть
-этого времени занимает commit на носитель, а не AES-GCM.
+Synchronous RecordDurable with `synchronous=FULL` and prepare on the same
+test bench: 4.59–5.18 ms per 128 KiB, about 418 KB/op (181 allocations). A
+significant part of this time is the commit to storage, not AES-GCM.
 
+SQLite gets `temp_store=MEMORY` on every connection (including after a
+connection is replaced and in clear-legacy). Temporary sorts don't create
+data files in the system /tmp. The DB and the WAL stay in journal.dir; this
+isn't a promise of protection against system swap or process memory dumps.
 
-SQLite на каждом соединении (также после его замены и в clear-legacy)
-получает `temp_store=MEMORY`. Временные сортировки не создают файлы с данными
-в системном /tmp. БД и WAL остаются в journal.dir; это не обещание защиты от
-системного swap или дампа памяти процесса.
+With the durable nonce budget in place, Put performs two FULL commits (the
+reservation and the data). A rerun on a shared test bench: AES-GCM 119 µs,
+Put 7.00 ms, RecordDurable 7.30 ms per 128 KiB. The earlier results above are
+the baseline implementation before usage accounting, not a promise of current
+speed.
 
-
-После введения долговечного nonce-бюджета Put делает два FULL commit (резерв и
-данные). Повторный прогон на общем стенде: AES-GCM 119 мкс, Put 7,00 мс,
-RecordDurable 7,30 мс на 128 KiB. Прежние результаты выше — базовая реализация
-до учёта расхода, а не обещание текущей скорости.
-
-В предпросмотре пакета read разрешает сравнение каталога, но replay сохранённых
-запросов выполняется только при наличии reveal. Native status CPA также отдаёт
+In the package preview, read permits the catalog comparison, but replaying
+stored requests runs only with reveal. The CPA native status also returns
 `journal.maintenance_error`.
 
-Schema 3 автоматически переводится в schema 4: добавляются счётчики эпох,
-существующие оригиналы не расшифровываются и не переписываются. Версия AAD
-остаётся 3. Повышение версии БД запрещает старым бинарникам писать без учёта
-бюджета nonce; неизвестный прежний расход требует новой эпохи для записи.
+Schema 3 is automatically upgraded to schema 4: epoch counters are added, and
+existing originals are neither decrypted nor rewritten. The AAD version stays
+3. Raising the DB version prevents old binaries from writing without nonce
+budget accounting; unknown previous usage requires a new epoch for writes.

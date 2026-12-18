@@ -1,136 +1,201 @@
 # llm-guard
 
-Прокси между AI-агентом и провайдером модели. Он находит в запросах
-секреты и персональные данные и заменяет их маркерами до того, как запрос
-уйдёт к OpenAI, Anthropic или другому провайдеру. В ответе маркеры
-заменяются обратно, так что агент работает с исходными значениями.
+[![Go](https://img.shields.io/badge/go-1.26.10-00ADD8?logo=go)](go.work)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-```
- Codex / Claude Code ──HTTPS_PROXY──► llm-guard ──маскированный запрос──► провайдер
+A proxy between an AI agent and the model provider. It finds secrets and
+personal data in requests and replaces them with markers before the request
+reaches OpenAI, Anthropic, or another provider. In the response, the markers
+are replaced back, so the agent works with the original values.
+
+```text
+ Codex / Claude Code ──HTTPS_PROXY──► llm-guard ──masked request──► provider
           ▲                              │
-          └────── ответ с исходными ◄────┘
-                  значениями
+          └──── response with original ◄─┘
+                  values
 ```
 
-- **Что ищет:** ключи API и токены, пароли, строки подключения, приватные
-  ключи, email, телефоны, ФИО, адреса, СНИЛС, ИНН, паспорта, карты,
-  инфраструктуру и геоданные. Правила приходят из подписанных внешних
-  rule-sets, см. ниже.
-- **Кого понимает:** OpenAI Chat и Responses, ChatGPT Codex, Anthropic Messages,
-  Gemini, Azure OpenAI, Vertex AI, DeepSeek, Mistral, xAI и собственные
-  эндпоинты.
-- **Если замаскировать нельзя:** по умолчанию запрос отклоняется с HTTP 422
-  и причиной, провайдер не получает ни байта. Это касается известных
-  AI-эндпоинтов и совместимых путей вроде `/v1/chat/completions` на любом
-  хосте: исчерпанный бюджет детектора, незнакомый или чужой формат, слишком
-  большое или нераспаковываемое тело, WebSocket. Пропуск без маскирования
-  включается только явно (`on_unsupported: pass` в настройках безопасности),
-  см. [Конфигурация](docs/configuration.md#если-запрос-не-удалось-обработать).
-- **Что видно:** веб-консоль показывает каждый обмен, найденные значения и то,
-  что ушло провайдеру, и управляет политикой без перезапуска.
+## Contents
 
-## Правила: внешние YAML rule-sets
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Connecting an agent](#connecting-an-agent)
+- [Rules: external YAML rule-sets](#rules-external-yaml-rule-sets)
+- [Web console](#web-console)
+- [Command line](#command-line)
+- [CLIProxyAPI plugin](#cliproxyapi-plugin)
+- [Architecture](#architecture)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
 
-Встроенного каталога в рабочем процессе нет. Каждое правило приходит из
-**YAML rule-set** (удалённый файл по HTTPS с авторизацией через креды Git или
-локальный YAML-файл / директория) или создаётся в консоли. Официальные наборы
-публикует приватный репозиторий `example/llm-rules`: `core-secrets`,
-`pii-ru`, `pii-global`, `pii-infra-geo` и выключенный по умолчанию
-`saas-gitleaks`. При загрузке `llm-guard` валидирует YAML и компилирует правила
-в память движком — во внешнем репозитории лежат только YAML-ы без компилятора.
+## Features
 
-- Подписки перечислены в `rulesets` конфига; для приватного репозитория
-  токен GitHub с правом чтения передаётся переменной `LLM_GUARD_RULES_TOKEN`
-  (`token_env`).
-- Загруженные YAML-наборы кешируются по содержимому в `data_dir/rulesets/`
-  (с ETag), поэтому перезапуск работает без сети.
-- **Fail-closed без fallback:** если включённых rule-sets нет или хотя бы
-  один из них не загрузился и не скомпилировался, прокси не стартует, а
-  плагин отказывает во всём трафике.
-- Обновления проверяются по `update_interval`, просматриваются (diff и аудит
-  конфликтов) и применяются в консоли с откатом на шаг назад; `auto_apply: true`
-  применяет их сразу.
+- **What it detects:** API keys and tokens, passwords, connection strings,
+  private keys, email addresses, phone numbers, full names, postal addresses,
+  SNILS (Russian individual insurance account number), INN (taxpayer ID
+  number), Russian passports, payment cards, infrastructure, and geodata. Rules
+  come from external YAML rule-sets; see [below](#rules-external-yaml-rule-sets).
+- **What it understands:** OpenAI Chat and Responses, ChatGPT Codex, Anthropic
+  Messages, Gemini, Google Antigravity, Azure OpenAI, Vertex AI, DeepSeek,
+  Mistral, xAI, and custom endpoints. Agent telemetry (JSON, OTLP Protobuf,
+  and gRPC) is masked, dropped, or blocked according to policy.
+- **When masking is impossible:** by default the request is rejected with
+  HTTP 422 and a reason, and the provider receives not a single byte. This
+  applies to known AI endpoints and to compatible paths such as
+  `/v1/chat/completions` on any host: an exhausted detector budget, an unknown
+  or foreign format, a body that is too large or cannot be decompressed, and
+  WebSocket. Passing traffic through without masking must be enabled
+  explicitly (`on_unsupported: pass` in the security settings); see
+  [Configuration](docs/configuration.md#if-a-request-cannot-be-processed).
+- **What you can see:** the web console shows every exchange, the values
+  found, and what was sent to the provider, and it manages the policy without
+  a restart.
+- **Where it runs:** as a standalone HTTP(S) proxy (locally, or on an
+  internet-facing server with a Let's Encrypt certificate for its IP address)
+  or as a plugin inside [CLIProxyAPI](#cliproxyapi-plugin).
 
-Правила используют схему v4: группы (`group`), уровни приоритета (`tier`,
-`priority`), политика слияния (`merge`) и общие словари (`$wordlists`).
-Перекрытия решаются детерминированно, без зависимости от порядка YAML —
-[контракт движка](docs/engine/contract.md#схема-правил-v4).
+## Quick start
 
-## Единый control plane
+You need a GitHub token with read access to the private rules repository
+`example/llm-rules`: without rule-sets the proxy does not start
+(fail-closed).
 
-Прокси (mitmproxy-хост) и плагин CLIProxyAPI запускают один и тот же control
-plane `console/policyctl`. Политика времени работы хранится в SQLite
-`data_dir/policy.db` (схема v2, таблица `policy_state` с CAS по целочисленной
-`version`, экспорт и импорт YAML `schema_version: 2`): безопасность хоста,
-действия и режимы маскирования групп и правил, правила из конструктора,
-исключения и подписки на rule-sets. YAML-конфиг только засевает пустой
-`policy.db` (секция `bootstrap`); дальше политикой владеет консоль, и
-перезапуск ничего не перезаписывает.
+### Internet-facing server
 
-## Веб-консоль
-
-Единый интерфейс в палитре Zinc (светлая и тёмная темы) с 4 разделами в одной
-верхней полосе (Portal API v2; в embedded-режиме CLIProxy MC скрывает `Выйти` и
-резервирует безопасный отступ под пилюлю MC):
-
-- **Обмены** (`#/flows`) — список обменов с фильтрами, opt-in «Раскрыть
-  значения» в тулбаре, диалог по сообщениям и карточка находок с быстрым
-  добавлением в исключения.
-- **Правила** (`#/rules`) — Master-Detail раскладка: слева поиск, список групп и
-  служебные разделы (**Исключения**, **Наборы правил**, **Диагностика**) +
-  кнопка **+ Своё правило** (`#/rules/builder`, шесть рецептов без regex,
-  песочница с конфликтами и бэктест по журналу); справа явная полоса всей группы
-  (`Вся группа: Маскировать | Наблюдать | Выкл`, `Чем заменять: Маркер |
-  Псевдоним | Затереть`) и однострочная таблица правил.
-- **Проверка** (`#/playground`) — интерактивная проверка текста через каталог с
-  выбором способа замены (`Как настроено сейчас | Маркер | Псевдоним | Затереть`),
-  маскированным и восстановленным выводом и разбором конфликтов правил.
-- **Настройки** (`#/settings`) — KPI-полоса состояния журнала (диск, потери,
-  подробная статистика обработки PII, оповещения и статус вебхука), настройки
-  безопасности хоста и резервная копия (экспорт/импорт YAML `schema_version: 2`).
-
-## Командная строка
+Use a Linux server with ports 443 and 8080 open. You need neither a domain
+nor a certificate: the service obtains a Let's Encrypt certificate for its own
+IP address.
 
 ```bash
-llm-guard rulesets list -config config.yaml           # подписки и состояние кеша
-llm-guard rulesets update -config config.yaml [id]    # проверить и применить обновления
-llm-guard rulesets verify rules/core-secrets.yaml     # валидация и компиляция YAML-набора (файла или папки)
-llm-guard rules audit -file rules/core-secrets.yaml -no-builtins -strict  # конфликты, мёртвые правила, стоимость
+git clone https://github.com/andreeyka/llm-guard.git && cd llm-guard
+export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-rules>
+scripts/run-public.sh start
+```
+
+The script builds the service, starts it as a daemon, and prints the keys and
+ready-to-use connection commands. To show them again, run
+`scripts/run-public.sh info`. For details, see [Running](docs/running.md).
+
+### On your own machine
+
+You need Go 1.26.10 and `gcc` (the journal uses SQLite through cgo). Prebuilt
+binaries for `linux/amd64`, `darwin/arm64`, and `darwin/amd64` are available
+in [GitHub Releases](https://github.com/andreeyka/llm-guard/releases).
+
+```bash
+export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-rules>
+export LLM_GUARD_PROJECT_KEY=$(openssl rand -base64 32)   # optional; otherwise the key is created in data_dir
+go run ./cmd/llm-guard -config config.example.yaml
+```
+
+The proxy listens on `http://127.0.0.1:8080` and the console on
+`http://127.0.0.1:9081`. The first run downloads and verifies the rule-sets;
+on a cold start without a token or without network access, the proxy does
+not start.
+
+The console is always protected by a key, including on loopback. If
+`LLM_GUARD_ADMIN_KEY` is not set, the key is derived from the project key (or
+generated at random) and stored in `ca_dir/console.key` (mode 0600). The line
+`console key (LLM_GUARD_ADMIN_KEY overrides): …` is printed only when this
+file is created or changed; after a restart, read the key from the file:
+`cat <ca_dir>/console.key`. For details, see
+[Configuration, "Journal and console"](docs/configuration.md#journal-and-console).
+
+## Connecting an agent
+
+On the machine where the agent runs, for a public server:
+
+```bash
+curl -fsS https://<IP>/ca.pem -o ~/llm-guard-ca.pem
+export HTTPS_PROXY='https://guard:<proxy key>@<IP>:8080'
+```
+
+Then, for Codex:
+
+```bash
+CODEX_CA_CERTIFICATE=~/llm-guard-ca.pem codex
+```
+
+Or, for Claude Code:
+
+```bash
+NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
+```
+
+Both setups are tested with codex-cli 0.171.0 and Claude Code 2.1.330. For
+persistent setup, Antigravity, agent tools, and common errors, see
+[Connecting clients](docs/clients.md).
+
+## Rules: external YAML rule-sets
+
+The running process has no built-in catalog. Every rule comes from a
+**YAML rule-set** (a remote file over HTTPS, authorized with Git credentials,
+or a local YAML file or directory) or is created in the console. The official
+rule-sets are published in the private repository `example/llm-rules`:
+`core-secrets`, `pii-ru`, `pii-global`, `pii-infra-geo`, and `saas-gitleaks`,
+which is disabled by default. On load, `llm-guard` validates the YAML and
+compiles the rules in memory with the engine; the external repository holds
+only YAML files.
+
+- Subscriptions are listed under `rulesets` in the config; for the private
+  repository, a GitHub token with read access is passed in the
+  `LLM_GUARD_RULES_TOKEN` variable (`token_env`).
+- Downloaded rule-sets are cached by content in `data_dir/rulesets/` (with
+  ETag), so a restart works without network access.
+- **Fail-closed with no fallback:** if there are no enabled rule-sets, or if
+  at least one of them fails to load or compile, the proxy does not start and
+  the plugin rejects all traffic.
+- Updates are checked every `update_interval`, reviewed (diff and conflict
+  audit), and applied in the console, with a one-step rollback;
+  `auto_apply: true` applies them immediately.
+
+Rules use schema v4: groups (`group`), priority levels (`tier`, `priority`),
+a merge policy (`merge`), and shared word lists (`$wordlists`). Overlaps are
+resolved deterministically, independent of YAML order; see the
+[engine contract](docs/engine/contract.md#rule-schema-v4).
+
+## Web console
+
+The proxy (the mitmproxy host) and the CLIProxyAPI plugin run the same control
+plane, `console/policyctl`. The runtime policy is stored in the SQLite database
+`data_dir/policy.db`: host security settings, actions and mask modes of rule
+groups and rules, custom rules, exceptions, and rule-set subscriptions. The
+YAML config only seeds an empty `policy.db` (the `bootstrap` section); after
+that, the console owns the policy, and a restart overwrites nothing.
+
+The UI uses the Zinc palette with light and dark themes and has four tabs:
+
+| Tab | Contents |
+| --- | --- |
+| **Flows** (`Обмены`, `#/flows`) | list of exchanges with filters, opt-in **Reveal values** (`Раскрыть значения`), the conversation by message, and findings with quick add to exceptions |
+| **Rules** (`Правила`, `#/rules`) | rule groups and rules with an action (`Маскировать` (Mask), `Наблюдать` (Observe), `Выкл` (Off)) and a mask mode (`Маркер` (Marker), `Псевдоним` (Alias), `Затереть` (Redact)); exceptions, rule-sets, diagnostics, and a regex-free builder for custom rules with a backtest against the journal |
+| **Playground** (`Проверка`, `#/playground`) | checks text against the catalog: masked and restored output, and a breakdown of rule conflicts |
+| **Settings** (`Настройки`, `#/settings`) | journal and alert status, host security settings, policy backup (YAML export and import) |
+
+For details, see [Configuration, "Runtime policy"](docs/configuration.md#runtime-policy)
+and the [console contract](docs/console/contract.md).
+
+## Command line
+
+```bash
+llm-guard -config config.yaml                          # start the proxy and the console
+llm-guard rulesets list -config config.yaml            # subscriptions and cache state
+llm-guard rulesets update -config config.yaml [id]     # check for and apply updates
+llm-guard rulesets verify rules/core-secrets.yaml      # validate and compile a YAML rule-set (file or directory)
+llm-guard rules audit -file rules/core-secrets.yaml -no-builtins -strict  # conflicts, dead rules, cost
 llm-guard rules import-gitleaks -o gitleaks.yaml gitleaks.toml
 ```
 
-Подробнее — [Конфигурация, «Правила и rule-sets»](docs/configuration.md#правила-и-rule-sets).
+For details, see [Configuration, "Rules and rule-sets"](docs/configuration.md#rules-and-rule-sets).
 
-## Устройство
+## CLIProxyAPI plugin
 
-Репозиторий — четыре Go-модуля:
-
-| Модуль | Что это |
-|---|---|
-| `engine/` (`github.com/andreeyka/llm-guard/engine`) | движок маскирования: чистый Go без cgo и без сети. Публичны пакет `engine` (обмен, поток, история, события, Evaluate, `AuditCatalog`) и модель правил `engine/rules`; ядро закрыто в `engine/internal/` |
-| `console/` (`…/console`) | control plane и консоль: `policyctl` (единый control plane), `policystore` (`policy.db` v2), `ruleset` (внешние YAML rule-sets), журнал (SQLite), портал, постоянная история, сервисный слой Portal API v2, UI |
-| `plugins/cliproxy/` (`…/plugins/cliproxy`) | c-shared плагин для [CLIProxyAPI](docs/plugins/cliproxy.md): тот же движок и тот же control plane внутри CPA |
-| корень (`llm-guard`) | HTTP(S)-прокси: транспорт, допуск по каталогу эндпоинтов, TLS; всё маскирование — через публичный API движка |
-
-```
- прокси llm-guard ─┐   console/policyctl        ┌─ engine (Exchange, Stream, Evaluate,
-                   ├── policystore (policy.db) ─┤          AuditCatalog)
- плагин CPA ───────┘   ruleset (YAML), журнал,  └─ engine/rules (модель правил)
-                       портал (Portal API v2)
-```
-
-`go.work` в корне связывает модули для разработки; выпуск модулей —
-[docs/release.md](docs/release.md). Тесты запускаются в каждом
-модуле отдельно (`go test ./...` в `engine/`, `console/`, `plugins/cliproxy/` и
-в корне). Контракты: [движок](docs/engine/contract.md),
-[консоль](docs/console/contract.md).
-
-## Плагин для CLIProxyAPI
-
-Плагин маскирует запросы внутри CLIProxyAPI v8.1.8 (linux/amd64) тем же
-движком и тем же control plane, что и прокси. Сборка — только скриптом: он
-оставляет экспортированным единственный символ `cliproxy_plugin_init` и
-проверяет это через `nm -D`.
+The plugin masks requests inside CLIProxyAPI v8.1.8 with the same engine and
+the same control plane as the proxy. Prebuilt `.so` and `.dylib` files are in
+GitHub Releases under the tag `plugins/cliproxy/vX.Y.Z`. Build from source only
+with the script: it leaves `cliproxy_plugin_init` as the only exported symbol
+and verifies this with `nm -D`.
 
 ```bash
 cd plugins/cliproxy
@@ -139,81 +204,61 @@ install -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
 install -d -m 0700 /srv/llm-guard
 ```
 
-Затем в конфиг CPA добавляется секция `plugins.configs.llm-guard`
-(минимум — `data_dir: /srv/llm-guard` и хотя бы одна подписка в `rulesets`).
-Обязательную защиту (отказ 503, если плагин не загружен) даёт патченный CPA:
-`dbe641f` + `git am` патчей 0001–0009
-([рецепт](docs/plugins/cliproxy.md#развёртывание-с-чистого-checkout)); на
-стоковом CPA выгруженный плагин пропускает трафик без маскирования.
-Конфигурация, портал и стенд — в [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md).
+Then add the `plugins.configs.llm-guard` section to the CPA config (at a
+minimum, `data_dir: /srv/llm-guard` and at least one subscription in
+`rulesets`). Mandatory protection (a 503 refusal when the plugin is not
+loaded) requires the patched CPA: `dbe641f` plus `git am` of patches
+0001–0009 ([recipe](docs/plugins/cliproxy.md#deploying-from-a-clean-checkout));
+on a stock CPA, an unloaded plugin passes traffic through without masking.
+For configuration, the portal, and the test bench, see
+[docs/plugins/cliproxy.md](docs/plugins/cliproxy.md).
 
-## Быстрый старт
+## Architecture
 
-### Сервер в интернете
+The repository consists of four Go modules tied together by `go.work`:
 
-На сервере с открытыми портами 443 и 8080. Домен и сертификат не нужны:
-сервис сам получает сертификат Let's Encrypt на свой IP.
+| Module | What it is |
+| --- | --- |
+| `engine/` (`github.com/andreeyka/llm-guard/engine`) | the masking engine: pure Go, no cgo, no network. The public surface is the `engine` package (exchange, stream, history, events, Evaluate, `AuditCatalog`) and the rule model `engine/rules`; the core is private in `engine/internal/` |
+| `console/` (`…/console`) | control plane and console: `policyctl`, `policystore` (`policy.db`), `ruleset` (external YAML rule-sets), journal (SQLite), portal, persistent history, Portal API v2, Web UI |
+| `plugins/cliproxy/` (`…/plugins/cliproxy`) | c-shared plugin for CLIProxyAPI: the same engine and the same control plane inside CPA |
+| root (`llm-guard`) | HTTP(S) proxy: transport, admission by the endpoint catalog, TLS; all masking goes through the engine's public API |
 
-```bash
-git clone <repo> llm-guard && cd llm-guard
-export LLM_GUARD_RULES_TOKEN=<токен GitHub с чтением llm-rules>
-scripts/run-public.sh start
+```text
+ llm-guard proxy ──┐   console/policyctl        ┌─ engine (Exchange, Stream, Evaluate,
+                   ├── policystore (policy.db) ─┤          AuditCatalog)
+ CPA plugin ───────┘   ruleset (YAML), journal, └─ engine/rules (rule model)
+                       portal (Portal API v2)
 ```
 
-Скрипт соберёт сервис, запустит его демоном и напечатает ключи и готовые
-команды для подключения. Повторно их показывает `scripts/run-public.sh info`.
+The packages' public API is described in doc comments (`go doc ./engine`) and
+in the contracts: [engine](docs/engine/contract.md),
+[console](docs/console/contract.md).
 
-### На своей машине
+## Documentation
 
-```bash
-export LLM_GUARD_RULES_TOKEN=<токен GitHub с чтением llm-rules>
-export LLM_GUARD_PROJECT_KEY=$(openssl rand -base64 32)   # необязательно; иначе ключ создаётся в data_dir
-go run ./cmd/llm-guard -config config.example.yaml
-```
+Full index: [docs/README.md](docs/README.md).
 
-Прокси будет на `http://127.0.0.1:8080`, консоль на `http://127.0.0.1:9081`.
-Первый запуск скачивает и проверяет rule-sets; без токена или без сети на
-холодном старте прокси не запустится (fail-closed). Консоль всегда закрыта
-ключом, в том числе на loopback. Если `LLM_GUARD_ADMIN_KEY` не задан, ключ
-выводится из ключа проекта (или создаётся случайным) и хранится в
-`ca_dir/console.key` (права 0600). Строка
-`console key (LLM_GUARD_ADMIN_KEY overrides): …` печатается только при
-создании или смене этого файла; после перезапуска ключ берут из файла:
-`cat <ca_dir>/console.key`. Подробнее —
-[configuration, «Журнал и консоль»](docs/configuration.md#журнал-и-консоль).
+| Document | Topic |
+| --- | --- |
+| [Running](docs/running.md) | internet-facing server (daemon or foreground), local mode, upgrades, troubleshooting |
+| [Connecting clients](docs/clients.md) | Codex, Claude Code, Antigravity, persistent setup, verification, common errors |
+| [Certificates](docs/certificates.md) | MITM CA and server certificate: what they are, where they come from, how they are renewed |
+| [Configuration](docs/configuration.md) | all settings, `bootstrap`, rule-sets, the `policy.db` policy, journal, endpoints |
+| [CPA plugin](docs/plugins/cliproxy.md) | deployment from a clean checkout, configuration, portal, test bench |
+| [Engine contract](docs/engine/contract.md) | public API of `engine` and `engine/rules`, rule schema v4, guarantees, and refusal codes |
+| [Console contract](docs/console/contract.md) | Portal API v2, `policyctl`, `policystore`, `ruleset`, L/M/S entry models |
+| [Release](docs/release.md) | module tags, publishing order, artifacts |
+| [Changelog](CHANGELOG.md) | what changed in each version |
 
-## Подключение агента
+## Contributing
 
-На машине, где работает агент, для публичного сервера:
+The development environment, checks, commit style, and PR process are
+described in [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities
+privately, as described in [SECURITY.md](SECURITY.md). Contributors follow the
+[code of conduct](CODE_OF_CONDUCT.md).
 
-```bash
-curl -fsS https://<IP>/ca.pem -o ~/llm-guard-ca.pem
-export HTTPS_PROXY='https://guard:<ключ прокси>@<IP>:8080'
-```
+## License
 
-Затем для Codex:
-
-```bash
-CODEX_CA_CERTIFICATE=~/llm-guard-ca.pem codex
-```
-
-Или для Claude Code:
-
-```bash
-NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude
-```
-
-Обе схемы проверены на codex-cli 0.171.0 и Claude Code 2.1.330.
-
-## Документация
-
-| Документ | О чём |
-|---|---|
-| [Запуск](docs/running.md) | сервер в интернете (демон или консоль), локальный режим, обновление, неполадки |
-| [Подключение клиентов](docs/clients.md) | Codex, Claude Code, постоянная настройка, проверка, частые ошибки |
-| [Сертификаты](docs/certificates.md) | MITM CA и сертификат сервера: что это, где берутся, как обновляются |
-| [Конфигурация](docs/configuration.md) | все параметры, `bootstrap`, rule-sets, политика `policy.db`, журнал |
-| [Движок](docs/engine/contract.md) | публичный API `engine` и `engine/rules`, схема правил v4, гарантии и коды отказа |
-| [Консоль](docs/console/contract.md) | Portal API v2, `policyctl`/`policystore`/`ruleset`, входы L/M/S, [постоянная история](docs/console/state.md) |
-| [Плагин CPA](docs/plugins/cliproxy.md) | развёртывание с чистого checkout, конфигурация, портал, стенд |
-| [Выпуск](docs/release.md) | теги `engine/v0.1.0` → `console/v0.1.0` → `plugins/cliproxy/v0.1.0` → `v0.1.0` (прокси), `require` на опубликованные версии |
+[MIT](LICENSE). Licenses of third-party code (go-mitmproxy, Gitleaks, htm,
+Preact, and others) are listed in [NOTICE](NOTICE).

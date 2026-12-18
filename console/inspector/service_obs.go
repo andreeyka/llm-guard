@@ -79,6 +79,9 @@ func (s *Services) RuleAnalytics(ctx context.Context, req console.AnalyticsReque
 	return out, nil
 }
 
+// Report returns per-rule statistics and the flow count, plus rule costs
+// when the policy control plane is installed. It fails with not found when
+// analytics are not enabled.
 func (s *Services) Report(ctx context.Context, req console.Request) (console.AnalyticsReport, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpAnalyticsReport); err != nil {
 		return console.AnalyticsReport{}, err
@@ -102,6 +105,8 @@ func (s *Services) Report(ctx context.Context, req console.Request) (console.Ana
 	return out, nil
 }
 
+// Costs returns the rule costs of the policy control plane. It fails with
+// not found when no policy control plane is installed.
 func (s *Services) Costs(ctx context.Context, req console.Request) (console.Costs, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpAnalyticsCosts); err != nil {
 		return console.Costs{}, err
@@ -150,6 +155,8 @@ func (s *Services) revision() string {
 	return strconv.FormatInt(s.h.policy.Current().Version, 10)
 }
 
+// MarkedValues returns one page of the value verdicts of a rule, newest
+// first. It fails with not found when analytics are not enabled.
 func (s *Services) MarkedValues(ctx context.Context, req console.RulePageRequest) (console.Page[console.Verdict], error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpVerdictsList); err != nil {
 		return console.Page[console.Verdict]{}, err
@@ -193,6 +200,10 @@ func (s *Services) status() Status {
 	return st
 }
 
+// Status reports the capture policy, journal health and, with the policy
+// control plane, the policy version and capabilities. Healthy is false when
+// the policy could not be applied or journal maintenance failed; each such
+// condition is listed in Problems.
 func (s *Services) Status(ctx context.Context, req console.Request) (console.HealthStatus, error) {
 	p, err := s.authorize(ctx, req.Meta, console.OpHealthStatus)
 	if err != nil {
@@ -272,6 +283,8 @@ func (s *Services) installed(op console.Operation) bool {
 	return true
 }
 
+// Alerts returns the current alert status with times in UTC. It fails with
+// not found when alerts are not enabled.
 func (s *Services) Alerts(ctx context.Context, req console.Request) (console.AlertsStatus, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpAlertsList); err != nil {
 		return console.AlertsStatus{}, err

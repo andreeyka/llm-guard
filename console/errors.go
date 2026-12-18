@@ -21,6 +21,8 @@ var (
 	ErrUnsupportedSchema = errors.New("unsupported schema")
 )
 
+// CodeRateLimited is the Problem code of ErrRateLimited (HTTP 429).
+// Rate-limited problems are retryable.
 const CodeRateLimited = "rate_limited"
 
 // ServiceError carries a safe, user-facing message and locators for a sentinel.
@@ -33,7 +35,10 @@ type ServiceError struct {
 	Detail  string
 }
 
+// Error returns the sentinel text followed by the safe message.
 func (e *ServiceError) Error() string { return e.Kind.Error() + ": " + e.Message }
+
+// Unwrap returns the sentinel kind, so errors.Is matches it.
 func (e *ServiceError) Unwrap() error { return e.Kind }
 
 // Fail builds a ServiceError of kind with a safe message.

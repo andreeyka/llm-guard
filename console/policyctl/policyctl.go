@@ -57,7 +57,10 @@ var ErrNoRuleSets = errors.New("policyctl: no enabled rule-set (fail-closed: con
 // hosts may log it verbatim.
 type StorageError struct{ Err error }
 
+// Error returns the wrapped error prefixed with "policyctl: storage: ".
 func (e *StorageError) Error() string { return "policyctl: storage: " + e.Err.Error() }
+
+// Unwrap returns the underlying storage error.
 func (e *StorageError) Unwrap() error { return e.Err }
 
 // Publisher installs a compiled bundle in the host. It is called before the

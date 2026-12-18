@@ -83,6 +83,8 @@ const (
 	AuthSessionOrManagement RouteAuth = "session_or_management"
 )
 
+// RouteSurface names where a route is mounted: the console listener or the CPA
+// management API.
 type RouteSurface string
 
 const (
@@ -92,9 +94,16 @@ const (
 
 // CPA plugin ABI schema is independent of console DTO SchemaV1.
 const MinCPAPluginSchema = 6
+
+// CPACompatibilityVersion is the CLIProxyAPI release the CPA plugin targets.
 const CPACompatibilityVersion = "v8.1.8"
+
+// DefaultManagementBasePath is the base path of the routes on CPA management.
 const DefaultManagementBasePath = "/v0/management/llm-guard/"
 
+// Route is one operation of the manifest: where it is mounted, how it
+// authenticates, its method and path, the query fields it accepts, the service
+// method it calls and the minimum scopes it requires.
 type Route struct {
 	Surfaces       []RouteSurface
 	Authentication RouteAuth
@@ -190,6 +199,7 @@ func routeTable() []Route {
 	}
 }
 
+// UpdateMode is how the UI refreshes; only polling is supported.
 type UpdateMode string
 
 const (
@@ -237,19 +247,29 @@ func validMountPath(p string) bool {
 type UITransport interface {
 	Call(context.Context, OperationRequest) (OperationResponse, error)
 }
+
+// OperationRequest is one operation call through a UITransport. Query carries
+// the GET fields; Body is the JSON request DTO.
 type OperationRequest struct {
 	Meta
 	Operation Operation           `json:"operation"`
 	Query     map[string][]string `json:"query,omitempty"`
 	Body      json.RawMessage     `json:"body,omitempty"`
 }
+
+// OperationResponse is the result of an operation call: the JSON response DTO
+// or a Problem.
 type OperationResponse struct {
 	Meta
 	Body    json.RawMessage `json:"body,omitempty"`
 	Problem *Problem        `json:"problem,omitempty"`
 }
+
+// UnimplementedTransport is a UITransport that fails every call with
+// ErrNotImplemented.
 type UnimplementedTransport struct{}
 
+// Call returns ErrNotImplemented.
 func (UnimplementedTransport) Call(context.Context, OperationRequest) (OperationResponse, error) {
 	return OperationResponse{}, ErrNotImplemented
 }

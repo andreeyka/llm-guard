@@ -142,6 +142,9 @@ const (
 	VerdictConfirmed     = "confirmed"
 )
 
+// Verdict is a person's judgement of a rule's value, known by its
+// fingerprint. FlowID and HitID reference a retained hit with that value and
+// are empty once none remains.
 type Verdict struct {
 	Rule    string    `json:"rule"`
 	Value   string    `json:"value"`
@@ -223,6 +226,8 @@ type Count struct {
 	Count int    `json:"count"`
 }
 
+// DayCount is the hits of a rule on one UTC day (YYYY-MM-DD): masked and
+// observed request hits and restored response hits.
 type DayCount struct {
 	Day      string `json:"day"`
 	Masked   int    `json:"masked"`
