@@ -31,6 +31,10 @@ the tags it created. The release process is described in
 - The documentation no longer calls rule-sets signed: signatures were removed
   in 0.3.0.
 - Documentation, templates and configuration comments are in English.
+- Example configs, documentation and the console's manifest placeholder use
+  example rule-set URLs (`https://rules.example.com/…`) instead of a specific
+  repository. `scripts/run-public.sh` takes the rule-set directory from the
+  new `RULESETS_BASE_URL` variable and keeps it on restart.
 
 ### Fixed
 
@@ -169,9 +173,9 @@ Tags: `console/v0.3.0`, `plugins/cliproxy/v0.3.0`, `v0.3.0`; `engine` stays on
 ### Breaking
 
 - Rule-sets are YAML only: the external compiler, the `.lgr` format, and
-  Ed25519 signatures are removed. The `example/llm-rules` repository
-  stores YAML files (`rules/*.yaml`, `manifest.yaml`), and `llm-guard`
-  validates and compiles them in memory itself.
+  Ed25519 signatures are removed. A rule-set repository stores YAML files
+  (`rules/*.yaml`, `manifest.yaml`), and `llm-guard` validates and compiles
+  them in memory itself.
 
 ## [0.2.0] - 2026-12-02
 
@@ -180,8 +184,8 @@ Tags: `engine/v0.2.0`, `console/v0.2.0`, `plugins/cliproxy/v0.2.0`, `v0.2.0`.
 ### Breaking
 
 - There is no built-in rule catalog anymore: rules come from external
-  rule-sets, with no fallback (fail-closed). 294 verified rules moved to
-  `example/llm-rules`.
+  rule-sets, with no fallback (fail-closed). The 294 verified built-in rules
+  moved to an external rule-set repository.
 
 ### Added
 

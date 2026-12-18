@@ -32,9 +32,9 @@ tls:
 # in the console (Rules → Rule-sets, `Правила → Наборы правил`) or with `llm-guard rulesets`. Without an enabled
 # rule-set that loads and compiles the proxy refuses to start: there is no
 # built-in fallback.
-# The repository is private: export a GitHub token with read access as
-# LLM_GUARD_RULES_TOKEN. Loaded YAML files are cached under data_dir, so
-# restarts work offline.
+# Replace the example URLs below with your own rule-sets. If they are in a
+# private repository, export a read token as LLM_GUARD_RULES_TOKEN. Loaded
+# YAML files are cached under data_dir, so restarts work offline.
 data_dir: /var/lib/llm-guard/data
 rulesets:
   - id: core-secrets

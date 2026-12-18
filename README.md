@@ -57,9 +57,9 @@ are replaced back, so the agent works with the original values.
 
 ## Quick start
 
-You need a GitHub token with read access to the private rules repository
-`example/llm-rules`: without rule-sets the proxy does not start
-(fail-closed).
+You need at least one YAML rule-set to subscribe to: without rule-sets the
+proxy does not start (fail-closed). If the rule-sets are in a private
+repository, also set a read token for it in `LLM_GUARD_RULES_TOKEN`.
 
 ### Internet-facing server
 
@@ -69,9 +69,14 @@ IP address.
 
 ```bash
 git clone https://github.com/andreeyka/llm-guard.git && cd llm-guard
-export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-rules>
+export RULESETS_BASE_URL=https://rules.example.com/rules   # directory with your YAML rule-sets
+export LLM_GUARD_RULES_TOKEN=<read token for your rule-set repository>   # only for a private repository
 scripts/run-public.sh start
 ```
+
+`RULESETS_BASE_URL` must serve `core-secrets.yaml`, `pii-ru.yaml`,
+`pii-global.yaml`, `pii-infra-geo.yaml`, and `saas-gitleaks.yaml`; the script
+remembers it in the generated config for later restarts.
 
 The script builds the service, starts it as a daemon, and prints the keys and
 ready-to-use connection commands. To show them again, run
@@ -84,10 +89,13 @@ binaries for `linux/amd64`, `darwin/arm64`, and `darwin/amd64` are available
 in [GitHub Releases](https://github.com/andreeyka/llm-guard/releases).
 
 ```bash
-export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-rules>
+export LLM_GUARD_RULES_TOKEN=<read token for your rule-set repository>   # only for a private repository
 export LLM_GUARD_PROJECT_KEY=$(openssl rand -base64 32)   # optional; otherwise the key is created in data_dir
 go run ./cmd/llm-guard -config config.example.yaml
 ```
+
+Before the first run, replace the example `rulesets` URLs in
+`config.example.yaml` with your own rule-sets.
 
 The proxy listens on `http://127.0.0.1:8080` and the console on
 `http://127.0.0.1:9081`. The first run downloads and verifies the rule-sets;
@@ -131,12 +139,9 @@ persistent setup, Antigravity, agent tools, and common errors, see
 
 The running process has no built-in catalog. Every rule comes from a
 **YAML rule-set** (a remote file over HTTPS, authorized with Git credentials,
-or a local YAML file or directory) or is created in the console. The official
-rule-sets are published in the private repository `example/llm-rules`:
-`core-secrets`, `pii-ru`, `pii-global`, `pii-infra-geo`, and `saas-gitleaks`,
-which is disabled by default. On load, `llm-guard` validates the YAML and
-compiles the rules in memory with the engine; the external repository holds
-only YAML files.
+or a local YAML file or directory) or is created in the console. On load,
+`llm-guard` validates the YAML and compiles the rules in memory with the
+engine, so a rule-set source holds only YAML files.
 
 - Subscriptions are listed under `rulesets` in the config; for the private
   repository, a GitHub token with read access is passed in the
