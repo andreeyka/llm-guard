@@ -63,6 +63,7 @@ func exchangeFrom(ctx context.Context) *Exchange {
 // blocks the exchange; a saturated writer drops the record and counts it.
 type Sink struct{ w *Writer }
 
+// NewSink returns a sink that records events through w.
 func NewSink(w *Writer) *Sink { return &Sink{w: w} }
 
 var _ engine.EventSink = (*Sink)(nil)
@@ -70,6 +71,8 @@ var _ engine.EventSink = (*Sink)(nil)
 // ErrDropped reports that the bounded writer queue refused an event.
 var ErrDropped = errors.New("journal: event dropped")
 
+// Emit translates ev with the host fields attached by [WithExchange] and
+// queues the record. It returns ErrDropped when the writer refuses it.
 func (s *Sink) Emit(ctx context.Context, ev engine.Event) error {
 	if !s.w.TryRecord(Translate(ev, exchangeFrom(ctx))) {
 		return ErrDropped
@@ -221,6 +224,7 @@ func span(s *engine.Span) (int, int) {
 // calls it before redaction; the original is not retained.
 type Fingerprinter struct{ store *Store }
 
+// NewFingerprinter returns a fingerprinter keyed by the salt of s.
 func NewFingerprinter(s *Store) Fingerprinter { return Fingerprinter{store: s} }
 
 var _ engine.Fingerprinter = Fingerprinter{}
@@ -228,6 +232,8 @@ var _ engine.Fingerprinter = Fingerprinter{}
 // FingerprintKeyID names the journal's comparison namespace.
 const FingerprintKeyID = "journal/v1"
 
+// Fingerprint returns the keyed fingerprint of req.Original under
+// FingerprintKeyID. An empty original is an error.
 func (f Fingerprinter) Fingerprint(_ context.Context, req engine.FingerprintRequest) (engine.ValueFingerprint, error) {
 	if req.Original == "" {
 		return engine.ValueFingerprint{}, errors.New("empty value")

@@ -11,9 +11,16 @@ import (
 	"fmt"
 )
 
+// ErrRevealRequired is returned when a read needs originals but the context
+// does not disclose them.
 var ErrRevealRequired = errors.New("journal reveal permission required")
 
+// ErrKeyUnavailable is returned when a journal encryption or fingerprint key
+// cannot be read or does not match the stored data.
 var ErrKeyUnavailable = errors.New("journal encryption key unavailable")
+
+// ErrCorrupt is returned when encrypted journal data fails authentication or
+// stored rows are inconsistent.
 var ErrCorrupt = errors.New("journal encrypted data authentication failed")
 
 // Key is an independent journal encryption epoch, never a history or marker key.

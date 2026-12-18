@@ -129,8 +129,13 @@ func RetryAfter(d time.Duration) string {
 	return strconv.FormatInt(int64((d+time.Second-1)/time.Second), 10)
 }
 
+// Blocked reports whether the client's address is rate limited after
+// repeated failures, and for how much longer.
 func (a *Sessions) Blocked(r *http.Request) (time.Duration, bool) { return a.failures.Blocked(r) }
-func (a *Sessions) Fail(r *http.Request, what string)             { a.failures.Fail(r, what) }
+
+// Fail counts a failed credential check for the client's address; what is
+// the log message.
+func (a *Sessions) Fail(r *http.Request, what string) { a.failures.Fail(r, what) }
 
 func (a *Sessions) rateLimited(w http.ResponseWriter, r *http.Request) bool {
 	if retry, blocked := a.Blocked(r); blocked {

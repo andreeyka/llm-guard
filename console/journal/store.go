@@ -18,6 +18,9 @@ import (
 	"github.com/andreeyka/llm-guard/console/internal/sqlitefile"
 )
 
+// Store is the SQLite AI journal. Path, bodies, hit originals and rule
+// sources are encrypted under keys from a [KeyProvider]; flows expire after
+// the retention TTL. It is safe for concurrent use.
 type Store struct {
 	db     *sql.DB
 	readDB *sql.DB
@@ -58,6 +61,11 @@ const schema = `
  CREATE INDEX hits_by_rule ON hits(rule_id, flow_id, seq);
  CREATE TABLE versions(rule_id TEXT NOT NULL, revision TEXT NOT NULL, yaml BLOB NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY(rule_id,revision));`
 
+// Open opens or creates journal.db in dir with retention ttl and clock now.
+// At most one key provider may be given; without one it uses [FileKeys] in
+// [DefaultKeyDir] with epoch "1". The key directory must lie outside dir.
+// Open fails on a journal with an incompatible schema or when keys are
+// unavailable.
 func Open(dir string, ttl time.Duration, now func() time.Time, providers ...KeyProvider) (*Store, error) {
 	if dir == "" || ttl <= 0 || now == nil {
 		return nil, errors.New("invalid journal directory, clock or retention")
@@ -325,6 +333,7 @@ func (s *Store) migrate() error {
 	return tx.Commit()
 }
 
+// Close closes the read and write database connections.
 func (s *Store) Close() error { return errors.Join(s.readDB.Close(), s.db.Close()) }
 
 // SetDurable explicitly confirms synchronous=FULL. All journal connections
@@ -347,6 +356,8 @@ func (s *Store) DiskBytes() int64 {
 	return total
 }
 
+// Prune deletes flows older than the retention TTL, with their hits and
+// secrets, and rule versions no remaining flow or hit references.
 func (s *Store) Prune(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -441,6 +452,10 @@ func (s *Store) Put(ctx context.Context, r Record) error {
 	return tx.Commit()
 }
 
+// Flow returns one retained flow with its bodies and hits in recorded order.
+// Encrypted fields are decrypted only when ctx carries [WithOriginals];
+// otherwise they are empty. A missing or expired flow yields
+// sql.ErrNoRows.
 func (s *Store) Flow(ctx context.Context, id string) (Record, error) {
 	var r Record
 	var summary, bodies []byte
@@ -537,6 +552,8 @@ func decodeCursor(cursor string, n int) ([]string, error) {
 	return parts, nil
 }
 
+// FlowQuery filters and pages [Store.Flows]. A non-positive Limit means 20;
+// larger values are capped at MaxPage. Empty filters match every flow.
 type FlowQuery struct {
 	Limit        int
 	Cursor       string
@@ -545,6 +562,8 @@ type FlowQuery struct {
 	WithFindings bool
 }
 
+// FlowPage is one page of flows. Next is the cursor of the following page,
+// empty on the last one.
 type FlowPage struct {
 	Items []Record
 	Next  string
@@ -596,6 +615,7 @@ func (s *Store) Flows(ctx context.Context, q FlowQuery) (FlowPage, error) {
 	return page, nil
 }
 
+// Facets are the distinct endpoint and status values of retained flows.
 type Facets struct {
 	Endpoints []string `json:"endpoints"`
 	Statuses  []string `json:"statuses"`
@@ -634,6 +654,8 @@ func (s *Store) Facets(ctx context.Context) (Facets, error) {
 	return f, nil
 }
 
+// RequestSizeStats aggregates request sizes, processing times and finding
+// counts over the retained flows.
 func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) {
 	var stats RequestSizeStats
 	err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(request_bytes), COALESCE(SUM(request_bytes), 0), MAX(request_bytes),
@@ -645,6 +667,8 @@ func (s *Store) RequestSizeStats(ctx context.Context) (RequestSizeStats, error) 
 	return stats, err
 }
 
+// HitPage is one page of hits. Next is the cursor of the following page,
+// empty on the last one.
 type HitPage struct {
 	Items []Hit
 	Next  string
@@ -721,6 +745,9 @@ func (s *Store) Hits(ctx context.Context, rule string, limit int, cursor string)
 	return page, nil
 }
 
+// RuleVersion returns the decrypted YAML source of a rule revision still
+// referenced by a retained flow or hit. It returns ErrRevealRequired unless
+// ctx carries [WithOriginals].
 func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error) {
 	if !disclose(ctx) {
 		return "", ErrRevealRequired
@@ -739,6 +766,9 @@ func (s *Store) RuleVersion(ctx context.Context, id, rev string) (string, error)
 	return string(p), err
 }
 
+// Rules lists every rule with a retained hit or rule version, ordered by
+// ID, with its latest revision, hit count and most recent hit. Catalog
+// attributes are left empty.
 func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
 	rows, err := s.readDB.QueryContext(ctx, `WITH live AS (SELECT id,revision,finished FROM flows WHERE finished>?),
  catalog AS (SELECT v.rule_id, v.revision,MAX(f.finished) AS t FROM versions v JOIN live f USING(revision) GROUP BY v.rule_id,v.revision),

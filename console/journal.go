@@ -19,6 +19,8 @@ type JournalReader interface {
 	HitSnippet(context.Context, SnippetRequest) (Snippet, error)
 }
 
+// FlowQuery selects a page of journal flows, optionally filtered by status and
+// endpoint. WithFindings keeps only flows with findings.
 type FlowQuery struct {
 	Meta
 	PageQuery
@@ -27,11 +29,15 @@ type FlowQuery struct {
 	WithFindings bool   `json:"findings"`
 }
 
+// FlowRequest names one journal flow. Reveal asks for originals and needs the
+// reveal scope.
 type FlowRequest struct {
 	Meta
 	Flow   string `json:"flow"`
 	Reveal bool   `json:"reveal"`
 }
+
+// BodyKind names one of the four bodies the journal captures for a flow.
 type BodyKind string
 
 const (
@@ -41,30 +47,47 @@ const (
 	ClientResponse   BodyKind = "client_response"
 )
 
+// BodyRequest asks for one captured body of a flow. Stage, when set, must be
+// the capture stage of Kind.
 type BodyRequest struct {
 	FlowRequest
 	Kind  BodyKind `json:"kind"`
 	Stage string   `json:"stage,omitempty"`
 }
+
+// ConversationRequest asks for a page of the messages of a request body, read
+// from the end. Before is the exclusive end index (nil is the last message);
+// it and Cursor are mutually exclusive.
 type ConversationRequest struct {
 	BodyRequest
 	PageQuery
 	Before *int `json:"before,omitempty"`
 }
+
+// HitsRequest asks for a page of the journal findings of one rule.
 type HitsRequest struct {
 	RuleRequest
 	PageQuery
 	Reveal bool `json:"reveal"`
 }
+
+// RuleVersionRequest asks for the YAML source of a rule as recorded in the
+// journal for a compiled policy revision.
 type RuleVersionRequest struct {
 	RuleRequest
 	Revision string `json:"revision"`
 }
+
+// SnippetRequest asks for the text around one finding of a flow.
 type SnippetRequest struct {
 	FlowRequest
 	Hit string `json:"hit"`
 }
 
+// Capture is one captured body of a flow. Available is false when the body was
+// not kept or may not be shown, with OmissionReason explaining why; Text is
+// never HTML. TotalBytes is the size before truncation, nil when
+// unknown.
 type Capture struct {
 	Kind           BodyKind `json:"kind"`
 	Stage          string   `json:"stage"`
@@ -80,10 +103,14 @@ type Capture struct {
 	ConfirmedThrough *int64 `json:"confirmed_through,omitempty"`
 }
 
+// BodyResponse is the result of journal.body.
 type BodyResponse struct {
 	Meta
 	Body Capture `json:"body"`
 }
+
+// Message is one message of a parsed conversation. Text joins its text parts;
+// Parts lists all of them.
 type Message struct {
 	Index     int           `json:"index"`
 	Role      string        `json:"role"`
@@ -92,11 +119,18 @@ type Message struct {
 	Truncated bool          `json:"truncated"`
 	Parts     []MessagePart `json:"parts"`
 }
+
+// MessagePart is one part of a message, such as text or a structured value.
+// Structured values are compact JSON.
 type MessagePart struct {
 	Kind string `json:"kind"`
 	Name string `json:"name,omitempty"`
 	Text string `json:"text"`
 }
+
+// ConversationPage is a page of conversation messages. Items run from index
+// Start; Total counts all messages. Parsed is false when the body is not a
+// recognized conversation.
 type ConversationPage struct {
 	Page[Message]
 	Available bool `json:"available"`
@@ -106,11 +140,14 @@ type ConversationPage struct {
 	Total     int  `json:"total"`
 	Start     int  `json:"start"`
 }
+
+// Span is a half-open range [Start, End) of UTF-8 byte offsets.
 type Span struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
 }
 
+// Hit is one finding recorded in the journal.
 // Hit offsets are half-open UTF-8 byte offsets, not JavaScript character indices.
 // Original and sensitive Path/SourceParts are omitted unless reveal is allowed.
 type Hit struct {
@@ -137,6 +174,7 @@ type Hit struct {
 	Fingerprint    string `json:"fingerprint,omitempty"`
 }
 
+// WorkCounters is the scanning work the engine reported for a flow.
 type WorkCounters struct {
 	Candidates     uint64 `json:"candidates"`
 	ScanBytes      uint64 `json:"scan_bytes"`
@@ -147,6 +185,9 @@ type WorkCounters struct {
 	Occurrences    uint64 `json:"occurrences"`
 	OutputBytes    uint64 `json:"output_bytes"`
 }
+
+// Coverage reports how much of a flow the engine inspected. Complete is false,
+// with a Reason, when some fields were not protected.
 type Coverage struct {
 	Complete        bool         `json:"complete"`
 	Reason          string       `json:"reason,omitempty"`
@@ -156,6 +197,9 @@ type Coverage struct {
 	ObserveSkipped  uint64       `json:"observe_skipped"`
 	Work            WorkCounters `json:"work"`
 }
+
+// Timing is the engine time spent on a flow by phase, in nanoseconds. Nil
+// means unknown, not zero.
 type Timing struct {
 	ProcessingNS *int64 `json:"processing_ns,omitempty"`
 	MaskNS       *int64 `json:"mask_ns,omitempty"`
@@ -163,6 +207,9 @@ type Timing struct {
 	CacheNS      *int64 `json:"cache_ns,omitempty"`
 	CacheHit     *bool  `json:"cache_hit"`
 }
+
+// FlowSummary is one journal flow in a listing. Revision is the compiled
+// policy revision that masked it. Nil counters are unknown, not zero.
 type FlowSummary struct {
 	ID               string    `json:"id"`
 	RequestID        string    `json:"request_id"`
@@ -183,12 +230,19 @@ type FlowSummary struct {
 	Coverage         Coverage  `json:"coverage"`
 	Partial          bool      `json:"partial"`
 }
+
+// ShadowedFinding counts candidates of Rule that a finding of CoveredBy fully
+// covered.
 type ShadowedFinding struct {
 	Rule      string `json:"rule"`
 	CoveredBy string `json:"covered_by"`
 	Count     uint64 `json:"count"`
 	Spans     []Span `json:"spans,omitempty"`
 }
+
+// FlowDetail is one journal flow with its captures, findings and shadowed
+// candidates. OriginalsOmitted and BodiesOmitted tell that data was withheld;
+// the Truncated flags tell that the lists are incomplete.
 type FlowDetail struct {
 	Meta
 	ShadowedTruncated bool `json:"shadowed_truncated"`
@@ -202,17 +256,25 @@ type FlowDetail struct {
 	Shadowed         []ShadowedFinding `json:"shadowed"`
 }
 
+// Snippet is an editor example derived from the text around one recorded
+// request hit. It requires the reveal scope.
 type Snippet struct {
 	Meta
 	Text        string `json:"text"`
 	Rule        string `json:"rule"`
 	Fingerprint string `json:"fingerprint"`
 }
+
+// Facets lists the endpoint and status values the flow filters can use.
 type Facets struct {
 	Meta
 	Endpoints []string `json:"endpoints"`
 	Statuses  []string `json:"statuses"`
 }
+
+// RequestSizeStats aggregates the journal's requests: body sizes over Measured
+// requests, processing time over TimedRequests and findings over
+// ScannedRequests. Nil maxima are unknown.
 type RequestSizeStats struct {
 	Meta
 	Requests          int64  `json:"requests"`

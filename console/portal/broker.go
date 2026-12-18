@@ -13,6 +13,9 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 )
 
+// BrokerConfig configures a [Broker]. InstanceID and Origin bind every
+// ticket; Grants bounds the scopes a ticket may carry. Capacity limits
+// outstanding grants (default 1024) and Now defaults to time.Now.
 type BrokerConfig struct {
 	InstanceID string
 	Origin     string
@@ -43,6 +46,8 @@ type Broker struct {
 	enabled  bool
 }
 
+// NewBroker returns an enabled broker. It returns console.ErrInvalid for an
+// invalid origin, an empty instance ID or invalid grants.
 func NewBroker(c BrokerConfig) (*Broker, error) {
 	if !validOrigin(c.Origin) || c.InstanceID == "" {
 		return nil, console.ErrInvalid
@@ -82,6 +87,10 @@ func (b *Broker) binding(v console.TicketBinding) bool {
 	return v.Audience == console.TicketAudience && v.InstanceID == b.cfg.InstanceID && v.Origin == b.cfg.Origin && validNonce(v.Nonce)
 }
 
+// Issue mints a single-use ticket for a model M principal in ctx. The scopes
+// must be allowed both to that principal and by the configured grants, and
+// the binding must name this instance and origin with a fresh nonce. The
+// raw token is returned only here.
 func (b *Broker) Issue(ctx context.Context, q console.TicketIssueRequest) (console.Ticket, error) {
 	if err := console.CheckMeta(q.Meta, b.cfg.InstanceID); err != nil {
 		return console.Ticket{}, err
@@ -120,6 +129,9 @@ func (b *Broker) Issue(ctx context.Context, q console.TicketIssueRequest) (conso
 	return console.Ticket{Meta: b.meta(), ID: id, Token: token, Binding: q.Binding, ExpiresAt: expires}, nil
 }
 
+// Exchange consumes an unexpired ticket with a matching binding and returns
+// a model S session bearer. Any mismatch fails with
+// console.ErrUnauthenticated.
 func (b *Broker) Exchange(_ context.Context, q console.TicketExchangeRequest) (console.Session, error) {
 	if err := console.CheckMeta(q.Meta, b.cfg.InstanceID); err != nil {
 		return console.Session{}, err
@@ -154,6 +166,8 @@ func (b *Broker) Exchange(_ context.Context, q console.TicketExchangeRequest) (c
 	return console.Session{}, console.ErrUnauthenticated
 }
 
+// Authenticate returns the principal of an unexpired model S session bearer
+// issued by this broker.
 func (b *Broker) Authenticate(_ context.Context, c console.Credentials) (console.Principal, error) {
 	if c.Model != console.ModelS || c.InstanceID != b.cfg.InstanceID || (c.Origin != "" && c.Origin != b.cfg.Origin) || !validNonce(c.Session) {
 		return console.Principal{}, console.ErrUnauthenticated
@@ -169,6 +183,8 @@ func (b *Broker) Authenticate(_ context.Context, c console.Credentials) (console
 	return p, nil
 }
 
+// Authorize checks the requested scopes against the live session of a model
+// S principal of this instance.
 func (b *Broker) Authorize(_ context.Context, p console.Principal, a console.Authorization) error {
 	if p.Model != console.ModelS || p.InstanceID != b.cfg.InstanceID || a.InstanceID != b.cfg.InstanceID {
 		return console.ErrForbidden
@@ -183,6 +199,9 @@ func (b *Broker) Authorize(_ context.Context, p console.Principal, a console.Aut
 	return console.ErrUnauthenticated
 }
 
+// Revoke removes exactly one of: a ticket, a session, or all grants of the
+// caller's subject (model M only). A model S caller may revoke only its own
+// session.
 func (b *Broker) Revoke(ctx context.Context, q console.RevokeRequest) (console.SessionClosed, error) {
 	if err := console.CheckMeta(q.Meta, b.cfg.InstanceID); err != nil {
 		return console.SessionClosed{}, err

@@ -15,9 +15,19 @@ import (
 	"github.com/andreeyka/llm-guard/console"
 )
 
+// MaxBody is the maximum size in bytes of a JSON request body.
 const MaxBody = 2 << 20
+
+// MenuMarker is the exact description of the CPA resource menu entry that
+// Management Center recognizes as the scoped (model S) portal.
 const MenuMarker = "llmguard.portal_s.v1"
 
+// Config configures a [Portal]. ListenerURL is the absolute http(s) URL the
+// portal is served at. Broker is required for model S and then needs an
+// https listener of the broker's origin and at least one MCOrigins entry.
+// MCOrigins and ManagementOrigin are the browser origins allowed to call the
+// CPA management routes and to frame the portal (ManagementOrigin only for
+// model M). Local authenticates model L credentials.
 type Config struct {
 	Transport        console.UITransportConfig
 	Service          console.UITransport
@@ -31,6 +41,9 @@ type Config struct {
 	Operations []console.Operation
 }
 
+// Portal serves the console shell, its assets and the JSON API of the
+// configured transport, enforcing authentication, origin checks and
+// security headers.
 type Portal struct {
 	sessions *localauth.Sessions
 	failures localauth.Failures
@@ -40,6 +53,8 @@ type Portal struct {
 	assets   map[string]asset
 }
 
+// New validates c and builds the portal. It returns console.ErrInvalid for
+// an inconsistent configuration.
 func New(c Config) (*Portal, error) {
 	if err := c.Transport.Validate(); err != nil {
 		return nil, err
@@ -228,6 +243,8 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
+// ServeHTTP serves sign-in and sign-out, assets, ticket exchange and the
+// installed API routes under the transport's base path. Other paths get 404.
 func (p *Portal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.headers(w)
 	var logoutPrincipal *console.Principal
@@ -453,6 +470,9 @@ func problemStatus(code string) int {
 // Registration describes an exact CPA route, without importing its ABI.
 // Paths include /v0/management; the SDK adapter strips that prefix on registration.
 type Registration struct{ Method, Path, Description string }
+
+// CPA adapts a portal to the CLIProxyAPI plugin host: management routes,
+// resource routes and their handlers.
 type CPA struct{ p *Portal }
 
 // CPA refuses hosts whose JSON bridge damages strings or int64 values.
@@ -463,6 +483,10 @@ func (p *Portal) CPA(negotiatedSchema uint32) (*CPA, error) {
 	return &CPA{p: p}, nil
 }
 
+// ManagementRoutes lists the installed API routes to register under the
+// management base path. Browser session routes and ticket exchange are
+// excluded; ticket issue and revoke and the portal-s page are included only
+// with a broker.
 func (a *CPA) ManagementRoutes() []Registration {
 	out := []Registration{}
 	for _, r := range console.Routes {
