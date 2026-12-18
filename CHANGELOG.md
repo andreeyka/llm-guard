@@ -13,6 +13,9 @@ the tags it created. The release process is described in
 [docs/release.md](docs/release.md); binaries and checksums are in
 [GitHub Releases](https://github.com/andreeyka/llm-guard/releases).
 
+Versions before 0.6.1 are no longer published as Git tags or GitHub
+Releases. Their Go module versions stay available through `proxy.golang.org`.
+
 ## [Unreleased]
 
 ### Added
@@ -21,6 +24,8 @@ the tags it created. The release process is described in
   this changelog, issue and PR templates, `CODEOWNERS`, `.editorconfig`, and a
   Markdown check in CI.
 - Doc comments for all packages and exported names in `engine` and `console`.
+- `LICENSE` in the `engine`, `console`, and `plugins/cliproxy` module
+  directories, so pkg.go.dev can show their documentation from the next tag.
 
 ### Changed
 
@@ -31,6 +36,9 @@ the tags it created. The release process is described in
 - The documentation no longer calls rule-sets signed: signatures were removed
   in 0.3.0.
 - Documentation, templates and configuration comments are in English.
+- The repository is public: modules are fetched through the Go module proxy
+  without `GOPRIVATE`, and vulnerabilities are reported through GitHub private
+  vulnerability reporting.
 - Example configs, documentation and the console's manifest placeholder use
   example rule-set URLs (`https://rules.example.com/…`) instead of a specific
   repository. `scripts/run-public.sh` takes the rule-set directory from the
@@ -44,6 +52,7 @@ the tags it created. The release process is described in
 
 ### Removed
 
+- Git tags and GitHub Releases of versions before 0.6.1.
 - Working specs and plans (`docs/specs/`, `docs/superpowers/`): they remain in
   the git history.
 
@@ -75,7 +84,7 @@ Tags: `console/v0.6.1`, `plugins/cliproxy/v0.6.1`, `v0.6.1`; `engine` stays on
 - The plugin writes the `config_invalid` reason to the CPA host log and to the
   `config_errors` status field.
 
-## [0.6.0] - 2026-12-04
+## 0.6.0 - 2026-12-04
 
 Tags: `engine/v0.6.0`, `console/v0.6.0`, `plugins/cliproxy/v0.6.0`, `v0.6.0`.
 
@@ -110,7 +119,7 @@ Tags: `engine/v0.6.0`, `console/v0.6.0`, `plugins/cliproxy/v0.6.0`, `v0.6.0`.
 - A plugin with `config_invalid` reports the reason neither in the log nor in
   the status; fixed in 0.6.1.
 
-## [0.5.0] - 2026-12-03
+## 0.5.0 - 2026-12-03
 
 Tags: `engine/v0.5.0`, `console/v0.5.0`, `plugins/cliproxy/v0.5.0`, `v0.5.0`.
 
@@ -133,7 +142,7 @@ Tags: `engine/v0.5.0`, `console/v0.5.0`, `plugins/cliproxy/v0.5.0`, `v0.5.0`.
 
 - Scoped exceptions are applied correctly.
 
-## [engine 0.4.1] - 2026-12-03
+## engine 0.4.1 - 2026-12-03
 
 Tag: `engine/v0.4.1`.
 
@@ -145,7 +154,7 @@ Tag: `engine/v0.4.1`.
   for the domestic format. Without a custom list, the French and British
   patterns are used.
 
-## [0.4.0] - 2026-12-03
+## 0.4.0 - 2026-12-03
 
 Tags: `engine/v0.4.0`, `console/v0.4.0`, `plugins/cliproxy/v0.4.0`, `v0.4.0`.
 
@@ -165,7 +174,7 @@ Tags: `engine/v0.4.0`, `console/v0.4.0`, `plugins/cliproxy/v0.4.0`, `v0.4.0`.
 - The plugin is built by the `release-plugin.yml` workflow for `linux/amd64`,
   `darwin/arm64`, and `darwin/amd64`.
 
-## [0.3.0] - 2026-12-02
+## 0.3.0 - 2026-12-02
 
 Tags: `console/v0.3.0`, `plugins/cliproxy/v0.3.0`, `v0.3.0`; `engine` stays on
 `v0.2.0`.
@@ -177,7 +186,7 @@ Tags: `console/v0.3.0`, `plugins/cliproxy/v0.3.0`, `v0.3.0`; `engine` stays on
   (`rules/*.yaml`, `manifest.yaml`), and `llm-guard` validates and compiles
   them in memory itself.
 
-## [0.2.0] - 2026-12-02
+## 0.2.0 - 2026-12-02
 
 Tags: `engine/v0.2.0`, `console/v0.2.0`, `plugins/cliproxy/v0.2.0`, `v0.2.0`.
 
@@ -195,7 +204,7 @@ Tags: `engine/v0.2.0`, `console/v0.2.0`, `plugins/cliproxy/v0.2.0`, `v0.2.0`.
 - Web UI v2.
 - The first proxy binary in GitHub Releases (`linux/amd64`).
 
-## [0.1.2] - 2026-12-02
+## 0.1.2 - 2026-12-02
 
 Tags: `console/v0.1.2`, `plugins/cliproxy/v0.1.2`; `engine` stays on
 `v0.1.1`.
@@ -205,7 +214,7 @@ Tags: `console/v0.1.2`, `plugins/cliproxy/v0.1.2`; `engine` stays on
 - A metadata journal of exchanges and their statuses.
 - Optional saved sign-in in the portal.
 
-## [0.1.1] - 2026-12-01
+## 0.1.1 - 2026-12-01
 
 Tags: `engine/v0.1.1`, `console/v0.1.1`, `plugins/cliproxy/v0.1.1`.
 
@@ -213,7 +222,7 @@ Tags: `engine/v0.1.1`, `console/v0.1.1`, `plugins/cliproxy/v0.1.1`.
 
 - Fixes from the v0.1.0 audit and an independent review.
 
-## [0.1.0] - 2026-11-30
+## 0.1.0 - 2026-11-30
 
 Tags: `engine/v0.1.0`, `console/v0.1.0`, `plugins/cliproxy/v0.1.0`, `v0.1.0`.
 
@@ -225,12 +234,3 @@ Tags: `engine/v0.1.0`, `console/v0.1.0`, `plugins/cliproxy/v0.1.0`, `v0.1.0`.
 
 [Unreleased]: https://github.com/andreeyka/llm-guard/compare/v0.6.1...HEAD
 [0.6.1]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.1
-[0.6.0]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.0
-[0.5.0]: https://github.com/andreeyka/llm-guard/releases/tag/v0.5.0
-[engine 0.4.1]: https://github.com/andreeyka/llm-guard/releases/tag/engine%2Fv0.4.1
-[0.4.0]: https://github.com/andreeyka/llm-guard/releases/tag/v0.4.0
-[0.3.0]: https://github.com/andreeyka/llm-guard/releases/tag/v0.3.0
-[0.2.0]: https://github.com/andreeyka/llm-guard/releases/tag/v0.2.0
-[0.1.2]: https://github.com/andreeyka/llm-guard/releases/tag/plugins%2Fcliproxy%2Fv0.1.2
-[0.1.1]: https://github.com/andreeyka/llm-guard/releases/tag/plugins%2Fcliproxy%2Fv0.1.1
-[0.1.0]: https://github.com/andreeyka/llm-guard/releases/tag/plugins%2Fcliproxy%2Fv0.1.0
