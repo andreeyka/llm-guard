@@ -27,6 +27,7 @@ obtains and renews the IP certificate itself; for details, see
 ### Running as a service
 
 ```bash
+export RULESETS_BASE_URL=https://rules.example.com/rules
 scripts/run-public.sh start
 ```
 
@@ -109,7 +110,8 @@ editing the file.
 | `STAGING=1` | — | staging Let's Encrypt: relaxed limits, untrusted certificate |
 | `ACME_EMAIL` | — | ACME account contact |
 | `MASK_MODE` | `token` | initial mask mode for all groups (`token` or `alias`) used to initialize `policy.db`; after that, you switch group and rule modes in the console |
-| `LLM_GUARD_RULES_TOKEN` | — | read token for the private rule-set repository (`andreeyka/llm-guard-rules`); see [Configuration](configuration.md) |
+| `RULESETS_BASE_URL` | from the existing `config.yaml` | HTTPS URL of a directory with the YAML rule-sets `core-secrets.yaml`, `pii-ru.yaml`, `pii-global.yaml`, `pii-infra-geo.yaml`, and `saas-gitleaks.yaml` (disabled). Required on the first start |
+| `LLM_GUARD_RULES_TOKEN` | — | read token for a private rule-set repository; see [Configuration](configuration.md) |
 | `TRUSTED_CLIENT` | `owner` | stable name of the proxy owner (`trusted_client`). Continuation history is bound to it: `previous_response_id`, including inside a Codex WebSocket session. One proxy, one owner; different provider credentials get separate histories anyway. The name persists across restarts |
 | `RUN_DIR` | `~/llm-guard-public` | service working directory |
 
@@ -223,6 +225,9 @@ the agent runs on the same machine.
 export LLM_GUARD_PROJECT_KEY=$(openssl rand -base64 32)
 go run ./cmd/llm-guard -config config.example.yaml
 ```
+
+Replace the example `rulesets` URLs in `config.example.yaml` with your own
+rule-sets first.
 
 The project key is required in `mask` mode. Save it: with a new key, markers
 from earlier conversations can no longer be restored.

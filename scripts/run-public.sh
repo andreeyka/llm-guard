@@ -26,9 +26,12 @@
 #                 например 'github.com,*.github.com,registry.npmjs.org'
 #   MASK_MODE     token (по умолчанию) или alias: начальный режим маскирования всех
 #                 групп новой политики; alias достаётся правилам с источником псевдонима
-#   LLM_GUARD_RULES_TOKEN  токен чтения приватного репозитория наборов правил
-#                 (andreeyka/llm-guard-rules); режимы и правила затем
-#                 меняются в консоли (policy.db в data_dir), а не здесь.
+#   RULESETS_BASE_URL  HTTPS-адрес каталога с YAML rule-sets: core-secrets.yaml,
+#                 pii-ru.yaml, pii-global.yaml, pii-infra-geo.yaml и
+#                 saas-gitleaks.yaml. Обязателен при первом запуске, затем берётся
+#                 из config.yaml; режимы и правила меняются в консоли
+#                 (policy.db в data_dir), а не здесь.
+#   LLM_GUARD_RULES_TOKEN  токен чтения, если rule-sets лежат в приватном репозитории
 #   TRUSTED_CLIENT  стабильное имя владельца прокси (по умолчанию owner): к нему привязана
 #                 история продолжений (previous_response_id, в том числе внутри
 #                 WebSocket-сессии). Один прокси — один владелец; имя сохраняется при перезапуске
@@ -107,6 +110,11 @@ valid_run_dir() {
     [[ $1 == /* && $1 != *\\* && $1 != *$'\n'* && $1 != *$'\r'* && $1 != *"'"* ]]
 }
 
+valid_rulesets_base_url() {
+    local LC_ALL=C
+    [[ ${#1} -le 2048 && $1 =~ ^https://[A-Za-z0-9._~%/:@+=-]+$ ]]
+}
+
 valid_trusted_client() {
     local LC_ALL=C
     [[ $1 =~ ^[A-Za-z0-9._-]{1,64}$ ]]
@@ -131,6 +139,13 @@ prepare() {
     valid_email "${ACME_EMAIL:-}" || fail "Некорректный ACME_EMAIL."
     local ip=${PUBLIC_IP:-$(curl -fsS -4 --max-time 10 https://api.ipify.org || true)}
     valid_ip "$ip" || fail "Некорректный публичный IP, задайте PUBLIC_IP."
+    local rulesets_base=${RULESETS_BASE_URL:-}
+    if [[ -z $rulesets_base && -f $run_dir/config.yaml ]]; then
+        rulesets_base=$(sed -n "s#^ *- {id: core-secrets, type: remote, url: '\\(.*\\)/core-secrets\\.yaml'.*#\\1#p" "$run_dir/config.yaml" | head -1)
+    fi
+    rulesets_base=${rulesets_base%/}
+    [[ -n $rulesets_base ]] || fail "Задайте RULESETS_BASE_URL — HTTPS-адрес каталога с YAML rule-sets."
+    valid_rulesets_base_url "$rulesets_base" || fail "Некорректный RULESETS_BASE_URL."
     mkdir -p "$run_dir"
     chmod 700 "$run_dir"
     # Секреты создаются один раз и переживают перезапуски. Недостающий ключ
@@ -210,11 +225,11 @@ tls:
 intercept: {bypass: [$bypass], sniff_body: true}
 data_dir: .llm-guard
 rulesets:
-  - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-global, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-global.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: pii-infra-geo, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-infra-geo.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-  - {id: saas-gitleaks, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/saas-gitleaks.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
+  - {id: core-secrets, type: remote, url: '$rulesets_base/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-ru, type: remote, url: '$rulesets_base/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-global, type: remote, url: '$rulesets_base/pii-global.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: pii-infra-geo, type: remote, url: '$rulesets_base/pii-infra-geo.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+  - {id: saas-gitleaks, type: remote, url: '$rulesets_base/saas-gitleaks.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: false}
 bootstrap:
   provider_credentials: block
   group_masks: {'*': $mask_mode}
@@ -477,7 +492,11 @@ SH
     go() { printf 'fake binary' >"$bin.new"; }
     getcap() { echo cap_net_bind_service; }
     export TEST_PUBLIC_IP=2001:4860:4860::8888
+    export RULESETS_BASE_URL=https://rules.example.com/rules/
     PROXY_LISTEN='[::]:8080' ADMIN_LISTEN='[::]:443' ACME_EMAIL=ops@example.com prepare >/dev/null
+    grep -Fq "url: 'https://rules.example.com/rules/core-secrets.yaml'" "$run_dir/config.yaml" || fail "missing rule-set URL"
+    (unset RULESETS_BASE_URL; PROXY_LISTEN='[::]:8080' ADMIN_LISTEN='[::]:443' ACME_EMAIL=ops@example.com prepare >/dev/null)
+    grep -Fq "url: 'https://rules.example.com/rules/pii-ru.yaml'" "$run_dir/config.yaml" || fail "rule-set URL not kept on restart"
     grep -Fxq "    ip: '2001:4860:4860::8888'" "$run_dir/config.yaml" || fail "IPv6 is not quoted"
     grep -Fxq '  provider_credentials: block' "$run_dir/config.yaml" || fail "missing public credential policy"
     [[ $(stat -c %a "$run_dir/env") == 600 ]] || fail "env permissions are not 600"
@@ -491,7 +510,7 @@ SH
         grep -q 'Некорректный публичный IP' "$work/rejection" || fail "discovery input rejected too late"
     done
     PUBLIC_IP=1.1.1.1
-    for variable in PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL; do
+    for variable in PUBLIC_IP PROXY_LISTEN ADMIN_LISTEN ACME_EMAIL RULESETS_BASE_URL; do
         for value in "bad'" 'bad"' $'bad\nmode: observe' 'bad: value'; do
             if (export "$variable=$value"; prepare) >"$work/rejection" 2>&1; then
                 fail "invalid environment input accepted"

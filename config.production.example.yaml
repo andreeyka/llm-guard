@@ -32,38 +32,38 @@ tls:
 # in the console (Rules → Rule-sets, `Правила → Наборы правил`) or with `llm-guard rulesets`. Without an enabled
 # rule-set that loads and compiles the proxy refuses to start: there is no
 # built-in fallback.
-# The repository is private: export a GitHub token with read access as
-# LLM_GUARD_RULES_TOKEN. Loaded YAML files are cached under data_dir, so
-# restarts work offline.
+# Replace the example URLs below with your own rule-sets. If they are in a
+# private repository, export a read token as LLM_GUARD_RULES_TOKEN. Loaded
+# YAML files are cached under data_dir, so restarts work offline.
 data_dir: /var/lib/llm-guard/data
 rulesets:
   - id: core-secrets
     type: remote
-    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/core-secrets.yaml
+    url: https://rules.example.com/rules/core-secrets.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-ru
     type: remote
-    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-ru.yaml
+    url: https://rules.example.com/rules/pii-ru.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-global
     type: remote
-    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-global.yaml
+    url: https://rules.example.com/rules/pii-global.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: pii-infra-geo
     type: remote
-    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-infra-geo.yaml
+    url: https://rules.example.com/rules/pii-infra-geo.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: true
   - id: saas-gitleaks
     type: remote
-    url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/saas-gitleaks.yaml
+    url: https://rules.example.com/rules/saas-gitleaks.yaml
     token_env: LLM_GUARD_RULES_TOKEN
     update_interval: 6h   # check for updates; apply them in the console (auto_apply: true applies them)
     enabled: false

@@ -8,7 +8,7 @@ import { AuditKpis, AuditTables } from './health.js'
 const HOUR = 3600e9
 const intervals = [[0, 'Вручную'], [HOUR, 'Каждый час'], [6 * HOUR, 'Каждые 6 часов'], [24 * HOUR, 'Раз в сутки'], [168 * HOUR, 'Раз в неделю']]
 const intervalLabel = ns => intervals.find(([v]) => v === ns)?.[1] || (ns ? Math.round(ns / HOUR) + ' ч' : 'Вручную')
-const manifestPlaceholder = 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/manifest.yaml'
+const manifestPlaceholder = 'https://rules.example.com/manifest.yaml'
 const tokenHint = 'Для закрытого репозитория укажите имя переменной окружения сервера с токеном.'
 const short = d => d ? d.replace(/^sha256:/, '').slice(0, 12) : '—'
 

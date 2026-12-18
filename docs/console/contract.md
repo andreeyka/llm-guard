@@ -159,7 +159,7 @@ repositories is controlled by Git credentials through `token_env`
   on a cold start.
 - **`token_env`** is the name of the environment variable holding the bearer
   token for all requests of the subscription (private repositories, e.g.
-  `andreeyka/llm-guard-rules` and `LLM_GUARD_RULES_TOKEN`). An empty variable
+  `LLM_GUARD_RULES_TOKEN`). An empty variable
   blocks loading (fail-closed); a `local` subscription has no `token_env`.
 - **Transport.** `http://` is forbidden (except in tests and for loopback with
   `AllowPlainHTTP`), credentials in the URL are forbidden, and GET is
