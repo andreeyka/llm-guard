@@ -13,10 +13,14 @@ the tags it created. The release process is described in
 [docs/release.md](docs/release.md); binaries and checksums are in
 [GitHub Releases](https://github.com/andreeyka/llm-guard/releases).
 
-Versions before 0.6.1 are no longer published as Git tags or GitHub
+Versions before 0.6.2 are no longer published as Git tags or GitHub
 Releases. Their Go module versions stay available through `proxy.golang.org`.
 
 ## [Unreleased]
+
+### Removed
+
+- Git tags and GitHub Releases of 0.6.1.
 
 ## [0.6.2] - 2026-12-18
 
@@ -70,7 +74,7 @@ No runtime behavior of the proxy, the plugin, or the engine changes.
 - Working specs and plans (`docs/specs/`, `docs/superpowers/`): they remain in
   the git history.
 
-## [0.6.1] - 2026-12-07
+## 0.6.1 - 2026-12-07
 
 Tags: `console/v0.6.1`, `plugins/cliproxy/v0.6.1`, `v0.6.1`; `engine` stays on
 `v0.6.0`.
@@ -248,4 +252,3 @@ Tags: `engine/v0.1.0`, `console/v0.1.0`, `plugins/cliproxy/v0.1.0`, `v0.1.0`.
 
 [Unreleased]: https://github.com/andreeyka/llm-guard/compare/v0.6.2...HEAD
 [0.6.2]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.2
-[0.6.1]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.1
