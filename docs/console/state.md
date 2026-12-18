@@ -1,86 +1,98 @@
-# Постоянная история: схема v4, кодек узла v3
+# Persistent history: schema v4, node codec v3
 
-`console/store.Store` реализует `engine.StateStore` для прокси и CPA. Хост
-передаёт доверенный Scope, источники ключей, запускает обслуживание и наблюдает
-его ошибки. Интерфейс ключей Engine не меняется.
+`console/store.Store` implements `engine.StateStore` for the proxy and CPA. The
+host passes a trusted Scope and the key sources, starts maintenance, and
+observes its errors. The Engine key interface doesn't change.
 
-## Хранение и изоляция
+## Storage and isolation
 
-Общий `sqlitefile` отклоняет симлинки и широкие права БД (нужны `0600`), запись группы/остальных в родительский каталог; на каждом соединении включает `secure_delete=ON`, `synchronous=FULL`, `temp_store=MEMORY`.
+The shared `sqlitefile` rejects symlinks and broad DB permissions (`0600` is
+required) as well as group/other write access to the parent directory; on
+every connection it enables `secure_delete=ON`, `synchronous=FULL`, and
+`temp_store=MEMORY`.
 
-SQLite/mattn v1.14.32 выбран как уже используемый проектом драйвер журнала.
-WAL, `synchronous=FULL`, foreign keys, busy timeout 5 секунд. Один writer connection
-с `BEGIN IMMEDIATE`; отдельный read-only пул (по умолчанию 4 connections),
-`mode=ro`, `query_only=on`, deferred read transactions. Load не получает write lock
-и читает согласованный snapshot/chain во время чужой записи. Поддерживается
-несколько процессов на одном **локальном** файле, не сетевой filesystem.
-Open актуальной схемы тоже обходится чтением; write lock нужен только при
-создании файла или автоматической миграции схемы 2 → 3 → 4. Два writer по-прежнему сериализуются;
-при исчерпании busy timeout операция возвращает безопасную ошибку.
+SQLite/mattn v1.14.32 was chosen because the project already uses it as the
+journal driver. WAL, `synchronous=FULL`, foreign keys, and a 5-second busy
+timeout. One writer connection with `BEGIN IMMEDIATE`; a separate read-only
+pool (4 connections by default) with `mode=ro`, `query_only=on`, and deferred
+read transactions. Load doesn't take the write lock and reads a consistent
+snapshot/chain while another connection writes. Multiple processes on one
+**local** file are supported, but not on a network filesystem. Opening a
+current-schema file is also read-only; the write lock is needed only when
+creating the file or for the automatic schema migration 2 → 3 → 4. Two writers
+are still serialized; when the busy timeout is exhausted, the operation
+returns a safe error.
 
-| Таблица | Содержимое |
+| Table | Contents |
 | --- | --- |
-| state_meta | schema version 4, проверка индексного ключа |
-| state_scopes | HMAC Scope, зашифрованный Scope для фонового обслуживания, счётчик записей |
-| state_chains | HMAC Scope/ChainID, expires, epoch, HMAC proof, счётчик записей цепочки |
-| state_snapshots | HMAC Scope/response/chain, version, epoch, encrypted node, base (HMAC response базы или NULL), depth |
-| state_renewals | HMAC Scope/chain/completed ID, epoch, HMAC proof |
-| state_epochs | epoch → число ссылок в chains + snapshots + renewals |
-| state_epoch_usage | epoch → накопленное число сохранённых шифрований snapshots |
+| state_meta | schema version 4, index key check |
+| state_scopes | Scope HMAC, encrypted Scope for background maintenance, entry counter |
+| state_chains | Scope/ChainID HMAC, expires, epoch, HMAC proof, chain entry counter |
+| state_snapshots | Scope/response/chain HMAC, version, epoch, encrypted node, base (base response HMAC or NULL), depth |
+| state_renewals | Scope/chain/completed ID HMAC, epoch, HMAC proof |
+| state_epochs | epoch → reference count in chains + snapshots + renewals |
+| state_epoch_usage | epoch → accumulated count of stored snapshot encryptions |
 
-Все идентификаторы строк — HMAC-SHA256 с отдельными доменами scope, chain,
-response. Входы имеют длины-префиксы, поэтому NUL, разделители и невалидный UTF-8
-не создают неоднозначности. Chain/response indexes включают namespace Scope.
-В БД нет открытых Tenant, Client, Backend, ChainID, provider response/completed IDs.
-ChainID хранится внутри encrypted snapshot; raw response/completed ID вообще
-не нужен после вычисления индекса. Raw Scope хранится в encrypted envelope,
-чтобы фоновая ротация могла обратиться к scope-dependent key provider.
+All row identifiers are HMAC-SHA256 with separate scope, chain, and response
+domains. Inputs are length-prefixed, so NUL, separators, and invalid UTF-8
+don't create ambiguity. Chain/response indexes include the Scope namespace.
+The DB contains no plaintext Tenant, Client, Backend, ChainID, or provider
+response/completed IDs. The ChainID is stored inside the encrypted snapshot;
+the raw response/completed ID isn't needed at all after the index is
+computed. The raw Scope is stored in an encrypted envelope so that background
+rotation can reach the scope-dependent key provider.
 
-Открыты schema, key epoch ID, expiry, счётчики, длины ciphertext и структура
-равенства HMAC-индексов. Это позволяет индексированный TTL, квоты, подсчёт ссылок
-и поиск. Padding размеров не добавлен. Равенство записей/объём/время видимы;
-содержимое чувствительных идентификаторов скрыто от чтения диска без ключей.
+The schema, key epoch ID, expiry, counters, ciphertext lengths, and the
+equality structure of the HMAC indexes are visible. This enables indexed TTL,
+quotas, reference counting, and lookup. No size padding is added. Record
+equality, volume, and timing are visible; the content of sensitive
+identifiers is hidden from anyone reading the disk without the keys.
 
-## Дельты
+## Deltas
 
-`Load` возвращает снимок с недоверенной подсказкой `StateSnapshot.WithBase`.
-`Publish` проверяет базу в той же write-транзакции: scope и цепочка должны
-совпадать, база должна быть живой, все девять полей каждой её пары должны
-присутствовать в новом снимке без изменений. Тогда сохраняются только новые
-пары и ссылка на базу; пустая дельта допустима. При неверной подсказке,
-недоступной или повреждённой базе сохраняется самостоятельный узел. Ошибки
-БД и отмена контекста остаются ошибками. Проверка подсказки не отменяет ошибок
-обязательной ротации или проверки metadata цепочки.
+`Load` returns a snapshot with an untrusted `StateSnapshot.WithBase` hint.
+`Publish` verifies the base in the same write transaction: the scope and the
+chain must match, the base must be live, and all nine fields of each of its
+pairs must be present unchanged in the new snapshot. Then only the new pairs
+and a reference to the base are stored; an empty delta is allowed. If the hint
+is wrong, or the base is unavailable or corrupted, a standalone node is
+stored. DB errors and context cancellation remain errors. Verifying the hint
+doesn't suppress errors from mandatory rotation or from the chain metadata
+check.
 
-`MaxDeltaDepth` ограничивает глубину записи: после достижения предела следующий
-узел самостоятельный. Для k ходов с m новыми парами на ход контрольный снимок
-появляется раз в L=D+1 ходов. Если q=⌊(k−1)/L⌋, число сохранённых экземпляров
-пар равно m·[k + L·q·(q+1)/2], то есть примерно m·[k + k²/(2·(D+1))].
-Это оценка для одной последовательной цепочки с корректными подсказками базы,
-без ветвления; размер тел также зависит от длины полей пар и заголовков узлов.
-При k ≤ D+1 объём линейный; за этим пределом контрольные снимки добавляют
-O(m·k²/D), поэтому строгая линейность длинной истории не обещается.
+`MaxDeltaDepth` limits the write depth: once the limit is reached, the next
+node is standalone. For k turns with m new pairs per turn, a checkpoint
+snapshot appears every L=D+1 turns. If q=⌊(k−1)/L⌋, the number of stored pair
+instances is m·[k + L·q·(q+1)/2], i.e. approximately m·[k + k²/(2·(D+1))].
+This estimate is for a single sequential chain with correct base hints and no
+branching; body size also depends on the length of the pair fields and node
+headers. For k ≤ D+1 the volume is linear; beyond that, checkpoint snapshots
+add O(m·k²/D), so strict linearity for long histories isn't promised.
 
-По замеру выбран D=32: при 1000 ходах по 5 пар тела занимают около 8,60 MB
-вместо 261 MB. Для 10000 таких ходов оценка — **0,8–0,9 GB тел одной цепочки**;
-страницы SQLite, индексы и WAL требуют дополнительного места. Это экстраполяция,
-а не замер 10000 ходов. Небольшая глубина ограничивает стоимость материализации
-базы. Для очень длинных сессий поднимите `MaxDeltaDepth` (например, до 1024)
-ради меньшего объёма ценой более дорогого чтения либо снизьте
-`MaxEntriesPerChain`, чтобы ограничить длину сохраняемой истории; при превышении
-лимита Publish возвращает `ErrLimit`, поэтому продолжение нужно начать в новой цепочке.
-Снижение D не мешает читать уже сохранённые глубокие узлы: предел чтения 65536.
+D=32 was chosen based on measurement: for 1000 turns with 5 pairs each, the
+bodies take about 8.60 MB instead of 261 MB. For 10000 such turns, the
+estimate is **0.8–0.9 GB of bodies for one chain**; SQLite pages, indexes,
+and WAL need additional space. This is an extrapolation, not a measurement of
+10000 turns. A small depth bounds the cost of materializing the base. For
+very long sessions, raise `MaxDeltaDepth` (for example, to 1024) to get a
+smaller volume at the cost of more expensive reads, or lower
+`MaxEntriesPerChain` to limit the length of the stored history; when the
+limit is exceeded, Publish returns `ErrLimit`, so the continuation must start
+in a new chain. Lowering D doesn't prevent reading deep nodes that are
+already stored: the read limit is 65536.
 
-Самостоятельный узел читается простым точечным запросом. Для дельты выполняются
-не больше двух запросов узлов: проверка самостоятельного узла и один ограниченный
-CTE по предкам; отдельных запросов на каждого предка нет. Оба запроса и проверка
-metadata цепочки работают в одной согласованной транзакции. AAD связывает base и depth с адресом и эпохой узла. Повреждённый
-предок, цикл, повтор marker или превышение суммарных лимитов дают `ErrCorrupt`,
-а не cache miss. Узлы удаляются только целыми цепочками, поэтому нет рекурсивного
-FK-каскада по base. Ротация шифрует каждый узел отдельно, сохраняя base и depth;
-бюджет по-прежнему расходует одно шифрование на узел.
+A standalone node is read with a simple point query. For a delta, at most two
+node queries run: a check for a standalone node and one bounded CTE over the
+ancestors; there are no separate queries per ancestor. Both queries and the
+chain metadata check run in a single consistent transaction. The AAD binds
+base and depth to the node's address and epoch. A corrupted ancestor, a
+cycle, a repeated marker, or exceeding the aggregate limits yields
+`ErrCorrupt`, not a cache miss. Nodes are deleted only as whole chains, so
+there is no recursive FK cascade over base. Rotation encrypts each node
+separately, preserving base and depth; the budget still spends one encryption
+per node.
 
-## Ключи
+## Keys
 
 ```go
 type StorageKeyProvider interface {
@@ -92,195 +104,224 @@ type IndexKeyProvider interface {
 }
 ```
 
-Оба источника подключает хост. StorageKey — immutable epoch ID и 32 случайных
-байта AES key. Provider конкурентно-безопасен; returned slices неизменяемы во
-время копирования/вызова. IndexKeyProvider отдаёт **другой**, стабильный случайный
-32-байтовый master key. Marker HMAC, journal fingerprint, storage encryption и
-index master не должны использовать одинаковый материал.
+The host wires up both sources. A StorageKey is an immutable epoch ID and 32
+random bytes of AES key. The provider is safe for concurrent use; returned
+slices must not change during copying or the call. IndexKeyProvider returns a
+**different**, stable, random 32-byte master key. The marker HMAC, journal
+fingerprint, storage encryption, and index master must not use the same
+material.
 
-Index master **уникален для каждой инсталляции**; общий ключ допустим только
-у процессов прокси/CPA, использующих одну БД. Хост хранит индексный ключ, ключ
-хранилища и ключ маркеров раздельно: независимые источники либо HKDF с разными
-доменами. Open не может проверить это разделение; S11/S12 должны проверять его
-тестами настройки источников ключей.
+The index master is **unique to each installation**; a shared key is
+acceptable only for proxy/CPA processes that use the same DB. The host stores
+the index key, the storage key, and the marker key separately: either as
+independent sources or via HKDF with different domains. Open can't verify
+this separation; S11/S12 must verify it with tests of the key source setup.
 
-Из index master через domain-separated HMAC-SHA256 KDF выводятся отдельно ключ
-индексов и AES-ключ scope envelopes. Сам index master не сохраняется. Проверка
-ключа при Open предотвращает тихий miss при открытии той же БД с другим master.
-Index master не меняется при ротации storage epochs. Его замена требует offline
-перестроения индексов отдельной миграцией; автоматическая замена не реализована.
+The index key and the AES key for scope envelopes are derived separately from
+the index master through a domain-separated HMAC-SHA256 KDF. The index master
+itself isn't stored. The key check at Open prevents a silent miss when the
+same DB is opened with a different master. The index master doesn't change
+when storage epochs rotate. Replacing it requires an offline index rebuild as
+a separate migration; automatic replacement isn't implemented.
 
-Snapshot AES-256-GCM использует случайный 96-bit nonce. Associated data содержит
-domain, версия кодека, HMAC Scope, HMAC chain, HMAC response, epoch, base и depth для узла v3. Изменение адреса,
-эпохи или ciphertext не проходит проверку. Все поля пары (включая originals,
-aliases/groups и provenance), а также raw ChainID шифруются **до** вызова SQLite.
-Scope envelope — другой AEAD domain под отдельным derived key.
+Snapshot AES-256-GCM uses a random 96-bit nonce. For a v3 node, the
+associated data contains the domain, codec version, Scope HMAC, chain HMAC,
+response HMAC, epoch, base, and depth. Changing the address, the epoch, or
+the ciphertext fails verification. All pair fields (including originals,
+aliases/groups, and provenance) as well as the raw ChainID are encrypted
+**before** SQLite is called. The scope envelope is a different AEAD domain
+under a separate derived key.
 
-Proof цепочки и renewal — HMAC-SHA256 ключом, выведенным из storage epoch через
-отдельный KDF domain. Proof включает соответствующие HMAC indexes, epoch и
-expires для цепочки. Здесь нет nonce и расхода GCM nonce budget. Для snapshots
-хранилище ограничивает каждую эпоху **2³⁰ сохранённых шифрований**. `Publish`,
-`Renew` и `Rewrap` расходуют общий счётчик `state_epoch_usage` непосредственно
-перед шифрованием, в той же транзакции, что и данные. Превышение возвращает
-`store.ErrRotationRequired` и откатывает транзакцию целиком. Повтор уже сохранённой
-записи в текущей эпохе не расходует бюджет; удаление, Prune и перезапуск его
-не восстанавливают. Один ID эпохи должен всегда означать один и тот же ключ;
-нельзя использовать один ключ под разными ID или в независимых БД с отдельными
-счётчиками.
+Chain and renewal proofs are HMAC-SHA256 with a key derived from the storage
+epoch through a separate KDF domain. For a chain, the proof covers the
+corresponding HMAC indexes, epoch, and expires. There is no nonce here and no
+spending of the GCM nonce budget. For snapshots, the store limits each epoch
+to **2³⁰ stored encryptions**. `Publish`, `Renew`, and `Rewrap` spend the
+shared `state_epoch_usage` counter immediately before encrypting, in the same
+transaction as the data. Exceeding it returns `store.ErrRotationRequired` and
+rolls back the entire transaction. Repeating an already stored entry in the
+current epoch doesn't spend budget; deletion, Prune, and restarts don't
+restore it. One epoch ID must always mean the same key; don't use one key
+under different IDs or in independent DBs with separate counters.
 
-Это бюджет сохранённых шифротекстов, а не всех вызовов `AEAD.Seal`: при откате
-откатывается и расход. Случайный nonce при этом действительно был использован,
-но откатанный шифротекст не выдаётся через API и не становится доступной записью.
-В этой модели откат не добавляет наблюдаемую пару шифротекстов с одинаковым nonce.
-Учёт не защищает от восстановления старой копии БД, вмешательства в counters или
-наблюдения внутренних буферов процесса. Исторический расход до миграции неизвестен.
-Для scope envelopes под стабильным derived key прежний предел 2³² остаётся
-обязанностью хоста; их формат и ключ этим изменением не ротируются.
+This is a budget of stored ciphertexts, not of all `AEAD.Seal` calls: on
+rollback, the spending is rolled back too. The random nonce was actually used
+in that case, but the rolled-back ciphertext isn't returned through the API
+and doesn't become an accessible record. In this model, a rollback doesn't add
+an observable pair of ciphertexts with the same nonce. The accounting doesn't
+protect against restoring an old copy of the DB, tampering with the counters,
+or observing the process's internal buffers. Historical spending before the
+migration is unknown. For scope envelopes under a stable derived key, the
+previous 2³² limit remains the host's responsibility; this change doesn't
+rotate their format or key.
 
-Ключи и plaintext существуют в памяти процесса. Очистка временных byte buffers
-не гарантирует уничтожение AES key schedule, строк или копий Go GC; защита от
-доступа к памяти процесса не заявляется. Errors не раскрывают provider/SQL raw
-ошибки или содержимое пар. DB создаётся 0600; небезопасные существующие файлы
-отвергаются. Родительский каталог — доверенный, обычно 0700, его создаёт хост.
+Keys and plaintext exist in process memory. Clearing temporary byte buffers
+doesn't guarantee destruction of the AES key schedule, strings, or Go GC
+copies; no protection against access to process memory is claimed. Errors
+don't reveal raw provider/SQL errors or pair contents. The DB is created with
+0600; insecure existing files are rejected. The parent directory is trusted,
+usually 0700, and the host creates it.
 
-## Завершаемая ротация
+## Completable rotation
 
-При `ErrRotationRequired` хост должен сменить ключ истории; автоматической
-ротации в Store нет. Чтение существующих данных продолжает работать.
+On `ErrRotationRequired`, the host must change the history key; Store has no
+automatic rotation. Reading existing data keeps working.
 
-1. Все процессы переключают `Current` на новый epoch; старый материал остаётся
-   доступен `Lookup`. Epoch IDs неизменяемы; для сходимости sweep Current стабилен.
-2. Любой Publish/Renew перешифровывает старые snapshots **всей затронутой живой
-   цепочки**, включая parent и siblings, а также переподписывает metadata/renewals.
-   Даже no-op replay выполняет rewrap, но **не продлевает TTL**.
-3. `Rewrap(ctx)` обрабатывает остальные живые цепочки, по одной транзакции на
-   цепочку; `Run(ctx)` вызывает его после Prune. Ошибка одной цепочки не мешает
-   обработке остальных. Enumeration разбита на страницы, plaintext обрабатывается
-   по одному узлу без материализации предков, объём цепочки ограничен настройками.
-4. `EpochReferences(ctx)` читает транзакционные счётчики. Старый ключ можно убрать
-   только когда все writers уже переключены и для эпохи нет ссылок. Учитываются
-   также expired rows до Prune. Backup требует отдельного решения о ключах.
+1. All processes switch `Current` to the new epoch; the old material remains
+   available to `Lookup`. Epoch IDs are immutable; Current is stable so that
+   the sweep converges.
+2. Any Publish/Renew re-encrypts the old snapshots of **the entire affected
+   live chain**, including the parent and siblings, and re-signs the
+   metadata/renewals. Even a no-op replay performs a rewrap but **doesn't
+   extend the TTL**.
+3. `Rewrap(ctx)` processes the remaining live chains, one transaction per
+   chain; `Run(ctx)` calls it after Prune. An error in one chain doesn't stop
+   processing of the others. Enumeration is paginated, plaintext is processed
+   one node at a time without materializing ancestors, and chain size is
+   bounded by the settings.
+4. `EpochReferences(ctx)` reads the transactional counters. You can remove the
+   old key only when all writers have switched and the epoch has no
+   references. Expired rows before Prune are counted too. Backups require a
+   separate key decision.
 
-Counters поддерживаются SQLite triggers на insert/delete/update epoch и FK
-cascade; rollback откатывает counters вместе с данными. Записи не пересчитываются
-через `count(*)` на каждую публикацию. `Rewrap` не меняет время истечения. Он расходует бюджет новой эпохи и работает
-после исчерпания старой; в новой эпохе должно хватать места на целую цепочку.
-При отсутствии старого ключа живая история даёт `ErrKeyUnavailable`; восстановить
-уже потерянный материал ротация не может. Ключи Store самостоятельно не удаляет.
+The counters are maintained by SQLite triggers on insert/delete/update of the
+epoch and on FK cascade; a rollback reverts the counters together with the
+data. Entries aren't recounted with `count(*)` on every publication. `Rewrap`
+doesn't change the expiry time. It spends the new epoch's budget and works
+after the old one is exhausted; the new epoch must have room for an entire
+chain. If the old key is missing, live history yields `ErrKeyUnavailable`;
+rotation can't recover material that is already lost. Store never deletes
+keys on its own.
 
-## TTL, очистка, семантика
+## TTL, cleanup, semantics
 
-- Publish — atomic put-if-absent-or-identical. Сравниваются Marker/Original/
-  AliasType/Group без порядка и provenance; исходная provenance сохраняется.
-  Конфликт — `ErrConflict`. Пустые пары — известный родитель без подмен (S11), новый пустой ChainID генерируется.
-- Новая публикация продлевает всю цепочку; идентичный повтор не продлевает TTL.
-  Load возвращает независимую копию и не продлевает TTL. На точной границе expiry
-  результат отсутствует: `(zero, false, nil)`.
-- Renew хранит только исходного предка и completed ID, не пары unstored child.
-  Повтор completed ID или уже опубликованный ребёнок — no-op по TTL. Конфликт
-  живого предка запрещён; после expiry исходный parent может быть восстановлен.
-- Активный Exchange держит detached snapshot. Prune удаляет строки, но не эту
-  копию; долгий запрос может вызвать Renew после expiry. Pin/Release API не нужен.
+- Publish is an atomic put-if-absent-or-identical. Marker/Original/AliasType/
+  Group are compared regardless of order and provenance; the original
+  provenance is kept. A conflict is `ErrConflict`. Empty pairs mean a known
+  parent without substitutions (S11); a new empty ChainID is generated.
+- A new publication extends the whole chain; an identical repeat doesn't
+  extend the TTL. Load returns an independent copy and doesn't extend the TTL.
+  At the exact expiry boundary, there is no result: `(zero, false, nil)`.
+- Renew stores only the original ancestor and the completed ID, not the pairs
+  of the unstored child. A repeated completed ID or an already published child
+  is a no-op for TTL. A conflict on a live ancestor is forbidden; after
+  expiry, the original parent can be restored.
+- An active Exchange holds a detached snapshot. Prune deletes rows but not
+  this copy; a long request may call Renew after expiry. No Pin/Release API is
+  needed.
 
-Глобальная очистка выполняется только через Prune/Run, **вне** транзакций
-Publish/Renew. Для повторного использования истёкшего адреса Publish/Renew делают
-отдельный ограниченный DELETE только цепочек этого Scope, затронутых parent/ID
-или явно заданным ChainID; это не глобальный sweep. Далее publication выполняется
-собственной атомарной транзакцией. Повреждённые unrelated rows не участвуют.
+Global cleanup runs only through Prune/Run, **outside** Publish/Renew
+transactions. To reuse an expired address, Publish/Renew perform a separate,
+bounded DELETE of only those chains of this Scope that are affected by the
+parent/ID or by an explicitly specified ChainID; this isn't a global sweep.
+The publication then runs in its own atomic transaction. Corrupted unrelated
+rows aren't involved.
 
-**Expired rows удаляются без Lookup и без проверки proof.** Подмена expires
-в прошлое может лишить истории, но не раскрыть пары; она трактуется как expiry.
-Подмена expires в будущее не обходит authentication: Load живой записи проверяет
-proof до выдачи данных. Исчезновение записи и полный rollback backup без внешнего
-доверенного журнала не обнаруживаются. Counters — эксплуатационные данные, а не
-защита от владельца, способного переписать всю БД/индексы/triggers.
+**Expired rows are deleted without Lookup and without proof verification.**
+Tampering expires into the past can destroy history but can't reveal pairs; it
+is treated as expiry. Tampering expires into the future doesn't bypass
+authentication: Load of a live entry verifies the proof before returning
+data. Disappearance of an entry and a full backup rollback aren't detected
+without an external trusted log. Counters are operational data, not
+protection against an owner who can rewrite the entire DB, indexes, or
+triggers.
 
-Run продолжает работу после ошибки и повторяет попытку на следующем интервале.
-Хост должен подключить `OnMaintenanceError` для видимой диагностики; callback
-быстрый, не panics, без логирования чувствительных значений. Context cancellation
-завершает Run; Close тоже останавливает цикл. При остановке хост отменяет context,
-дожидается Run и закрывает Store. Источники ключей остаются собственностью хоста.
+Run keeps working after an error and retries at the next interval. The host
+must wire up `OnMaintenanceError` for visible diagnostics; the callback must be
+fast, must not panic, and must not log sensitive values. Context cancellation
+ends Run; Close also stops the loop. On shutdown, the host cancels the
+context, waits for Run, and closes the Store. Key sources remain the host's
+property.
 
-## Кодек, лимиты и конфигурация
+## Codec, limits, and configuration
 
-Binary codec v3 (чтение старого v2 сохранено): big-endian uint32 version, pair count, length-prefixed ChainID,
-затем девять length-prefixed строк каждой пары: Marker, Original, AliasType, Group,
-Origin.ExchangeID/OccurrenceID/RuleVersion, RuleID, EntityType. Проверяются размеры,
-дубликаты marker, пустые marker/original и остаток bytes. Никакой UTF-8 нормализации.
+Binary codec v3 (reading the old v2 is preserved): big-endian uint32 version,
+pair count, length-prefixed ChainID, then nine length-prefixed strings per
+pair: Marker, Original, AliasType, Group,
+Origin.ExchangeID/OccurrenceID/RuleVersion, RuleID, EntityType. Sizes,
+duplicate markers, empty markers/originals, and trailing bytes are checked.
+No UTF-8 normalization.
 
-| Options | Default при нуле |
+| Options | Default when zero |
 | --- | --- |
-| Path, TTL, Keys, IndexKeys | обязательны; TTL > 0 |
+| Path, TTL, Keys, IndexKeys | required; TTL > 0 |
 | MaxPairs | 100000 |
-| MaxSnapshotBytes | 32 MiB encoded plaintext, разрешено до 1 GiB |
-| MaxDeltaDepth | min(32, MaxEntriesPerChain); от 1 до min(MaxEntriesPerChain, 65536) |
+| MaxSnapshotBytes | 32 MiB of encoded plaintext, up to 1 GiB allowed |
+| MaxDeltaDepth | min(32, MaxEntriesPerChain); from 1 to min(MaxEntriesPerChain, 65536) |
 | MaxEntriesPerChain | 10000 snapshots + renewals |
-| MaxEntriesPerScope | 100000 snapshots + renewals **на Scope** |
+| MaxEntriesPerScope | 100000 snapshots + renewals **per Scope** |
 | Readers | 4 read-only connections |
-| CleanupInterval | min(TTL, 1 минута) |
-| Clock | time.Now, concurrent-safe, диапазон Unix nanoseconds |
+| CleanupInterval | min(TTL, 1 minute) |
+| Clock | time.Now, concurrent-safe, Unix nanoseconds range |
 
-Scope components и raw IDs ограничены 1024 байтами. Превышение квоты — ErrLimit,
-без вытеснения живой истории. Квота одного клиента не расходует квоту другого;
-проверка читает два точечных counters по индексам. Просроченные unrelated записи
-освобождают квоту после Prune, поэтому обслуживание должно быть запущено.
+Scope components and raw IDs are limited to 1024 bytes. Exceeding a quota
+yields ErrLimit, without evicting live history. One client's quota doesn't
+consume another's; the check reads two point counters by index. Expired
+unrelated entries free up quota after Prune, so maintenance must be running.
 
-Общий физический диск/WAL/backup бюджет остаётся обязанностью хоста (filesystem
-quota/отдельные файлы для доверенных границ). `MaxDatabaseBytes` не добавлен: общий
-жёсткий потолок снова создаёт cross-scope отказ; SQLite page_count не ограничивает
-WAL и не является строгой гарантией. Число Scope должен ограничивать admission хоста.
+The overall physical disk/WAL/backup budget remains the host's responsibility
+(filesystem quota or separate files per trust boundary). `MaxDatabaseBytes`
+isn't added: a shared hard ceiling would again create a cross-scope refusal;
+SQLite page_count doesn't bound the WAL and isn't a strict guarantee. Host
+admission must limit the number of Scopes.
 
-Хранилище настраивают хосты; своего YAML у `console/store` нет. Фактические
-ключи:
+Hosts configure the store; `console/store` has no YAML of its own. The actual
+keys:
 
-| Хост | Где | Ключи | Секреты |
+| Host | Where | Keys | Secrets |
 | --- | --- | --- | --- |
-| прокси | `config.yaml` | `state.store: sqlite`, `state.path`, `state.session_ttl`, `state.tenant`, `trusted_client` | переменные окружения, см. [«Подключение в прокси»](#подключение-в-прокси-s11) |
-| плагин CPA | `plugins.configs.llm-guard` | `history.store: sqlite`, `history.path`, `history.ttl`, `history.epoch`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain`, `history.max_entries_per_scope` | файлы `data_dir/keys`, см. [справочник плагина](../plugins/cliproxy.md#история-продолжения-диалога) |
+| proxy | `config.yaml` | `state.store: sqlite`, `state.path`, `state.session_ttl`, `state.tenant`, `trusted_client` | environment variables; see ["Wiring into the proxy"](#wiring-into-the-proxy-s11) |
+| CPA plugin | `plugins.configs.llm-guard` | `history.store: sqlite`, `history.path`, `history.ttl`, `history.epoch`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain`, `history.max_entries_per_scope` | `data_dir/keys` files; see the [plugin reference](../plugins/cliproxy.md#history-conversation-continuations) |
 
-Секретный материал — в keyring/secret manager, не YAML. Совместный файл требует
-общих index master, scope model и providers, способных обслуживать все Scope файла.
-Backend обязательно включает credential namespace, Scope не выводится из ключей.
+Secret material belongs in a keyring or secret manager, not in YAML. A shared
+file requires a common index master, scope model, and providers able to serve
+every Scope in the file. Backend must include the credential namespace; Scope
+isn't derived from the keys.
 
-## Миграция и проверки хостов
+## Migration and host checks
 
-Схемы 2 и 3 автоматически мигрируют в 4 при `Open` в одной immediate-транзакции.
-Для схемы 2 сначала создаётся `state_epoch_usage`, существующие эпохи получают
-расход 0. Переход 3 → 4 добавляет `base` и `depth` за O(1), без переписывания
-тел: старые узлы v2 остаются самостоятельными (`base IS NULL`, `depth=0`).
-`state_meta.version` и `PRAGMA user_version` становятся 4. Новые узлы имеют
-кодек v3; они могут ссылаться на старые v2. Старые бинарники отвергают схему 4;
-все процессы на одном файле нужно обновлять одновременно. Откат требует backup.
+Schemas 2 and 3 migrate automatically to 4 at `Open` in a single immediate
+transaction. For schema 2, `state_epoch_usage` is created first, and existing
+epochs get a usage of 0. The 3 → 4 step adds `base` and `depth` in O(1),
+without rewriting bodies: old v2 nodes remain standalone (`base IS NULL`,
+`depth=0`). `state_meta.version` and `PRAGMA user_version` become 4. New
+nodes use codec v3; they can reference old v2 nodes. Old binaries reject
+schema 4; all processes on the same file must be upgraded at the same time.
+Rolling back requires a backup.
 
-Засев нулём сохраняет возможность записи после обновления: для истории принят
-эксплуатационный масштаб оборота строк с TTL и квотами, в отличие от журнала с
-принудительным исчерпанием старых эпох. Это не восстановление прежнего расхода
-и не доказательство его верхней границы: старые ключи с неизвестным сроком службы
-следует сменить при обновлении.
+Seeding with zero keeps writes possible after the upgrade: for history, the
+accepted operating scale is row turnover with TTL and quotas, unlike the
+journal, which forces old epochs to be exhausted. This doesn't restore the
+previous usage and doesn't prove an upper bound on it: rotate old keys with
+an unknown service life during the upgrade.
 
-v1 была предварительной схемой S10 до рецензии. v2 меняет индексы, counters,
-codec и proofs, поэтому Open возвращает отдельный `ErrVersion` на v1/неизвестную
-версию **до изменения таблиц**. Автоматическая миграция v1 не реализована:
-использовать новый файл либо согласовать отдельный offline import с сохранением
-старых ключей. Нельзя подменять номер схемы вручную. `MaxEntries` заменён на
-`MaxEntriesPerScope`, `IndexKeys` теперь обязателен. Ошибка не включает fail-open.
+v1 was a preliminary S10 schema before review. v2 changes the indexes,
+counters, codec, and proofs, so Open returns a distinct `ErrVersion` for v1 or
+an unknown version **before modifying tables**. Automatic v1 migration isn't
+implemented: use a new file or arrange a separate offline import that keeps
+the old keys. Don't change the schema number manually. `MaxEntries` is
+replaced by `MaxEntriesPerScope`, and `IndexKeys` is now required. The error
+doesn't enable fail-open.
 
-Обычный `go test ./...` запускает одну suite `storetest.Run` непосредственно
-на SQLite и настоящем `engine.NewMemoryStore`: `TestContract/sqlite` и
-`TestContract/memory`. Включены alias/group и provenance. Legacy-адаптер,
-вложенный Go-модуль и вложенный запуск `go test` удалены; тесты работают
-в общем `go.work` проекта. Engine здесь не меняется.
+A plain `go test ./...` runs a single `storetest.Run` suite directly against
+SQLite and the real `engine.NewMemoryStore`: `TestContract/sqlite` and
+`TestContract/memory`. Alias/group and provenance are included. The legacy
+adapter, the nested Go module, and the nested `go test` run are removed; the
+tests run in the project's shared `go.work`. Engine doesn't change here.
 
-`store/testdata/cpa_probe.py CPA_BINARY OUTPUT_DIR` собирает **две** native ABI
-.so с этим Store, запускает отдельный CPA и вызывает resource probes параллельно.
-Проверено на CPA v8.1.8/dbe641f linux/amd64: обе .so загружены, 16 concurrent
-SQLite Publish/Load проверок проходят. Это smoke хранилища внутри CPA, а не
-сквозная проверка маскирования рабочего плагина S12.
+`store/testdata/cpa_probe.py CPA_BINARY OUTPUT_DIR` builds **two** native ABI
+.so files with this Store, starts a separate CPA, and calls the resource
+probes in parallel. Verified on CPA v8.1.8/dbe641f linux/amd64: both .so files
+load, and 16 concurrent SQLite Publish/Load checks pass. This is a smoke test
+of the store inside CPA, not an end-to-end masking test of the working S12
+plugin.
 
-Для c-shared обязателен linker version script. `store/testdata/cshared/exports.map`
-экспортирует только ABI init и test probe; `nm -D --defined-only` подтверждает
-**0 sqlite3_* exports**. S12 должен включить аналогичный map в production сборку,
-оставив `cliproxy_plugin_init` и нужные публичные ABI entrypoints, убрав test probe:
+A linker version script is mandatory for c-shared.
+`store/testdata/cshared/exports.map` exports only the ABI init and the test
+probe; `nm -D --defined-only` confirms **0 sqlite3_* exports**. S12 must
+include a similar map in the production build, keeping
+`cliproxy_plugin_init` and the required public ABI entry points and removing
+the test probe:
 
 ```sh
 go build -buildmode=c-shared \
@@ -288,42 +329,44 @@ go build -buildmode=c-shared \
   -o plugin.so ./path/to/plugin
 ```
 
-Обычный build без этого флага не скрывает SQLite. Проверка двух независимых копий
-в CPA подтверждает отсутствие конфликтов на проверенной платформе; S12 повторяет
-smoke на окончательном production бинарнике/сборке. Другие ОС не проверялись.
+A regular build without this flag doesn't hide SQLite. The check of two
+independent copies in CPA confirms there are no conflicts on the tested
+platform; S12 repeats the smoke test on the final production binary/build.
+Other operating systems weren't tested.
 
-## Подключение в прокси (S11)
+## Wiring into the proxy (S11)
 
-Прокси выбирает хранилище конфигурацией `state.store` (по умолчанию `memory` —
-`engine.MemoryStore`, `Prune` раз в min(TTL, 1 минута)); `sqlite` открывает
-`console/store` по `state.path` с TTL `state.session_ttl` и запускает `Run`,
-ошибки обслуживания пишутся в журнал процесса (`history maintenance failed`).
-Если `Publish` или `Renew` исчерпал бюджет, прокси пишет `history key rotation
-required` с ID эпохи один раз за время работы процесса, а плагин увеличивает
-диагностический счётчик
-`history_key_rotation_required` (нужна ротация ключа истории). Эти сообщения
-формируются до преобразования ошибки движком в `CodeHistory`, без значений
-снимков и ключевого материала; процесс продолжает работу.
+The proxy selects the store with the `state.store` setting (default `memory`,
+i.e. `engine.MemoryStore`, with `Prune` every min(TTL, 1 minute)); `sqlite`
+opens `console/store` at `state.path` with TTL `state.session_ttl` and starts
+`Run`; maintenance errors are written to the process log
+(`history maintenance failed`). If `Publish` or `Renew` exhausted the budget,
+the proxy logs `history key rotation required` with the epoch ID once per
+process lifetime, and the plugin increments the diagnostic counter
+`history_key_rotation_required` (the history key must be rotated). These
+messages are produced before the engine converts the error to
+`CodeHistory`, without snapshot values or key material; the process keeps
+running.
 
-В прокси смените `LLM_GUARD_HISTORY_KEY`, добавьте прежний ключ в
-`LLM_GUARD_HISTORY_KEY_PREVIOUS` и перезапустите все процессы. В плагине задайте
-новый `history.epoch` и перезапустите хост, сохранив старые файлы ключей до
-завершения Rewrap и проверки `EpochReferences`.
+In the proxy, change `LLM_GUARD_HISTORY_KEY`, add the previous key to
+`LLM_GUARD_HISTORY_KEY_PREVIOUS`, and restart all processes. In the plugin,
+set a new `history.epoch` and restart the host, keeping the old key files
+until Rewrap completes and `EpochReferences` is checked.
 
-Ключи — переменные окружения, по 32 байта в Base64:
+The keys are environment variables, 32 bytes each in Base64:
 
-| Переменная | Роль |
+| Variable | Role |
 | --- | --- |
-| `LLM_GUARD_HISTORY_KEY` | текущий StorageKey; ID эпохи — `h-` и 8 байт SHA-256 от ключа с доменом, поэтому эпоха неизменна и не раскрывает ключ |
-| `LLM_GUARD_HISTORY_KEY_PREVIOUS` | прежние StorageKey через запятую, отдаются только `Lookup` |
-| `LLM_GUARD_HISTORY_INDEX_KEY` | index master; не меняется |
+| `LLM_GUARD_HISTORY_KEY` | current StorageKey; the epoch ID is `h-` plus 8 bytes of a domain-separated SHA-256 of the key, so the epoch is stable and doesn't reveal the key |
+| `LLM_GUARD_HISTORY_KEY_PREVIOUS` | previous StorageKeys, comma-separated, returned only by `Lookup` |
+| `LLM_GUARD_HISTORY_INDEX_KEY` | index master; never changes |
 
-Все эти ключи и ключ маркеров (`LLM_GUARD_PROJECT_KEY`) обязаны различаться,
-иначе запуск отклоняется (`cmd/llm-guard TestHistoryKeysMustDiffer`).
+All of these keys and the marker key (`LLM_GUARD_PROJECT_KEY`) must differ;
+otherwise startup is rejected (`cmd/llm-guard TestHistoryKeysMustDiffer`).
 
-Scope прокси: Tenant — `state.tenant` (по умолчанию `default`, не выводится
-из ключа маркеров), Client — `trusted_client` (без него хранилище движку не
-передаётся и продолжения отклоняются), Backend — `sha256:` от формата, схемы и
-хоста провайдера и всех заголовков учётных данных с префиксами длины. Сам
-Backend хранилище видит только внутри зашифрованного конверта Scope и
-HMAC-индексов.
+Proxy Scope: Tenant is `state.tenant` (default `default`, not derived from the
+marker key); Client is `trusted_client` (without it, the store isn't passed to
+the engine and continuations are rejected); Backend is `sha256:` over the
+provider's format, scheme, and host and all credential headers, with length
+prefixes. The store sees the Backend itself only inside the encrypted Scope
+envelope and the HMAC indexes.

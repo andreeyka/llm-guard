@@ -1,128 +1,129 @@
-# Участие в разработке
+# Contributing
 
-Спасибо, что помогаете `llm-guard`. Здесь собрано, как подготовить окружение,
-проверить изменения и оформить PR. Об уязвимостях сообщайте не через issue, а
-по [SECURITY.md](SECURITY.md).
+Thank you for helping `llm-guard`. This guide explains how to set up the
+environment, check your changes, and prepare a PR. Do not report
+vulnerabilities through issues; follow [SECURITY.md](SECURITY.md) instead.
 
-## Содержание
+## Contents
 
-- [Окружение](#окружение)
-- [Устройство репозитория](#устройство-репозитория)
-- [Проверки](#проверки)
-- [Принципы изменений](#принципы-изменений)
-- [Коммиты и PR](#коммиты-и-pr)
-- [Документация](#документация)
+- [Environment](#environment)
+- [Repository layout](#repository-layout)
+- [Checks](#checks)
+- [Change principles](#change-principles)
+- [Commits and PRs](#commits-and-prs)
+- [Documentation](#documentation)
 
-## Окружение
+## Environment
 
-- Go **1.26.10** — та же версия, что в `go.work` и workflow выпуска.
-  Удобно закрепить её через `export GOTOOLCHAIN=go1.26.10`.
-- `gcc` для cgo: плагин CLIProxyAPI и журнал используют SQLite.
-- Для доступа к приватным модулям и rule-sets:
+- Go **1.26.10**, the same version as in `go.work` and the release workflow.
+  You can pin it with `export GOTOOLCHAIN=go1.26.10`.
+- `gcc` for cgo: the CLIProxyAPI plugin and the journal use SQLite.
+- For access to the private modules and rule-sets:
 
   ```sh
   export GOPRIVATE=github.com/andreeyka/*
   gh auth setup-git
-  export LLM_GUARD_RULES_TOKEN=<токен GitHub с чтением llm-rules>
+  export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-rules>
   ```
 
-- Node.js и Playwright — только для [проверок портала в браузере](docs/console/browser-tests.md).
+- Node.js and Playwright, only for the [browser tests of the portal](docs/console/browser-tests.md).
 
-Локальный запуск прокси описан в [README](README.md#быстрый-старт) и
-[docs/running.md](docs/running.md#локально).
+Running the proxy locally is described in the [README](README.md#quick-start)
+and in [docs/running.md](docs/running.md#local).
 
-## Устройство репозитория
+## Repository layout
 
-В репозитории четыре Go-модуля, связанных `go.work`:
+The repository consists of four Go modules tied together by `go.work`:
 
-| Каталог | Модуль | Контракт |
+| Directory | Module | Contract |
 | --- | --- | --- |
-| `engine/` | движок маскирования, чистый Go без cgo и сети | [docs/engine/contract.md](docs/engine/contract.md) |
-| `console/` | control plane, журнал, портал и Web UI | [docs/console/contract.md](docs/console/contract.md) |
-| `plugins/cliproxy/` | c-shared плагин для CLIProxyAPI | [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md) |
-| корень | HTTP(S)-прокси `cmd/llm-guard` | [docs/configuration.md](docs/configuration.md) |
+| `engine/` | masking engine, pure Go with no cgo and no network | [docs/engine/contract.md](docs/engine/contract.md) |
+| `console/` | control plane, journal, portal, and Web UI | [docs/console/contract.md](docs/console/contract.md) |
+| `plugins/cliproxy/` | c-shared plugin for CLIProxyAPI | [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md) |
+| root | HTTP(S) proxy `cmd/llm-guard` | [docs/configuration.md](docs/configuration.md) |
 
-`third_party/go-mitmproxy` — изменённая копия go-mitmproxy; все отличия от
-upstream описаны в [GUARD-PATCH.md](third_party/go-mitmproxy/GUARD-PATCH.md).
+`third_party/go-mitmproxy` is a modified copy of go-mitmproxy; all differences
+from upstream are described in [GUARD-PATCH.md](third_party/go-mitmproxy/GUARD-PATCH.md).
 
-Публичный API модулей описан в контрактах. Изменение поведения, которое
-видно потребителю, обновляет контракт в том же PR.
+The modules' public API is described in the contracts. A change in behavior
+that consumers can observe updates the contract in the same PR.
 
-## Проверки
+## Checks
 
-Тесты запускаются в каждом модуле отдельно. Флаг `-p 1` ограничивает
-параллельные сборки: тесты движка и cgo тяжёлые.
+Run the tests in each module separately. The `-p 1` flag limits parallel
+builds: the engine and cgo tests are heavy.
 
 ```sh
-gofmt -l $(git ls-files '*.go')        # пусто
+gofmt -l $(git ls-files '*.go')        # empty
 
 for m in engine console plugins/cliproxy . third_party/go-mitmproxy; do
   (cd "$m" && go vet ./... && go test -p 1 ./...)
 done
 
-go test -p 1 -tags acceptance ./test/acceptance/   # приёмочные тесты прокси
-scripts/check-engine-module.sh                     # engine собирается внешним модулем
+go test -p 1 -tags acceptance ./test/acceptance/   # proxy acceptance tests
+scripts/check-engine-module.sh                     # engine builds as an external module
 ```
 
-Перед выпуском дополнительно прогоняются `go test -race ./...` в каждом
-модуле и стенд CPA (`plugins/cliproxy/scripts/e2e.sh`); полная матрица — в
-[docs/release.md](docs/release.md#0-подготовка).
+Before a release, `go test -race ./...` in each module and the CPA test bench
+(`plugins/cliproxy/scripts/e2e.sh`) are also run; the full matrix is in
+[docs/release.md](docs/release.md#0-preparation).
 
-Новое поведение сопровождается тестом. Исправление ошибки — тестом, который
-падает без исправления.
+New behavior comes with a test. A bug fix comes with a test that fails
+without the fix.
 
-## Принципы изменений
+## Change principles
 
-- **Fail-closed.** Если запрос нельзя надёжно замаскировать, он не уходит
-  провайдеру. Любой новый путь пропуска трафика без маскирования должен быть
-  явным и выключенным по умолчанию.
-- **Решения о данных — в правилах.** Что считать секретом или персональными
-  данными, решают YAML-правила и именованные реестры (проверки, границы,
-  макросы, структуры), а не особые случаи в Go-парсерах.
-- **Секреты не попадают в логи и ошибки.** Сообщения об ошибках не цитируют
-  настроенные значения, токены, URL с учётными данными и тела запросов.
-- **Простая модель важнее совместимости.** Пока мажорная версия `0`,
-  ломающие изменения допустимы, если делают модель проще. Они отмечаются в
-  [CHANGELOG.md](CHANGELOG.md) как **Breaking** с инструкцией по переходу.
+- **Fail-closed.** If a request cannot be reliably masked, it is not sent to
+  the provider. Any new path that passes traffic through without masking must
+  be explicit and disabled by default.
+- **Data decisions belong in rules.** What counts as a secret or personal data
+  is decided by YAML rules and named registries (checks, boundaries, macros,
+  structures), not by special cases in Go parsers.
+- **Secrets stay out of logs and errors.** Error messages do not quote
+  configured values, tokens, URLs with credentials, or request bodies.
+- **A simple model beats compatibility.** While the major version is `0`,
+  breaking changes are acceptable if they make the model simpler. Mark them in
+  [CHANGELOG.md](CHANGELOG.md) as **Breaking** with migration instructions.
 
-## Коммиты и PR
+## Commits and PRs
 
-Сообщения коммитов следуют [Conventional Commits](https://www.conventionalcommits.org/ru/v1.0.0/):
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 
 ```text
-<тип>(<область>): <что сделано, в повелительном наклонении>
+<type>(<scope>): <what was done, in the imperative mood>
 ```
 
-- Типы: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `ci`, `style`,
+- Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `ci`, `style`,
   `chore`, `release`.
-- Области: `engine`, `console`, `cliproxy`, `proxy`, `guard`, `ui`, `mitm`,
-  `rules` и другие по имени пакета.
-- Ломающее изменение помечается `!` после области (`feat(engine)!: …`) и
-  описывается в теле коммита.
+- Scopes: `engine`, `console`, `cliproxy`, `proxy`, `guard`, `ui`, `mitm`,
+  `rules`, and others named after the package.
+- Mark a breaking change with `!` after the scope (`feat(engine)!: …`) and
+  describe it in the commit body.
 
-Порядок работы:
+Workflow:
 
-1. Ветка от `main`; прямой push в `main` не делается.
-2. PR заполняет [шаблон](.github/pull_request_template.md): что и зачем
-   изменено, как проверено, что меняется для пользователя.
-3. Заметные изменения добавляются в раздел `[Unreleased]` файла
+1. Branch off `main`; do not push directly to `main`.
+2. Fill in the PR [template](.github/pull_request_template.md): what changed
+   and why, how it was tested, and what changes for users.
+3. Add notable changes to the `[Unreleased]` section of
    [CHANGELOG.md](CHANGELOG.md).
-4. PR вливаются merge-коммитом. Для веток выпуска `release/vX.Y.Z` это
-   обязательно: коммиты под тегами должны остаться в истории `main`.
+4. PRs are merged with a merge commit. For `release/vX.Y.Z` release branches
+   this is mandatory: tagged commits must remain in the `main` history.
 
-## Документация
+## Documentation
 
-- Пользовательская документация — в [docs/](docs/README.md), на русском.
-- Комментарии в коде и doc-комментарии Go — на английском, по правилам
-  [Go Doc Comments](https://go.dev/doc/comment): у каждого пакета есть
-  комментарий `// Package …`, у каждого экспортируемого имени —
-  комментарий, начинающийся с этого имени.
-- Markdown проверяется в CI ([docs.yml](.github/workflows/docs.yml)):
-  `markdownlint-cli2` с настройками из [.markdownlint-cli2.yaml](.markdownlint-cli2.yaml)
-  и проверка относительных ссылок. Локально:
+- Documentation and code comments are written in English; the web console UI
+  is in Russian. User documentation lives in [docs/](docs/README.md).
+- Code comments and Go doc comments follow
+  [Go Doc Comments](https://go.dev/doc/comment): every package has a
+  `// Package …` comment, and every exported name has a comment that starts
+  with that name.
+- Markdown is checked in CI ([docs.yml](.github/workflows/docs.yml)):
+  `markdownlint-cli2` with the settings from [.markdownlint-cli2.yaml](.markdownlint-cli2.yaml)
+  and a relative-link check. Locally:
 
   ```sh
   npx markdownlint-cli2
   ```
 
-- Новый документ добавляется в указатель [docs/README.md](docs/README.md).
+- Add every new document to the index in [docs/README.md](docs/README.md).

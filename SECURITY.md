@@ -1,75 +1,74 @@
-# Политика безопасности
+# Security policy
 
-`llm-guard` стоит между AI-агентом и провайдером модели и отвечает за то,
-чтобы секреты и персональные данные не ушли наружу. Поэтому утечка данных
-мимо маскирования, обход fail-closed или раскрытие секретов в логах и ошибках
-считаются уязвимостями, даже если для них не нужен злоумышленник.
+`llm-guard` sits between an AI agent and the model provider and is
+responsible for keeping secrets and personal data from leaking out. For this
+reason, a data leak that bypasses masking, a fail-closed bypass, or disclosure
+of secrets in logs and errors counts as a vulnerability, even if no attacker
+is needed to trigger it.
 
-## Поддерживаемые версии
+## Supported versions
 
-Исправления безопасности выходят только для последней минорной версии. Модули
-версионируются отдельно (см. [docs/release.md](docs/release.md)), поэтому
-поддерживается последняя версия каждого модуля из
-[CHANGELOG.md](CHANGELOG.md).
+Security fixes are released only for the latest minor version. Modules are
+versioned separately (see [docs/release.md](docs/release.md)), so the latest
+version of each module in [CHANGELOG.md](CHANGELOG.md) is supported.
 
-| Версия | Поддерживается |
+| Version | Supported |
 | --- | --- |
-| 0.6.x | да |
-| < 0.6 | нет |
+| 0.6.x | yes |
+| < 0.6 | no |
 
-## Как сообщить об уязвимости
+## Reporting a vulnerability
 
-**Не открывайте issue и PR с описанием уязвимости** и не публикуйте
-доказательство концепции до выхода исправления.
+**Do not open issues or PRs that describe a vulnerability**, and do not
+publish a proof of concept until a fix is released.
 
-Сообщите владельцу репозитория (`andreeyka` на GitHub) закрыто:
+Report privately to the repository owner (`andreeyka` on GitHub):
 
-1. Через черновик GitHub Security Advisory: вкладка **Security** →
-   **Advisories** → **New draft security advisory**, если у вас есть доступ.
-2. Иначе — личным сообщением владельцу с просьбой о закрытом канале.
+1. Through a draft GitHub Security Advisory, if you have access: the
+   **Security** tab → **Advisories** → **New draft security advisory**.
+2. Otherwise, send the owner a direct message asking for a private channel.
 
-В сообщении укажите:
+In your report, include:
 
-- затронутый модуль и версию (`engine`, `console`, `plugins/cliproxy` или
-  прокси), либо коммит;
-- конфигурацию: режим прокси или плагина, подключённые rule-sets, настройки
-  `bootstrap` и безопасности хоста;
-- шаги воспроизведения и ожидаемое и фактическое поведение;
-- оценку последствий: что утекает, кому и при каких условиях.
+- the affected module and version (`engine`, `console`, `plugins/cliproxy`, or
+  the proxy), or a commit;
+- the configuration: proxy or plugin mode, subscribed rule-sets, `bootstrap`
+  settings, and host security settings;
+- steps to reproduce, and the expected and actual behavior;
+- an assessment of the impact: what leaks, to whom, and under what conditions.
 
-Не прикладывайте настоящие секреты и персональные данные: используйте
-синтетические значения.
+Do not attach real secrets or personal data; use synthetic values.
 
-## Что происходит дальше
+## What happens next
 
-- Владелец подтверждает получение, оценивает последствия и согласует с вами
-  сроки исправления и раскрытия.
-- Исправление выходит patch-версией затронутых модулей. В
-  [CHANGELOG.md](CHANGELOG.md) оно описывается в разделе **Безопасность**:
-  кто затронут и что делать (например, какие секреты сменить).
-- Автор сообщения указывается в благодарностях, если не против.
+- The owner acknowledges receipt, assesses the impact, and agrees with you on
+  the timeline for the fix and disclosure.
+- The fix is released as a patch version of the affected modules. In
+  [CHANGELOG.md](CHANGELOG.md), it is described in the **Security** section:
+  who is affected and what to do (for example, which secrets to rotate).
+- The reporter is credited in the acknowledgments, unless they object.
 
-## Что входит в область
+## In scope
 
-- Запрос или его часть доходят до провайдера без маскирования, хотя
-  эндпоинт известен или совместим и политика требует маскирования.
-- Обход отказа по умолчанию (fail-closed): неизвестный формат, превышение
-  бюджета детектора, нераспаковываемое тело или ошибка rule-set-а приводят к
-  пропуску трафика.
-- Восстановление маркеров в ответе раскрывает значения другому клиенту,
-  арендатору или сессии.
-- Секреты, токены или исходные значения попадают в логи, ошибки, журнал,
-  метрики или ответы Portal API без явного раскрытия (reveal).
-- Обход аутентификации консоли, прокси или портала, повышение прав
-  (`read` → `edit`).
-- Уязвимости в изменённой копии `third_party/go-mitmproxy`.
+- A request or part of it reaches the provider unmasked, even though the
+  endpoint is known or compatible and the policy requires masking.
+- A bypass of the default refusal (fail-closed): an unknown format, an
+  exceeded detector budget, a body that cannot be decompressed, or a rule-set
+  error results in traffic being passed through.
+- Restoring markers in a response discloses values to another client, tenant,
+  or session.
+- Secrets, tokens, or original values end up in logs, errors, the journal,
+  metrics, or Portal API responses without an explicit reveal.
+- An authentication bypass for the console, proxy, or portal, or privilege
+  escalation (`read` → `edit`).
+- Vulnerabilities in the modified copy in `third_party/go-mitmproxy`.
 
-## Что не входит
+## Out of scope
 
-- Данные, которые не находит ни одно правило подключённых rule-sets: это
-  пробел в правилах, о нём пишите обычным issue в
-  `example/llm-rules` без настоящих значений.
-- Трафик, пропущенный без маскирования по явной настройке
-  (`on_unsupported: pass`, действие `observe`, отключённая группа правил).
-- Уязвимости стокового CLIProxyAPI без патчей из
-  [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md#развёртывание-с-чистого-checkout).
+- Data that no rule of the subscribed rule-sets detects: this is a gap in the
+  rules; report it as a regular issue in `example/llm-rules`, without
+  real values.
+- Traffic passed through without masking because of an explicit setting
+  (`on_unsupported: pass`, the `observe` action, a disabled rule group).
+- Vulnerabilities in stock CLIProxyAPI without the patches from
+  [docs/plugins/cliproxy.md](docs/plugins/cliproxy.md#deploying-from-a-clean-checkout).

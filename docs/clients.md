@@ -1,39 +1,40 @@
-# Подключение клиентов
+# Connecting clients
 
-Агенту нужны две вещи:
+An agent needs two things:
 
-1. **Адрес прокси** в `HTTPS_PROXY`. Для публичного сервера в адресе
-   указывается ключ прокси: `https://guard:<ключ>@<IP>:8080`. Имя
-   пользователя любое, проверяется только ключ.
-2. **Доверие к MITM CA сервера.** Прокси расшифровывает запросы к провайдеру,
-   чтобы замаскировать секреты, и подписывает соединение своим CA. Без
-   доверия к нему агент получит ошибку сертификата. Что это за CA и почему
-   его нет в репозитории, объяснено в [Сертификатах](certificates.md).
+1. **The proxy address** in `HTTPS_PROXY`. For a public server, the address
+   includes the proxy key: `https://guard:<key>@<IP>:8080`. Any user name
+   works; only the key is checked.
+2. **Trust in the server's MITM CA.** The proxy decrypts requests to the
+   provider to mask secrets and signs the connection with its own CA. Without
+   trust in that CA, the agent gets a certificate error. For what this CA is
+   and why it isn't in the repository, see [Certificates](certificates.md).
 
-Ключ и адрес печатает `scripts/run-public.sh info` на сервере.
+Run `scripts/run-public.sh info` on the server to print the key and the
+address.
 
-## Шаг 1. Скачать CA и задать прокси
+## Step 1. Download the CA and set the proxy
 
-На машине, где работает агент:
+On the machine where the agent runs:
 
 ```bash
 curl -fsS https://<IP>/ca.pem -o ~/llm-guard-ca.pem
-export HTTPS_PROXY='https://guard:<ключ прокси>@<IP>:8080'
+export HTTPS_PROXY='https://guard:<proxy key>@<IP>:8080'
 ```
 
-`~/llm-guard-ca.pem` — куда файл сохранится у вас. Каждый сервер отдаёт
-свой CA, поэтому CA скачивается с того сервера, к которому подключаетесь.
-Ключ для этого не нужен: это публичный сертификат, а соединение защищено
-сертификатом Let's Encrypt.
+`~/llm-guard-ca.pem` is where the file is saved on your machine. Each server
+serves its own CA, so download the CA from the server you connect to. No key
+is needed for this: it's a public certificate, and the connection is
+protected by the Let's Encrypt certificate.
 
-Для локального прокси скачивать ничего не нужно:
+For a local proxy, you don't need to download anything:
 
 ```bash
 export HTTPS_PROXY=http://127.0.0.1:8080
-# CA: .llm-guard-ca/mitmproxy-ca-cert.pem в каталоге запуска llm-guard
+# CA: .llm-guard-ca/mitmproxy-ca-cert.pem in the llm-guard working directory
 ```
 
-## Шаг 2. Агент
+## Step 2. The agent
 
 ### Codex
 
@@ -42,8 +43,8 @@ export CODEX_CA_CERTIFICATE=~/llm-guard-ca.pem
 codex
 ```
 
-Прокси распознаёт оба бэкенда Codex: API OpenAI (вход по ключу)
-и бэкенд ChatGPT (вход через аккаунт).
+The proxy recognizes both Codex backends: the OpenAI API (API key sign-in)
+and the ChatGPT backend (account sign-in).
 
 ### Claude Code
 
@@ -52,108 +53,110 @@ export NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem
 claude
 ```
 
-`NODE_EXTRA_CA_CERTS` **добавляет** CA к системным, а не заменяет их.
+`NODE_EXTRA_CA_CERTS` **adds** the CA to the system CAs rather than replacing
+them.
 
 ### Antigravity (AGY)
 
 ```bash
 export NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem
-export SSL_CERT_FILE=~/ca-bundle.pem   # если используется нативный Go/OpenSSL-клиент
+export SSL_CERT_FILE=~/ca-bundle.pem   # if a native Go/OpenSSL client is used
 agy
 ```
 
-Прокси распознаёт все три бэкенда Cloud Code / Antigravity (`cloudcode-pa.googleapis.com`,
-`daily-cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.sandbox.googleapis.com`) по путям
-`/v1internal:*`, а также Gemini API и Vertex AI. Для Antigravity IDE (Electron/Node.js)
-прокси и CA задаются теми же переменными `HTTPS_PROXY` и `NODE_EXTRA_CA_CERTS`
-(или настройками `http.proxy` в IDE).
+The proxy recognizes all three Cloud Code / Antigravity backends
+(`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, and
+`daily-cloudcode-pa.sandbox.googleapis.com`) by their `/v1internal:*` paths,
+as well as the Gemini API and Vertex AI. For the Antigravity IDE
+(Electron/Node.js), set the proxy and the CA with the same `HTTPS_PROXY` and
+`NODE_EXTRA_CA_CERTS` variables (or with the `http.proxy` settings in the
+IDE).
 
-## Постоянная настройка
+## Persistent setup
 
-Глобальный `HTTPS_PROXY` в `~/.bashrc` отправит через прокси вообще всё:
-`git`, `npm`, `pip`. Удобнее включать прокси только для агента. Добавьте
-в `~/.bashrc` или `~/.zshrc`:
+A global `HTTPS_PROXY` in `~/.bashrc` sends everything through the proxy:
+`git`, `npm`, and `pip`. It's more convenient to enable the proxy only for
+the agent. Add the following to `~/.bashrc` or `~/.zshrc`:
 
 ```bash
-LLM_GUARD_PROXY='https://guard:<ключ прокси>@<IP>:8080'
+LLM_GUARD_PROXY='https://guard:<proxy key>@<IP>:8080'
 alias codex-guard='HTTPS_PROXY=$LLM_GUARD_PROXY CODEX_CA_CERTIFICATE=~/llm-guard-ca.pem codex'
 alias claude-guard='HTTPS_PROXY=$LLM_GUARD_PROXY NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem claude'
 alias agy-guard='HTTPS_PROXY=$LLM_GUARD_PROXY NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem agy'
 ```
 
-Затем запускайте `codex-guard` или `claude-guard`, а обычные `codex`
-и `claude` по-прежнему ходят напрямую.
+Then run `codex-guard` or `claude-guard`; plain `codex` and `claude` still
+connect directly.
 
-Ключ лежит в этом файле открытым текстом. Если это нежелательно,
-держите строку `LLM_GUARD_PROXY=…` в отдельном файле с правами 600
-и подключайте его через `source`.
+The key is stored in this file in plaintext. If that's undesirable, keep the
+`LLM_GUARD_PROXY=…` line in a separate file with mode 600 and load it with
+`source`.
 
-## Инструменты агента: git, npm и другие
+## Agent tools: git, npm, and others
 
-Команды, которые агент запускает в сессии, наследуют его окружение,
-в том числе `HTTPS_PROXY`. Прокси по умолчанию расшифровывает всё, а этим
-программам CA llm-guard не задан. Поэтому `git push` или `npm install`
-изнутри сессии упадут с ошибкой сертификата.
+Commands that the agent runs in a session inherit its environment, including
+`HTTPS_PROXY`. By default, the proxy decrypts everything, and these programs
+don't have the llm-guard CA configured. So `git push` or `npm install` from
+inside the session fails with a certificate error.
 
-Решение — пустить такие хосты сквозным туннелем без расшифровки.
-На сервере:
+The solution is to route such hosts through a pass-through tunnel without
+decryption. On the server:
 
 ```bash
 BYPASS='github.com,*.github.com,registry.npmjs.org,pypi.org,files.pythonhosted.org' \
   scripts/run-public.sh restart
 ```
 
-Хосты из `BYPASS` проходят через прокси как есть: без расшифровки,
-маскирования и требований к CA. Поддерживаются шаблоны вида
-`*.github.com`.
+Hosts in `BYPASS` pass through the proxy as is: without decryption, masking,
+or CA requirements. Patterns such as `*.github.com` are supported.
 
-Ключ прокси при этом всё равно нужен. Публичный прокси пропускает только
-`CONNECT` на порт 443 (`egress.ports`) к публичным адресам. Обычный
-`http://` через него не пойдёт, внутренние адреса закрыты.
+The proxy key is still required. The public proxy allows only `CONNECT` to
+port 443 (`egress.ports`) on public addresses. Plain `http://` doesn't go
+through it, and internal addresses are blocked.
 
-## Проверка
+## Verification
 
 ```bash
-# сервер доступен, ключ консоли верный: JSON со статусом
-curl -H 'Authorization: Bearer <ключ консоли>' https://<IP>/api/v1/status
+# the server is reachable and the console key is correct: JSON with the status
+curl -H 'Authorization: Bearer <console key>' https://<IP>/api/v1/status
 
-# прокси и CA работают
+# the proxy and the CA work
 curl --proxy "$HTTPS_PROXY" --cacert ~/llm-guard-ca.pem https://api.openai.com/v1/models
 ```
 
-Ответ `401` от OpenAI на второй команде — норма: туннель и CA работают,
-просто не передан ключ API.
+A `401` from OpenAI on the second command is expected: the tunnel and the CA
+work; the API key just isn't sent.
 
-После запуска агента его запросы появятся в консоли `https://<IP>/`
-(вход по ключу консоли).
-Статус `masked` значит, что в запросе что-то нашлось и было заменено,
-`clean` — что запрос ушёл без изменений.
+After you start the agent, its requests appear in the console at
+`https://<IP>/` (sign in with the console key). The `masked` status means
+that something was found in the request and replaced; `clean` means that the
+request went out unchanged.
 
-## Частые ошибки
+## Common errors
 
-| Симптом | Причина и решение |
+| Symptom | Cause and fix |
 | --- | --- |
-| `407 Proxy Authentication Required` | неверный ключ прокси в `HTTPS_PROXY` |
-| `403` или `405` от прокси | запрос не `CONNECT` или порт не из `egress.ports` (по умолчанию только 443) |
-| `502` от прокси | адрес назначения внутренний: такие закрыты, исключения — `egress.allow_cidrs` |
-| `self-signed certificate in certificate chain`, `unable to get local issuer certificate`, `UnknownIssuer` | агент не доверяет MITM CA: проверьте `CODEX_CA_CERTIFICATE` или `NODE_EXTRA_CA_CERTS` и путь к файлу |
-| ошибка сертификата после переустановки сервера | у сервера новый CA: скачайте `ca.pem` заново |
-| `git` или `npm` из сессии агента не работают | хост расшифровывается прокси, добавьте его в `BYPASS` |
-| соединение с `<IP>:8080` не устанавливается | порт закрыт или не проброшен; проверьте `nc -vz <IP> 8080` |
-| клиент не поддерживает `https://` прокси | публичный прокси работает только по HTTPS; такой клиент к нему не подключится |
+| `407 Proxy Authentication Required` | wrong proxy key in `HTTPS_PROXY` |
+| `403` or `405` from the proxy | the request isn't `CONNECT`, or the port isn't in `egress.ports` (only 443 by default) |
+| `502` from the proxy | the destination address is internal: such addresses are blocked; exceptions go in `egress.allow_cidrs` |
+| `self-signed certificate in certificate chain`, `unable to get local issuer certificate`, `UnknownIssuer` | the agent doesn't trust the MITM CA: check `CODEX_CA_CERTIFICATE` or `NODE_EXTRA_CA_CERTS` and the file path |
+| certificate error after the server was reinstalled | the server has a new CA: download `ca.pem` again |
+| `git` or `npm` from the agent session fail | the proxy decrypts the host; add it to `BYPASS` |
+| connection to `<IP>:8080` can't be established | the port is closed or not forwarded; check with `nc -vz <IP> 8080` |
+| the client doesn't support an `https://` proxy | the public proxy works only over HTTPS; such a client can't connect to it |
 
-## Другие клиенты
+## Other clients
 
-Схема та же: `HTTPS_PROXY` плюс доверие к CA. Способ задать CA зависит
-от среды:
+The scheme is the same: `HTTPS_PROXY` plus trust in the CA. How you set the
+CA depends on the environment:
 
-| Среда | Переменная |
+| Environment | Variable |
 | --- | --- |
 | Node.js | `NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem` |
 | curl | `--cacert ~/llm-guard-ca.pem` |
-| Python (`requests`) | `REQUESTS_CA_BUNDLE`; задаёт полный набор CA, а не добавляет |
-| OpenSSL, Rust, Go | `SSL_CERT_FILE`; тоже заменяет системный набор |
+| Python (`requests`) | `REQUESTS_CA_BUNDLE`; sets the full CA bundle rather than adding to it |
+| OpenSSL, Rust, Go | `SSL_CERT_FILE`; also replaces the system bundle |
 
-Если переменная заменяет системный набор, соберите общий файл:
+If the variable replaces the system bundle, build a combined file:
 `cat /etc/ssl/certs/ca-certificates.crt ~/llm-guard-ca.pem > ~/ca-bundle.pem`.
-Проверены на практике только Codex, Claude Code и curl.
+Only Codex, Claude Code, and curl have been tested in practice.

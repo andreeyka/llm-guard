@@ -1,86 +1,92 @@
-# Проверки портала в браузере
+# Portal browser tests
 
-`console/ui/transport.test.mjs` проверяет клиентский адаптер и postMessage без
-браузера: `node --test console/ui/transport.test.mjs` (Node 26).
+`console/ui/transport.test.mjs` tests the client adapter and postMessage
+without a browser: `node --test console/ui/transport.test.mjs` (Node 26).
 
-Для headless-проверок нужны Playwright и Chromium. Скрипты принимают путь к
-модулю через `PLAYWRIGHT_MODULE` (по умолчанию `playwright`), путь браузера через
-`CHROMIUM_PATH`, каталог артефактов через `PORTAL_BROWSER_DIR`.
+Headless tests need Playwright and Chromium. The scripts take the module path
+from `PLAYWRIGHT_MODULE` (default `playwright`), the browser path from
+`CHROMIUM_PATH`, and the artifact directory from `PORTAL_BROWSER_DIR`.
 
-## Изолированный стенд L/M/S
+## Isolated L/M/S test bench
 
-Из корня репозитория запустить в отдельном терминале:
+From the repository root, run in a separate terminal:
 
 ```sh
 export PORTAL_BROWSER_DIR=/path/to/disk/portal-browser
 go run -p 1 ./console/portal/testdata/browser.go
 ```
 
-Стенд создаёт журнал с тестовым email, открывает control plane `policyctl`
-(`policy.db` и локальные неподписанные тестовые rule-sets из `policyctltest.WriteBuiltin`,
-без сети), поднимает HTTPS L и два HTTPS origin для M/MC и S на свободных
-портах. L и S обслуживают Portal API v2 под `/api/`, UI L — под `/`, UI S —
-под `/console/`. Адреса записываются в `urls.json`. MC здесь —
-минимальный родитель, повторяющий ready/ticket/status и скрытый до ACK iframe.
-Не использовать стенд с пользовательскими данными или ключами.
+The test bench creates a journal with a test email, opens the `policyctl`
+control plane (`policy.db` and local unsigned test rule-sets from
+`policyctltest.WriteBuiltin`, no network), and starts HTTPS L and two HTTPS
+origins for M/MC and S on free ports. L and S serve Portal API v2 under
+`/api/`, the L UI under `/`, and the S UI under `/console/`. The addresses
+are written to `urls.json`. MC here is a minimal parent that replays
+ready/ticket/status and keeps the iframe hidden until the ACK. Don't use the
+test bench with user data or keys.
 
-В другом терминале с тем же `PORTAL_BROWSER_DIR`:
+In another terminal with the same `PORTAL_BROWSER_DIR`:
 
 ```sh
 node console/ui/browser.mjs
 ```
 
-Проверяются вход, сохранение cookie L после reload, opt-in reveal, переходы по
-экранам Zinc-консоли (таблица ниже), переключатели Playground, настройки
-безопасности и экспорт YAML v2 в `#/settings`, конструктор правил, memory-only
-credential M, embedded-шапка S без «Выйти», postMessage S и каскадный отзыв.
-Снимок — `deep.png`. После проверки завершить процесс стенда через SIGTERM.
+The tests cover sign-in, L cookie persistence after reload, opt-in reveal,
+navigation across the Zinc console screens (table below), Playground toggles,
+host security settings and YAML v2 export in `#/settings`, the rule builder,
+memory-only M credentials, the embedded S header without `Выйти` (Sign out),
+S postMessage, and cascading revocation. The screenshot is `deep.png`. After
+the check, stop the test bench process with SIGTERM.
 
-## Экраны и маршруты
+## Screens and routes
 
-UI — hash-маршруты `#/<раздел>/<id>/<вкладка>/<деталь>`; все запросы данных идут
-в Portal API v2 относительно `base_path` (`/api/` на L и S,
-`/v0/management/llm-guard/` на M), см. [contract.md](contract.md#транспорт-и-маршруты-portal-api-v2).
+The UI uses hash routes `#/<section>/<id>/<tab>/<detail>`; all data requests
+go to Portal API v2 relative to `base_path` (`/api/` on L and S,
+`/v0/management/llm-guard/` on M); see
+[contract.md](contract.md#transport-and-routes-portal-api-v2).
 
-| Маршрут | Экран | Операции API |
+| Route | Screen | API operations |
 | --- | --- | --- |
-| Шапка (на всех экранах) | 4 раздела (`Обмены`, `Правила`, `Проверка`, `Настройки`), индикатор статуса и обновлений rule-sets; кнопка `Выйти` только в standalone (в embedded/S скрыта, зарезервирован отступ `.embedded` справа) | `GET status` |
-| `#/flows`, `#/flows/<flow>/<tab>` | обмены, левый тулбар (`Раскрыть значения`, фильтры) и карточка обмена | `GET flows`, `GET facets`, `GET flow`, `GET flow-body`, `GET flow-conversation`, `GET hit-snippet` |
-| `#/flows?rule=<id>` | срабатывания правила | `GET rule-hits` |
-| `#/rules`, `#/rules?group=<id>` | Master-Detail каталог по группам и правилам, полоса всей группы (`Вся группа` и `Чем заменять`) и построчные dropdown-переключатели | `GET rules`, `PUT rules/group-action`, `PUT rules/action`, `PUT rules/group-mask`, `PUT rules/mask` |
-| `#/rules?view=exceptions` | исключения политики (редактируемые) и rule-sets (только чтение) | `GET`/`POST`/`DELETE exceptions` |
-| `#/rules?view=rulesets` | наборы правил: подписки rule-sets, проверка, предпросмотр, применение, откат, manifest | `GET`/`POST`/`DELETE rulesets`, `POST rulesets/check`, `POST rulesets/preview`, `POST rulesets/apply`, `POST rulesets/rollback`, `POST rulesets/manifest` |
-| `#/rules?view=health` | диагностика каталога (конфликты, затенённые/мёртвые правила, стоимость) | `GET rules/health`, `GET rule-costs` |
-| `#/rules/<id>`, `#/rules/<id>/versions/<revision>` | устройство правила (шаблон или словарь, наборы данных, `mask`, примеры), переключатели, аналитика и YAML-версия из журнала | `GET rule-detail`, `GET rule-analytics`, `GET`/`PUT rule-verdicts`, `GET rule-version` |
-| `#/rules/builder` (`?id=`, `?copy=`, `?sample=`) | визуальный конструктор и Live Playground (кнопка `+ Своё правило`) | `GET builder/meta`, `GET custom-rule`, `POST builder/preview`, `POST builder/backtest`, `PUT`/`DELETE custom-rule` |
-| `#/rule-report` | анализ правил по журналу | `GET rule-report`, `GET rule-costs` |
-| `#/playground` | проверка текста через каталог (`Как настроено сейчас \| Маркер \| Псевдоним \| Затереть`), маскированный и восстановленный текст, разбор правил | `POST playground` |
-| `#/settings` | KPI журнала (диск, потери, подробная статистика, оповещения), безопасность хоста и экспорт/импорт YAML v2 | `GET policy`, `GET stats`, `GET alerts`, `PUT policy/security`, `GET policy/export`, `POST policy/import` |
+| Header (on all screens) | 4 sections (**Flows** (`Обмены`), **Rules** (`Правила`), **Playground** (`Проверка`), **Settings** (`Настройки`)), status and rule-set update indicator; the `Выйти` (Sign out) button only in standalone (hidden in embedded/S, with a reserved `.embedded` right margin) | `GET status` |
+| `#/flows`, `#/flows/<flow>/<tab>` | exchanges, the left toolbar (`Раскрыть значения` (Reveal values), filters), and the exchange card | `GET flows`, `GET facets`, `GET flow`, `GET flow-body`, `GET flow-conversation`, `GET hit-snippet` |
+| `#/flows?rule=<id>` | rule hits | `GET rule-hits` |
+| `#/rules`, `#/rules?group=<id>` | master-detail catalog by groups and rules, a whole-group strip (`Вся группа` (Whole group) and `Чем заменять` (Replace with)), and per-row dropdown toggles | `GET rules`, `PUT rules/group-action`, `PUT rules/action`, `PUT rules/group-mask`, `PUT rules/mask` |
+| `#/rules?view=exceptions` | policy exceptions (editable) and rule-set exceptions (read-only) | `GET`/`POST`/`DELETE exceptions` |
+| `#/rules?view=rulesets` | rule-sets: rule-set subscriptions, check, preview, apply, rollback, manifest | `GET`/`POST`/`DELETE rulesets`, `POST rulesets/check`, `POST rulesets/preview`, `POST rulesets/apply`, `POST rulesets/rollback`, `POST rulesets/manifest` |
+| `#/rules?view=health` | catalog diagnostics (conflicts, shadowed/dead rules, cost) | `GET rules/health`, `GET rule-costs` |
+| `#/rules/<id>`, `#/rules/<id>/versions/<revision>` | rule structure (pattern or dictionary, datasets, `mask`, examples), toggles, analytics, and the YAML version from the journal | `GET rule-detail`, `GET rule-analytics`, `GET`/`PUT rule-verdicts`, `GET rule-version` |
+| `#/rules/builder` (`?id=`, `?copy=`, `?sample=`) | visual builder and Live Playground (the `+ Своё правило` (+ Custom rule) button) | `GET builder/meta`, `GET custom-rule`, `POST builder/preview`, `POST builder/backtest`, `PUT`/`DELETE custom-rule` |
+| `#/rule-report` | rule analysis based on the journal | `GET rule-report`, `GET rule-costs` |
+| `#/playground` | checking text against the catalog (`Как настроено сейчас \| Маркер \| Псевдоним \| Затереть`: As configured now \| Marker \| Alias \| Redact), masked and restored text, rule breakdown | `POST playground` |
+| `#/settings` | journal KPIs (disk, losses, detailed statistics, alerts), host security settings, and YAML v2 export/import | `GET policy`, `GET stats`, `GET alerts`, `PUT policy/security`, `GET policy/export`, `POST policy/import` |
 
-## Настоящие CPA и MC
+## Real CPA and MC
 
-`console/ui/cpa-browser.mjs` работает с собранным MC из ветки
-`llmguard/portal-s-bridge` и CPA с установленным плагином. Нужен отдельный
-тестовый instance `stand`, TLS на CPA и listener, разрешённый MC origin и
-scopes S `[read,reveal]`. Задать `MC_URL`, `CPA_URL`, `LISTENER_URL` без завершающего
-slash и `CPA_TEST_KEY` с тестовым management key. Начальный язык MC — English.
+`console/ui/cpa-browser.mjs` works with an MC built from the
+`llmguard/portal-s-bridge` branch and a CPA with the plugin installed. You
+need a separate test instance `stand`, TLS on CPA and the listener, an
+allowed MC origin, and S scopes `[read,reveal]`. Set `MC_URL`, `CPA_URL`, and
+`LISTENER_URL` without a trailing slash, and `CPA_TEST_KEY` to a test
+management key. The initial MC language is English.
 
 ```sh
 node console/ui/cpa-browser.mjs
 ```
 
-Сценарий входит в MC с Remember password, открывает настоящее меню S,
-проверяет embedded-шапку без `Выйти`, API `/api/` с bearer и сохранение
-S-сессии после двух изменений debug CPA, переходит в M, проверяет каталог
-правил и кнопку `+ Своё правило` (и embedded-шапку без `Выйти`), дожидается
-отзыва билета и проверяет HTTP 401 прежней сессии. Reload MC должен
-вернуть пустой вход: S5 удалил запомненный ключ. Management key не должен
-появиться в запросах listener. Снимок — `cpa-s.png`.
+The scenario signs in to MC with Remember password, opens the real S menu,
+checks the embedded header without `Выйти`, the `/api/` API with a bearer,
+and S session persistence after two CPA debug changes, then switches to M,
+checks the rule catalog and the `+ Своё правило` button (and the embedded
+header without `Выйти`), waits for ticket revocation, and checks HTTP 401 for
+the previous session. Reloading MC must return an empty sign-in form: S5
+removed the remembered key. The management key must not appear in listener
+requests. The screenshot is `cpa-s.png`.
 
-Оба сценария используют `ignoreHTTPSErrors` только для самоподписанных
-сертификатов стенда. Они не подтверждают доверие production CA, работу Safari
-или Firefox и скрытые вкладки в течение всех 15 минут. Однократность, TTL,
-каскадный отзыв, права, Origin, CSRF и lifecycle отдельно проверены Go HTTP-тестами.
+Both scenarios use `ignoreHTTPSErrors` only for the test bench's self-signed
+certificates. They don't confirm trust in a production CA, Safari or Firefox
+behavior, or hidden tabs over the full 15 minutes. One-time use, TTL,
+cascading revocation, permissions, Origin, CSRF, and the lifecycle are
+verified separately by Go HTTP tests.
 
-При S13_CONSOLE_KEY сценарий настоящего CPA дополнительно входит в L напрямую
-и проверяет HttpOnly/Secure cookie и восстановление после reload.
+With S13_CONSOLE_KEY set, the real CPA scenario also signs in to L directly
+and checks the HttpOnly/Secure cookie and recovery after reload.

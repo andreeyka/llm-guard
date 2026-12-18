@@ -1,60 +1,60 @@
-name: Ошибка
-description: Что-то работает не так, как описано в документации.
+name: Bug
+description: Something does not work as described in the documentation.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Не публикуйте настоящие секреты и персональные данные: замените их синтетическими значениями.
-        Если данные уходят провайдеру без маскирования или обходится fail-closed, это уязвимость: см. SECURITY.md.
+        Do not post real secrets or personal data: replace them with synthetic values.
+        If data reaches the provider unmasked or fail-closed is bypassed, this is a vulnerability: see SECURITY.md.
   - type: dropdown
     id: component
     attributes:
-      label: Компонент
+      label: Component
       options:
-        - прокси (llm-guard)
-        - плагин CLIProxyAPI
-        - консоль и Web UI
-        - движок (engine)
+        - proxy (llm-guard)
+        - CLIProxyAPI plugin
+        - console and Web UI
+        - engine
         - rule-sets
-        - документация
+        - documentation
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Версия
-      description: Тег выпуска или коммит, например v0.6.1 или plugins/cliproxy/v0.6.1.
+      label: Version
+      description: Release tag or commit, for example v0.6.1 or plugins/cliproxy/v0.6.1.
     validations:
       required: true
   - type: textarea
     id: what-happened
     attributes:
-      label: Что произошло
-      description: Фактическое поведение, код ответа, сообщение об ошибке.
+      label: What happened
+      description: Actual behavior, response code, error message.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Что ожидалось
+      label: What you expected
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: Как воспроизвести
-      description: Клиент (Codex, Claude Code…), провайдер, эндпоинт, шаги.
+      label: How to reproduce
+      description: Client (Codex, Claude Code, …), provider, endpoint, steps.
     validations:
       required: true
   - type: textarea
     id: config
     attributes:
-      label: Конфигурация
-      description: Нужные фрагменты конфига без секретов.
+      label: Configuration
+      description: Relevant config snippets, without secrets.
       render: yaml
   - type: textarea
     id: logs
     attributes:
-      label: Логи
+      label: Logs
       render: text

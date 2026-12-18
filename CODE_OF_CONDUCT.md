@@ -1,13 +1,13 @@
-# Кодекс поведения
+# Code of conduct
 
-Проект принимает [Contributor Covenant 2.1](https://www.contributor-covenant.org/ru/version/2/1/code_of_conduct/)
-как кодекс поведения для всех участников: в issue, PR, обсуждениях и любых
-других каналах проекта.
+The project adopts the [Contributor Covenant 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/)
+as the code of conduct for all contributors: in issues, PRs, discussions, and
+any other project channels.
 
-Коротко: уважайте собеседников, обсуждайте код, а не людей, принимайте
-конструктивную критику и помогайте новичкам. Оскорбления, домогательства и
-публикация чужих личных данных недопустимы.
+In short: respect the people you talk to, discuss code rather than people,
+accept constructive criticism, and help newcomers. Insults, harassment, and
+publishing other people's personal data are unacceptable.
 
-О нарушениях сообщайте владельцу репозитория (`andreeyka` на GitHub)
-личным сообщением. Сообщения рассматриваются конфиденциально; меры
-определяются по разделу «Enforcement Guidelines» Contributor Covenant.
+Report violations to the repository owner (`andreeyka` on GitHub) by direct
+message. Reports are handled confidentially; enforcement actions follow the
+"Enforcement Guidelines" section of the Contributor Covenant.

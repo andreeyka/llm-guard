@@ -1,113 +1,114 @@
-# Плагин llm-guard для CLIProxyAPI
+# llm-guard plugin for CLIProxyAPI
 
-Модуль `github.com/andreeyka/llm-guard/plugins/cliproxy` — c-shared плагин для CLIProxyAPI (CPA) v8.1.8 (`linux/amd64`, `darwin/arm64`, `darwin/amd64`). Он маскирует секреты и персональные данные в запросах к моделям через публичный API движка `engine/` ([контракт](../engine/contract.md)) и восстанавливает их в ответах, в том числе потоковых.
+The `github.com/andreeyka/llm-guard/plugins/cliproxy` module is a c-shared plugin for CLIProxyAPI (CPA) v8.1.8 (`linux/amd64`, `darwin/arm64`, `darwin/amd64`). It masks secrets and personal data in model requests through the public API of the `engine/` engine ([contract](../engine/contract.md)) and restores them in responses, including streamed ones.
 
-Статус: плагин работает на настоящем движке (потоки S7 и S12) и на том же control plane, что и прокси (`console/policyctl`): правила приходят только из внешних YAML rule-sets (`rulesets`) и правил консоли, политика времени работы хранится в `data_dir/policy.db`, бюджет по умолчанию — `engine.DefaultBudget()`. Если включённых rule-sets нет или хотя бы один из них не загрузился и не прошёл проверку, плагин отказывает во всём трафике (fail-closed, запасного каталога нет). На стоковом и патченном CPA провайдер видит маркеры, клиент получает исходные значения во всех четырёх протоколах, буферно и в потоке.
+Status: the plugin runs on the real engine (stages S7 and S12) and on the same control plane as the proxy (`console/policyctl`). Rules come only from external YAML rule-sets (`rulesets`) and console rules, the runtime policy is stored in `data_dir/policy.db`, and the default budget is `engine.DefaultBudget()`. If no rule-set is enabled, or at least one of them fails to load or validate, the plugin rejects all traffic (fail-closed; there is no fallback catalog). On both stock and patched CPA, the provider sees markers and the client receives the original values in all four protocols, buffered and streamed.
 
-## Содержание
+## Contents
 
-- [Требования](#требования)
-- [Развёртывание с чистого checkout](#развёртывание-с-чистого-checkout)
-- [Установка](#установка)
-- [Схема](#схема)
-  - [Владение обменом](#владение-обменом)
-  - [Строгий режим](#строгий-режим)
-- [Правила отказа](#правила-отказа)
-- [Конфигурация](#конфигурация)
-  - [История (продолжения диалога)](#история-продолжения-диалога)
-  - [Попытки](#попытки)
-  - [События](#события)
-- [Политика и правила (control plane)](#политика-и-правила-control-plane)
+- [Requirements](#requirements)
+- [Deploying from a clean checkout](#deploying-from-a-clean-checkout)
+- [Installation](#installation)
+- [Architecture](#architecture)
+  - [Exchange ownership](#exchange-ownership)
+  - [Strict mode](#strict-mode)
+- [Refusal rules](#refusal-rules)
+- [Configuration](#configuration)
+  - [History (conversation continuations)](#history-conversation-continuations)
+  - [Attempts](#attempts)
+  - [Events](#events)
+- [Policy and rules (control plane)](#policy-and-rules-control-plane)
 - [Management API](#management-api)
-- [Quiesce и shutdown](#quiesce-и-shutdown)
-- [Известные ограничения](#известные-ограничения)
-- [Сквозной стенд](#сквозной-стенд)
-- [Миграция](#миграция)
-  - [Единый control plane (policy.db и rule-sets)](#единый-control-plane-policydb-и-rule-sets)
-  - [Аудит v0.1.0](#аудит-v010)
-  - [Рецензия S12 и контур правил](#рецензия-s12-и-контур-правил)
-  - [Идентичность credential (S4c)](#идентичность-credential-s4c)
-  - [S12 → после рецензии S9 и S8](#s12--после-рецензии-s9-и-s8)
+- [Quiesce and shutdown](#quiesce-and-shutdown)
+- [Known limitations](#known-limitations)
+- [End-to-end test bench](#end-to-end-test-bench)
+- [Migration](#migration)
+  - [Unified control plane (policy.db and rule-sets)](#unified-control-plane-policydb-and-rule-sets)
+  - [v0.1.0 audit](#v010-audit)
+  - [S12 review and the rules pipeline](#s12-review-and-the-rules-pipeline)
+  - [Credential identity (S4c)](#credential-identity-s4c)
+  - [S12 → after the S9 and S8 reviews](#s12--after-the-s9-and-s8-reviews)
   - [S7 → S12](#s7--s12)
-- [Портал L, M и S (S13)](#портал-l-m-и-s-s13)
-  - [Подтверждение регистрации](#подтверждение-регистрации)
+- [Portal L, M, and S (S13)](#portal-l-m-and-s-s13)
+  - [Registration confirmation](#registration-confirmation)
 
-## Требования
+## Requirements
 
-| Что | Требование |
+| Item | Requirement |
 | --- | --- |
-| CPA | v8.1.8 (`dbe641f`), linux/amd64. Другие версии SDK меняются часто (02 §2.7) и не проверялись |
-| Сборка | Go 1.26.10+, cgo (gcc) |
-| Обязательная защита | CPA `dbe641f` с набором патчей `plugins/cliproxy/patches/cpa/0001–0009` (см. «Развёртывание с чистого checkout»). На стоковом CPA выгруженный или сломанный плагин пропускает трафик без маскирования |
-| Память | около 26 MB `.so` и около 50 MB в простое; маскирование 1.6 MB тела — сотни мегабайт пиковой памяти |
+| CPA | v8.1.8 (`dbe641f`), linux/amd64. Other SDK versions change often (02 §2.7) and have not been tested |
+| Build | Go 1.26.10+, cgo (gcc) |
+| Mandatory protection | CPA `dbe641f` with the patch set `plugins/cliproxy/patches/cpa/0001–0009` (see "Deploying from a clean checkout"). On stock CPA, an unloaded or broken plugin lets traffic through unmasked |
+| Memory | about 26 MB for the `.so` and about 50 MB idle; masking a 1.6 MB body takes hundreds of megabytes of peak memory |
 
-Что даёт каждый патч (файлы `plugins/cliproxy/patches/cpa/`, применяются по порядку поверх `dbe641f`):
+What each patch provides (files in `plugins/cliproxy/patches/cpa/`, applied in order on top of `dbe641f`):
 
-| Файл | Патч | Что даёт плагину |
+| File | Patch | What it gives the plugin |
 | --- | --- | --- |
-| 0001 | (а) `required` | отказ 503, если плагин не загружен, выключен, сломан или его хук упал |
-| 0002 | (б) аттестация маршрута | строгий режим, `execution_attempt` для `BindAttempt` |
-| 0003 | (г) пропуск цепочки вызывающих | совместная работа с другим плагином «роутер + исполнитель» без бесконечного пинг-понга |
-| 0004 | (б') `route_operation` | маскирование Gemini countTokens вместо 501 |
-| 0005 | (в) `EndOfStream`/`Bodies` | хвост потока в запасном пути |
-| 0006 | (г') вложенный вызов не возвращается в исполнителя вызывающего | дополнение (г) |
-| 0007 | S4c идентичность credential (`0da3b96c` в исследовательской ветке) | история продолжений без ручной настройки: Backend = `credential_namespace#credential_id` выбранного credential |
-| 0008 | S4d результаты регистрации management-маршрутов (`a8b4e247`) | `portal_registration=host_confirmed`: хост сам подтверждает каждый маршрут портала M/S |
-| 0009 | S4e маршруты без проверки (`06d80c90`) | с `required` маршруты мимо плагина (alpha search, live/realtime, туннель, Muse Code) отвечают 403 `uninspectable_route`, исключения — `plugins.allow-uninspectable-routes` |
+| 0001 | (a) `required` | 503 refusal if the plugin is not loaded, disabled, broken, or its hook failed |
+| 0002 | (b) route attestation | strict mode, `execution_attempt` for `BindAttempt` |
+| 0003 | (d) caller chain skip | coexistence with another "router + executor" plugin without endless ping-pong |
+| 0004 | (b') `route_operation` | masking of Gemini countTokens instead of 501 |
+| 0005 | (c) `EndOfStream`/`Bodies` | stream tail on the fallback path |
+| 0006 | (d') a nested call does not return to the caller's executor | complements (d) |
+| 0007 | S4c credential identity (`0da3b96c` in the research branch) | continuation history without manual setup: Backend = `credential_namespace#credential_id` of the selected credential |
+| 0008 | S4d management route registration results (`a8b4e247`) | `portal_registration=host_confirmed`: the host itself confirms each M/S portal route |
+| 0009 | S4e uninspectable routes (`06d80c90`) | with `required`, routes that bypass the plugin (alpha search, live/realtime, tunnel, Muse Code) return 403 `uninspectable_route`; exceptions go in `plugins.allow-uninspectable-routes` |
 
-Минимальный хост для истории без ручной аттестации — 0001–0007. Полный проверенный хост для портала и закрытия обходных маршрутов — 0001–0009. Стоковый v8.1.8 идентичность не сообщает (см. «История»).
+The minimal host for history without manual attestation is 0001–0007. The fully tested host for the portal and for closing bypass routes is 0001–0009. Stock v8.1.8 does not report identity (see "History").
 
-## Развёртывание с чистого checkout
+## Deploying from a clean checkout
 
-Рецепт для владельца: от пустого каталога до CPA с плагином в режиме защиты. Патчи
-лежат в этом репозитории, публикация в upstream не нужна и не выполнялась. Ниже
-`$LLMGUARD` — checkout llm-guard, `$WORK` — рабочий каталог.
+This recipe is for the owner: from an empty directory to CPA with the plugin in
+protection mode. The patches live in this repository; publishing them upstream
+is not required and has not been done. Below, `$LLMGUARD` is the llm-guard
+checkout and `$WORK` is the working directory.
 
-**1. Хост CPA: `dbe641f` + патчи.**
+**1. CPA host: `dbe641f` + patches.**
 
 ```sh
 git clone https://github.com/router-for-me/CLIProxyAPI.git "$WORK/cpa"
 cd "$WORK/cpa"
-git checkout -b llmguard dbe641f              # v8.1.8, единственный проверенный хост
-git am "$LLMGUARD"/plugins/cliproxy/patches/cpa/00*.patch   # 0001…0009 по порядку
+git checkout -b llmguard dbe641f              # v8.1.8, the only tested host
+git am "$LLMGUARD"/plugins/cliproxy/patches/cpa/00*.patch   # 0001…0009 in order
 git log --oneline dbe641f..HEAD | wc -l       # 9
 go build -o "$WORK/bin/cli-proxy-api" ./cmd/server
 ```
 
-После `git am` ветка `llmguard` содержит 9 коммитов поверх `dbe641f`, её дерево —
-tree `332f5eb` (`git rev-parse HEAD^{tree}`); сборка хоста проходит (проверено
-в S19 и в финальной релизной проверке, Go 1.26.10).
-Минимальный хост для истории — `git am` только 0001–0007: тогда нет
-подтверждения регистрации портала (0008) и закрытия обходных маршрутов (0009),
-см. «Известные ограничения». Для продакшна применяйте все девять.
+After `git am`, the `llmguard` branch contains 9 commits on top of `dbe641f`, and
+its tree is `332f5eb` (`git rev-parse HEAD^{tree}`); the host builds (verified
+in S19 and in the final release check, Go 1.26.10).
+The minimal host for history is `git am` of 0001–0007 only: it then lacks
+portal registration confirmation (0008) and closing of bypass routes (0009);
+see "Known limitations". For production, apply all nine.
 
-**2. Плагин.** Сборка только через `build.sh` (version script, без экспорта
-`sqlite3_*`, воспроизводимый `.so`); Go и cgo — см. «Требования».
+**2. Plugin.** Build only through `build.sh` (version script, no exported
+`sqlite3_*`, reproducible `.so`); for Go and cgo, see "Requirements".
 
 ```sh
 cd "$LLMGUARD/plugins/cliproxy"
 scripts/build.sh "$WORK/llm-guard.so"
 install -D -m 0644 "$WORK/llm-guard.so" /srv/cpa/plugins/linux/amd64/llm-guard.so
 install -d -m 0700 /srv/llm-guard
-sha256sum "$WORK/llm-guard.so"                # запишите рядом с версией CPA и Go
+sha256sum "$WORK/llm-guard.so"                # record it next to the CPA and Go versions
 ```
 
-**3. Конфигурация CPA: `required` и `strict`.** Профиль продакшна — патченный
-хост, обязательный плагин и строгий режим:
+**3. CPA configuration: `required` and `strict`.** The production profile is a
+patched host, a required plugin, and strict mode:
 
 ```yaml
 plugins:
   enabled: true
   dir: /srv/cpa/plugins
-  # allow-uninspectable-routes: []   # 0009: открыть маршрут мимо плагина только осознанно
+  # allow-uninspectable-routes: []   # 0009: open a route that bypasses the plugin only deliberately
   configs:
     llm-guard:
       enabled: true
-      required: true          # 0001: без готового плагина — 503; 0009: обходные маршруты — 403
+      required: true          # 0001: no ready plugin means 503; 0009: bypass routes get 403
       data_dir: /srv/llm-guard
-      strict: required        # только аттестованный маршрут в наш исполнитель (0002); count_tokens — 501
-      # strict: auto          # совместимость: строгий режим при аттестации, иначе консервативная схема
-      rulesets:               # засевают пустой policy.db; токен — в окружении процесса CPA
+      strict: required        # only an attested route into our executor (0002); count_tokens gets 501
+      # strict: auto          # compatibility: strict mode with attestation, otherwise the conservative scheme
+      rulesets:               # seed an empty policy.db; the token lives in the CPA process environment
         - {id: core-secrets, type: remote, url: 'https://rules.example.com/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
         - {id: pii-ru, type: remote, url: 'https://rules.example.com/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
       bootstrap: {provider_credentials: block}
@@ -115,43 +116,44 @@ plugins:
       journal: {store: console, capture: originals, max_body_bytes: 131072, max_findings: 512, include_finding_values: true}
 ```
 
-`strict: required` даёт строгую гарантию, но отдаёт 501 на `count_tokens`;
-`strict: auto` маскирует и его в before-хуке. Последующие хуки других плагинов
-должны быть доверенными (см. «Граница доверия»). Процессу CPA нужна переменная
-`LLM_GUARD_RULES_TOKEN` (токен GitHub с чтением `example/llm-rules`):
-первый старт скачивает и проверяет rule-sets, дальше они читаются из кеша
-`data_dir/rulesets/`. Ключи `data_dir/keys/*` создаются при первом старте;
-сохраняйте их в резервной копии отдельно от баз.
+`strict: required` gives the strict guarantee but returns 501 for `count_tokens`;
+`strict: auto` also masks it in the before hook. Later hooks of other plugins
+must be trusted (see "Trust boundary"). The CPA process needs the
+`LLM_GUARD_RULES_TOKEN` variable (a GitHub token with read access to
+`example/llm-rules`): the first start downloads and validates the
+rule-sets; after that they are read from the `data_dir/rulesets/` cache. The
+`data_dir/keys/*` keys are created on first start; back them up separately from
+the databases.
 
-**4. Ожидаемое состояние после старта.** `GET /v0/management/llm-guard/status`
-(с ключом управления CPA; при включённом портале — `/plugin-status`):
+**4. Expected state after start.** `GET /v0/management/llm-guard/status`
+(with the CPA management key; with the portal enabled, `/plugin-status`):
 
-| Хост | `ready` | История (`history.identity`) | Портал (`portal_registration`) | Обходные маршруты |
+| Host | `ready` | History (`history.identity`) | Portal (`portal_registration`) | Bypass routes |
 | --- | --- | --- | --- | --- |
-| 0001–0009, `required: true` | true | `host` после первого запроса с аттестацией credential (до него `none`) | `host_confirmed` (0008), health 200 | 403 `uninspectable_route` |
-| 0001–0007 | true | `host`, как выше | `unconfirmed` → после первого management-запроса `self_checked`, при расхождении `route_conflict` | открыты, как на стоковом |
-| стоковый `dbe641f` | true | `manual` с `history.backend`, иначе `none` с предупреждением | как у 0001–0007 | открыты |
-| любой, ABI schema < 6 | true | — | M и S закрыты, `incompatible_plugin_schema`; L работает | — |
+| 0001–0009, `required: true` | true | `host` after the first request with credential attestation (`none` before it) | `host_confirmed` (0008), health 200 | 403 `uninspectable_route` |
+| 0001–0007 | true | `host`, as above | `unconfirmed` → after the first management request `self_checked`, on a mismatch `route_conflict` | open, as on stock |
+| stock `dbe641f` | true | `manual` with `history.backend`, otherwise `none` with a warning | same as 0001–0007 | open |
+| any, ABI schema < 6 | true | — | M and S closed, `incompatible_plugin_schema`; L works | — |
 
-Без `required` выгруженный плагин на любом хосте пропускает трафик без
-маскирования — это проверяет сценарий `required-missing` стенда.
+Without `required`, an unloaded plugin on any host lets traffic through
+unmasked; the bench scenario `required-missing` checks this.
 
-**5. Стенд.** Сквозная проверка того же набора (см. «Сквозной стенд»):
+**5. Test bench.** End-to-end check of the same set (see "End-to-end test bench"):
 
 ```sh
-export CPA_STOCK_REPO="$WORK/cpa" STAND="$WORK/stand"   # обязательны
-# по умолчанию: CPA_STOCK_REF=dbe641f, CPA_PATCHED_REPO=$CPA_STOCK_REPO, CPA_PATCHED_REF=llmguard
-export GOCACHE="$WORK/gocache" GOTMPDIR="$WORK/gotmp"   # необязательно
-"$LLMGUARD"/plugins/cliproxy/scripts/e2e.sh      # EXPECT=mask, все сценарии: all checks passed
+export CPA_STOCK_REPO="$WORK/cpa" STAND="$WORK/stand"   # required
+# defaults: CPA_STOCK_REF=dbe641f, CPA_PATCHED_REPO=$CPA_STOCK_REPO, CPA_PATCHED_REF=llmguard
+export GOCACHE="$WORK/gocache" GOTMPDIR="$WORK/gotmp"   # optional
+"$LLMGUARD"/plugins/cliproxy/scripts/e2e.sh      # EXPECT=mask, all scenarios: all checks passed
 ```
 
-Стенд собирает CPA через `git archive` из указанных ref и деревья не меняет.
-Порты — `CPA_PORT` (18717) и `UP_PORT` (18700), набор — `SCENARIOS` (по
-умолчанию все 14 сценариев; список — в шапке `e2e.sh`).
+The bench builds CPA through `git archive` from the given refs and does not
+modify the trees. Ports are `CPA_PORT` (18717) and `UP_PORT` (18700); the set is
+`SCENARIOS` (all 14 scenarios by default; the list is in the header of `e2e.sh`).
 
-**6. Management Center для модели S.** Мост билетов S — отдельный патч MC
-`plugins/cliproxy/patches/mc/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`
-поверх Cli-Proxy-API-Management-Center `3866a16`:
+**6. Management Center for model S.** The S ticket bridge is a separate MC patch,
+`plugins/cliproxy/patches/mc/0001-feat-plugins-bridge-scoped-console-portal-with-one-t.patch`,
+on top of Cli-Proxy-API-Management-Center `3866a16`:
 
 ```sh
 git clone https://github.com/router-for-me/Cli-Proxy-API-Management-Center.git "$WORK/mc"
@@ -161,14 +163,15 @@ npm install --package-lock=false && npm run test:portal-s && npm run build   # d
 install -D -m 0644 dist/index.html /srv/cpa/static/management.html
 ```
 
-CPA отдаёт `static/management.html` рядом с конфигом (или каталог
-`MANAGEMENT_STATIC_PATH`). Чтобы хост не заменил патченную страницу
-стоковой из GitHub, задайте `remote-management.disable-auto-update-panel: true`.
-Без патча MC модели L и M работают, а меню «LLM Guard · Scoped» показывает
-инструкцию обновления. `bun.lock` в патче не обновлён (Bun не проверялся,
-отчёт S5): сборка — через npm, как выше.
+CPA serves `static/management.html` next to its config (or from the
+`MANAGEMENT_STATIC_PATH` directory). To keep the host from replacing the patched
+page with the stock one from GitHub, set
+`remote-management.disable-auto-update-panel: true`. Without the MC patch,
+models L and M work, and the "LLM Guard · Scoped" menu shows update
+instructions. `bun.lock` is not updated in the patch (Bun was not tested,
+S5 report): build with npm, as above.
 
-## Установка
+## Installation
 
 ```sh
 cd plugins/cliproxy
@@ -177,81 +180,81 @@ scripts/build.sh                   # linux -> llm-guard.so, macOS -> llm-guard.d
 install -D -m 0644 llm-guard.so /srv/cpa/plugins/linux/amd64/llm-guard.so
 # macOS (Apple Silicon / Intel):
 # install -D -m 0644 llm-guard.dylib /srv/cpa/plugins/darwin/$(go env GOARCH)/llm-guard.dylib
-install -d -m 0700 /srv/llm-guard            # data_dir: ключи, policy.db, кеш rule-sets
+install -d -m 0700 /srv/llm-guard            # data_dir: keys, policy.db, rule-set cache
 ```
 
-`scripts/build.sh` — единственная продовая сборка (на Linux использует version script `exports.map` и `nm -D`, на macOS — `-Wl,-S,-exported_symbol,_cliproxy_plugin_init` и `nm -gU`). Сборка воспроизводима (`-trimpath`, пустой Go build ID) и статически включает SQLite (постоянная история S10), не экспортируя ни одного символа `sqlite3_*`. Обычный `go build -buildmode=c-shared` экспортирует их, и два плагина с собственным SQLite могут конфликтовать в одном процессе CPA. При загрузке `.dylib` через браузер на macOS перед запуском снимите карантин: `xattr -d com.apple.quarantine llm-guard*.dylib`.
+`scripts/build.sh` is the only production build (on Linux it uses the `exports.map` version script and `nm -D`; on macOS, `-Wl,-S,-exported_symbol,_cliproxy_plugin_init` and `nm -gU`). The build is reproducible (`-trimpath`, empty Go build ID) and statically links SQLite (persistent history, S10) without exporting a single `sqlite3_*` symbol. A plain `go build -buildmode=c-shared` exports them, and two plugins with their own SQLite can conflict in one CPA process. If you download the `.dylib` through a browser on macOS, remove the quarantine attribute before running: `xattr -d com.apple.quarantine llm-guard*.dylib`.
 
-На GitHub Actions workflow `.github/workflows/release-plugin.yml` при публикации тега `plugins/cliproxy/v*` (или ручном `workflow_dispatch`) автоматически собирает и прикладывает к GitHub Release артефакты для `linux/amd64`, `darwin/arm64` и `darwin/amd64` (прямые `.so`/`.dylib` + архивы `llm-guard_<ver>_<os>_<arch>.zip` и `checksums.txt` для CPA Plugin Store).
+On GitHub Actions, the `.github/workflows/release-plugin.yml` workflow runs when a `plugins/cliproxy/v*` tag is pushed (or on a manual `workflow_dispatch`). It builds artifacts for `linux/amd64`, `darwin/arm64`, and `darwin/amd64` and attaches them to the GitHub Release (bare `.so`/`.dylib` files plus `llm-guard_<ver>_<os>_<arch>.zip` archives and `checksums.txt` for the CPA Plugin Store).
 
-Затем добавьте секцию `plugins.configs.llm-guard` (см. «Конфигурация») и перезапустите CPA или дождитесь перечитывания конфига. Модуль требует `github.com/router-for-me/CLIProxyAPI/v8 v8.1.8`; движок и консоль подключаются через `go.work` в корне репозитория при разработке и опубликованными версиями модулей в выпуске ([docs/release.md](../release.md)).
+Then add the `plugins.configs.llm-guard` section (see "Configuration") and restart CPA or wait for it to reload the config. The module requires `github.com/router-for-me/CLIProxyAPI/v8 v8.1.8`; the engine and console come in through `go.work` at the repository root during development and as published module versions in a release ([docs/release.md](../release.md)).
 
-**Обновление на лету.** Положите новую версию рядом под именем `llm-guard-v<версия>.so` и измените конфиг. CPA вызовет `plugin.quiesce` у старой копии, плагин дождётся текущих обменов и потоков (до `limits.drain_timeout`) и только тогда подтвердит замену. Если не дождался — отвечает ошибкой, и CPA оставляет старую копию. Проверено стендом: медленный поток во время замены доходит до клиента целиком.
+**Hot update.** Put the new version alongside under the name `llm-guard-v<version>.so` and change the config. CPA calls `plugin.quiesce` on the old copy; the plugin waits for current exchanges and streams (up to `limits.drain_timeout`) and only then confirms the replacement. If the wait times out, it returns an error and CPA keeps the old copy. Verified on the bench: a slow stream during the replacement reaches the client in full.
 
-## Схема
+## Architecture
 
 ```text
-model.route         → self для 4 форматов и операции generate; count_tokens → Handled:false
-intercept_before    → Begin + Mask; Exchange и sha256 выданного тела по (caller_scope, request_id)
-intercept_after     → ничего, тело не запрашивается (omit_body_after)
-executor.execute*   → найти Exchange по Metadata["request_id"], сверить формат и sha256, Verify;
-                      второй Mask запрещён; host.model.execute[_stream] с замаскированным телом;
-                      Restore либо Push → emit 0..N кадров → Stream.Finish → emit хвоста → close
-response-хуки       → запасное восстановление, только если исполнитель не забрал обмен
-request.complete    → Exchange.Finish(outcome) после окончания потока, очистка
+model.route         → self for 4 formats and the generate operation; count_tokens → Handled:false
+intercept_before    → Begin + Mask; Exchange and sha256 of the emitted body by (caller_scope, request_id)
+intercept_after     → nothing, the body is not requested (omit_body_after)
+executor.execute*   → find the Exchange by Metadata["request_id"], check format and sha256, Verify;
+                      a second Mask is forbidden; host.model.execute[_stream] with the masked body;
+                      Restore or Push → emit 0..N frames → Stream.Finish → emit the tail → close
+response hooks      → fallback restoration, only if the executor did not take the exchange
+request.complete    → Exchange.Finish(outcome) after the stream ends, cleanup
 ```
 
-Это консервативная схема: маскирование в before-хуке закрывает обходы исполнителя (наш `Handled:false`, сбой роутера, победу чужого роутера). В этих случаях запрос уходит к провайдеру уже замаскированным.
+This is the conservative scheme: masking in the before hook covers cases where the executor is bypassed (our `Handled:false`, a router failure, another plugin's router winning). In these cases the request reaches the provider already masked.
 
-**Граница доверия.** Гарантия относится к телу на выходе нашего before-хука. Тело, которое приходит в наш исполнитель, дополнительно сверяется по sha256 и `Verify`. Но в запасном пути (исполнитель не вызван) и во вложенном вызове хуки других плагинов, идущие после нашего, всё ещё могут изменить тело, и плагин его больше не проверяет. Допущение консервативной схемы: доверенные плагины после маскирования не добавляют в тело новых чувствительных значений. Строгая гарантия даёт только аттестованный маршрут в наш исполнитель (`strict`) вместе с запретом изменяющих плагинов на хосте.
+**Trust boundary.** The guarantee applies to the body as it leaves our before hook. The body that arrives in our executor is additionally checked by sha256 and `Verify`. But on the fallback path (executor not called) and in a nested call, hooks of other plugins that run after ours can still modify the body, and the plugin no longer checks it. The conservative scheme assumes that trusted plugins do not add new sensitive values to the body after masking. Only an attested route into our executor (`strict`), together with a ban on modifying plugins on the host, gives the strict guarantee.
 
-Объявлены все четыре формата исполнителя: `openai`, `openai-response`, `claude`, `gemini`. Если формат не объявить, CPA транслирует тело и передаёт исполнителю непомеченный оригинал (03 E5.4). Формат, фрейминг потока и форма ошибки клиента для каждого протокола заданы одной таблицей — `internal/guard/formats.go`.
+All four executor formats are declared: `openai`, `openai-response`, `claude`, `gemini`. If a format is not declared, CPA translates the body and passes the unmarked original to the executor (03 E5.4). The format, stream framing, and client error shape for each protocol are defined in one table, `internal/guard/formats.go`.
 
-### Владение обменом
+### Exchange ownership
 
-У каждого обмена есть внутренний автомат: `prepared` → `executor` или `fallback`. Переход атомарный, поэтому ответ не восстанавливается дважды. Исполнитель, которому достался обмен в состоянии `fallback`, отказывает с 409. Каждый пользователь обмена держит ссылку на него: вызов хука, исполнитель, пересылка потока и **каждая операция движка, которая ещё выполняется**, в том числе после того, как хосту уже отдан отказ по дедлайну. Обмен становится терминальным по `request.complete`, по отказу плагина или по `limits.exchange_ttl`. Терминальный обмен без ссылок завершается ровно один раз: `Stream.Finish` запасного потока, затем `Exchange.Finish`, затем освобождается слот admission. `Exchange.Finish` никогда не идёт параллельно с операцией движка.
+Each exchange has an internal state machine: `prepared` → `executor` or `fallback`. The transition is atomic, so a response is never restored twice. An executor that gets an exchange in the `fallback` state refuses with 409. Every user of an exchange holds a reference to it: the hook call, the executor, stream forwarding, and **every engine operation still in progress**, including after the host has already received a deadline refusal. An exchange becomes terminal on `request.complete`, on a plugin refusal, or on `limits.exchange_ttl`. A terminal exchange with no references is finalized exactly once: `Stream.Finish` of the fallback stream, then `Exchange.Finish`, then the admission slot is released. `Exchange.Finish` never runs concurrently with an engine operation.
 
-### Строгий режим
+### Strict mode
 
-Патч (б) локальной ветки CPA добавляет в metadata `selected_executor`, `route_target_kind` и `route_id`. Если хост их прислал, плагин сам включает строгий режим для запроса:
+Patch (b) of the local CPA branch adds `selected_executor`, `route_target_kind`, and `route_id` to metadata. If the host sends them, the plugin enables strict mode for the request on its own:
 
-- before-хук не маскирует, а только проверяет аттестацию и закрепляет политику (`Begin`). Если маршрут ведёт не в наш исполнитель, запрос получает 403;
-- исполнитель сверяет `route_id` и маскирует `Payload` ровно один раз;
-- запасное восстановление для таких обменов не работает.
+- the before hook does not mask; it only checks the attestation and pins the policy (`Begin`). If the route leads anywhere other than our executor, the request gets 403;
+- the executor checks `route_id` and masks the `Payload` exactly once;
+- fallback restoration does not work for such exchanges.
 
-Настройка `strict`:
+The `strict` setting:
 
-| Значение | Поведение |
+| Value | Behavior |
 | --- | --- |
-| `auto` (по умолчанию) | строгий режим при аттестации, иначе консервативная схема |
-| `off` | всегда консервативная схема |
-| `required` | before-хук без тела (`omit_body_before`), запрос без аттестации — 403. Только для патченного CPA; на стоковом все запросы получают 403 |
+| `auto` (default) | strict mode with attestation, otherwise the conservative scheme |
+| `off` | always the conservative scheme |
+| `required` | before hook without a body (`omit_body_before`); a request without attestation gets 403. Patched CPA only; on stock CPA every request gets 403 |
 
-`count_tokens` всегда идёт по консервативной схеме: тело маскируется в before-хуке. В режиме `required` тела в before-хуке нет, поэтому `count_tokens` получает 501.
+`count_tokens` always follows the conservative scheme: the body is masked in the before hook. In `required` mode the before hook has no body, so `count_tokens` gets 501.
 
-## Правила отказа
+## Refusal rules
 
-| Точка | Отказ |
+| Point | Refusal |
 | --- | --- |
-| register / reconfigure | Регистрация проходит всегда. При ошибке конфигурации или движка плагин отказывает во всём трафике, а при неудачном reconfigure остаётся прежний рабочий runtime без изменения политики, журнала и истории; `policy.db` reconfigure не трогает никогда. Если бы регистрация упала, CPA выгрузил бы плагин и пропустил трафик без маскирования |
-| model.route | Только `Handled:false`, без RPC-ошибки |
-| intercept_before / after | Только `Terminate` с 4xx/5xx и телом в формате клиента. RPC-ошибку CPA считает «пропустить» (03 F1) |
-| executor | `pluginabi.Error` с кодом `request_scoped`: CPA не охлаждает и не ротирует credential из-за решения плагина |
-| поток после заголовков | `host.stream.close` с `error_detail`. Обрыв апстрима закрывается с `stream_truncated` и никогда не выдаётся за успешный конец |
-| response-хуки | Ответ остаётся как есть. В нём только маркеры, оригиналов нет |
-| panic | `recover` в каждой экспортируемой функции, в диспетчере, в каждой горутине и в cleanup-колбэках. Ответ — отказ этого метода. Последний барьер ABI отдаёт заранее отрендеренный отказ метода, поэтому request-хук и тогда отвечает `Terminate`, а не error-конвертом. От сбоев нативной памяти (`C.free` по чужому указателю) `recover` не защищает |
+| register / reconfigure | Registration always succeeds. On a configuration or engine error, the plugin rejects all traffic; on a failed reconfigure, the previous working runtime stays in place with policy, journal, and history unchanged. Reconfigure never touches `policy.db`. If registration failed, CPA would unload the plugin and let traffic through unmasked |
+| model.route | Only `Handled:false`, no RPC error |
+| intercept_before / after | Only `Terminate` with 4xx/5xx and a body in the client's format. CPA treats an RPC error as "pass through" (03 F1) |
+| executor | `pluginabi.Error` with code `request_scoped`: CPA does not cool down or rotate the credential because of a plugin decision |
+| stream after headers | `host.stream.close` with `error_detail`. An upstream disconnect is closed with `stream_truncated` and is never presented as a successful end |
+| response hooks | The response stays as is. It contains only markers, no originals |
+| panic | `recover` in every exported function, in the dispatcher, in every goroutine, and in cleanup callbacks. The response is that method's refusal. The last ABI barrier returns a pre-rendered method refusal, so even then a request hook responds with `Terminate` rather than an error envelope. `recover` does not protect against native memory faults (`C.free` on a foreign pointer) |
 
-Все фоновые горутины плагина запускаются через единый хелпер; перехваченная им паника учитывается как `panic:<name>`, когда запуску передан счётчик.
+All background goroutines of the plugin start through a single helper; a panic it catches is counted as `panic:<name>` when the launch is given a counter.
 
-Дедлайны: на `Begin`, `Mask` и `Verify` — `limits.mask_timeout`, на `Restore`, `StartStream` и операции запасного потока — `limits.restore_timeout`. Поток исполнителя ограничен `stream_idle_timeout` (сбрасывается только полезным прогрессом, пустые keep-alive чтения его не продлевают) и `stream_timeout`. Если срок вышел, хост сразу получает отказ, но операция движка продолжает принадлежать обмену: слот и обмен освобождаются, только когда она действительно вернулась, в том числе после поздней panic. Движок не прерывается принудительно: его дедлайны кооперативные, а фоновая работа ограничена слотами (одна операция на обмен). Поток при отмене, дедлайне и panic всегда закрывает `host.model.stream_close`. Отмена, пришедшая, пока вложенный поток ещё открывается, не теряется.
+Deadlines: `Begin`, `Mask`, and `Verify` use `limits.mask_timeout`; `Restore`, `StartStream`, and fallback stream operations use `limits.restore_timeout`. The executor stream is bounded by `stream_idle_timeout` (reset only by useful progress; empty keep-alive reads do not extend it) and `stream_timeout`. When a deadline expires, the host gets a refusal immediately, but the engine operation still belongs to the exchange: the slot and the exchange are released only when it actually returns, including after a late panic. The engine is not interrupted forcibly: its deadlines are cooperative, and background work is bounded by slots (one operation per exchange). On cancellation, deadline, and panic, the stream is always closed by `host.model.stream_close`. A cancellation that arrives while a nested stream is still opening is not lost.
 
-Результаты движка проверяет один валидатор: `Deliver` и `Hold` допустимы только без `Fault`, `Hold` — без байтов и только для `Push`. Единственное исключение — `PassUpstream`. Всё прочее, включая неизвестные действия, — отказ. Единственное допустимое действие запроса при успехе — `ForwardProtected`.
+A single validator checks engine results: `Deliver` and `Hold` are allowed only without a `Fault`, and `Hold` only without bytes and only for `Push`. The only exception is `PassUpstream`. Everything else, including unknown actions, is a refusal. The only allowed request action on success is `ForwardProtected`.
 
-Неизвестный протокол получает 415, неизвестная операция — 501. Режима «пропустить без защиты» нет.
+An unknown protocol gets 415, an unknown operation gets 501. There is no "pass through unprotected" mode.
 
-## Конфигурация
+## Configuration
 
-Секция `plugins.configs.llm-guard` в config.yaml CPA. Ключи хоста `enabled`, `priority` и `required` плагин не читает.
+The `plugins.configs.llm-guard` section in the CPA config.yaml. The plugin does not read the host keys `enabled`, `priority`, and `required`.
 
 ```yaml
 plugins:
@@ -261,51 +264,51 @@ plugins:
     llm-guard:
       enabled: true
       priority: 100
-      required: true            # только патченный CPA (патч (а)); стоковый молча игнорирует
-      data_dir: /srv/llm-guard  # обязательно, только чистый абсолютный путь: ключи, policy.db, кеш rule-sets
+      required: true            # patched CPA only (patch (a)); stock silently ignores it
+      data_dir: /srv/llm-guard  # required, clean absolute path only: keys, policy.db, rule-set cache
       strict: auto              # auto | off | required
-      fallback: true            # запасное восстановление в response-хуках
+      fallback: true            # fallback restoration in response hooks
       tenant: cliproxy
-      rulesets:                 # подписки, которыми засевается пустой policy.db (дальше — портал)
+      rulesets:                 # subscriptions that seed an empty policy.db (the portal owns them afterwards)
         - id: core-secrets
           type: remote          # remote | local
           url: https://rules.example.com/rules/core-secrets.yaml
-          token_env: LLM_GUARD_RULES_TOKEN   # приватный репозиторий: bearer-токен из окружения
-          update_interval: 6h   # 0 — только вручную
-          auto_apply: false     # true — применять проверенные обновления сразу
+          token_env: LLM_GUARD_RULES_TOKEN   # private repository: bearer token from the environment
+          update_interval: 6h   # 0 means manual only
+          auto_apply: false     # true applies validated updates immediately
           enabled: true
-      bootstrap:                # засевает пустой policy.db; дальше этим владеет портал
-        # group_actions: {'*': observe} # потолок действий по группам: enforce | observe | disabled
-        # group_masks: {'*': alias}     # режим маскирования групп: token | alias | redact
-        provider_credentials: allow  # allow | block: учётные данные, которые провайдер использует сам (токен MCP-сервера); в журнал не попадают
-        observe_strict: false   # false (по умолчанию): сбой observe-правил записывается, маскирование остаётся; true — отказ
-        audit_required: false   # true: каждое событие долговечно записано в журнал до продолжения обмена; требует journal.store: console
-      cache: {max_bytes: 0, max_entries: 0, ttl: 0}   # кеш маскирования; все три > 0 включают
+      bootstrap:                # seeds an empty policy.db; the portal owns this afterwards
+        # group_actions: {'*': observe} # action ceiling per group: enforce | observe | disabled
+        # group_masks: {'*': alias}     # mask mode per group: token | alias | redact
+        provider_credentials: allow  # allow | block: credentials the provider uses itself (MCP server token); not written to the journal
+        observe_strict: false   # false (default): an observe-rule failure is recorded, masking stays in force; true means refusal
+        audit_required: false   # true: every event is durably written to the journal before the exchange continues; requires journal.store: console
+      cache: {max_bytes: 0, max_entries: 0, ttl: 0}   # masking cache; enabled when all three are > 0
       history:
         store: memory           # memory | sqlite | off
         ttl: 24h
-        max_bytes: 268435456     # только memory: предел оценки памяти, 256 MiB по умолчанию; > 0
-        backend: ""             # пространство имён истории; пусто — продолжения не работают
-        path: history-v2.sqlite # только для sqlite: абсолютный или относительно data_dir
-        epoch: "1"              # только для sqlite: текущая эпоха ключа хранилища
-        readers: 0              # эти пять лимитов >= 0; 0 — значения хранилища по умолчанию
+        max_bytes: 268435456     # memory only: memory estimate limit, 256 MiB by default; > 0
+        backend: ""             # history namespace; empty means continuations do not work
+        path: history-v2.sqlite # sqlite only: absolute or relative to data_dir
+        epoch: "1"              # sqlite only: current storage key epoch
+        readers: 0              # these five limits are >= 0; 0 means the store defaults
         max_pairs: 0
         max_snapshot_bytes: 0
         max_entries_per_chain: 0
         max_entries_per_scope: 0
       journal:
-        store: "off"            # off | console — журнал консоли S8 в dir
-        dir: journal            # абсолютный или относительно data_dir; каталог 0700
-        key_dir: keys/journal   # ключи шифрования и fingerprint.key (по умолчанию data_dir/keys/journal): абсолютный или относительно data_dir, вне dir; каталог 0700, ключи 0600
-        key_epoch: "1"          # базовая эпоха ключа журнала, 1–64 символа [A-Za-z0-9_-]; смена — ротация (docs/console/journal.md)
-        ttl: 720h               # хранение записей журнала; отрицательные значения запрещены, 0 — 30 дней
+        store: "off"            # off | console: the S8 console journal in dir
+        dir: journal            # absolute or relative to data_dir; directory 0700
+        key_dir: keys/journal   # encryption keys and fingerprint.key (default data_dir/keys/journal): absolute or relative to data_dir, outside dir; directory 0700, keys 0600
+        key_epoch: "1"          # base journal key epoch, 1–64 characters [A-Za-z0-9_-]; changing it is a rotation (docs/console/journal.md)
+        ttl: 720h               # journal record retention; negative values are forbidden, 0 means 30 days
         capture: metadata       # metadata | redacted | originals
-        max_body_bytes: 0       # при включённом store: 0 для metadata, 131072 по умолчанию для redacted/originals
-        max_findings: 512       # при включённом store: 512 по умолчанию
-        include_finding_values: true  # при включённом store: true по умолчанию для metadata/originals (зашифрованные оригинал и замена находки), false для redacted
-        queue: 1024             # очередь событий на каждый подключённый приёмник
-        audit_timeout: 5s       # audit_required: дедлайн долговечной записи одного события
-        audit_concurrency: 4    # audit_required: одновременных долговечных записей
+        max_body_bytes: 0       # with store enabled: 0 for metadata, 131072 by default for redacted/originals
+        max_findings: 512       # with store enabled: 512 by default
+        include_finding_values: true  # with store enabled: true by default for metadata/originals (encrypted finding original and replacement), false for redacted
+        queue: 1024             # event queue per attached sink
+        audit_timeout: 5s       # audit_required: deadline for the durable write of one event
+        audit_concurrency: 4    # audit_required: concurrent durable writes
       limits:
         max_exchanges: 1024
         mask_timeout: 30s
@@ -315,148 +318,153 @@ plugins:
         drain_timeout: 30s
         exchange_ttl: 2h
         cleanup_timeout: 5s
-        budget:                 # поверх engine.DefaultBudget(); 0 — значение движка
+        budget:                 # on top of engine.DefaultBudget(); 0 means the engine value
           max_body_bytes: 33554432
           scan_bytes: {base: 0, per_kib: 0, hard_cap: 0}
 ```
 
-Бюджет берётся из `engine.DefaultBudget()` (единый источник, [контракт, «Бюджет»](../engine/contract.md#бюджет)); заданные поля переопределяют только себя. `mask_timeout` и `stream_idle_timeout` из `limits` передаются и движку как кооперативные дедлайны.
+The budget comes from `engine.DefaultBudget()` (single source; [contract, "Budget"](../engine/contract.md#budget)); fields you set override only themselves. `mask_timeout` and `stream_idle_timeout` from `limits` are also passed to the engine as cooperative deadlines.
 
-EndpointID для правил со `scope.endpoints` — реестр движка `engine.DefaultEndpoint`: `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini-generate`/`gemini-stream`, для count_tokens — `compatible`. Правило, написанное для прокси, выбирает тот же трафик и в CPA.
+The EndpointID for rules with `scope.endpoints` comes from the engine registry `engine.DefaultEndpoint`: `openai-chat`, `openai-responses`, `anthropic-messages`, `gemini-generate`/`gemini-stream`, and `compatible` for count_tokens. A rule written for the proxy selects the same traffic in CPA.
 
-Ключи `mode`, `style`, `rules`, `failure` и `provider_credentials` верхнего
-уровня удалены: конфигурация с ними отклоняется с подсказкой (`config: rules was
-removed; use rulesets (subscriptions) and console custom rules` и т. п.), а
-плагин отказывает во всём трафике. Подсказка попадает в лог хоста CPA и в поле
-`config_errors` статуса (см. «Диагностика отказа» ниже). `bootstrap` и `rulesets` действуют только
-на пустой `policy.db`: после первого старта безопасность, действия и способы
-замены групп и правил, правила конструктора, исключения и подписки меняются в
-портале (`policy.db`, схема v2), и reconfigure их не перезаписывает.
-CLIProxyAPI всегда отказывает в том, что нельзя замаскировать, и в файловых
-операциях и не поддерживает смену политики телеметрии хоста: `on_unsupported: pass`,
-`file_operations: allow` и `telemetry != mask` плагин не принимает.
+The top-level keys `mode`, `style`, `rules`, `failure`, and `provider_credentials`
+are removed: a configuration that contains them is rejected with a hint
+(`config: rules was removed; use rulesets (subscriptions) and console custom
+rules` and so on), and the plugin rejects all traffic. The hint goes to the CPA
+host log and to the `config_errors` status field (see "Diagnosing a refusal"
+below). `bootstrap` and `rulesets` apply only to an empty `policy.db`: after the
+first start, security, group and rule actions and mask modes, rule builder
+rules, exceptions, and subscriptions are changed in the portal (`policy.db`,
+schema v2), and reconfigure does not overwrite them.
+CLIProxyAPI always refuses what cannot be masked and file operations, and does
+not support changing the host telemetry policy: the plugin does not accept
+`on_unsupported: pass`, `file_operations: allow`, or `telemetry != mask`.
 
-Каталоги файлов БД (включая `data_dir` для `policy.db`) не должны
-разрешать запись группе и остальным (рекомендуется `chmod 700 <data_dir>`);
-для `journal.dir` требуются права не шире `0700`. Эти каталоги и файлы БД не могут быть симлинками.
-Файлы БД должны иметь права не шире `0600`; при нарушении открытие
-отклоняется, права автоматически не исправляются. Все каталоги на пути до БД,
-включая предков родительского каталога, должны быть недоступны на запись
-группе и другим пользователям. Помощник проверяет только непосредственного
-родителя; SQLite повторно открывает путь, поэтому доступный для чужой записи
-предок оставляет окно подмены (TOCTOU).
+Database file directories (including `data_dir` for `policy.db`) must not allow
+writes by the group or others (`chmod 700 <data_dir>` is recommended);
+`journal.dir` requires permissions no broader than `0700`. These directories and
+database files cannot be symlinks. Database files must have permissions no
+broader than `0600`; otherwise opening is rejected, and permissions are not
+fixed automatically. All directories on the path to the database, including
+ancestors of the parent directory, must not be writable by the group or other
+users. The helper checks only the immediate parent; SQLite reopens the path, so
+an ancestor writable by others leaves a substitution window (TOCTOU).
 
-В `data_dir/keys/marker.key` хранится ключ маркеров: 32 байта, права 0600. Каталог `data_dir/keys` должен быть настоящим каталогом с правами не шире 0700; симлинки на каталог и файлы ключей отвергаются. Ключ создаётся при первом старте и не попадает ни в статус, ни в события.
+`data_dir/keys/marker.key` holds the marker key: 32 bytes, permissions 0600. The `data_dir/keys` directory must be a real directory with permissions no broader than 0700; symlinks to the directory and to key files are rejected. The key is created on first start and never appears in the status or in events.
 
-Management Center видит только начальные настройки через `ConfigFields`: `data_dir`, `strict`, `fallback`, `tenant`. Rule-sets, лимиты и бюджеты задаются в YAML; политика (безопасность, группы и правила, исключения) — в портале.
+Management Center sees only the initial settings through `ConfigFields`: `data_dir`, `strict`, `fallback`, `tenant`. Rule-sets, limits, and budgets are set in YAML; the policy (security, groups and rules, exceptions) is set in the portal.
 
-### История (продолжения диалога)
+### History (conversation continuations)
 
-По умолчанию подключён `engine.MemoryStore` с уборкой раз в min(TTL, 1 мин).
-`history.max_bytes` ограничивает оценку удерживаемой памяти истории (по умолчанию
-268435456 байт, 256 MiB). При `store: memory` явно заданные ноль и отрицательные
-значения недопустимы. Учитываются снимки пар, метаданные, ID ответов и продлений
-с фиксированными накладными расходами; это не предел всей памяти процесса.
-При переполнении целиком вытесняются цепочки с самым ранним сроком истечения
-(давнее всего опубликованные или продлённые); их продолжения получают
-`missing_parent`. Если обновлённая цепочка сама больше бюджета, Publish/Renew
-возвращает `history_unavailable`, не меняя хранилище.
-Бюджет общий для экземпляра хранилища: квот по scope или tenant нет. Один
-клиент может исчерпать его и вытеснить старые цепочки остальных клиентов,
-после чего их продолжения получат `missing_parent`.
+By default `engine.MemoryStore` is attached, with cleanup every min(TTL, 1 min).
+`history.max_bytes` caps the estimate of memory held by history (default
+268435456 bytes, 256 MiB). With `store: memory`, explicitly set zero and
+negative values are not allowed. The estimate counts pair snapshots, metadata,
+response IDs, and renewals with fixed overhead; it is not a limit on total
+process memory. On overflow, whole chains with the earliest expiry are evicted
+(the ones published or renewed longest ago); their continuations get
+`missing_parent`. If an updated chain is itself larger than the budget,
+Publish/Renew returns `history_unavailable` without changing the store.
+The budget is shared by the store instance: there are no per-scope or per-tenant
+quotas. One client can exhaust it and evict other clients' older chains, after
+which their continuations get `missing_parent`.
 
-Публикация и загрузка истории требуют `Backend` — пространства имён провайдера
-и credential, чтобы ответы одного аккаунта не продолжались в другом.
+Publishing and loading history require a `Backend`, a provider and credential
+namespace, so that responses from one account are not continued in another.
 
-**Патченный CPA (S4c).** После каждого выбора credential хост сообщает `credential_id` (`cred_` + 128 бит HMAC-SHA256 от seed credential под ключом хоста, без секрета), `credential_provider` и `credential_namespace` (провайдер, имя OpenAI-совместимого провайдера, base URL). After-хуки получают их в metadata, а наш исполнитель — в ответе `host.model.execute*` (поле `credential` последней попытки). Backend обмена — `credential_namespace#credential_id/<формат>`:
+**Patched CPA (S4c).** After each credential selection, the host reports `credential_id` (`cred_` + 128 bits of HMAC-SHA256 of the credential seed under the host key, without the secret), `credential_provider`, and `credential_namespace` (provider, OpenAI-compatible provider name, base URL). After hooks receive them in metadata, and our executor receives them in the `host.model.execute*` response (the `credential` field of the last attempt). The exchange Backend is `credential_namespace#credential_id/<format>`:
 
-- Credential выбирается после Mask, поэтому перед Mask плагин привязывает временный Backend, а обёртка StateStore разрешает его по обмену. Загрузка родителя ищет ответ среди аттестованных Backend этого клиента и формата: ровно одно совпадение, иначе отказ, без угадывания. Найденный Backend закрепляется как Backend родителя.
-- История публикуется под credential **последней** попытки. При переборе (`sk-bad` → `sk-fake`) у каждой попытки своя идентичность, пары другой попытки не смешиваются.
-- Продолжение, обслуженное другим credential, чем его родитель, — терминальный отказ 409 `continuation_credential_mismatch`. В исполнителе ответ не восстанавливается и не отдаётся. В запасном пути after-хук отказывает с `TerminateScope: credential`, и CPA пробует следующий credential.
-- Аттестованные Backend (несекретные: namespace и keyed hash) запоминаются в `data_dir/history-backends`, поэтому продолжения работают после перезапуска с `history.store: sqlite`.
+- The credential is selected after Mask, so before Mask the plugin binds a temporary Backend, and the StateStore wrapper resolves it by exchange. Loading the parent searches for the response among the attested Backends of this client and format: exactly one match, otherwise a refusal, with no guessing. The Backend found is pinned as the parent's Backend.
+- History is published under the credential of the **last** attempt. When credentials are cycled (`sk-bad` → `sk-fake`), each attempt has its own identity, and pairs from another attempt do not mix.
+- A continuation served by a different credential than its parent gets a terminal refusal, 409 `continuation_credential_mismatch`. In the executor the response is not restored and not delivered. On the fallback path, the after hook refuses with `TerminateScope: credential`, and CPA tries the next credential.
+- Attested Backends (non-secret: namespace and keyed hash) are stored in `data_dir/history-backends`, so continuations keep working after a restart with `history.store: sqlite`.
 
-**Стоковый CPA.** Идентичности нет. Явный откат — `history.backend: <имя>`: аттестация оператора, что все upstream-credential этого CPA делят одно пространство ID ответов (например, один аккаунт провайдера). Статус показывает `history.identity: manual` и предупреждение. Без `history.backend` ответы не публикуются, а продолжения отклоняются (`identity: none`, предупреждение в статусе).
+**Stock CPA.** There is no identity. The explicit fallback is `history.backend: <name>`: an operator attestation that all upstream credentials of this CPA share one response ID space (for example, one provider account). The status shows `history.identity: manual` and a warning. Without `history.backend`, responses are not published and continuations are rejected (`identity: none`, with a warning in the status).
 
-**Ключ идентичности хоста.** CPA хранит его в `<auth-dir>/credential-identity.key` (256 бит, 0600, создаётся при первом старте). Включайте этот файл в резервные копии вместе с файлами авторизации. При его потере или замене все `credential_id` сменятся, и сохранённая история станет недоступной: продолжения старых диалогов получат отказ, как при ротации ключа. То же произойдёт, если upstream CPA изменит состав seed идентичности (например, при обновлении, меняющем `selected_auth_index`). Перед обновлением CPA проверьте это в заметках к патчу 09c, иначе считайте обновление ротацией истории.
+**Host identity key.** CPA stores it in `<auth-dir>/credential-identity.key` (256 bits, 0600, created on first start). Include this file in backups together with the auth files. If it is lost or replaced, every `credential_id` changes and stored history becomes unavailable: continuations of old conversations are refused, as with a key rotation. The same happens if upstream CPA changes what goes into the identity seed (for example, in an update that changes `selected_auth_index`). Before updating CPA, check this in the notes for patch 09c; otherwise treat the update as a history rotation.
 
-`history.store: sqlite` — постоянное хранилище S10 (`console/store`, [state.md](../console/state.md)): SQLite, AES-256-GCM, эпохи ключей, HMAC-индексы, квоты по scope. На диске нет открытых Tenant, Client, Backend, ID ответов и значений пар. Фоновое обслуживание (Prune, Rewrap) запускает плагин, ошибки видны в статусе как `history_maintenance_error`. Код `history_key_rotation_required` означает исчерпание бюджета эпохи при Publish/Renew: нужна ротация ключа истории. История переживает перезапуск CPA и горячую замену плагина.
+`history.store: sqlite` is the S10 persistent store (`console/store`, [state.md](../console/state.md)): SQLite, AES-256-GCM, key epochs, HMAC indexes, per-scope quotas. No plaintext Tenant, Client, Backend, response IDs, or pair values are stored on disk. The plugin runs background maintenance (Prune, Rewrap); errors appear in the status as `history_maintenance_error`. The code `history_key_rotation_required` means the epoch budget was exhausted during Publish/Renew and the history key must be rotated. History survives a CPA restart and a hot plugin replacement.
 
-Ключи не берутся из YAML. Три независимых случайных 32-байтовых ключа лежат в `data_dir/keys`, каждый в своём обычном файле 0600, создаются при первом старте. Каталог должен иметь права не шире 0700, симлинки на каталог и ключи отвергаются. Тип, права и длина файла проверяются на открытом дескрипторе, в том числе при конкурентном создании ключа:
+Keys are not taken from YAML. Three independent random 32-byte keys live in `data_dir/keys`, each in its own regular file with mode 0600, created on first start. The directory must have permissions no broader than 0700; symlinks to the directory and to keys are rejected. The file type, permissions, and length are checked on the open descriptor, including during concurrent key creation:
 
-| Файл | Назначение |
+| File | Purpose |
 | --- | --- |
-| `marker.key` | HMAC маркеров (движок) |
-| `history-index.key` | индексный master-ключ инсталляции; менять нельзя без offline-перестроения |
-| `history-epoch-<epoch>.key` | ключ хранилища одной эпохи |
+| `marker.key` | marker HMAC (engine) |
+| `history-index.key` | installation index master key; cannot be changed without an offline rebuild |
+| `history-epoch-<epoch>.key` | storage key of one epoch |
 
-Ротация: задайте новый `history.epoch`. Плагин создаст ключ, хранилище перешифрует живые цепочки в фоне, а старый файл эпохи остаётся для чтения. Удалять его можно, только когда на эпоху не осталось ссылок (`EpochReferences` хранилища). Резервная копия базы бесполезна без файлов ключей и опасна вместе с ними.
+Rotation: set a new `history.epoch`. The plugin creates the key, the store re-encrypts live chains in the background, and the old epoch file remains for reading. You can delete it only when no references to the epoch remain (`EpochReferences` of the store). A database backup is useless without the key files and dangerous together with them.
 
-Другие хранилища подключаются через `guard.RegisterStateStore(name, factory)`.
+Other stores are attached through `guard.RegisterStateStore(name, factory)`.
 
-### Попытки
+### Attempts
 
-`execution_attempt` из after-хука (патч (б)) привязывается через `Exchange.BindAttempt`. Повтор с другим номером (перебор credential в запасном пути) оставляет первую привязку и считается в `attempt_unbound:attempt_mismatch`: обмен маскировался один раз.
+`execution_attempt` from the after hook (patch (b)) is bound through `Exchange.BindAttempt`. A retry with a different number (credential cycling on the fallback path) keeps the first binding and is counted in `attempt_unbound:attempt_mismatch`: the exchange was masked once.
 
-### События
+### Events
 
-Движок отдаёт события `request`, `response` и `finish` в EventSink плагина. Плагин раздаёт их подключённым приёмникам (`(*guard.Plugin).AddEventSink(name, sink)`).
+The engine emits `request`, `response`, and `finish` events to the plugin's EventSink. The plugin fans them out to attached sinks (`(*guard.Plugin).AddEventSink(name, sink)`).
 
-`journal.store: console` подключает журнал консоли S8 (`console/journal`) как один из приёмников: записи обменов со статусом, эндпоинтом, форматом, временем, версиями правил и находками (до `max_findings`, по умолчанию 512), значения находок — через отпечатки журнала (Fingerprinter) и, при `include_finding_values: true` (по умолчанию для `metadata` и `originals`), зашифрованные оригиналы и подмены для раскрытия (`reveal`) без сохранения тел в режиме `metadata`. Тела запросов и ответов сохраняются только при `capture: originals` / `redacted` (по умолчанию до 128 КиБ каждое). Журнал подключается к приёмникам только при принятии кандидата конфигурации; отклонённый кандидат не направляет в него события. Журнал открывается один раз на процесс; смена `journal.dir` вступает в силу после перезапуска CPA (счётчик `journal_reconfigure_ignored`), смена `journal.capture` и `include_finding_values` применяется на лету при `reconfigure`, а `journal.store: off` закрывает открытый журнал сразу, дождавшись его очереди. Если журнал не открылся, трафик продолжает идти (fault `journal_unavailable` в статусе). Каждый приёмник получает свою ограниченную очередь `journal.queue`; при переполнении событие отбрасывается со счётчиком. Что попадает в событие, решает `journal.capture` (по умолчанию только метаданные и находки, без тел).
+`journal.store: console` attaches the S8 console journal (`console/journal`) as one of the sinks: exchange records with status, endpoint, format, timing, rule versions, and findings (up to `max_findings`, 512 by default). Finding values are stored as journal fingerprints (Fingerprinter) and, with `include_finding_values: true` (the default for `metadata` and `originals`), as encrypted originals and replacements for `reveal`, without storing bodies in `metadata` mode. Request and response bodies are stored only with `capture: originals` / `redacted` (up to 128 KiB each by default). The journal is attached to the sinks only when a configuration candidate is accepted; a rejected candidate does not route events to it. The journal is opened once per process: a change of `journal.dir` takes effect after a CPA restart (counter `journal_reconfigure_ignored`), changes of `journal.capture` and `include_finding_values` apply on the fly on `reconfigure`, and `journal.store: off` closes an open journal immediately after draining its queue. If the journal fails to open, traffic keeps flowing (fault `journal_unavailable` in the status). Each sink gets its own bounded queue of `journal.queue`; on overflow, the event is dropped and counted. `journal.capture` decides what goes into an event (by default only metadata and findings, no bodies).
 
-**Аудит (`audit_required`: `bootstrap.audit_required` или «Безопасность хоста» в портале).** Обмен продолжается только после того, как каждое его событие зафиксировано в журнале: синхронная транзакция SQLite с `synchronous=FULL` (коммит на стабильном носителе). Одновременно не больше `journal.audit_concurrency` записей, каждая в пределах `journal.audit_timeout`. Не успела — запрос получает отказ, ответ — Abort (контракт EventSink). Режим требует `journal.store: console` (для `bootstrap.audit_required` иначе ошибка конфигурации), а любой подключённый приёмник без долговечного режима делает аудит невыполнимым — отказ. Журнал без аудита пишет асинхронно, но тоже с `synchronous=FULL`: подтверждённый коммит не теряется при сбое питания.
+**Audit (`audit_required`: `bootstrap.audit_required` or "Host security settings" in the portal).** The exchange continues only after each of its events is committed to the journal: a synchronous SQLite transaction with `synchronous=FULL` (commit to stable storage). At most `journal.audit_concurrency` writes run at once, each within `journal.audit_timeout`. If a write does not finish in time, the request is refused and the response is aborted (Abort, per the EventSink contract). The mode requires `journal.store: console` (for `bootstrap.audit_required`, a configuration error otherwise), and any attached sink without a durable mode makes the audit impossible, which means refusal. The journal without audit writes asynchronously, but also with `synchronous=FULL`: an acknowledged commit is not lost on power failure.
 
-## Политика и правила (control plane)
+## Policy and rules (control plane)
 
-Плагин открывает тот же control plane, что и прокси (`console/policyctl`), с
+The plugin opens the same control plane as the proxy (`console/policyctl`), with
 `host_kind=cliproxy`:
 
-| Путь | Содержимое |
+| Path | Contents |
 | --- | --- |
-| `data_dir/policy.db` | единый документ `policy_state` схемы v2 (`console/policystore`): оптимистическая блокировка по `expected_version`, экспорт/импорт YAML v2 |
-| `data_dir/rulesets/` | кеш YAML rule-sets по SHA-256, индекс `current`/`previous`/`available`, ETag |
-| `data_dir/keys/` | ключ маркеров и ключи истории |
+| `data_dir/policy.db` | a single `policy_state` document, schema v2 (`console/policystore`): optimistic locking by `expected_version`, YAML v2 export/import |
+| `data_dir/rulesets/` | YAML rule-set cache by SHA-256, `current`/`previous`/`available` index, ETag |
+| `data_dir/keys/` | marker key and history keys |
 
-Слои политики: rule-sets в порядке подписок, затем слой консоли
-`console-custom.yaml` (правила конструктора и исключения). Перекрытия правил
-решаются по `tier`/`priority`/`merge` схемы v4 и не зависят от порядка слоёв
-([контракт движка](../engine/contract.md#схема-правил-v4)), а действия правил
-вычисляются по 3-уровневому приоритету (явное правило > явное переопределение
-группы > действие YAML с потолком `group_overrides["*"]`, включая
-`bootstrap.group_actions`). Каждое изменение — правка в портале, импорт,
-применённое обновление rule-set — компилирует единую политику движка и
-публикуется в **работающие** движки (`policyctl.Engines`): история, кеш и ключи
-сохраняются, а каждый обмен остаётся на политике, с которой начался (`Begin`
-её закрепляет). Ошибка компиляции или публикации оставляет прежнюю политику
-(счётчик `policy_not_applied:<код>`, успешная публикация — `policy_published`).
+Policy layers: rule-sets in subscription order, then the console layer
+`console-custom.yaml` (rule builder rules and exceptions). Rule overlaps are
+resolved by the schema v4 `tier`/`priority`/`merge` and do not depend on layer
+order ([engine contract](../engine/contract.md#rule-schema-v4)), and rule
+actions are computed with a 3-level precedence (explicit rule > explicit group
+override > YAML action capped by `group_overrides["*"]`, including
+`bootstrap.group_actions`). Every change (a portal edit, an import, an applied
+rule-set update) compiles a single engine policy and publishes it to the
+**running** engines (`policyctl.Engines`): history, cache, and keys are kept,
+and each exchange stays on the policy it started with (`Begin` pins it). A
+compilation or publication error keeps the previous policy (counter
+`policy_not_applied:<code>`; a successful publication is `policy_published`).
 
-EndpointID для правил со `scope.endpoints` — значения реестра движка `engine.DefaultEndpoint` (см. «Конфигурация»).
+The EndpointID for rules with `scope.endpoints` is a value of the engine registry `engine.DefaultEndpoint` (see "Configuration").
 
-**Rule-sets.** Планировщик проверяет подписки с `update_interval > 0`;
-найденное обновление ждёт в разделе «Правила → Наборы правил» портала
-(`#/rules?view=rulesets`, предпросмотр с diff и аудитом каталога, применение,
-откат), а с `auto_apply: true` применяется сразу.
-Офлайн-перезапуск читает проверенный кеш; холодный старт без сети или без
-`LLM_GUARD_RULES_TOKEN` (при `token_env`) не загружает правила, и плагин
-отказывает во всём трафике.
+**Rule-sets.** The scheduler checks subscriptions with `update_interval > 0`;
+an update it finds waits in the portal's **Rules** → **Rule-sets** section
+(`Правила` → `Наборы правил`, `#/rules?view=rulesets`: preview with diff and
+catalog audit, apply, rollback); with `auto_apply: true` it is applied
+immediately.
+An offline restart reads the validated cache; a cold start without network or
+without `LLM_GUARD_RULES_TOKEN` (when `token_env` is set) loads no rules, and the
+plugin rejects all traffic.
 
-Параметры `portal.*` проверяются до изменения движка и журнала: неверный кандидат
-при reconfigure отклоняется со счётчиком `reconfigure_rejected:portal_invalid`,
-а прежние runtime, политика, журнал и портал продолжают работать. При первом
-старте ошибка портала оставляет LLM-трафик с маскированием включённым и отмечается
-как `portal_unavailable`. Сбой активации после принятия кандидата (например,
-недоступность сервиса консоли или занятый порт) закрывает прежний портал с отдельным
-бюджетом `limits.drain_timeout`; затем оставшиеся соединения закрываются принудительно.
+`portal.*` parameters are validated before the engine and journal change: an
+invalid candidate on reconfigure is rejected with the counter
+`reconfigure_rejected:portal_invalid`, and the previous runtime, policy, journal,
+and portal keep working. On first start, a portal error leaves LLM traffic with
+masking enabled and is marked as `portal_unavailable`. An activation failure
+after the candidate is accepted (for example, the console service is unavailable
+or the port is taken) closes the previous portal with a separate
+`limits.drain_timeout` budget; after that, remaining connections are closed
+forcibly.
 
-TLS-сертификат и `portal.tls_key` читаются однократно при подготовке кандидата,
-каждый не больше 1 MiB. Ключ должен быть обычным файлом без записи для группы
-и без любых прав для остальных (`perm & 0o027 == 0`): `0600` и `0640` допустимы,
-`0644` и `0660` отвергаются. Симлинки TLS-файлов разрешены, проверяется открытый
-конечный файл; это поддерживает симлинки certbot и Kubernetes Secrets. Для
-Kubernetes Secret стандартный `defaultMode: 0644` не подходит для `tls_key`:
-задайте `defaultMode` или `items[].mode` равным `0400`, `0440`, `0600` или `0640`
-и обеспечьте процессу доступ от владельца или разрешённой группы. Меняйте режим
-в манифесте Secret volume, а не через `chmod` внутри read-only mount. Например,
-фрагмент Pod spec с группой, которой разрешено читать ключ:
+The TLS certificate and `portal.tls_key` are read once while preparing the
+candidate, each at most 1 MiB. The key must be a regular file with no group
+write and no permissions at all for others (`perm & 0o027 == 0`): `0600` and
+`0640` are allowed; `0644` and `0660` are rejected. Symlinks to TLS files are
+allowed; the opened final file is checked. This supports certbot and Kubernetes
+Secrets symlinks. For a Kubernetes Secret, the standard `defaultMode: 0644` does
+not work for `tls_key`: set `defaultMode` or `items[].mode` to `0400`, `0440`,
+`0600`, or `0640` and make sure the process has access as the owner or as an
+allowed group. Change the mode in the Secret volume manifest, not with `chmod`
+inside a read-only mount. For example, a Pod spec fragment with a group that is
+allowed to read the key:
 
 ```yaml
 spec:
@@ -478,142 +486,144 @@ spec:
         defaultMode: 0440
 ```
 
-Укажите `portal.tls_cert: /etc/llm-guard/tls/tls.crt` и
-`portal.tls_key: /etc/llm-guard/tls/tls.key`. Пара сертификата
-и ключа проверяется до принятия кандидата и используется без повторного чтения.
+Set `portal.tls_cert: /etc/llm-guard/tls/tls.crt` and
+`portal.tls_key: /etc/llm-guard/tls/tls.key`. The certificate and key pair is
+validated before the candidate is accepted and is used without being read again.
 
-**Диагностика отказа.** При `config_invalid` ищите строку `configuration rejected`
-в логе хоста CPA или поле `config_errors` в статусе: по строке на ошибку с
-именем ключа и причиной, для удалённых ключей — с подсказкой замены
-(`config: bootstrap.mode was removed; use ...`). Значения конфигурации туда не
-попадают: ни URL и пути, ни секрет, по ошибке вставленный не в тот ключ
-(например, токен в `token_env`). При первом старте плагин с такой
-конфигурацией отказывает во всём трафике. Отклонённый reconfigure оставляет
-прежнюю конфигурацию (счётчик `reconfigure_rejected:config_invalid`), а
-`config_errors` объясняет, почему новая не применилась. Поле пропадает, как
-только CPA пришлёт конфигурацию без ошибок.
+**Diagnosing a refusal.** For `config_invalid`, look for the `configuration
+rejected` line in the CPA host log or for the `config_errors` field in the
+status: one line per error with the key name and the reason; for removed keys,
+with a replacement hint (`config: bootstrap.mode was removed; use ...`).
+Configuration values never appear there: no URLs, no paths, and no secret
+pasted into the wrong key by mistake (for example, a token in `token_env`). On
+first start, a plugin with such a configuration rejects all traffic. A rejected
+reconfigure keeps the previous configuration (counter
+`reconfigure_rejected:config_invalid`), and `config_errors` explains why the new
+one was not applied. The field disappears as soon as CPA sends a configuration
+without errors.
 
-При `engine_unavailable` ищите строку `engine unavailable` в логе хоста CPA:
-она содержит код отказа и причину ошибки файлов/истории БД (например,
-подсказку `chmod 700`); для ошибок правил и компиляции записывается только код,
-а при наличии ошибки слоя — отдельное поле `layer` с именем файла без текста
-диагностики и значений правил.
+For `engine_unavailable`, look for the `engine unavailable` line in the CPA host
+log: it contains the refusal code and the cause of a database file/history error
+(for example, a `chmod 700` hint); for rule and compilation errors only the code
+is written, and when there is a layer error, a separate `layer` field with the
+file name, without diagnostic text or rule values.
 
-**Reconfigure.** CPA вызывает `plugin.reconfigure` при каждом применении своей конфигурации. Reconfigure меняет только настройки хоста и ресурсы процесса и **никогда не перезаписывает `policy.db`**: `bootstrap` и `rulesets` засевают лишь пустую базу. Если процессные ресурсы не изменились (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`), движки переиспользуются: текущая политика `policy.db` компилируется заново с новыми бюджетом (`limits.budget`) и захватом (`journal.capture` и лимиты) через `policyctl.PrepareSettings` и публикуется, продолжения из памяти не теряются. Смена ресурсов строит новый control plane и движки над тем же `data_dir`; старые закрываются, когда закреплённые за ними обмены закончились. Если политика не компилируется с новыми настройками, кандидат отклоняется целиком (`reconfigure_rejected:<код>`), прежний runtime продолжает работать. Успешная публикация политики, cfg, runtime и подключения журнала выполняется под общей блокировкой допуска обменов.
+**Reconfigure.** CPA calls `plugin.reconfigure` every time it applies its configuration. Reconfigure changes only host settings and process resources and **never overwrites `policy.db`**: `bootstrap` and `rulesets` only seed an empty database. If process resources did not change (`data_dir`, `history.*`, `cache`, `journal.store`/`dir`), the engines are reused: the current `policy.db` policy is recompiled with the new budget (`limits.budget`) and capture (`journal.capture` and limits) through `policyctl.PrepareSettings` and published; in-memory continuations are not lost. A change of resources builds a new control plane and engines over the same `data_dir`; the old ones close when the exchanges pinned to them finish. If the policy does not compile with the new settings, the whole candidate is rejected (`reconfigure_rejected:<code>`), and the previous runtime keeps working. A successful publication of the policy, cfg, runtime, and journal attachment happens under the shared exchange admission lock.
 
 ## Management API
 
-Только management-маршруты, они требуют ключ администратора CPA. Resource-маршруты CPA не защищены (03 F3), плагин их не регистрирует.
+Management routes only; they require the CPA administrator key. CPA resource routes are not protected (03 F3), so the plugin does not register them.
 
-| Метод | Путь | Ответ |
+| Method | Path | Response |
 | --- | --- | --- |
-| GET | `/v0/management/llm-guard/status` | готовность, причина отказа, ошибки последней присланной конфигурации (`config_errors`), версия и ревизия политики, аттестация, активные обмены (плагина и движка), история, счётчики (отказы по кодам, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), время операций (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms) и события (по видам, находки, приёмники с отброшенными). Без секретов |
-| GET | `/v0/management/llm-guard/health` | 200, если плагин готов и не в дренаже, иначе 503 |
+| GET | `/v0/management/llm-guard/status` | readiness, refusal reason, errors of the last received configuration (`config_errors`), policy version and revision, attestation, active exchanges (plugin and engine), history, counters (refusals by code, `partial`, `pass_upstream_bytes`, `stream_hold`, `stream_pending_bytes_max`, `attempt_bound`), operation timing (`begin`, `mask`, `verify`, `restore`, `start_stream`, `stream`: count, avg_ms, max_ms), and events (by kind, findings, sinks with dropped events). No secrets |
+| GET | `/v0/management/llm-guard/health` | 200 if the plugin is ready and not draining, otherwise 503 |
 
-Точка расширения для портала (S13) — `(*guard.Plugin).AddManagement(guard.ManagementEndpoint{...})` до `plugin.register`.
+The extension point for the portal (S13) is `(*guard.Plugin).AddManagement(guard.ManagementEndpoint{...})` before `plugin.register`.
 
-## Quiesce и shutdown
+## Quiesce and shutdown
 
-Проверка дренажа и захват слота — одно решение под одним замком: после начала quiesce ни один обмен не стартует. `plugin.quiesce` ждёт до `limits.drain_timeout`, пока освободятся все слоты текущего и выведенных из работы runtime: обмены, потоки, поздние операции движка. Если дождаться не удалось, quiesce возвращает ошибку `quiesce_timeout`, и CPA не продолжает замену плагина (nil-ответ CPA считает подтверждением). Повторная регистрация снимает дренаж.
+The drain check and slot acquisition are one decision under one lock: once quiesce begins, no exchange starts. `plugin.quiesce` waits up to `limits.drain_timeout` for all slots of the current and retired runtimes to be released: exchanges, streams, late engine operations. If the wait fails, quiesce returns the error `quiesce_timeout`, and CPA does not proceed with the plugin replacement (CPA treats a nil response as confirmation). Re-registration clears the drain.
 
-`shutdown` (экспорт C и `plugin.shutdown`) окончателен. После неудачного дренажа он завершает оставшиеся обмены как failed, отменяет их потоки и ждёт ещё `cleanup_timeout`. Движок закрывается, только если работа действительно закончилась, иначе остаётся открытым. Движок runtime, выведенного из работы при reconfigure, закрывается после завершения закреплённых за ним обменов, без дедлайна.
+`shutdown` (the C export and `plugin.shutdown`) is final. After a failed drain, it finishes the remaining exchanges as failed, cancels their streams, and waits another `cleanup_timeout`. The engine is closed only if the work has actually finished; otherwise it stays open. The engine of a runtime retired on reconfigure closes after the exchanges pinned to it finish, with no deadline.
 
-## Известные ограничения
+## Known limitations
 
-- **Обмен на границе reconfigure.** Обмен, допущенный до коммита, может вызвать `Begin` уже после него и получить новую целостную политику со старыми настройками runtime (`strict`, `tenant`, `limits`, `history`). Закрепление `Begin` за ревизией runtime требует отдельного изменения API движка.
+- **Exchange at a reconfigure boundary.** An exchange admitted before the commit can call `Begin` after it and get the new consistent policy with the old runtime settings (`strict`, `tenant`, `limits`, `history`). Pinning `Begin` to a runtime revision requires a separate engine API change.
 
-- **На стоковом CPA запасной путь теряет хвост потока.** Если запрос прошёл мимо исполнителя, удержанный хвост теряется: у интерсепторов стокового CPA нет события конца потока (03 F2). Секрет не утекает, но текст обрезается. Патч (в) локальной ветки CPA добавляет вызов `EndOfStream` и поле `Bodies`. Плагин объявляет `response_stream_interceptor_end`, отдаёт хвост на этом вызове, а кадры — по одному через `Bodies`. Для стокового хоста те же кадры дублируются склеенными в `Body`. `EndOfStream` приходит и при чистом конце, и перед ошибкой апстрима, причины в нём нет. Поэтому движку сообщается консервативный конец `UpstreamFailure` (`end_cause_unknown`): удержанные байты апстрима отдаются как есть, но чистый конец не заявляется и история не публикуется. Нужна причина конца в патче (в).
-- **Gemini countTokens** на стоковом CPA получает 501: в `model.route` его не отличить от генерации (09 G7). Когда хост присылает `route_operation`, запрос считается count_tokens и маскируется в before-хуке.
-- **Два плагина «роутер + исполнитель»** на стоковом CPA гоняют вложенный вызов друг другу бесконечно (09 G2): секрет не утекает, но запрос не завершается. Патч (г) это исправляет. В строгом режиме маршрут, аттестованный в чужой исполнитель, получает 403 — это политика строгого режима; с `strict: off` запрос маскируется и восстанавливается запасным путём.
-- **Неизвестные типы частей содержимого отклоняются** (изменение ядра S9): часть неизвестного типа получает 422, раньше её текст уходил провайдеру непрочитанным. Claude `document` с текстовым источником и вложенный текст `tool_result` после исправлений S9 читаются и маскируются (проверено стендом). Новый медиа-тип без текста добавляется в реестр `protocol.mediaParts`.
-- **История на стоковом CPA требует `history.backend`** (см. «История»). На патченном CPA с S4c ручная аттестация не нужна.
-- **Клиенты без API-ключа** (пустой `caller_scope`) не имеют доверенной области истории: ответы не публикуются, а продолжения отклоняются (`backend_required`), вместо общей анонимной истории.
-- **Статус предупреждает** о неизвестных ключах конфигурации (опечатки вроде `audit_requird` игнорируются, но видны в `warnings`) и о несовпадении `id` с ID плагина у CPA (две копии: `id` должен совпадать с именем `.so`, `data_dir` — разными).
-- **Смена ключа или seed идентичности credential** в CPA делает старую историю недоступной.
-- **Две копии llm-guard в одном CPA** — это два плагина «роутер + исполнитель». На стоковом CPA они рекурсивно вызывают друг друга, пока не кончатся слоты admission: через 12–18 с запрос получает 503, утечки нет. На патченном CPA (патч (г)) две копии работают, если у обеих `strict: off`.
-- **Строгий режим не ускоряет маскирование**: Mask выполняется один раз в любом режиме, только в разных местах. В `auto` тело ещё и пересекает ABI в before-хуке. `strict: required` убирает только эту передачу тела (единицы миллисекунд на 100 KB). Замеры — в отчёте S12, раздел «Скорость».
-- **Чужие плагины** с более высоким приоритетом видят исходное тело до нашего before-хука (03 E5(е)).
-- **Без патча (а) `required`** выгруженный или сломанный плагин пропускает трафик без маскирования. Это решается только на стороне хоста.
-- **Маршруты CPA мимо плагина.** Часть клиентских маршрутов CPA отправляет содержимое апстриму, не вызывая перехватчики и исполнитель плагина: Codex Alpha Search (`/v1/alpha/search`, `/backend-api/codex/alpha/search`), Codex live и realtime (`/v1/live*`, `/v1/realtime*`, WebRTC и WebSocket), туннель `/v1/tunnel` и Muse Code (`/muse-code/search`, `/muse-code/browser_open`). Плагин не видит эти запросы и защитить их не может.
-  - **Стоковый CPA:** маршруты работают как обычно, содержимое уходит провайдеру без маскирования, даже в строгом режиме. Если они не нужны, закройте их на стороне развёртывания (обратный прокси, фильтр путей) или не выдавайте клиентам ключи, которые ими пользуются.
-  - **Патченный CPA (`git am` 0001–0009 по рецепту «Развёртывание с чистого checkout», патч 0009):** пока llm-guard настроен с `required: true`, эти маршруты отвечают `403` с `"type": "uninspectable_route"` до обработчика. Без `required` поведение как на стоковом CPA. Если функция нужна и владелец принимает, что она идёт без маскирования, маршрут можно открыть явно: `plugins.allow-uninspectable-routes: ["/v1/realtime/sessions"]` (шаблоны путей как в CPA).
-  - Список сверен с CPA v8.1.8. После обновления CPA тест `TestClientRouteInventory` из патча 0009 падает на каждом новом неклассифицированном маршруте.
+- **On stock CPA, the fallback path loses the stream tail.** If a request bypassed the executor, the held tail is lost: stock CPA interceptors have no end-of-stream event (03 F2). No secret leaks, but the text is truncated. Patch (c) of the local CPA branch adds the `EndOfStream` call and the `Bodies` field. The plugin declares `response_stream_interceptor_end`, emits the tail on that call, and emits frames one by one through `Bodies`. For a stock host, the same frames are duplicated concatenated in `Body`. `EndOfStream` arrives both on a clean end and before an upstream error, and carries no cause. So the engine is told of a conservative `UpstreamFailure` end (`end_cause_unknown`): held upstream bytes are delivered as is, but a clean end is not claimed and history is not published. Patch (c) needs to carry the end cause.
+- **Gemini countTokens** gets 501 on stock CPA: in `model.route` it cannot be told apart from generation (09 G7). When the host sends `route_operation`, the request is treated as count_tokens and masked in the before hook.
+- **Two "router + executor" plugins** on stock CPA bounce a nested call between each other endlessly (09 G2): no secret leaks, but the request never finishes. Patch (d) fixes this. In strict mode, a route attested into another plugin's executor gets 403; this is strict mode policy. With `strict: off`, the request is masked and restored on the fallback path.
+- **Unknown content part types are rejected** (S9 core change): a part of an unknown type gets 422; previously its text went to the provider unread. Claude `document` with a text source and nested `tool_result` text are read and masked after the S9 fixes (verified on the bench). A new media type without text is added to the `protocol.mediaParts` registry.
+- **History on stock CPA requires `history.backend`** (see "History"). On patched CPA with S4c, manual attestation is not needed.
+- **Clients without an API key** (empty `caller_scope`) have no trusted history scope: responses are not published and continuations are rejected (`backend_required`), instead of sharing an anonymous history.
+- **The status warns** about unknown configuration keys (typos like `audit_requird` are ignored but visible in `warnings`) and about an `id` that does not match the CPA plugin ID (two copies: `id` must match the `.so` name, and `data_dir` must differ).
+- **Changing the credential identity key or seed** in CPA makes old history unavailable.
+- **Two llm-guard copies in one CPA** are two "router + executor" plugins. On stock CPA they call each other recursively until admission slots run out: after 12–18 s the request gets 503, with no leak. On patched CPA (patch (d)), two copies work if both have `strict: off`.
+- **Strict mode does not speed up masking**: Mask runs once in any mode, only in different places. In `auto`, the body additionally crosses the ABI in the before hook. `strict: required` removes only that body transfer (a few milliseconds per 100 KB). Measurements are in the S12 report, section "Speed".
+- **Other plugins** with a higher priority see the original body before our before hook (03 E5(e)).
+- **Without patch (a) `required`**, an unloaded or broken plugin lets traffic through unmasked. Only the host side can fix this.
+- **CPA routes that bypass the plugin.** Some CPA client routes send content upstream without calling the plugin's interceptors and executor: Codex Alpha Search (`/v1/alpha/search`, `/backend-api/codex/alpha/search`), Codex live and realtime (`/v1/live*`, `/v1/realtime*`, WebRTC and WebSocket), the `/v1/tunnel` tunnel, and Muse Code (`/muse-code/search`, `/muse-code/browser_open`). The plugin does not see these requests and cannot protect them.
+  - **Stock CPA:** the routes work as usual, and content goes to the provider unmasked, even in strict mode. If you do not need them, close them on the deployment side (reverse proxy, path filter) or do not give clients keys that use them.
+  - **Patched CPA (`git am` 0001–0009 per the "Deploying from a clean checkout" recipe, patch 0009):** while llm-guard is configured with `required: true`, these routes return `403` with `"type": "uninspectable_route"` before the handler. Without `required`, behavior is the same as on stock CPA. If the feature is needed and the owner accepts that it runs without masking, the route can be opened explicitly: `plugins.allow-uninspectable-routes: ["/v1/realtime/sessions"]` (path patterns as in CPA).
+  - The list was checked against CPA v8.1.8. After a CPA update, the `TestClientRouteInventory` test from patch 0009 fails on every new unclassified route.
 
-## Сквозной стенд
+## End-to-end test bench
 
 ```sh
-plugins/cliproxy/scripts/e2e.sh              # EXPECT=mask (по умолчанию): все сценарии
-EXPECT=refuse plugins/cliproxy/scripts/e2e.sh  # только проверка отказов (сломанный движок)
-plugins/cliproxy/scripts/e2e.sh selftest     # самопроверка валидаторов, без CPA
-plugins/cliproxy/scripts/e2e.sh bench        # сквозная надбавка 100 KB / 1.6 MB
+plugins/cliproxy/scripts/e2e.sh              # EXPECT=mask (default): all scenarios
+EXPECT=refuse plugins/cliproxy/scripts/e2e.sh  # refusal checks only (broken engine)
+plugins/cliproxy/scripts/e2e.sh selftest     # validator self-test, no CPA
+plugins/cliproxy/scripts/e2e.sh bench        # end-to-end overhead, 100 KB / 1.6 MB
 ```
 
-Скрипт собирает `.so`, фейковый апстрим (`internal/e2e/fakeup`) и CPA из снимка `dbe641f` и из ветки патчей. Обязательны `CPA_STOCK_REPO` (клон CPA) и `STAND` (каталог сборки и запуска); патченный хост по умолчанию — ветка `llmguard` того же клона (см. «Развёртывание с чистого checkout», шаг 5). Самопроверке `selftest` переменные не нужны. Исходники извлекаются через `git archive`, сами деревья не меняются. Затем скрипт прогоняет сценарии:
+The script builds the `.so`, a fake upstream (`internal/e2e/fakeup`), and CPA from a `dbe641f` snapshot and from the patch branch. `CPA_STOCK_REPO` (a CPA clone) and `STAND` (the build and run directory) are required; the patched host defaults to the `llmguard` branch of the same clone (see "Deploying from a clean checkout", step 5). The `selftest` self-check needs no variables. Sources are extracted through `git archive`; the trees themselves are not modified. The script then runs these scenarios:
 
-- 8 форматов (4 протокола, буферно и в потоке) на стоковом и патченном CPA;
-- claude count_tokens и gemini countTokens;
-- фрагментированный поток без финального события и обрыв внутри маркера;
-- `strict: required` на стоковом CPA;
-- патченный CPA с `required`, отсутствующий обязательный плагин;
-- чужой after-хук, изменяющий тело (пробел и повторная вставка секрета);
-- пинг-понг двух роутеров на стоковом и патченном CPA;
-- горячая замена `.so` во время медленного потока;
-- management-маршруты.
+- 8 formats (4 protocols, buffered and streamed) on stock and patched CPA;
+- claude count_tokens and gemini countTokens;
+- a fragmented stream without a final event, and a disconnect inside a marker;
+- `strict: required` on stock CPA;
+- patched CPA with `required`, and a missing required plugin;
+- another plugin's after hook that modifies the body (a space and re-insertion of the secret);
+- two-router ping-pong on stock and patched CPA;
+- hot replacement of the `.so` during a slow stream;
+- management routes.
 
-Каждый случай проверяет: секрет не дошёл до апстрима, провайдер видит маркеры, текст ответа, собранный по протоколу, равен исходному.
+Each case checks that the secret did not reach the upstream, that the provider sees markers, and that the response text assembled per protocol equals the original.
 
-## Миграция
+## Migration
 
-### Единый control plane (policy.db и rule-sets)
+### Unified control plane (policy.db and rule-sets)
 
-- Удалены ключи `mode`, `style`, `provider_credentials`, `failure` и `rules` (вместе с `rules.builtin`, `rules.layers`, паками и удалённым источником). Плагин отклоняет конфигурацию с ними. Замена: `rulesets` (подписки на внешние YAML rule-sets) и `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. Ключ `bootstrap.mode` удалён в v0.6.0; для него и для `mode`: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`, а `mask` — поведение по умолчанию, ключ просто удалите. Ключи `bootstrap.mask_style`, `bootstrap.alias_domain` и `bootstrap.profile` тоже удалены: действия и способы замены задаются группам и правилам, суффикс вымышленных доменов — параметром `domain_suffix` генератора в правиле.
-- `bootstrap` и `rulesets` засевают только пустой `data_dir/policy.db`. Существующую политику меняйте в портале или импортом (`POST policy/import`); правка YAML и reconfigure её не меняют.
-- Встроенного каталога больше нет: без включённого и проверенного rule-set плагин отказывает во всём трафике. Задайте `LLM_GUARD_RULES_TOKEN` в окружении CPA для приватного репозитория `example/llm-rules`.
-- Файлы `data_dir/rules/*.yaml`, `data_dir/mask-style`, история правил в `data_dir` и `(*guard.Plugin).Rules()` больше не используются; свои правила создаются в конструкторе портала или публикуются собственным YAML rule-set.
-- Portal API v2: API listener L/S — `/api/` (вместо прежнего префикса с версией), M — `/v0/management/llm-guard/`.
+- The keys `mode`, `style`, `provider_credentials`, `failure`, and `rules` are removed (together with `rules.builtin`, `rules.layers`, packs, and the remote source). The plugin rejects a configuration that contains them. Replacement: `rulesets` (subscriptions to external YAML rule-sets) and `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. The `bootstrap.mode` key was removed in v0.6.0; for it and for `mode`: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`, and `mask` is the default behavior, so delete the key. The keys `bootstrap.mask_style`, `bootstrap.alias_domain`, and `bootstrap.profile` are removed too: actions and mask modes are set on groups and rules, and the fictitious domain suffix is set with the generator's `domain_suffix` parameter in the rule.
+- `bootstrap` and `rulesets` seed only an empty `data_dir/policy.db`. Change an existing policy in the portal or by import (`POST policy/import`); editing YAML and reconfigure do not change it.
+- There is no built-in catalog anymore: without an enabled and validated rule-set, the plugin rejects all traffic. Set `LLM_GUARD_RULES_TOKEN` in the CPA environment for the private repository `example/llm-rules`.
+- The files `data_dir/rules/*.yaml`, `data_dir/mask-style`, rule history in `data_dir`, and `(*guard.Plugin).Rules()` are no longer used; create your own rules in the portal's rule builder or publish them as your own YAML rule-set.
+- Portal API v2: the L/S listener API is `/api/` (instead of the old versioned prefix), and M is `/v0/management/llm-guard/`.
 
-### Аудит v0.1.0
+### v0.1.0 audit
 
-- `plugins/cliproxy/scripts/build.sh ./out.so` теперь записывает результат относительно текущего каталога вызывающего, а не каталога `plugins/cliproxy`. Для прежнего расположения передайте `./plugins/cliproxy/out.so` из корня репозитория. Сборка поддерживает пути checkout с пробелами и запятыми.
-- PL-6: атомарный reconfigure через `guard.Engine.Prepare` и ленивую функцию `Resources.Fingerprinter`. Публикацию политики теперь выполняет `policyctl.Controller` (`SetPublisher`, `PrepareSettings`).
-- Неверный `portal.*` при reconfigure теперь отклоняет весь кандидат до изменения runtime, политики и журнала (`reconfigure_rejected:portal_invalid`); прежний портал остаётся доступным. При первом старте сохраняется `portal_unavailable` без отключения LLM-трафика.
-- Отрицательные `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain` и `history.max_entries_per_scope` теперь дают ошибку конфигурации.
-- Проверьте права `portal.tls_key`: допустимы `0600` и `0640`, запрещены запись группой и любой доступ остальных (`perm & 0o027 != 0`). Для обычного файла при необходимости выполните `chmod 640 <tls_key>` или `chmod 600 <tls_key>`. Для Kubernetes Secret задайте `defaultMode`/`items[].mode` `0400`, `0440`, `0600` или `0640` в манифесте volume (пример выше): стандартный `0644` отвергается, `chmod` внутри read-only mount не подходит. Симлинки TLS-файлов менять не требуется.
+- `plugins/cliproxy/scripts/build.sh ./out.so` now writes the result relative to the caller's current directory, not the `plugins/cliproxy` directory. For the old location, pass `./plugins/cliproxy/out.so` from the repository root. The build supports checkout paths with spaces and commas.
+- PL-6: atomic reconfigure through `guard.Engine.Prepare` and the lazy function `Resources.Fingerprinter`. Policy publication is now done by `policyctl.Controller` (`SetPublisher`, `PrepareSettings`).
+- An invalid `portal.*` on reconfigure now rejects the whole candidate before the runtime, policy, and journal change (`reconfigure_rejected:portal_invalid`); the previous portal stays available. On first start, `portal_unavailable` is kept without disabling LLM traffic.
+- Negative `journal.ttl`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain`, and `history.max_entries_per_scope` now cause a configuration error.
+- Check the permissions of `portal.tls_key`: `0600` and `0640` are allowed; group write and any access by others are forbidden (`perm & 0o027 != 0`). For a regular file, run `chmod 640 <tls_key>` or `chmod 600 <tls_key>` if needed. For a Kubernetes Secret, set `defaultMode`/`items[].mode` to `0400`, `0440`, `0600`, or `0640` in the volume manifest (example above): the standard `0644` is rejected, and `chmod` inside a read-only mount does not work. Symlinks to TLS files do not need to change.
 
-- Каталог `data_dir/keys` с доступом группы или остальных пользователей теперь отвергается: перед обновлением выполните `chmod 700 <data_dir>/keys`. Для `marker.key`, `history-index.key` и `history-epoch-*.key` требуются обычные файлы по 32 байта с правами не шире 0600. Симлинки на каталог и файлы ключей замените настоящими каталогом и файлами, сохранив исходные байты ключей; не генерируйте новые ключи для существующей истории.
+- A `data_dir/keys` directory accessible to the group or other users is now rejected: before updating, run `chmod 700 <data_dir>/keys`. `marker.key`, `history-index.key`, and `history-epoch-*.key` must be regular 32-byte files with permissions no broader than 0600. Replace symlinks to the directory and key files with a real directory and files, keeping the original key bytes; do not generate new keys for existing history.
 
-- Самопроверка на stock CPA проверяет все зарегистрированные маршруты; один конфликт закрывает management- и resource-маршруты M/S с `503`, включая запросы с `X-Management-Key`.
+- The self-check on stock CPA checks all registered routes; a single conflict closes the M/S management and resource routes with `503`, including requests with `X-Management-Key`.
 
-### Рецензия S12 и контур правил
+### S12 review and the rules pipeline
 
-- `audit_required` (тогда `failure.audit_required`, теперь `bootstrap.audit_required`) означает долговечную синхронную запись и требует `journal.store: console`; прежде он лишь ставил событие в очередь. Новые ключи `journal.audit_timeout`, `journal.audit_concurrency`.
-- `plugin.reconfigure` больше не пересоздаёт движок при неизменных ресурсах.
-- Клиенты без API-ключа больше не делят общую историю.
-- Ключи с правами шире 0600 отвергаются.
+- `audit_required` (then `failure.audit_required`, now `bootstrap.audit_required`) means a durable synchronous write and requires `journal.store: console`; previously it only queued the event. New keys: `journal.audit_timeout`, `journal.audit_concurrency`.
+- `plugin.reconfigure` no longer recreates the engine when resources are unchanged.
+- Clients without an API key no longer share a common history.
+- Keys with permissions broader than 0600 are rejected.
 
-### Идентичность credential (S4c)
+### Credential identity (S4c)
 
-- Backend истории — идентичность credential, которую аттестует хост. `history.backend` теперь только откат для стокового CPA; на патченном CPA он используется, лишь пока хост не прислал идентичность.
-- Диалоги, опубликованные раньше под `history.backend`, после перехода на патченный CPA продолжить нельзя: родитель найдётся под ручным Backend, но обслужит его аттестованный credential, и продолжение получит 409. Считайте переход ротацией истории. Новые ответы публикуются под идентичностью credential.
-- Продолжение на другом credential теперь 409 `continuation_credential_mismatch`.
+- The history Backend is the credential identity attested by the host. `history.backend` is now only a fallback for stock CPA; on patched CPA it is used only until the host sends an identity.
+- Conversations published earlier under `history.backend` cannot be continued after switching to patched CPA: the parent is found under the manual Backend, but an attested credential serves it, and the continuation gets 409. Treat the switch as a history rotation. New responses are published under the credential identity.
+- A continuation on a different credential now gets 409 `continuation_credential_mismatch`.
 
-### S12 → после рецензии S9 и S8
+### S12 → after the S9 and S8 reviews
 
-- `failure.observe_best_effort` удалён. Вместо него `observe_strict` (сейчас `bootstrap.observe_strict` и настройка безопасности в портале) с обратным смыслом и обратным значением по умолчанию: observe теперь по умолчанию best-effort (сбой observe-правил фиксируется в Coverage и событии, маскирование остаётся в силе). Кто полагался на строгость по умолчанию, задаёт `observe_strict: true`. Старый ключ отклоняется как ошибка конфигурации (плагин не готов и отказывает), чтобы смена смысла не прошла незаметно: удалите его.
-- Новый `journal.store: console` (по умолчанию `off`) с `journal.dir` и `journal.ttl`.
-- Claude `document` с текстовым источником и `tool_result` больше не дают 422.
+- `failure.observe_best_effort` is removed. It is replaced by `observe_strict` (now `bootstrap.observe_strict` and a security setting in the portal) with the opposite meaning and the opposite default: observe is now best-effort by default (an observe-rule failure is recorded in Coverage and the event, and masking stays in force). If you relied on strict-by-default behavior, set `observe_strict: true`. The old key is rejected as a configuration error (the plugin is not ready and refuses traffic) so that the change of meaning does not go unnoticed: delete it.
+- New `journal.store: console` (default `off`) with `journal.dir` and `journal.ttl`.
+- Claude `document` with a text source and `tool_result` no longer get 422.
 
 ### S7 → S12
 
-- Плагин маскирует (раньше заглушка движка отказывала во всём).
-- Бюджет — `engine.DefaultBudget()` плюс переопределения; EndpointID — реестр движка.
-- История продолжений требует `history.backend`; `history.store: sqlite` — постоянное хранилище.
-- Продовая `.so` собирается только `scripts/build.sh`.
+- The plugin masks (previously the engine stub refused everything).
+- The budget is `engine.DefaultBudget()` plus overrides; EndpointID comes from the engine registry.
+- Continuation history requires `history.backend`; `history.store: sqlite` is the persistent store.
+- The production `.so` is built only with `scripts/build.sh`.
 
-## Портал L, M и S (S13)
+## Portal L, M, and S (S13)
 
-Общий UI доступен через listener L, страницу M на resource routes CPA и iframe S
-с одноразовым билетом. Конфигурация в plugins.configs.llm-guard:
+The shared UI is available through the L listener, the M page on CPA resource
+routes, and the S iframe with a one-time ticket. Configuration in
+plugins.configs.llm-guard:
 
 ```yaml
 journal:
@@ -622,7 +632,7 @@ portal:
   enabled: true
   instance_id: production-a
   management_origin: https://cpa.example.org
-  remember_login: false        # true — включить галочку «Запомнить ключ» по умолчанию в M
+  remember_login: false        # true enables the "Remember key" (Запомнить ключ) checkbox by default in M
   listen: 127.0.0.1:9082
   listener_url: https://console.example.org/console/
   key_env: LLM_GUARD_CONSOLE_KEY
@@ -633,55 +643,62 @@ portal:
   mc_origins: [https://mc.example.org]
 ```
 
-L требует отдельный ключ environment длиной не менее 32 байт даже на loopback.
-URL должен соответствовать TLS; S требует HTTPS и отдельный origin MC. Для M-only
-listen можно опустить. L UI: /console/, API: /api/ (Portal API v2). M открывается через меню
-LLM Guard по точному /v0/resource/plugins/llm-guard/console/index.html; каждый
-ассет зарегистрирован отдельно. Данные идут через /v0/management/llm-guard/… .
-Ключ CPA вводится в M и по умолчанию остаётся только в памяти страницы; при
-отметке «Запомнить ключ» на форме входа (или `portal.remember_login: true` по
-умолчанию) проверенный ключ сохраняется в `localStorage` браузера до нажатия
-«Выйти» или ответа `401`/`403`. Меню LLM Guard · Scoped
-использует marker llmguard.portal_s.v1 и мост S5; старый MC показывает инструкцию
-обновления. Ключ CPA не передаётся iframe. Subject общего администратора CPA —
-cpa-management; список scopes S ограничивает делегирование (по умолчанию read).
+L requires a separate key from the environment, at least 32 bytes long, even on
+loopback. The URL must match TLS; S requires HTTPS and a separate MC origin. For
+M-only, listen can be omitted. L UI: /console/, API: /api/ (Portal API v2). M
+opens through the LLM Guard menu at the exact
+/v0/resource/plugins/llm-guard/console/index.html; each asset is registered
+separately. Data goes through /v0/management/llm-guard/… .
+The CPA key is entered in M and by default stays only in page memory; if you
+check `Запомнить ключ` ("Remember key") on the login form (or set
+`portal.remember_login: true` as the default), the validated key is stored in
+the browser's `localStorage` until you click `Выйти` ("Sign out") or a `401`/`403`
+response arrives. The LLM Guard · Scoped menu uses the marker
+llmguard.portal_s.v1 and the S5 bridge; an old MC shows update instructions. The
+CPA key is not passed to the iframe. The subject of the shared CPA administrator
+is cpa-management; the S scopes list limits delegation (read by default).
 
-Портал обслуживает Portal API v2 поверх control plane плагина
-(`inspector.WithPolicy` с `policyctl.Controller` рабочего runtime): безопасность,
-действия и способы замены групп и правил, конструктор, исключения и rule-sets
-меняют `policy.db` (схема v2) и публикуются в работающие движки (см. «Политика
-и правила»); во встроенном iframe S шапка консоли переходит в компактный
-режим `.embedded` без кнопки «Выйти». Remount не добавляет повторных подписок.
-`guard.Options.Console` позволяет заменить сборку сервисов.
+The portal serves Portal API v2 on top of the plugin's control plane
+(`inspector.WithPolicy` with the `policyctl.Controller` of the working runtime):
+security, group and rule actions and mask modes, the rule builder, exceptions,
+and rule-sets change `policy.db` (schema v2) and are published to the running
+engines (see "Policy and rules"). In the embedded S iframe, the console header
+switches to the compact `.embedded` mode without the `Выйти` (Sign out) button.
+A remount does not add duplicate subscriptions. `guard.Options.Console` lets you
+replace how the services are assembled.
 
-При замене runtime портал прекращает приём, отзывает сессии, дожидается HTTP и
-management-операций, освобождает listener и только затем разрешает rebind. Timeout
-drain запрещает закрытие engine/journal. При включённом портале статус плагина
-переносится на /plugin-status; /status теперь S3 status. /health учитывает портал.
+When the runtime is replaced, the portal stops accepting connections, revokes
+sessions, waits for HTTP and management operations, releases the listener, and
+only then allows a rebind. A drain timeout forbids closing the engine/journal.
+With the portal enabled, the plugin status moves to /plugin-status; /status is
+now the S3 status. /health takes the portal into account.
 
-### Подтверждение регистрации
+### Registration confirmation
 
-Патч CPA S4d вызывает management.registered по capability
-management_registration_results. Плагин хранит наибольшее generation и исход
-каждого маршрута. В /plugin-status доступны portal_registration=host_confirmed,
-portal_generation, portal_routes, portal_fault. Отказ, отсутствие результата
-или несовпадение полного пути закрывает M/S, отзывает S и даёт health 503;
-причина и конфликтующий plugin ID видны в статусе, ошибка записывается в журнал.
+The CPA patch S4d calls management.registered when the capability
+management_registration_results is present. The plugin keeps the highest
+generation and the outcome of each route. /plugin-status exposes
+portal_registration=host_confirmed, portal_generation, portal_routes, and
+portal_fault. A failure, a missing result, or a full-path mismatch closes M/S,
+revokes S, and makes health return 503; the cause and the conflicting plugin ID
+are visible in the status, and the error is logged.
 
-На stock CPA сначала unconfirmed / route_check_pending / health 503. Первый
-management-запрос, аутентифицированный CPA через `Authorization` или
-`X-Management-Key`, запускает самопроверку всех зарегистрированных management-
-и resource-маршрутов, включая содержимое ассетов и `portal-s`, через
-management_origin с общим timeout 15 секунд. Ключ передаётся management-пробам
-в том же заголовке (при наличии обоих приоритет у `Authorization`) и не хранится;
-redirect запрещён, proxy environment
-не используется, TLS проверяется обычным trust store. Probe не выполняет
-пользовательских операций. Успех — self_checked, а не подтверждение хоста;
-конфликт — route_conflict до reconfigure: все management- и resource-маршруты
-M/S отвечают `503` независимо от способа аутентификации, брокер S выключен.
-До первой проверки ресурсы M доступны для ввода ключа, а брокер S выключен;
-management-запрос без обоих заголовков получает `503`. Временные ошибки проб
-допускают повторную проверку с backoff. Будущие изменения таблиц stock CPA эта
-проверка не доказывает, для этого нужен S4d. Management origin должен быть
-доверенным и достижимым из плагина. Для M/S требуется JSON bridge schema >=6;
-при старом ABI доступен L и статус incompatible_plugin_schema.
+On stock CPA, the initial state is unconfirmed / route_check_pending / health
+503. The first management request that CPA authenticates through
+`Authorization` or `X-Management-Key` starts a self-check of all registered
+management and resource routes, including asset contents and `portal-s`,
+through management_origin with a total timeout of 15 seconds. The key is passed
+to the management probes in the same header (if both are present,
+`Authorization` takes precedence) and is not stored; redirects are forbidden,
+proxy environment variables are not used, and TLS is verified against the
+regular trust store. The probe performs no user operations. Success is
+self_checked, not host confirmation; a conflict is route_conflict until
+reconfigure: all M/S management and resource routes return `503` regardless of
+the authentication method, and the S broker is disabled.
+Before the first check, M resources are available for entering the key, and the
+S broker is disabled; a management request without either header gets `503`.
+Transient probe errors allow a retry with backoff. This check does not prove
+future changes to stock CPA route tables; that requires S4d. The management
+origin must be trusted and reachable from the plugin. M/S require JSON bridge
+schema >=6; with an older ABI, L is available and the status is
+incompatible_plugin_schema.

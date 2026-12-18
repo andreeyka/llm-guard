@@ -1,166 +1,177 @@
-# Контракт движка
+# Engine contract
 
-Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Документ описывает
-**текущий** API и обязателен для хостов (прокси, плагин CPA, консоль).
+Module `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. This document
+describes the **current** API and is binding for hosts (the proxy, the CPA
+plugin, and the console).
 
-## Содержание
+## Contents
 
-- [Версии](#версии)
-- [Пакеты](#пакеты)
-- [Жизненный цикл](#жизненный-цикл)
-- [Действия](#действия)
-- [Политика](#политика)
-- [Схема правил v4](#схема-правил-v4)
-- [Аудит каталога](#аудит-каталога)
-- [Бюджет](#бюджет)
-- [Запрос](#запрос)
-- [Ответ и поток](#ответ-и-поток)
-- [Конкурентность и доставка](#конкурентность-и-доставка)
-- [Backend, история, ключи](#backend-история-ключи)
-- [События и захват](#события-и-захват)
+- [Versions](#versions)
+- [Packages](#packages)
+- [Lifecycle](#lifecycle)
+- [Actions](#actions)
+- [Policy](#policy)
+- [Rule schema v4](#rule-schema-v4)
+- [Catalog audit](#catalog-audit)
+- [Budget](#budget)
+- [Request](#request)
+- [Response and stream](#response-and-stream)
+- [Concurrency and delivery](#concurrency-and-delivery)
+- [Backend, history, keys](#backend-history-keys)
+- [Events and capture](#events-and-capture)
 - [Evaluate](#evaluate)
-- [Коды отказа](#коды-отказа)
-- [`engine/rules`: модель правил](#enginerules-модель-правил)
-- [Две ревизии](#две-ревизии)
-- [Проверки](#проверки)
-- [Вне v0](#вне-v0)
+- [Fault codes](#fault-codes)
+- [`engine/rules`: rule model](#enginerules-rule-model)
+- [Two revisions](#two-revisions)
+- [Checks](#checks)
+- [Outside v0](#outside-v0)
 
-## Версии
+## Versions
 
-- **Версия модуля** — тег `engine/vX.Y.Z`. Первый выпуск — `engine/v0.1.0`:
-  поверхность ещё развивается, в v0 возможны ломающие изменения.
-- **Версия схемы событий** — `EventSchema = 1`, поле `Event.Schema`. Это версия
-  формы событий для приёмников, а не модуля: тег v0.x не означает schema 0, и
-  schema 1 не требует модуля v1.
-- **Версия файла правил** — `version: 4` в YAML (`rules.Version`), см.
-  [«Схема правил v4»](#схема-правил-v4). Другие версии не загружаются
-  (`invalid_version`): совместимости с v2/v3 нет.
+- **Module version**: the `engine/vX.Y.Z` tag. The first release is
+  `engine/v0.1.0`: the surface is still evolving, and v0 may contain breaking
+  changes.
+- **Event schema version**: `EventSchema = 1`, the `Event.Schema` field. This
+  versions the event shape for sinks, not the module: a v0.x tag does not mean
+  schema 0, and schema 1 does not require module v1.
+- **Rule file version**: `version: 4` in YAML (`rules.Version`); see
+  ["Rule schema v4"](#rule-schema-v4). Other versions are not loaded
+  (`invalid_version`): there is no compatibility with v2/v3.
 
-## Пакеты
+## Packages
 
-| Пакет | Назначение |
+| Package | Purpose |
 | --- | --- |
-| `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`) |
-| `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v4, словари, наборы данных, маскирование правил, слои, control-снимок `Set` |
-| `engine/internal/…` | ядро (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); из других модулей импортировать нельзя |
+| `engine` | data path: policy, exchange, stream, history, events, Evaluate, endpoint registry, catalog audit (`AuditCatalog`) |
+| `engine/rules` | rule source model for the control plane and tooling: reference catalog, schema v4 YAML model, wordlists, datasets, rule masking, layers, the `Set` control snapshot |
+| `engine/internal/…` | core (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); other modules cannot import it |
 
-Сторонние зависимости — только `gopkg.in/yaml.v3`, `golang.org/x/net`,
-`golang.org/x/text`; cgo нет. `net/http` приходит транзитивно через
-`x/net/publicsuffix`, транспортного поведения у движка нет. Чистоту проверяет
-`scripts/check-engine-module.sh`.
+The only third-party dependencies are `gopkg.in/yaml.v3`, `golang.org/x/net`,
+and `golang.org/x/text`; there is no cgo. `net/http` comes in transitively
+through `x/net/publicsuffix`; the engine has no transport behavior.
+`scripts/check-engine-module.sh` checks this purity.
 
-Детектор, обходчики форматов, маркеры и бюджет доступны только через `engine`.
-Поэтому любой путь к данным проходит лимиты, Coverage и fail-closed.
+The detector, format walkers, markers, and budget are available only through
+`engine`. As a result, every data path goes through the limits, Coverage, and
+fail-closed handling.
 
-## Жизненный цикл
+## Lifecycle
 
 ```text
-Compile(PolicySpec) → *Policy            неизменяемая политика, Revision
-New(Policy, Options, Dependencies)       движок; кеш принадлежит ему
-  Reload(Policy)                         меняет только будущие обмены
+Compile(PolicySpec) → *Policy            immutable policy, Revision
+New(Policy, Options, Dependencies)       engine; it owns the cache
+  Reload(Policy)                         affects only future exchanges
   Status(), Close()
-  Begin(BeginRequest) → Exchange         закрепляет ревизию до чтения тела
-    BindBackend(backend)                 один раз; см. «История»
-    BindAttempt(attempt)                 один раз, до Finish
-    Mask(Document) → RequestResult       ровно один раз
+  Begin(BeginRequest) → Exchange         pins the revision before the body is read
+    BindBackend(backend)                 once; see "History"
+    BindAttempt(attempt)                 once, before Finish
+    Mask(Document) → RequestResult       exactly once
     Verify(Document), Body(), Digest()
-    Restore(ResponseInfo, body)          буферный ответ
+    Restore(ResponseInfo, body)          buffered response
     | StartStream(ResponseInfo) → Stream
         Push(chunk)… Finish(StreamEnd)
-    Finish(Delivery) → Completion        всегда; идемпотентен
-  Evaluate(Policy, EvaluationRequest)    изолированные операции портала
+    Finish(Delivery) → Completion        always; idempotent
+  Evaluate(Policy, EvaluationRequest)    isolated portal operations
 ```
 
-- `Begin` требует доверенные `Scope.Tenant` и `Scope.Client`, `Format`,
-  `Operation` и `EndpointID`. `Document.Format/Operation` в Mask сверяются с
-  Begin (`format_mismatch`, `operation_mismatch`), а `Document.MediaType` задаёт
-  кодировку для форматов с несколькими wire-кодировками (для `otlp-*` —
-  `application/json` или пусто для JSON и `application/x-protobuf` для бинарного
-  OTLP v1 Protobuf; несовместимый `MediaType` даёт `invalid_input`).
-- После Mask вызывается либо `Restore`, либо `StartStream`/`Push`/`Stream.Finish`.
-  Повторный Mask — терминальный `invalid_state`: обмен больше не отдаёт Body и
-  Digest, Verify/Restore/StartStream отказывают, Finish выполняет очистку.
-- `Body()` — независимая копия результата; `Digest()` — SHA-256 тела.
-  `Verify(ctx, Document)` сверяет формат, операцию, `MediaType` и digest (сравнение
-  constant-time). Digest не аутентификация и не заменяет доверенный Scope,
-  привязку Backend и владение исполнителем.
-- `Exchange.Finish` не выдаёт байтов: сообщает доставку, публикует или продлевает
-  историю, выполняет очистку. Незавершённый поток закрывается без вывода и без
-  публикации. После Finish `Body()` возвращает nil.
-- `Close` идемпотентен: останавливает приём, сбрасывает кеш; начатые обмены
-  доживают без кеша. Host-owned зависимости Close не закрывает.
-- `New`/`Reload` отказывают, если зависимости не обслуживают политику: нет
-  `Keys`, `AuditRequired` без `Events`, кеш без положительного TTL.
+- `Begin` requires a trusted `Scope.Tenant` and `Scope.Client`, `Format`,
+  `Operation`, and `EndpointID`. Mask checks `Document.Format/Operation`
+  against Begin (`format_mismatch`, `operation_mismatch`), and
+  `Document.MediaType` selects the encoding for formats with several wire
+  encodings (for `otlp-*`: `application/json` or empty for JSON, and
+  `application/x-protobuf` for binary OTLP v1 Protobuf; an incompatible
+  `MediaType` yields `invalid_input`).
+- After Mask, call either `Restore` or `StartStream`/`Push`/`Stream.Finish`.
+  A second Mask is a terminal `invalid_state`: the exchange no longer returns
+  Body and Digest, Verify/Restore/StartStream refuse, and Finish performs
+  cleanup.
+- `Body()` is an independent copy of the result; `Digest()` is the SHA-256 of
+  the body. `Verify(ctx, Document)` checks the format, operation, `MediaType`,
+  and digest (constant-time comparison). The digest is not authentication and
+  does not replace a trusted Scope, Backend binding, or executor ownership.
+- `Exchange.Finish` emits no bytes: it reports delivery, publishes or renews
+  history, and performs cleanup. An unfinished stream is closed with no output
+  and no publication. After Finish, `Body()` returns nil.
+- `Close` is idempotent: it stops accepting work and drops the cache;
+  exchanges already started run to completion without the cache. Close does
+  not close host-owned dependencies.
+- `New`/`Reload` refuse if the dependencies cannot serve the policy: no
+  `Keys`, `AuditRequired` without `Events`, or a cache without a positive TTL.
 
-## Действия
+## Actions
 
-Нулевые значения безопасны. Неизвестные действия хост обязан трактовать как отказ.
+Zero values are safe. The host must treat unknown actions as a refusal.
 
-| Направление | Действие | Правило |
+| Direction | Action | Rule |
 | --- | --- | --- |
-| Запрос | `Reject` = 0 | не отправлять байты |
-| Запрос | `ForwardProtected` | Coverage.Complete, nil Fault; отправить ровно `Body` (если активны только observe-правила — тело не меняется, `FieldsProtected` = 0) |
-| Ответ | `Abort` = 0 | не отдавать байты, завершить транспорт |
-| Ответ | `Deliver` | отдать результат; Fault nil |
-| Поток | `Hold` | пустой вывод, ждать следующий chunk |
-| Ответ/поток | `PassUpstream` | отдать ровно возвращённые байты апстрима; `Partial` = true; Fault может быть диагностическим |
+| Request | `Reject` = 0 | do not send any bytes |
+| Request | `ForwardProtected` | Coverage.Complete, nil Fault; send exactly `Body` (if only observe rules are active, the body is unchanged and `FieldsProtected` = 0) |
+| Response | `Abort` = 0 | emit no bytes, terminate the transport |
+| Response | `Deliver` | emit the result; Fault is nil |
+| Stream | `Hold` | empty output, wait for the next chunk |
+| Response/stream | `PassUpstream` | emit exactly the returned upstream bytes; `Partial` = true; Fault may be diagnostic |
 
-`ForwardUnprotected` в движке нет: при любой ошибке запроса остаётся `Reject`.
+The engine has no `ForwardUnprotected`: any request error leaves `Reject`.
 
-## Политика
+## Policy
 
-`PolicySpec` копируется и проверяется `Compile`:
+`Compile` copies and validates `PolicySpec`:
 
-| Поле | Смысл |
+| Field | Meaning |
 | --- | --- |
-| `RevisionSalt []byte` | необязательная соль экземпляра, только для хеша Revision; nil и пустой срез сохраняют прежнюю ревизию байт в байт |
-| `Layers []Layer` | YAML-слои поверх базового каталога `Builtins`, в порядке применения; `Layer.Name` обязателен (это File в диагностике) |
-| `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог, в том числе пустой (`fstest.MapFS{}`): тогда все правила приходят слоями rule-sets и консоли, правило-заглушка не нужно |
-| `IgnoreExceptions bool` | true — компиляция без исключений каталога для превью без права видеть исключения; false сохраняет прежнее поведение |
-| `Failure` | `ObserveStrict` (по умолчанию observe best-effort), `AuditRequired` |
-| `Budget` | см. «Бюджет»; нулевые и неполные бюджеты отклоняются |
-| `Capture` | см. «События и захват» |
-| `ProviderCredentials` | `allow` (пусто) или `block`; см. «Запрос» |
+| `RevisionSalt []byte` | optional per-instance salt, used only for the Revision hash; nil and an empty slice keep the previous revision byte for byte |
+| `Layers []Layer` | YAML layers on top of the `Builtins` base catalog, in application order; `Layer.Name` is required (it is the File in diagnostics) |
+| `Builtins fs.FS` | base catalog under the layers. nil means the module's reference catalog (`rules.FS`); a custom fs.FS is an isolated catalog, including an empty one (`fstest.MapFS{}`): then all rules come from rule-set and console layers, and no placeholder rule is needed |
+| `IgnoreExceptions bool` | true compiles without catalog exceptions, for previews by users not allowed to see exceptions; false keeps the previous behavior |
+| `Failure` | `ObserveStrict` (default: observe is best-effort), `AuditRequired` |
+| `Budget` | see "Budget"; zero and incomplete budgets are rejected |
+| `Capture` | see "Events and capture" |
+| `ProviderCredentials` | `allow` (empty) or `block`; see "Request" |
 
-Compile никогда не читает рабочий каталог и не скачивает правила: загрузку,
-проверку подписи и кеш rule-sets выполняет хост (`console/ruleset`), а движок
-получает готовые YAML-слои. Имя `rules.ConsoleFile` зарезервировано: слой с
-этим именем допустим только последним в `Layers` (иначе `invalid_policy`);
-`policyctl` его не использует, его слой правил консоли — `console-custom.yaml`.
-Проверка примеров
-при `Compile(ctx, spec)` учитывает отмену и дедлайн контекста перед каждым
-правилом и примером; отмена возвращает код контекста, а не `invalid_policy`.
-`Policy.Revision()` — SHA-256 правил по порядку, исключений и **всех** настроек
-политики (`IgnoreExceptions`, `Failure`, `Budget`, `Capture`, `ProviderCredentials`) и наборов данных, с добавлением непустой RevisionSalt. Это
-ревизия политики данных. Версия документа политики консоли — целое число
-`policy.db`, см. «Две ревизии». `Policy.Costs()` — выборочная
-стоимость правил этой политики (`RuleCosts`: только ID правил и измерения).
+Compile never reads the working directory and never downloads rules: the host
+(`console/ruleset`) handles download, signature verification, and the rule-set
+cache, and the engine receives ready YAML layers. The name `rules.ConsoleFile`
+is reserved: a layer with this name is allowed only as the last entry in
+`Layers` (otherwise `invalid_policy`); `policyctl` does not use it, and its
+console rule layer is `console-custom.yaml`. Example checks during
+`Compile(ctx, spec)` honor context cancellation and deadline before each rule
+and example; cancellation returns the context code, not `invalid_policy`.
+`Policy.Revision()` is the SHA-256 of the rules in order, the exceptions,
+**all** policy settings (`IgnoreExceptions`, `Failure`, `Budget`, `Capture`,
+`ProviderCredentials`), and the datasets, with a non-empty RevisionSalt
+appended. This is the data policy revision. The version of the console policy
+document is the `policy.db` integer; see "Two revisions". `Policy.Costs()` is
+the sampled rule cost of this policy (`RuleCosts`: rule IDs and measurements
+only).
 
-`RevisionSalt` добавляется в Bound только при ненулевой длине. Соль не хранится
-в Policy, не возвращается в событиях/диагностике и не влияет на маскирование,
-исключения или Evaluate. Хост отвечает за её случайность, секретность и
-стабильное хранение; без соли ревизия может служить оракулом перебора скрытого
-содержимого. Изменение соли меняет ревизию, но не поведение политики.
-Непустая соль задаёт формат `s1-<sha256>`: префикс позволяет хостам отличать
-солёные ревизии от старых. Пустая соль сохраняет формат без префикса.
+`RevisionSalt` is added to Bound only when its length is non-zero. The salt is
+not stored in Policy, is not returned in events or diagnostics, and does not
+affect masking, exceptions, or Evaluate. The host is responsible for the
+salt's randomness, secrecy, and stable storage; without a salt, the revision
+can serve as an oracle for brute-forcing hidden content. Changing the salt
+changes the revision but not the policy behavior. A non-empty salt sets the
+`s1-<sha256>` format: the prefix lets hosts tell salted revisions from old
+ones. An empty salt keeps the unprefixed format.
 
-`IgnoreExceptions=true` удаляет исключения всех слоёв (rule-sets и слой
-консоли) после загрузки, до проверки примеров и
-построения детектора. Это распространяется и на `EvaluateEditor`; ревизия
-отличается даже при пустом списке исключений. Ошибки разбора слоёв по-прежнему
-возвращаются из `Compile`.
+`IgnoreExceptions=true` removes exceptions from all layers (rule-sets and the
+console layer) after loading, before example checks and detector
+construction. This also applies to `EvaluateEditor`; the revision differs even
+when the exception list is empty. Layer parse errors are still returned from
+`Compile`.
 
-Observe-правила по умолчанию best-effort: сбой observe-прохода (бюджет, ошибка)
-не отменяет готового маскирования, запрос проходит с `Coverage.ObserveSkipped=1`
-и `Coverage.Reason="observe_skipped: <код>"`. `ObserveStrict=true` отклоняет такой
-запрос (`observe_failed`). Отмена контекста запроса отклоняет всегда.
+Observe rules are best-effort by default: a failed observe pass (budget,
+error) does not cancel completed masking, and the request proceeds with
+`Coverage.ObserveSkipped=1` and `Coverage.Reason="observe_skipped: <code>"`.
+`ObserveStrict=true` rejects such a request (`observe_failed`). Cancellation of
+the request context always rejects.
 
-## Схема правил v4
+## Rule schema v4
 
-Файл правил (`rules.Document`) — `version`, необязательные `wordlists`,
-`datasets` и `rules`. Слой rule-set (YAML-набор, рендер `console/ruleset.ToEngineLayerYAML`) и
-слой консоли — такие же документы `version: 4`; слой проекта и слой консоли
-могут ещё содержать `groups` (ниже).
+A rule file (`rules.Document`) consists of `version` and the optional
+`wordlists`, `datasets`, and `rules`. A rule-set layer (a YAML set, rendered by
+`console/ruleset.ToEngineLayerYAML`) and the console layer are documents of the
+same `version: 4` kind; the project layer and the console layer can also
+contain `groups` (see below).
 
 ```yaml
 version: 4
@@ -168,128 +179,130 @@ wordlists:
   test_hosts: [localhost, example.invalid]
 datasets:
   towns:
-    arity: 6                      # форм у каждой записи: 1 — неизменяемый пул
+    arity: 6                      # forms per entry: 1 means an immutable pool
     templates: {f_a: [а, ы, е, у, ой, е], m_0: ['', а, у, '', ом, е]}
     entries:
       - {stem: Москв, template: f_a}
       - {template: m_0, stems: [Омск, Томск]}
       - {forms: [Нижний Новгород, Нижнего Новгорода, Нижнему Новгороду, Нижний Новгород, Нижним Новгородом, Нижнем Новгороде]}
-      - {forms: [Сочи]}           # одна форма — для всех позиций
-    guess: [m_0]                  # шаблоны для значения не из таблицы, по окончанию
-    slot_hints: {из: 1, в: 5}     # слово перед значением выбирает позицию среди равных форм
+      - {forms: [Сочи]}           # a single form is used for every position
+    guess: [m_0]                  # templates for a value not in the table, by ending
+    slot_hints: {из: 1, в: 5}     # the word before the value picks the position among equal forms
 rules:
   - id: acme_api_key
-    title: Ключ API Acme
-    group: cloud-ai-keys          # семейство правил; консоль переключает его целиком
+    title: Acme API key
+    group: cloud-ai-keys          # rule family; the console toggles it as a whole
     category: SECRETS
     action: enforce
-    tier: vendor                  # structured | vendor | contextual | generic; пусто — выводится
-    priority: 10                  # -1000…1000, решает внутри уровня
-    merge: none                   # auto (пусто) | none
+    tier: vendor                  # structured | vendor | contextual | generic; empty means inferred
+    priority: 10                  # -1000…1000, breaks ties within a tier
+    merge: none                   # auto (empty) | none
     pattern: 'acme_[A-Za-z0-9]{32}'
     boundary: word
-    allowlist: [$test_hosts]      # ссылка на словарь
+    allowlist: [$test_hosts]      # wordlist reference
     layout: {value: $match, parts: [{hide: {capture: $value, type: secret}}]}
-    mask: {mode: redact}          # token (пусто) | alias | redact
+    mask: {mode: redact}          # token (empty) | alias | redact
     examples: {match: ['key=acme_0123456789abcdef0123456789abcdef'], skip: ['acme_short']}
   - id: town
     category: PII
     action: enforce
-    lexicon: towns                # вместо pattern: все формы набора без учёта регистра
+    lexicon: towns                # instead of pattern: all forms of the dataset, case-insensitive
     boundary: identifier
     layout: {value: $match, parts: [{hide: {capture: $value, type: city}}]}
     mask: {mode: alias, pool: town_aliases}
 ```
 
-| Поле | Смысл |
+| Field | Meaning |
 | --- | --- |
-| `group` | семейство правил (`[a-z0-9_-]`), например `cloud-ai-keys`. Rule-set описывает группы в `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); консоль показывает каталог по группам и меняет действие и режим маскирования группы одним переключателем |
-| `tier` | грубый класс приоритета при перекрытии: `structured` (400) > `vendor` (300) > `contextual` (200) > `generic` (100). Пустой уровень выводится из формы правила (`Rule.EffectiveTier`): `layout.format` или `field` — `structured`; `specificity: explicit-context` или `keywords` — `contextual`; иначе `vendor` |
-| `priority` | целое от `rules.MinPriority` (−1000) до `rules.MaxPriority` (1000), по умолчанию 0; решает внутри одного уровня, больше — сильнее |
-| `merge` | `auto` (пусто — то же): перекрывающиеся находки объединяются в один span, если оба правила это разрешают и совпадают уровень, категория и тип сущности. `none`: никогда не объединять, находка старшего правила сохраняет точный span |
-| `wordlists` | именованные списки слов документа (`name: [слова]`, имя `[a-z0-9_-]{1,64}`). Правило ссылается на список записью `$name` в `context_dampeners`, `negative_keywords`, `banlist`, `stopwords` и `allowlist`; при загрузке ссылка заменяется словами (`rules.ExpandWordlists`). Список не может ссылаться на другой список; ссылка на неизвестный список — `unknown_wordlist`. Поздний слой может добавить списки или переопределить список: все правила любого слоя, которые на него ссылаются, читают новые слова |
-| `datasets` | именованные таблицы записей по `arity` форм (`rules.Dataset`). Запись — `stem` + `template`, `stems` + `template` (каждая основа — своя запись) или явные `forms`. Шаблоны разворачиваются один раз при загрузке YAML; движок не знает грамматики. `guess` — шаблоны для значения не из таблицы, `slot_hints` — слово перед значением выбирает позицию среди равных форм, `case_variants` и `translit` — у пула: регистрировать варианты регистра и писать замену латиницей для латинского исходника. Ошибка — `invalid_dataset`, ссылка на неизвестный набор — `unknown_dataset`. Поздний слой переопределяет набор целиком |
-| `lexicon` | вместо `pattern`: правило ищет все формы набора автоматом Ахо–Корасик без учёта регистра, самую длинную слева, в пределах `boundary`. Находка несёт запись и позицию формы (`Lexeme`), маскирование их не ищет повторно. Нельзя вместе с `flags`, `context`, `field`, `layout.format` и `opaque_tokens` |
-| `not_preceded_by` | регулярное выражение: совпадение отбрасывается, если выражение совпадает с текстом своей строки прямо перед ним (не дальше 256 байт), например присваивание пароля перед значением |
-| `mask` | как правило заменяет найденное (`rules.MaskSpec`). `mode`: `token` (по умолчанию) — обратимый маркер `[dlp:…]`; `alias` — обратимое правдоподобное значение того же вида; `redact` — необратимое имя типа (`[SECRET]`, нули для структуры), пара не сохраняется. Источник псевдонима: `pool: <набор>` (запись пула той же формы, что исходник; `source: <набор>` — где искать формы значения, найденного не через `lexicon`) или `generator: <id>` с `params` (реестр: `username`, `domain`, `email`, `ipv4`, `ipv6`, `uri`, `phone`, `timezone`, `coordinates`, `bbox`; параметр `domain_suffix` у `domain`, `email`, `uri`). `types: {<тип>: {generator\|pool…}}` задаёт источник по типу для правил с несколькими компонентами. `mode: alias` без источника — `invalid_mask`; структуру (`field.structure`) нельзя маскировать маркером. Источник без `mode: alias` лишь разрешает псевдоним — консоль включает его |
-| `groups` (слой) | `- {id, action?, mask_mode?, expires?}` — действие и/или режим маскирования всех правил группы. Запись правила того же слоя с `action`/`mask`/`mask_mode` сильнее группы; `mask_mode: alias` достаётся только правилам с источником псевдонима. `expires` — только в слое консоли (`Catalog.GroupExpires`), с `action` только `disabled`/`observe` |
-| `mask_mode` (запись слоя) | `- {id, override: true, mask_mode: token\|alias\|redact, expires?}` меняет только режим, сохраняя источники. `rules.Set.ConfiguredMask` хранит режим под слоем консоли для правил, чей режим консоль изменила (правилом или группой), как `Configured` для действий |
+| `group` | rule family (`[a-z0-9_-]`), e.g. `cloud-ai-keys`. A rule-set describes groups in `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); the console shows the catalog by group and changes a group's action and mask mode with a single toggle |
+| `tier` | coarse priority class for overlaps: `structured` (400) > `vendor` (300) > `contextual` (200) > `generic` (100). An empty tier is inferred from the rule's shape (`Rule.EffectiveTier`): `layout.format` or `field` gives `structured`; `specificity: explicit-context` or `keywords` gives `contextual`; otherwise `vendor` |
+| `priority` | integer from `rules.MinPriority` (−1000) to `rules.MaxPriority` (1000), default 0; breaks ties within one tier, higher wins |
+| `merge` | `auto` (empty means the same): overlapping findings merge into one span if both rules allow it and their tier, category, and entity type match. `none`: never merge; the winning rule's finding keeps its exact span |
+| `wordlists` | named word lists of the document (`name: [words]`, name `[a-z0-9_-]{1,64}`). A rule references a list with `$name` in `context_dampeners`, `negative_keywords`, `banlist`, `stopwords`, and `allowlist`; on load the reference is replaced with the words (`rules.ExpandWordlists`). A list cannot reference another list; a reference to an unknown list is `unknown_wordlist`. A later layer can add lists or override a list: every rule in any layer that references it reads the new words |
+| `datasets` | named tables of entries with `arity` forms each (`rules.Dataset`). An entry is `stem` + `template`, `stems` + `template` (each stem is its own entry), or explicit `forms`. Templates are expanded once when the YAML loads; the engine knows no grammar. `guess` lists templates for a value not in the table; in `slot_hints`, the word before the value picks the position among equal forms; `case_variants` and `translit` belong to a pool: register case variants and write the replacement in Latin script for a Latin-script source. An error is `invalid_dataset`; a reference to an unknown dataset is `unknown_dataset`. A later layer overrides a dataset as a whole |
+| `lexicon` | instead of `pattern`: the rule finds all forms of the dataset with a case-insensitive Aho–Corasick automaton, leftmost-longest, within `boundary`. The finding carries the entry and the form position (`Lexeme`); masking does not look them up again. Cannot be combined with `flags`, `context`, `field`, `layout.format`, or `opaque_tokens` |
+| `not_preceded_by` | regular expression: a match is discarded if the expression matches the text of its line immediately before it (no more than 256 bytes back), e.g. a password assignment before the value |
+| `mask` | how the rule replaces what it finds (`rules.MaskSpec`). `mode`: `token` (default) is a reversible `[dlp:…]` marker; `alias` is a reversible plausible value of the same kind; `redact` is an irreversible type name (`[SECRET]`, zeros for a structure), and no pair is stored. Alias source: `pool: <dataset>` (a pool entry of the same form as the source; `source: <dataset>` says where to look up the forms of a value not found through `lexicon`) or `generator: <id>` with `params` (registry: `username`, `domain`, `email`, `ipv4`, `ipv6`, `uri`, `phone`, `timezone`, `coordinates`, `bbox`; the `domain_suffix` parameter applies to `domain`, `email`, and `uri`). `types: {<type>: {generator\|pool…}}` sets a per-type source for rules with several components. `mode: alias` without a source is `invalid_mask`; a structure (`field.structure`) cannot be masked with a marker. A source without `mode: alias` only allows an alias; the console turns it on |
+| `groups` (layer) | `- {id, action?, mask_mode?, expires?}` sets the action and/or mask mode of all rules in the group. A rule entry in the same layer with `action`/`mask`/`mask_mode` takes precedence over the group; `mask_mode: alias` applies only to rules with an alias source. `expires` is allowed only in the console layer (`Catalog.GroupExpires`), and only with `action` `disabled`/`observe` |
+| `mask_mode` (layer entry) | `- {id, override: true, mask_mode: token\|alias\|redact, expires?}` changes only the mode and keeps the sources. `rules.Set.ConfiguredMask` stores the mode below the console layer for rules whose mode the console changed (by rule or by group), like `Configured` does for actions |
 
-Остальные поля правила (`scope`, `field`, `pattern`, `flags`, `boundary`,
+The other rule fields (`scope`, `field`, `pattern`, `flags`, `boundary`,
 `layout`, `context`, `specificity`, `keywords`, `min_length`, `min_entropy`,
-`max_input_runes`, `checks`, `examples`, `title`, `description`, `tags`) не
-изменились; их описание — [configuration, «Схема правил v4»](../configuration.md#схема-правил-v4).
-Неизвестные поля правила, в том числе прежний `origin`, отклоняются.
+`max_input_runes`, `checks`, `examples`, `title`, `description`, `tags`) are
+unchanged; see [configuration, "Rule schema v4"](../configuration.md#rule-schema-v4).
+Unknown rule fields, including the former `origin`, are rejected.
 
-**Разрешение перекрытий детерминировано** и не зависит ни от порядка правил в
-YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`). Кандидаты
-упорядочены строго и полностью:
+**Overlap resolution is deterministic** and depends neither on rule order in
+the YAML nor on layer order (`engine/internal/detect/resolve.go`). Candidates
+have a strict total order:
 
-1. выше ранг уровня (`tier`);
-2. выше `priority`;
-3. `SECRETS` раньше `PII`;
-4. длиннее span;
-5. меньше ID правила (затем начало span и тип).
+1. higher tier rank (`tier`);
+2. higher `priority`;
+3. `SECRETS` before `PII`;
+4. longer span;
+5. smaller rule ID (then span start and type).
 
-На одинаковом span в пределах одного уровня и приоритета побеждает правило с
-явным контекстом (`specificity: explicit-context`). Перекрывающиеся находки
-объединяются по правилу `merge` (выше). Два правила с одинаковым ID в разных
-слоях — `duplicate_rule`, кроме патча `override: true` формата прежних
-слоёв.
+On an identical span within the same tier and priority, the rule with explicit
+context (`specificity: explicit-context`) wins. Overlapping findings merge
+according to `merge` (above). Two rules with the same ID in different layers
+are a `duplicate_rule`, except for an `override: true` patch in the format of
+earlier layers.
 
-## Аудит каталога
+## Catalog audit
 
 `engine.AuditCatalog(ctx, *Policy, AuditOptions) (AuditReport, error)`
-исследует, как правила скомпилированной политики взаимодействуют: каждое
-правило прогоняется отдельно и в составе полного каталога на своих примерах,
-встроенном корпусе проб и `AuditOptions.ExtraProbes` — никогда не на трафике.
+examines how the rules of a compiled policy interact: each rule runs alone and
+as part of the full catalog on its own examples, the built-in probe corpus, and
+`AuditOptions.ExtraProbes`, never on traffic.
 
-| `AuditOptions` | Смысл |
+| `AuditOptions` | Meaning |
 | --- | --- |
-| `IncludeDisabled` | проверять выключенные правила как включённые: какие конфликты они принесут |
-| `ExtraProbes []string` | дополнительные тексты к корпусу проб |
-| `RunCostBench` | замерить стоимость каждого правила на синтетическом тексте (`Costs`: `ns`, `ns_per_kib`, `candidates`) |
+| `IncludeDisabled` | check disabled rules as if enabled, to see which conflicts they would introduce |
+| `ExtraProbes []string` | additional texts for the probe corpus |
+| `RunCostBench` | measure the cost of each rule on synthetic text (`Costs`: `ns`, `ns_per_kib`, `candidates`) |
 
-`AuditReport` содержит счётчики правил по действиям, `dead_rules` (правило не
-компилируется, не выигрывает ни одного своего примера или все его значения
-перекрыты), `shadowed` (значения, которые правило находит само, но отдаёт
-другому; `same_type`, `same_category`, `observe`), `conflicts` с видами
-`type_mismatch`, `category_mismatch`, `partial_overlap`, `duplicate_pattern`,
-`example_failures` (пример не выполняется в полном каталоге),
-`missing_metadata`, `fallbacks` и `summary{critical_count, warning_count, fallback_count}`. Критичны мёртвые
-правила, падающие примеры и `duplicate_pattern` с полностью одинаковой
-детекцией; остальное — предупреждения. Ожидаемый откат по уровням — значение,
-которое правило отдаёт правилу той же категории и более высокого уровня
-(например `generic_api_key` — правилу поставщика), — не предупреждение: оно
-идёт в `fallbacks` и `fallback_count`, а правило, проигрывающее только так, не
-считается мёртвым. `AuditReport.Summarize()` пересчитывает `summary` по
-спискам — хост вызывает её, если отфильтровал отчёт. `AuditReport.HasCritical()` — есть ли
-критичная проблема.
+`AuditReport` contains rule counts by action, `dead_rules` (the rule does not
+compile, wins none of its own examples, or all of its values are overlapped),
+`shadowed` (values the rule finds on its own but yields to another rule;
+`same_type`, `same_category`, `observe`), `conflicts` of kinds
+`type_mismatch`, `category_mismatch`, `partial_overlap`, and
+`duplicate_pattern`, `example_failures` (the example fails in the full
+catalog), `missing_metadata`, `fallbacks`, and
+`summary{critical_count, warning_count, fallback_count}`. Dead rules, failing
+examples, and `duplicate_pattern` with fully identical detection are critical;
+everything else is a warning. An expected tier fallback (a value the rule
+yields to a rule of the same category and a higher tier, e.g.
+`generic_api_key` yielding to a vendor rule) is not a warning: it goes to
+`fallbacks` and `fallback_count`, and a rule that loses only this way is not
+counted as dead. `AuditReport.Summarize()` recomputes `summary` from the lists;
+the host calls it after filtering the report. `AuditReport.HasCritical()`
+reports whether there is a critical problem.
 
-Пользователи: `llm-guard rules audit` (`-strict` — код выхода 1 при критичной
-проблеме), операция консоли `rules.health` (`GET rules/health`) и предпросмотр
-обновления rule-set (`rulesets.preview`), который аудирует каталог с
-обновлением до его применения.
+Users: `llm-guard rules audit` (`-strict` exits with code 1 on a critical
+problem), the console operation `rules.health` (`GET rules/health`), and the
+rule-set update preview (`rulesets.preview`), which audits the catalog with
+the update before it is applied.
 
-## Бюджет
+## Budget
 
-Учёт один: measured с быстрым matcher. Масштабируются только `Candidates` и
-`ScanBytes`: `min(HardCap, Base + PerKiB·ceil(decodedBytes/1024))`, арифметика с
-насыщением. Остальные лимиты абсолютные и положительные. `ScanBytes` включает
-работу verifier, отдельного VerificationBytes нет. Лимиты действуют на весь
-запрос, а не на поле. `MaxBodyBytes` проверяется до захвата и разбора тела:
-при `body_limit` событие содержит только размер, без тела. Этот отказ имеет
-приоритет перед несовпадением формата или операции. Отмена и терминальное
-состояние проверяются ещё раньше и не захватывают тело.
+There is one accounting mode: measured, with a fast matcher. Only `Candidates`
+and `ScanBytes` scale: `min(HardCap, Base + PerKiB·ceil(decodedBytes/1024))`,
+with saturating arithmetic. The other limits are absolute and positive.
+`ScanBytes` includes verifier work; there is no separate VerificationBytes.
+Limits apply to the whole request, not to a field. `MaxBodyBytes` is checked
+before the body is captured and parsed: on `body_limit` the event contains only
+the size, without the body. This refusal takes precedence over a format or
+operation mismatch. Cancellation and terminal state are checked even earlier
+and do not capture the body.
 
-`engine.DefaultBudget()` — единственный источник значений по умолчанию. Хост
-начинает с него и переопределяет поля. Правила «ноль = по умолчанию» нет:
-Compile отклоняет нулевой лимит, поэтому конфигурация без бюджета остаётся
-fail-closed. Таблицу ниже сверяет с `DefaultBudget()` тест
-`TestContractDefaultBudget` (engine/contract_test.go):
+`engine.DefaultBudget()` is the only source of default values. The host starts
+from it and overrides fields. There is no "zero means default" rule: Compile
+rejects a zero limit, so a configuration without a budget stays fail-closed.
+The `TestContractDefaultBudget` test (engine/contract_test.go) checks the table
+below against `DefaultBudget()`:
 
 <!-- defaults:begin -->
-| Поле | Значение по умолчанию |
+| Field | Default value |
 | --- | --- |
 | ScanBytes | base 4 MiB, per_kib 64 KiB, hard_cap 256 MiB |
 | Candidates | base 8192, per_kib 256, hard_cap 512 Ki |
@@ -306,619 +319,657 @@ fail-closed. Таблицу ниже сверяет с `DefaultBudget()` тес�
 | StreamIdleTimeout | 0 |
 <!-- defaults:end -->
 
-Ki/KiB/MiB — степени 1024. Ноль у таймаутов — дедлайн не добавляется.
-`InputMarkers` — маркеры во входе, не токены модели; `OutputBytes` — пиковый
-размер вывода. Абсолютные лимиты — независимые потолки работы, а не обещание,
-что любое тело меньше `MaxBodyBytes` уложится во все счётчики. Попадание кеша
-списывает фактическую работу хеширования и вывода и воспроизводимые логические
-расходы, но не несостоявшийся физический скан.
+Ki/KiB/MiB are powers of 1024. A zero timeout adds no deadline.
+`InputMarkers` counts markers in the input, not model tokens; `OutputBytes` is
+the peak output size. Absolute limits are independent ceilings on work, not a
+promise that any body smaller than `MaxBodyBytes` fits within every counter. A
+cache hit charges the actual hashing and output work and the reproducible
+logical costs, but not the physical scan that did not happen.
 
-Context-дедлайны кооперативны: regexp посреди вызова не прерывается.
-`MaskTimeout` покрывает весь вызов Mask, включая fingerprint-callback, захват и
-событие; отменённый или истёкший контекст после callback даёт Reject
-(`canceled`/`deadline_exceeded`), даже если маскирование успело завершиться.
+Context deadlines are cooperative: a regexp is not interrupted mid-call.
+`MaskTimeout` covers the whole Mask call, including the fingerprint callback,
+capture, and the event; a canceled or expired context after the callback
+yields Reject (`canceled`/`deadline_exceeded`), even if masking had already
+finished.
 
-## Запрос
+## Request
 
-### Операции и эндпоинты
+### Operations and endpoints
 
 `Operation`: `generate`, `count_tokens`, `complete`, `embed`, `store`
-(`Operation.Valid`). Маскирование у всех операций одинаковое — по реестру
-формата. Восстанавливается только `generate`; ответы остальных доставляются как
-есть, проверка восстановимости потока (`unsupported_stream`) — тоже только для
-`generate`.
+(`Operation.Valid`). Masking is the same for all operations and follows the
+format registry. Only `generate` is restored; responses to the other operations
+are delivered as is, and the stream restorability check
+(`unsupported_stream`) also applies only to `generate`.
 
-`EndpointID` — имя в **том же пространстве имён, что `scope.endpoints`
-YAML-правил**: 1–128 байт печатного ASCII без пробелов и `*`, иначе отказ в Begin
-и Evaluate. Движок использует его как контекст поля для правил со scope и для
-изоляции кеша; маршрутизации не делает и из payload его не читает.
+`EndpointID` is a name in **the same namespace as `scope.endpoints` in YAML
+rules**: 1–128 bytes of printable ASCII without spaces or `*`; otherwise Begin
+and Evaluate refuse. The engine uses it as field context for rules with a
+scope and for cache isolation; it does no routing and never reads the ID from
+the payload.
 
-- Хост со своей таблицей маршрутов (прокси, `endpoints`) передаёт ID записи
-  таблицы, а для принятых запросов вне таблицы — `engine.CompatibleEndpoint`
-  (`compatible`).
-- Хост без таблицы (плагин CPA) берёт ID из реестра `engine.Endpoints()` /
-  `engine.DefaultEndpoint(format, operation, streaming)`:
+- A host with its own route table (the proxy, `endpoints`) passes the ID of the
+  table entry, and `engine.CompatibleEndpoint` (`compatible`) for accepted
+  requests outside the table.
+- A host without a table (the CPA plugin) takes the ID from the
+  `engine.Endpoints()` / `engine.DefaultEndpoint(format, operation, streaming)`
+  registry:
 
 | Format | Operation | Streaming | EndpointID |
 | --- | --- | --- | --- |
-| openai-chat | generate | любой | `openai-chat` |
-| openai-responses | generate | любой | `openai-responses` |
-| claude | generate | любой | `anthropic-messages` |
-| gemini | generate | нет / да | `gemini-generate` / `gemini-stream` |
-| любой | другая операция | — | `compatible` |
+| openai-chat | generate | any | `openai-chat` |
+| openai-responses | generate | any | `openai-responses` |
+| claude | generate | any | `anthropic-messages` |
+| gemini | generate | no / yes | `gemini-generate` / `gemini-stream` |
+| any | other operation | — | `compatible` |
 
-ID реестра совпадают со встроенной таблицей прокси, поэтому
-`scope.endpoints: [anthropic-messages]` выбирает один и тот же трафик в прокси и
-в CPA.
+Registry IDs match the proxy's built-in table, so
+`scope.endpoints: [anthropic-messages]` selects the same traffic in the proxy
+and in CPA.
 
-### Реестр форматов и Coverage
+### Format registry and Coverage
 
-Четыре модельных формата описаны закрытыми формами (`shape`) в
-`engine/internal/protocol/registry.go`, общими для HTTP и WebSocket. Пятый
-формат — `json` (`engine.JSON`): произвольный JSON-объект или JSON-массив без
-протокола модели (телеметрия, облачные задачи); правила читают каждое строковое
-значение на любой глубине (ключи не читаются), примитивы в корне отклоняются, а
-операции с восстановлением (`generate`, `complete`) запрещены. Форматы
-`otlp-logs` (`engine.OTLPLogs`), `otlp-metrics` (`engine.OTLPMetrics`) и
-`otlp-traces` (`engine.OTLPTraces`) описывают экспорт OpenTelemetry v1 без
-восстановления (`store`) и принимают либо JSON-объект (`application/json`),
-либо бинарный OTLP v1 Protobuf (`Document.MediaType: "application/x-protobuf"`).
-Обходчик Protobuf реализован без сторонних зависимостей, формирует канонические
-`protojson`-пути (совпадающие с OTLP JSON для `scope.paths`), ограничивает
-вложенность (`64`), сохраняет неизвестные скалярные поля (wire types `0`, `1`,
-`5`) и действует fail-closed: неизвестные length-delimited поля (wire type `2`),
-непустой `AnyValue.bytes_value` и находки в неизменяемых строках (`KeyValue.key`,
-`schema_url`, `EntityRef`) отклоняются с `unsupported_input`, а битый wire
-format, невалидный UTF-8, неподдерживаемые wire types (`3`, `4`, `6`, `7`) и
-некорректная длина `trace_id`/`span_id` — с `invalid_input` (`invalid_protobuf`).
-Формы модельных форматов задают виды членов запросов, сообщений, частей, элементов Responses и
-настроек Gemini. Каждый член выбирается ровно одним обработчиком:
+The four model formats are described by closed shapes (`shape`) in
+`engine/internal/protocol/registry.go`, shared by HTTP and WebSocket. The fifth
+format is `json` (`engine.JSON`): an arbitrary JSON object or JSON array
+without a model protocol (telemetry, cloud jobs); rules read every string value
+at any depth (keys are not read), primitives at the root are rejected, and
+operations with restoration (`generate`, `complete`) are forbidden. The
+`otlp-logs` (`engine.OTLPLogs`), `otlp-metrics` (`engine.OTLPMetrics`), and
+`otlp-traces` (`engine.OTLPTraces`) formats describe OpenTelemetry v1 export
+without restoration (`store`) and accept either a JSON object
+(`application/json`) or binary OTLP v1 Protobuf
+(`Document.MediaType: "application/x-protobuf"`). The Protobuf walker has no
+third-party dependencies, produces canonical `protojson` paths (matching OTLP
+JSON for `scope.paths`), limits nesting (`64`), preserves unknown scalar fields
+(wire types `0`, `1`, `5`), and is fail-closed: unknown length-delimited fields
+(wire type `2`), a non-empty `AnyValue.bytes_value`, and findings in immutable
+strings (`KeyValue.key`, `schema_url`, `EntityRef`) are rejected with
+`unsupported_input`, while malformed wire format, invalid UTF-8, unsupported
+wire types (`3`, `4`, `6`, `7`), and an incorrect `trace_id`/`span_id` length
+are rejected with `invalid_input` (`invalid_protobuf`). The model format shapes
+define the member kinds of requests, messages, parts, Responses items, and
+Gemini settings. Exactly one handler selects each member:
 
-- **текст** — строка, содержимое (строка или список частей), аргументы
-  (JSON-объект либо JSON в строке); правила читают текст и структуры координат;
-- **идентификатор** — непустой токен из ASCII-букв, цифр и `._:-/` до 256 байт,
-  иначе отказ; ссылки читаются правилами, находка даёт отказ, а не замену;
-- **scalar** — только число, флаг или `null` (`temperature`, `max_tokens`,
-  `stream` и другие числовые/булевы опции);
-- **token** — рекурсивно только такие токены, числа, флаги и `null`; ключи
-  объектов тоже должны быть токенами (`model`, `reasoning`, `tool_choice`,
-  `safetySettings` и другие перечисления или структурные опции); все ключи и
-  строковые листья читаются правилами, находка даёт отказ;
-- **option-string** — строка без ограничения на символы токена; читается
-  правилами, находка даёт отказ. Используется, например, для имён говорящих
-  и голосов Gemini TTS (пробелы допустимы);
-- **вложенная форма / список форм** — объект или список объектов, которые
-  проверяются и читаются по своим формам; `null` означает отсутствие значения;
-- **opaque** — медиа или подпись, которые не читаются и не переписываются;
-- **учётные данные провайдера** (`provider_credential`, реестр
-  `providerCredentials`) — значение для самого провайдера: Claude
+- **text**: a string, content (a string or a list of parts), or arguments (a
+  JSON object or JSON in a string); rules read the text and coordinate
+  structures;
+- **identifier**: a non-empty token of ASCII letters, digits, and `._:-/` up to
+  256 bytes, otherwise a refusal; rules read references, and a finding causes a
+  refusal, not a replacement;
+- **scalar**: only a number, a flag, or `null` (`temperature`, `max_tokens`,
+  `stream`, and other numeric/boolean options);
+- **token**: recursively only such tokens, numbers, flags, and `null`; object
+  keys must also be tokens (`model`, `reasoning`, `tool_choice`,
+  `safetySettings`, and other enumerations or structural options); rules read
+  all keys and string leaves, and a finding causes a refusal;
+- **option-string**: a string without the token character restriction; rules
+  read it, and a finding causes a refusal. Used, for example, for Gemini TTS
+  speaker and voice names (spaces are allowed);
+- **nested shape / list of shapes**: an object or a list of objects, validated
+  and read by their own shapes; `null` means no value;
+- **opaque**: media or a signature, neither read nor rewritten;
+- **provider credentials** (`provider_credential`, the `providerCredentials`
+  registry): a value meant for the provider itself: Claude
   `mcp_servers[].authorization_token`; Responses `tools[type=mcp].authorization`
-  и `.headers.*`; Gemini/Vertex `…apiKeyConfig.apiKeyString`. Не читается и не
-  переписывается; в захваченных телах заменяется на `"[provider_credential]"`.
-  `ProviderCredentials: block` отказывает с кодом `provider_credential`.
-  Вложенные Gemini-запросы `generateContentRequest`, `generate_content_request`
-  и элементы `requests` наследуют тот же реестр, включая дальнейшее вложение.
-  `RedactProviderCredentials(format, body)` использует эти же пути.
+  and `.headers.*`; Gemini/Vertex `…apiKeyConfig.apiKeyString`. Neither read
+  nor rewritten; in captured bodies it is replaced with
+  `"[provider_credential]"`. `ProviderCredentials: block` refuses with the
+  `provider_credential` code. Nested Gemini requests `generateContentRequest`,
+  `generate_content_request`, and `requests` items inherit the same registry,
+  including further nesting. `RedactProviderCredentials(format, body)` uses the
+  same paths.
 
-Каждый строковый лист и ключ объекта формы читается правилами, кроме явно
-объявленных opaque-значений и учётных данных провайдера. Текстовые члены можно
-маскировать, а находка в синтаксисе, опциях и идентификаторах даёт отказ
-`unsupported_input`: переписывание изменило бы смысл запроса. Проверка
-допустимых символов token дополняет чтение правилами, а не заменяет его.
-Неизменяемые значения (опции, токены, идентификаторы и URL-ссылки) читаются
-только правилами с применимостью к таким значениям. По умолчанию она включена
-для категории `SECRETS` и выключена для остальных категорий. Поле каталога
-`scope.immutable: true|false` явно переопределяет это умолчание для любого
-правила; отсутствие поля сохраняет умолчание категории. Это дополнительный
-фильтр, не отменяющий `scope.endpoints/paths/exclude_paths`.
-Текстовые значения по-прежнему читаются всеми применимыми правилами и маскируются.
-Остаточный риск: PII внутри идентификаторов, URL-ссылок и строковых опций
-(например, имён говорящих Gemini speaker и voiceName) по умолчанию не выявляется;
-для нужного правила можно включить `scope.immutable: true`, принимая риск
-ложных отказов на доменах, путях и числовых частях идентификаторов провайдеров.
-Применимость входит в ключ кэша полей, включая наблюдающие правила.
-Встроенное смешанное правило `uri_components` явно задаёт
-`scope.immutable: false`: оно размечает также несекретные домены и пути.
-Пароли и секретные query-параметры в ссылках проверяются существующими
-`basic_auth_url`, `oauth_query_secret` и правилами API-ключей; новое узкое
-`url_query_signature` читает только значение query-параметра `sig` (от 12 символов, со смешанными
-символами и энтропией не менее 3,5 бит/символ).
-В тексте сохраняется прежняя разметка URI, дополнительно маскируется `sig`.
-Другие встроенные правила не исключены.
+Rules read every string leaf and object key of a shape, except explicitly
+declared opaque values and provider credentials. Text members can be masked,
+while a finding in syntax, options, or identifiers causes an
+`unsupported_input` refusal: rewriting would change the meaning of the
+request. The token character check supplements reading by rules; it does not
+replace it. Immutable values (options, tokens, identifiers, and URL references)
+are read only by rules that apply to such values. By default this
+applicability is on for the `SECRETS` category and off for all other
+categories. The catalog field `scope.immutable: true|false` explicitly
+overrides this default for any rule; an absent field keeps the category
+default. This is an additional filter and does not cancel
+`scope.endpoints/paths/exclude_paths`. Text values are still read and masked
+by all applicable rules. Residual risk: PII inside identifiers, URL references,
+and string options (e.g. Gemini speaker and voiceName names) is not detected by
+default; you can enable `scope.immutable: true` for a specific rule and accept
+the risk of false refusals on domains, paths, and numeric parts of provider
+identifiers. Applicability is part of the field cache key, including for
+observe rules. The built-in mixed rule `uri_components` explicitly sets
+`scope.immutable: false`: it also marks up non-secret domains and paths.
+Passwords and secret query parameters in links are checked by the existing
+`basic_auth_url`, `oauth_query_secret`, and API key rules; the new narrow
+`url_query_signature` reads only the value of the `sig` query parameter (at
+least 12 characters, mixed characters, and entropy of at least 3.5 bits per
+character). In text, the existing URI markup is kept, and `sig` is masked in
+addition. No other built-in rules are excluded.
 
-Необъявленный член формы читается целиком: ключи, строки и структуры
-`GeoPoint`/`GeoBox`, на любой глубине. Например, читаются Chat `messages[].name`,
-Claude `citations[].cited_text`, Responses `results[].name` и Gemini
-`toolConfig.retrievalConfig.latLng`. Непрозрачность действует только в явно объявленной позицией формы строке:
-например, подпись Claude thinking, Gemini thoughtSignature, encrypted_content
-в Responses reasoning/compaction и в результатах веб-поиска Claude. Такие же
-имена в необъявленных членах читаются обычным образом. Медиа-контейнеры имеют
-вложенные формы: filename читается, бинарные data/file_data и data:-URL
-непрозрачны только при корректном алфавите и длине base64/base64url
-(без пробелов, с необязательным padding). В data:-URL требуется `;base64`.
-Некорректная кодировка в opaque-позициях и небазовые data:-URL
-отклоняются с `unsupported_input` как нарушение формата;
-прочие URL также проверяются правилами для неизменяемых значений.
-Инструменты всех четырёх форматов также используют закрытые формы: имена
-функций и дискриминаторы — неизменяемые токены, MCP server_url — неизменяемая
-URL-ссылка. Gemini retrieval.externalApi.endpoint (также external_api)
-проверяется как неизменяемая URL-ссылка; описания и необъявленные члены читаются
-как текст. Неизвестный
-тип инструмента и неизвестный член Gemini tools читаются целиком с исключением
-учётных данных из того же реестра providerCredentials; сами по себе они не
-вызывают отказ. Это исключение из отказа на неизвестный тип части сообщения.
-Исключение учётных данных действует только в объявленных реестром позициях
-запроса; разговорные additional_tools такого исключения не наследуют.
+An undeclared shape member is read in full: keys, strings, and
+`GeoPoint`/`GeoBox` structures at any depth. For example, Chat
+`messages[].name`, Claude `citations[].cited_text`, Responses `results[].name`,
+and Gemini `toolConfig.retrievalConfig.latLng` are read. Opacity applies only
+to a string at a position the shape explicitly declares: for example, the
+Claude thinking signature, Gemini thoughtSignature, encrypted_content in
+Responses reasoning/compaction, and in Claude web search results. The same
+names in undeclared members are read normally. Media containers have nested
+shapes: filename is read, and binary data/file_data and data: URLs are opaque
+only with a valid base64/base64url alphabet and length (no whitespace,
+optional padding). A data: URL requires `;base64`. Invalid encoding in opaque
+positions and non-base64 data: URLs are rejected with `unsupported_input` as a
+format violation; other URLs are also checked by rules for immutable values.
+Tools in all four formats also use closed shapes: function names and
+discriminators are immutable tokens, and MCP server_url is an immutable URL
+reference. Gemini retrieval.externalApi.endpoint (also external_api) is
+checked as an immutable URL reference; descriptions and undeclared members are
+read as text. An unknown tool type and an unknown Gemini tools member are read
+in full, excluding credentials from the same providerCredentials registry; by
+themselves they do not cause a refusal. This is an exception to the refusal on
+an unknown message part type. The credential exclusion applies only at request
+positions the registry declares; conversational additional_tools do not
+inherit it.
 
-Вид **schema** рекурсивно обходит JSON Schema. Все ключи, включая имена
-свойств и определений, и значения синтаксических ключевых слов (type, format,
-$ref, pattern, required и другие из schemaKeywords) неизменяемы и проверяются
-правилами с применимостью scope.immutable. Числовые и булевы ключевые слова
-проверяются как scalar, type/format/contentEncoding/contentMediaType — как token.
-Строка вместо схемы отклоняется; исключение — массив имён свойств внутри
-legacy dependencies. Вложенные схемы properties, $defs,
-items, anyOf/allOf/oneOf, if/then/else и другие используют тот же обход.
-Значения title, description, default, const, enum, examples, $comment и
-неизвестных ключевых слов читаются как текст, включая ключи и координатные
-структуры внутри этих значений. Находки маскируются даже в enum/const:
-провайдер получает схему с маркерами.
+The **schema** kind walks JSON Schema recursively. All keys, including property
+and definition names, and the values of syntax keywords (type, format, $ref,
+pattern, required, and others from schemaKeywords) are immutable and are
+checked by rules with scope.immutable applicability. Numeric and boolean
+keywords are checked as scalar, and type/format/contentEncoding/contentMediaType
+as token. A string instead of a schema is rejected; the exception is an array
+of property names inside legacy dependencies. Nested schemas in properties,
+$defs, items, anyOf/allOf/oneOf, if/then/else, and others use the same walk.
+The values of title, description, default, const, enum, examples, $comment,
+and unknown keywords are read as text, including keys and coordinate
+structures inside these values. Findings are masked even in enum/const: the
+provider receives a schema with markers.
 
-Этот обход применяется к параметрам инструментов, Chat functions и
-response_format, Responses text.format и объявлениям mcp_list_tools /
-additional_tools, Claude output_format / output_config.format, Gemini
-generationConfig.responseSchema / responseJsonSchema и их snake_case-формам.
-Responses text читается целиком по форме и при format.type=text/json_object.
-Responses namespace рекурсивно использует те же формы для вложенных tools:
-синтаксис схем сохраняется, описания маскируются.
-Полный и фрагментный обход инструментов вызывают один обработчик toolsOf.
+This walk applies to tool parameters, Chat functions and response_format,
+Responses text.format and mcp_list_tools / additional_tools declarations,
+Claude output_format / output_config.format, Gemini
+generationConfig.responseSchema / responseJsonSchema, and their snake_case
+forms. Responses text is read in full by its shape, also with
+format.type=text/json_object. Responses namespace recursively uses the same
+shapes for nested tools: schema syntax is preserved, and descriptions are
+masked. The full and fragment tool walks call the same toolsOf handler.
 
-Члены Gemini объявлены в camelCase и snake_case. Неверная форма члена или
-нетокенное значение опции — `unsupported_input`; `systemInstruction` принимает
-только объект или `null`. Имя функции — токен; Chat `tool_calls` требует
-`type: function` либо `type: custom`. Неизвестный тип части/элемента или член
-union Gemini также даёт отказ. Подписанные части (`thought`,
-`thoughtSignature`, `signature`) читаются, но не переписываются: находка в них —
-`invalid_opaque_component`.
+Gemini members are declared in both camelCase and snake_case. A wrong member
+shape or a non-token option value is `unsupported_input`;
+`systemInstruction` accepts only an object or `null`. A function name is a
+token; Chat `tool_calls` requires `type: function` or `type: custom`. An
+unknown part/item type or Gemini union member also causes a refusal. Signed
+parts (`thought`, `thoughtSignature`, `signature`) are read but not rewritten:
+a finding in them is `invalid_opaque_component`.
 
-Для ключа `Path` равен пути именуемого члена плюс `/~key`; для значения
-остаётся обычный JSON Pointer. Например, `/messages/0/content/~key` обозначает
-имя `content`, а `/messages/0/content` — его значение. Сегмент `~key` зарезервирован:
-в обычном JSON Pointer символ `~` экранируется как `~0`, поэтому коллизии нет.
-Это различие сохраняется во фрагментах, событиях и Evaluate.
+For a key, `Path` is the path of the named member plus `/~key`; for a value it
+stays a plain JSON Pointer. For example, `/messages/0/content/~key` denotes the
+name `content`, and `/messages/0/content` denotes its value. The `~key`
+segment is reserved: in a plain JSON Pointer the `~` character is escaped as
+`~0`, so there is no collision. This distinction is kept in fragments, events,
+and Evaluate.
 
-Внутри объектов поля обходятся в порядке JSON. Верхний уровень сохраняет
-порядок вычислений фрагментного кеша; полный и фрагментный обходы выбирают
-одинаковые поля в одинаковом порядке. Реестры покрыты фикстурами
-`TestRegistryCoversEveryFormat` и тестами форм.
+Inside objects, fields are walked in JSON order. The top level keeps the
+computation order of the fragment cache; the full and fragment walks select the
+same fields in the same order. The registries are covered by the
+`TestRegistryCoversEveryFormat` fixtures and by shape tests.
 
-`Coverage`: `Complete` ставится, только если обойдено всё текстовое в формате;
-`FieldsVisited` — поля, прочитанные правилами (включая кешированные фрагменты);
-`FieldsProtected` — число различных путей с заменой; `FieldsSkipped` = 0 (обходчик
-отказывает вместо пропуска); `Work` — фактические счётчики. Что чувствительно в
-обойдённом тексте, решают YAML-правила.
+`Coverage`: `Complete` is set only if all text in the format was walked;
+`FieldsVisited` counts fields read by rules (including cached fragments);
+`FieldsProtected` is the number of distinct paths with a replacement;
+`FieldsSkipped` = 0 (the walker refuses instead of skipping); `Work` holds the
+actual counters. YAML rules decide what is sensitive in the walked text.
 
-### Продолжения и поток
+### Continuations and streaming
 
-- Mask читает из тела только верхнеуровневые `stream`, `previous_response_id`,
-  `store`, `thread` — однопроходным сканером; дубликаты этих ключей — отказ.
-  Родитель: Responses `previous_response_id`, Claude `thread.previous_message_id`
-  при `thread.type=continue`. Публикация: Responses при `store` ≠ false, Claude
-  при `thread.type` create/continue; иначе Renew предка.
-- `BeginRequest.ProviderRetains` — транспорт хранит каждый ответ независимо от
-  `store` (Responses WebSocket): завершённый ответ публикует историю как
-  сохранённый. `BeginRequest.Continues` — ID родителя для тела, которое его не
-  называет; собственный `previous_response_id` тела важнее.
-- Поток заявлен, если `BeginRequest.Streaming` или `"stream": true`. Для
-  заявленного потока с восстановлением Mask проверяет, что ответ можно восстановить
-  (`unsupported_stream`). StartStream на незаявленном потоке отказывает.
-- Кеш замен работает при привязанном Backend; ключ
-  записи включает ревизию, Tenant, Client, Backend и ID ключа маркеров; части
-  кодируются с длинами, поэтому встроенный NUL не смешивает пространства кэша.
+- Mask reads only the top-level `stream`, `previous_response_id`, `store`, and
+  `thread` from the body, with a single-pass scanner; duplicates of these keys
+  are a refusal. Parent: Responses `previous_response_id`, Claude
+  `thread.previous_message_id` when `thread.type=continue`. Publication:
+  Responses when `store` ≠ false, Claude when `thread.type` is
+  create/continue; otherwise the ancestor is renewed (Renew).
+- `BeginRequest.ProviderRetains`: the transport stores every response
+  regardless of `store` (Responses WebSocket), so a completed response
+  publishes history as stored. `BeginRequest.Continues` is the parent ID for a
+  body that does not name one; the body's own `previous_response_id` takes
+  precedence.
+- A stream is declared if `BeginRequest.Streaming` is set or the body has
+  `"stream": true`. For a declared stream with restoration, Mask checks that
+  the response can be restored (`unsupported_stream`). StartStream on an
+  undeclared stream refuses.
+- The replacement cache works when a Backend is bound; the entry key includes
+  the revision, Tenant, Client, Backend, and the marker key ID; the parts are
+  length-encoded, so an embedded NUL does not mix cache namespaces.
 
-## Ответ и поток
+## Response and stream
 
-Буферный ответ и готовые элементы потока обходятся теми же формами сообщений,
-частей, элементов Responses, инструментов и JSON Schema, что запрос.
-Конверты выбирают только данные разговора (`choices[].message/text`, `output[]`,
-Claude `content`, Gemini `candidates[].content`); метаданные провайдера, включая
-`usage`, `id`, `model` и расширения конверта, не переписываются.
-Форма ответа Chat дополняет запросную форму `audio` текстом `transcript`:
-он восстанавливается и в буфере, и в дельтах; `id`, `expires_at` и бинарное
-`data` сохраняются. Запросные audio-ссылки остаются неизменяемыми.
-Восстановление заменяет только выданные маркеры и целые выданные алиасы, включая
-структуры координат. Необъявленные члены читаются целиком — ключи, значения и
-структуры. Неизвестный дискриминатор части, элемента или вложенного источника
-не вызывает отказ: объект читается целиком. Неизвестная альтернатива Gemini
-также читается целиком; соседние известные альтернативы сохраняют свои формы.
-Нет общего исключения по именам `signature`, `encrypted_content` и подобных.
+A buffered response and complete stream items are walked with the same
+message, part, Responses item, tool, and JSON Schema shapes as the request.
+Envelopes select only conversation data (`choices[].message/text`,
+`output[]`, Claude `content`, Gemini `candidates[].content`); provider
+metadata, including `usage`, `id`, `model`, and envelope extensions, is not
+rewritten. The Chat response shape extends the request `audio` shape with
+`transcript` text: it is restored both in the buffer and in deltas; `id`,
+`expires_at`, and binary `data` are preserved. Request audio references stay
+immutable. Restoration replaces only issued markers and whole issued aliases,
+including coordinate structures. Undeclared members are read in full: keys,
+values, and structures. An unknown discriminator of a part, item, or nested
+source does not cause a refusal: the object is read in full. An unknown Gemini
+alternative is also read in full; adjacent known alternatives keep their
+shapes. There is no blanket exclusion by the names `signature`,
+`encrypted_content`, and the like.
 
-Неизменяемые позиции известных форм (синтаксические ключи, опции,
-идентификаторы, URL-ссылки) и объявленные opaque-позиции в ответе сохраняются
-без изменений, даже если содержат строку, совпавшую с выданным маркером или
-алиасом. Запрос не мог выдать замену в этих позициях: для неизменяемых значений
-находка по `scope.immutable` приводит к отказу, а opaque требует допустимого
-base64/base64url. Восстановитель не применяет правила чувствительности и не
-проверяет повторно кодировку ответа. Подписанные части Claude `thinking` с
-`signature` и Gemini с `thought: true`, `thoughtSignature` или
-`thought_signature` сохраняются целиком, включая неизвестные члены.
-Неожиданный вид значения в объявленном текстовом поле или контейнере
-(например, объект вместо строки `text`) также сохраняется: в такой позиции
-запрос не мог выдать замену. Это не распространяется на необъявленные члены.
+Immutable positions of known shapes (syntax keys, options, identifiers, URL
+references) and declared opaque positions in the response are preserved
+unchanged, even if they contain a string that matches an issued marker or
+alias. The request could not have issued a replacement at these positions: for
+immutable values, a finding under `scope.immutable` leads to a refusal, and
+opaque requires valid base64/base64url. The restorer does not apply
+sensitivity rules and does not re-check the response encoding. Signed Claude
+`thinking` parts with `signature` and Gemini parts with `thought: true`,
+`thoughtSignature`, or `thought_signature` are preserved in full, including
+unknown members. An unexpected value kind in a declared text field or
+container (e.g. an object instead of a `text` string) is also preserved: the
+request could not have issued a replacement at such a position. This does not
+extend to undeclared members.
 
-JSON в строке аргументов разбирается явно; ошибка JSON остаётся ошибкой
-восстановления. Для Responses с `text.format.type=json_schema` это относится
-также к непустому `output_text.text`. Пустой `output_text` не содержит замен
-и сохраняется без ошибки, включая завершённый JSON-вывод и потоковые дельты.
-Для аргументов инструментов пустая строка разрешена только в `.added`, когда
-поле ещё не заполнено; в готовом элементе это некорректный JSON-объект.
-Строковые листья внутри аргументов не разбираются повторно как JSON.
-Ключи внутри аргументов и необъявленных объектов восстанавливаются, а их
-`Path` сохраняет суффикс `/~key`; синтаксические ключи форм и схем неизменяемы.
+JSON in an arguments string is parsed explicitly; a JSON error remains a
+restoration error. For Responses with `text.format.type=json_schema`, this also
+applies to a non-empty `output_text.text`. An empty `output_text` contains no
+replacements and is preserved without error, including completed JSON output
+and stream deltas. For tool arguments, an empty string is allowed only in
+`.added`, when the field is not yet filled; in a complete item it is an invalid
+JSON object. String leaves inside arguments are not parsed again as JSON. Keys
+inside arguments and undeclared objects are restored, and their `Path` keeps
+the `/~key` suffix; syntax keys of shapes and schemas are immutable.
 
-Потоковые фрагменты описаны таблицами семейств событий: текст, отказ и audio.transcript Chat,
-`function_call.arguments`, обычные/custom tool calls; текст и JSON-аргументы
-Claude; Responses `output_text`, `refusal`, `reasoning_text`,
-`reasoning_summary_text`, `function_call_arguments`, `mcp_call_arguments`,
-`custom_tool_call_input`, `code_interpreter_call_code`. Фрагменты одного поля
-соединяются до восстановления; Gemini сохраняет текстовые каналы и
-`partialArgs`/`partial_args`. Claude `citations_delta.citation` обходит общую
-форму цитаты: `cited_text` и заголовки восстанавливаются, URL и opaque-поля
-сохраняются. Responses `output_text.annotation.added.annotation` читается
-целиком, как `output_text.annotations` в буфере, включая URL, заголовки и ключи.
-Эти события содержат готовые значения, не фрагменты текста.
-Готовые части используют общий обход форм без
-повторного восстановления полей, уже назначенных потоковому каналу.
-Метаданные восстановлений содержат исходный `Path`, `Original` и все
-`SourceParts`, в том числе при разрезе маркера между кадрами.
+Stream fragments are described by tables of event families: Chat text,
+refusal, and audio.transcript, `function_call.arguments`, regular/custom tool
+calls; Claude text and JSON arguments; Responses `output_text`, `refusal`,
+`reasoning_text`, `reasoning_summary_text`, `function_call_arguments`,
+`mcp_call_arguments`, `custom_tool_call_input`, `code_interpreter_call_code`.
+Fragments of one field are joined before restoration; Gemini keeps text
+channels and `partialArgs`/`partial_args`. Claude `citations_delta.citation`
+goes through the shared citation shape: `cited_text` and titles are restored,
+and URLs and opaque fields are preserved. Responses
+`output_text.annotation.added.annotation` is read in full, like
+`output_text.annotations` in the buffer, including URLs, titles, and keys.
+These events contain complete values, not text fragments. Complete parts use
+the shared shape walk without restoring again the fields already assigned to a
+stream channel. Restoration metadata contains the original `Path`, `Original`,
+and all `SourceParts`, including when a marker is split across frames.
 
-`ResponseInfo` содержит фактические `Format`, `StatusCode`, `MediaType`,
-`Framing`. Отсутствующий или неверный статус/framing, несовпадение формата,
-нарушение порядка, отмена и сбой обязательного аудита дают `Abort`.
-`FramingInvalid` = 0; `Auto` — явный opt-in. Движок не переводит форматы.
+`ResponseInfo` contains the actual `Format`, `StatusCode`, `MediaType`, and
+`Framing`. A missing or invalid status/framing, a format mismatch, an ordering
+violation, cancellation, and a required audit failure yield `Abort`.
+`FramingInvalid` = 0; `Auto` is an explicit opt-in. The engine does not
+translate between formats.
 
-- **Без восстановления.** `count_tokens` и прочие не-`generate` — для 2xx
-  `Deliver` без изменений при любом media type в обоих путях.
-  Non-2xx, а при восстановлении также media type вне JSON/SSE — `PassUpstream`
-  без Fault; пустой MediaType считается non-JSON. Тело больше `MaxBodyBytes` —
-  `PassUpstream` с `body_limit`.
-- **Framing.** `RawSSE` принимает любые разрезы байтов. `JSONDocument` — одно
-  полное bare JSON-событие на Push (CPA chat/gemini). `Auto` решает по первому
-  значащему байту после начального BOM и пробелов: `{`/`[` — JSONDocument, `:` или строчная
-  буква — RawSSE, иначе PassUpstream; ожидание ограничено `MaxPendingStreamBytes`.
-  Это одно решение для `Restore` и `StartStream`, включая тело, не совпадающее
-  с media type. При восстановлении в Auto пробелы и начальный BOM (в том числе разрезанный между
-  Push) не завершают определение. Только на чистом EOF без значащих байтов
-  media type служит подсказкой: JSON для JSON media type, SSE для SSE.
+- **Without restoration.** For `count_tokens` and other non-`generate`
+  operations, a 2xx response gets `Deliver` unchanged with any media type on
+  both paths. Non-2xx, and with restoration also a media type other than
+  JSON/SSE, gets `PassUpstream` without a Fault; an empty MediaType counts as
+  non-JSON. A body larger than `MaxBodyBytes` gets `PassUpstream` with
+  `body_limit`.
+- **Framing.** `RawSSE` accepts any byte splits. `JSONDocument` takes one
+  complete bare JSON event per Push (CPA chat/gemini). `Auto` decides by the
+  first significant byte after a leading BOM and whitespace: `{`/`[` means
+  JSONDocument, `:` or a lowercase letter means RawSSE, anything else means
+  PassUpstream; waiting is bounded by `MaxPendingStreamBytes`. This is one
+  decision for `Restore` and `StartStream`, including a body that does not
+  match its media type. During restoration in Auto, whitespace and a leading
+  BOM (including one split across Pushes) do not complete detection. Only on a
+  clean EOF with no significant bytes does the media type serve as a hint: JSON
+  for a JSON media type, SSE for SSE.
 
-  | Условие | Restore и StartStream |
+  | Condition | Restore and StartStream |
   | --- | --- |
   | Non-2xx | PassUpstream |
-  | 2xx, обмен без восстановления | Deliver при любом media type |
-  | Восстанавливающий обмен, media type вне JSON/SSE | PassUpstream |
-  | Допущенный ответ, RawSSE | Восстановление SSE, в том числе при JSON media type |
-  | Допущенный ответ, JSONDocument | Восстановление JSON, в том числе при SSE media type |
-  | Допущенный ответ, Auto | Определение по байтам, описанное выше |
+  | 2xx, exchange without restoration | Deliver with any media type |
+  | Restoring exchange, media type other than JSON/SSE | PassUpstream |
+  | Admitted response, RawSSE | SSE restoration, including with a JSON media type |
+  | Admitted response, JSONDocument | JSON restoration, including with an SSE media type |
+  | Admitted response, Auto | Byte-based detection described above |
 
-  Явное framing определяет разбор; media type разрешает обработку. Несовместимое
-  с framing тело возвращается через PassUpstream с `restore_failed`.
-  Непустой JSON-блок из одних пробелов не содержит события: Restore и поток
-  возвращают его без изменений с Deliver.
+  Explicit framing determines parsing; the media type permits processing. A
+  body incompatible with the framing is returned through PassUpstream with
+  `restore_failed`. A non-empty JSON block of only whitespace contains no
+  event: Restore and the stream return it unchanged with Deliver.
 
-- **Вывод Push.** Каждый элемент `Output` — один или несколько целых кадров либо
-  точные байты апстрима после отката. `Stream.Finish` выдаёт 0..N кадров; повтор
-  их не выдаёт. Payload вместе с Done сначала проходит Push.
-- **Откат.** Ошибка разбора, ошибка/отказ провайдера, `response.failed`,
-  превышение лимитов удержания, незавершённый маркер на чистом EOF переводят
-  поток в `PassUpstream`. Граница отката — то, что API уже вернул хосту:
-  невыданный вывод заменяется исходными байтами апстрима **с первого ещё не
-  выданного входного байта**, следующие Push отдают вход без преобразования.
-  Восстановленный префикс не повторяется; хост не подставляет свой буфер
-  оригинала. Буферный Restore с откатом возвращает точную копию всего тела.
-  `Partial` = true до конца. Только действие `PassUpstream` разрешает выдачу при
-  Fault.
-- **Сбой и отмена.** `UpstreamFailure` может сбросить удержанные байты, не
-  синтезируя успешный EOF. `ClientCanceled`/`DeadlineExceeded` хвост не выдают.
-  Истёкший idle и отмена контекста — `Abort` навсегда.
-- **Idle.** Прогресс — непробельный байт строки, которая не комментарий (`:`);
-  состояние строки SSE переносится между Push. Для JSONDocument прогресс — любой
-  непробельный байт. Проверка — при Push по `Dependencies.Clock`; таймера у
-  движка нет. Keep-alive, пробелы, табуляции и ещё не определённый Auto
-  idle не продлевают при восстановлении. В прозрачном режиме и PassUpstream
-  байты Auto не классифицируются: BOM считается обычным непробельным вводом.
-  Это защита от отсутствия прогресса, а не от медленной отдачи.
-- Partial, pass-through, failed и canceled ответы историю не публикуют. Уже
-  выданные восстановления сохраняются в событиях при любом исходе.
+- **Push output.** Each `Output` element is one or more whole frames, or the
+  exact upstream bytes after a fallback. `Stream.Finish` emits 0..N frames; a
+  repeated call does not emit them again. A payload sent together with Done
+  goes through Push first.
+- **Fallback.** A parse error, a provider error/refusal, `response.failed`,
+  exceeding the hold limits, or an unfinished marker on a clean EOF switches
+  the stream to `PassUpstream`. The fallback boundary is what the API has
+  already returned to the host: unemitted output is replaced with the original
+  upstream bytes **starting from the first input byte not yet emitted**, and
+  subsequent Pushes return the input untransformed. The restored prefix is not
+  repeated; the host does not substitute its own buffer of the original. A
+  buffered Restore with a fallback returns an exact copy of the whole body.
+  `Partial` = true until the end. Only the `PassUpstream` action allows output
+  when there is a Fault.
+- **Failure and cancellation.** `UpstreamFailure` may flush held bytes without
+  synthesizing a successful EOF. `ClientCanceled`/`DeadlineExceeded` emit no
+  tail. An expired idle timeout and context cancellation are a permanent
+  `Abort`.
+- **Idle.** Progress is a non-whitespace byte on a line that is not a comment
+  (`:`); SSE line state carries over between Pushes. For JSONDocument, progress
+  is any non-whitespace byte. The check runs on Push using
+  `Dependencies.Clock`; the engine has no timer. Keep-alives, spaces, tabs, and
+  a not-yet-decided Auto do not extend idle during restoration. In transparent
+  mode and PassUpstream, Auto bytes are not classified: a BOM counts as
+  ordinary non-whitespace input. This protects against a lack of progress, not
+  against slow delivery.
+- Partial, pass-through, failed, and canceled responses do not publish
+  history. Restorations already emitted stay in events whatever the outcome.
 
-## Конкурентность и доставка
+## Concurrency and delivery
 
-`Exchange` содержит mutex; `Stream` использует тот же lock. Несовместимый
-повторный вызов — `invalid_state`; Finish идемпотентен. После Finish ссылки на
-захваченные тела и потоковый восстановитель освобождаются, Body пуст, Digest
-нулевой; повторный Stream.Finish не возвращает ранее выданные кадры. Порядок chunk/EOF
-определяет хост — mutex транспортный порядок не восстанавливает. Копировать
-Exchange и Stream нельзя. `Engine`, `StateStore`, `KeyProvider`, `EventSink`,
-`Fingerprinter` должны быть конкурентно-безопасны. Входные буферы неизменяемы во
-время вызова, выходные срезы независимы.
+`Exchange` contains a mutex; `Stream` uses the same lock. An incompatible
+repeated call is `invalid_state`; Finish is idempotent. After Finish,
+references to captured bodies and the stream restorer are released, Body is
+empty, and Digest is zero; a repeated Stream.Finish does not return frames
+emitted earlier. The host determines the chunk/EOF order; the mutex does not
+restore transport order. Exchange and Stream must not be copied. `Engine`,
+`StateStore`, `KeyProvider`, `EventSink`, and `Fingerprinter` must be safe for
+concurrent use. Input buffers must not change during a call; output slices are
+independent.
 
-`Delivery.WrittenBytesKnown` передаёт фактически записанный префикс в
-координатах конкатенации вывода движка, включая SSE framing. Движок оставляет
-только восстановления внутри записанного. После перевода или перекодирования
-хостом без точного отображения offset задаётся unknown (CPA обычно так и
-делает); `Event.ConfirmationKnown` сохраняет неопределённость. Записанные байты
-сами по себе не разрешают публикацию истории.
+`Delivery.WrittenBytesKnown` reports the actually written prefix in the
+coordinates of the concatenated engine output, including SSE framing. The
+engine keeps only restorations within the written part. If the host translates
+or re-encodes the output without an exact mapping, the offset is set to
+unknown (CPA usually does this); `Event.ConfirmationKnown` preserves the
+uncertainty. Written bytes alone do not allow history publication.
 
-Хост владеет маршрутизацией, повторами, закрытием транспорта, доступностью
-плагина и доступом к журналу. Для очистки после отмены хост даёт отдельный
-ограниченный context.
+The host owns routing, retries, transport closing, plugin availability, and
+journal access. For cleanup after cancellation, the host provides a separate
+bounded context.
 
-## Backend, история, ключи
+## Backend, history, keys
 
-**Backend.** `Scope{Tenant, Client, Backend}` задаёт хост, никогда не JSON
-запроса. Backend включает провайдера, формат и идентичность credential (не
-секрет). Begin допускает пустой Backend (before-хук CPA). `BindBackend`
-привязывает его один раз: до Mask либо после Mask для запроса **без** parent ID,
-до ответа и публикации. Тот же Backend — no-op, другой — терминальный
-`backend_mismatch`. Запрос с parent ID и неизвестным Backend отклоняется до
-загрузки истории (`backend_required`). Пока Backend не задан, история и
-scope-зависимый кеш выключены.
+**Backend.** The host sets `Scope{Tenant, Client, Backend}`, never the request
+JSON. Backend includes the provider, the format, and the credential identity
+(not the secret). Begin allows an empty Backend (the CPA before hook).
+`BindBackend` binds it once: before Mask, or after Mask for a request
+**without** a parent ID, before the response and publication. The same Backend
+is a no-op; a different one is a terminal `backend_mismatch`. A request with a
+parent ID and an unknown Backend is rejected before history is loaded
+(`backend_required`). Until the Backend is set, history and the scope-dependent
+cache are off.
 
-**Попытка.** `Correlation.AttemptID` — непрозрачный ID хоста: задаётся в Begin или
-один раз через `BindAttempt` (до Finish, иначе `invalid_state`). Повтор того же —
-no-op, другой — `attempt_mismatch`, обмен продолжает работать. Пустой — неизвестно;
-из TraceID или порядка событий не выводится. Новая попытка — новый обмен.
+**Attempt.** `Correlation.AttemptID` is an opaque host ID: set in Begin or once
+through `BindAttempt` (before Finish, otherwise `invalid_state`). Repeating the
+same ID is a no-op; a different one is `attempt_mismatch`, and the exchange
+keeps working. Empty means unknown; it is never derived from TraceID or event
+order. A new attempt is a new exchange.
 
-**Ключи маркеров.** `KeyProvider.Current` может получить пустой Backend: допустим
-стабильный tenant/client или глобальный ключ; провайдер с обязательным backend
-обязан отказать. `KeyMaterial.Bytes` — ровно 32 байта, иначе `key_unavailable`.
-Ключ не меняется посреди обмена; ID ключа изолирует кеш.
+**Marker keys.** `KeyProvider.Current` may receive an empty Backend: a stable
+tenant/client key or a global key is acceptable; a provider that requires a
+backend must refuse. `KeyMaterial.Bytes` is exactly 32 bytes, otherwise
+`key_unavailable`. The key does not change mid-exchange; the key ID isolates
+the cache.
 
-**StateStore.** Семантика обязательна для любой реализации — `MemoryStore` и
-постоянного хранилища консоли:
+**StateStore.** These semantics are mandatory for every implementation, both
+`MemoryStore` and the console's persistent store:
 
-1. `Load` возвращает независимую копию и TTL не продлевает. Пустой компонент
-   Scope или ID — ошибка, а не промах. Отсутствие родителя — `missing_parent`
-   (fail-closed: продолжение без mappings не начинается как новый разговор),
-   сбой хранилища — `history_unavailable`.
-2. `Publish` — атомарный put-if-absent-or-identical: mapping и alias group
-   сравниваются без порядка и provenance. Пустые пары — известный родитель без
-   подмен (чистый ответ тоже продолжается). Конфликт — ошибка.
-3. TTL у **цепочки**: все ответы делят срок; новая публикация и Renew продлевают
-   цепочку, идентичный повтор — нет. Истёкшая цепочка удаляется целиком; Load не
-   видит ни одного её члена. `MemoryStore.Prune()` удаляет истёкшие цепочки, хост
-   вызывает его по таймеру.
-4. `Renew` продлевает только загруженного родителя и может републиковать ровно
-   его снимок после истечения; пары потомка не сохраняет. Повтор того же
-   completedID — no-op.
+1. `Load` returns an independent copy and does not extend the TTL. An empty
+   Scope component or ID is an error, not a miss. A missing parent is
+   `missing_parent` (fail-closed: a continuation without mappings does not
+   start as a new conversation); a store failure is `history_unavailable`.
+2. `Publish` is an atomic put-if-absent-or-identical: the mapping and alias
+   group are compared regardless of order and provenance. Empty pairs mean a
+   known parent with no substitutions (a clean response can be continued too).
+   A conflict is an error.
+3. The TTL belongs to the **chain**: all responses share one expiry; a new
+   publication and Renew extend the chain, an identical repeat does not. An
+   expired chain is removed as a whole; Load sees none of its members.
+   `MemoryStore.Prune()` removes expired chains; the host calls it on a timer.
+4. `Renew` extends only the loaded parent and may republish exactly its
+   snapshot after expiry; it does not store the child's pairs. Repeating the
+   same completedID is a no-op.
 
-`engine.DefaultMemoryStoreMaxBytes` задаёт рекомендуемые для хостов 256 MiB;
-конструктор не подставляет это значение автоматически.
-`MemoryStoreOptions` требует положительные `TTL` и `MaxBytes`; нулевой или
-отрицательный предел даёт `CodeInvalidOptions`. `MaxBytes` ограничивает оценку
-удерживаемых строк пар и их метаданных, ключей, ID ответов и продлений с
-фиксированными накладными расходами на записи. Временные копии снимков и вся
-память процесса этим пределом не ограничиваются. При переполнении хранилище
-вытесняет целые цепочки по самому раннему сроку истечения (последней публикации
-или продлению), а продолжение вытесненной цепочки получает `missing_parent`.
-Если изменяемая цепочка сама не помещается в бюджет, Publish/Renew возвращает
-`CodeHistory` без изменения состояния. Повторные публикации/продления остаются
-идемпотентными и не расходуют дополнительный бюджет. `Prune` снимает истёкшие
-цепочки с головы очереди, не обходя остальные; пользовательский `Clock` должен
-быть монотонным.
+`engine.DefaultMemoryStoreMaxBytes` sets the 256 MiB recommended for hosts;
+the constructor does not apply this value automatically.
+`MemoryStoreOptions` requires positive `TTL` and `MaxBytes`; a zero or negative
+limit yields `CodeInvalidOptions`. `MaxBytes` bounds an estimate of the
+retained pair strings and their metadata, keys, response IDs, and renewals,
+with a fixed per-entry overhead. Temporary snapshot copies and total process
+memory are not bounded by this limit. On overflow, the store evicts whole
+chains by earliest expiry (last publication or renewal), and a continuation of
+an evicted chain gets `missing_parent`. If the chain being changed does not fit
+in the budget by itself, Publish/Renew returns `CodeHistory` without changing
+state. Repeated publications/renewals stay idempotent and use no additional
+budget. `Prune` removes expired chains from the head of the queue without
+walking the rest; a custom `Clock` must be monotonic.
 
-Бюджет `MemoryStore` общий для всего экземпляра, отдельных квот по scope или
-tenant нет. Один клиент может исчерпать общий бюджет и вытеснить старые цепочки
-других клиентов; их продолжения получат `missing_parent`. Изоляция ключей по
-scope не означает изоляцию квот памяти.
+The `MemoryStore` budget is shared by the whole instance; there are no separate
+quotas per scope or tenant. One client can exhaust the shared budget and evict
+older chains of other clients; their continuations get `missing_parent`. Key
+isolation by scope does not mean memory quota isolation.
 
-В `MemoryStore` обычное продолжение `Load` → добавление пар → `Publish`
-сохраняет только новые пары и ссылку на базовый узел. Ветвление от старого ID
-сохраняет его набор пар, без пар последующих ходов. Хранилище держит одну
-полную материализацию последнего опубликованного узла на цепочку; она и все
-дельты входят в `MaxBytes`. При фиксированном числе новых пар на ход удерживаемая
-память растёт линейно по числу ходов. Загрузка старого ID собирает снимок одним
-проходом по узлам, без копирования полного набора на каждом предке.
+In `MemoryStore`, a regular continuation `Load` → add pairs → `Publish` stores
+only the new pairs and a reference to the base node. Branching from an old ID
+keeps that ID's pair set, without the pairs of later turns. The store keeps one
+full materialization of the last published node per chain; it and all deltas
+count toward `MaxBytes`. With a fixed number of new pairs per turn, retained
+memory grows linearly with the number of turns. Loading an old ID assembles the
+snapshot in one pass over the nodes, without copying the full set at each
+ancestor.
 
-Внешние `StateStore` могут использовать `StateSnapshot.WithBase(scope, id)` в
-`Load` и `StateSnapshot.Base(scope)` в `Publish`. Это аддитивные методы API;
-`WithBase` возвращает копию, привязывая подсказку к scope и текущему ChainID.
-`Base` не возвращает подсказку при несовпадении scope или изменении ChainID.
-Подсказка проходит через Exchange, но не даёт права наследовать пары: хранилище
-обязано искать базу в собственном scope/цепочке и проверить включение всех
-девяти полей пар, включая provenance. Подсказка не удерживает узлы хранилища.
+External `StateStore` implementations can use
+`StateSnapshot.WithBase(scope, id)` in `Load` and `StateSnapshot.Base(scope)`
+in `Publish`. These are additive API methods; `WithBase` returns a copy and
+binds the hint to the scope and the current ChainID. `Base` returns no hint if
+the scope does not match or the ChainID has changed. The hint passes through
+the Exchange but grants no right to inherit pairs: the store must look up the
+base in its own scope/chain and verify that all nine pair fields, including
+provenance, are contained. The hint does not retain store nodes.
 
-Подсказка базового ID передаётся внутри снимка от `Load` и не является доверенной:
-проверяются scope, цепочка, наличие живой базы и совпадение её пар/метаданных.
-При неверной или отсутствующей подсказке, удалении либо изменении базовых пар
-сохраняется самостоятельный полный снимок без изменения результата операции.
-Прямое создание или сериализация снимка вместо продолжения полученного `Load`
-снимка может потерять эту оптимизацию. Вытеснение удаляет цепочку целиком вместе
-с базами и потомками; отдельного удаления нужной потомку базы нет. Независимый
-снимок уже начатого обмена можно опубликовать после вытеснения как новую базу.
+The base ID hint travels inside the snapshot from `Load` and is not trusted:
+the scope, the chain, the presence of a live base, and the match of its
+pairs/metadata are verified. If the hint is wrong or missing, or the base pairs
+were removed or changed, a standalone full snapshot is stored without changing
+the operation result. Creating or serializing a snapshot directly, instead of
+continuing the snapshot returned by `Load`, can lose this optimization.
+Eviction removes the chain as a whole, together with its bases and
+descendants; there is no separate removal of a base that a descendant needs.
+An independent snapshot of an exchange already in progress can be published
+after eviction as a new base.
 
-`Completion.ResponseID` — ID, под которым Finish опубликовал или продлил историю.
-`Completion.Completed` — ID ответа, завершённого провайдером, опубликован он или
-нет; транспорт с неявным продолжением берёт его как следующий `Continues`.
+`Completion.ResponseID` is the ID under which Finish published or renewed
+history. `Completion.Completed` is the ID of the response the provider
+completed, whether or not it was published; a transport with implicit
+continuation uses it as the next `Continues`.
 
-`ReplacementPair.Original` помечен `json:"-"`, но это не безопасный для логов
-DTO. Постоянное хранилище использует явный кодек, AEAD и Scope как associated
-data; `MemoryStore` кодека не требует.
+`ReplacementPair.Original` is tagged `json:"-"`, but it is not a log-safe DTO.
+The persistent store uses an explicit codec, AEAD, and Scope as associated
+data; `MemoryStore` needs no codec.
 
-## События и захват
+## Events and capture
 
-Три вида события, каждое — **кумулятивный снимок** обмена; потребитель хранит
-последнее на `ExchangeID` и события не складывает:
+There are three event kinds, each a **cumulative snapshot** of the exchange;
+the consumer keeps the latest one per `ExchangeID` and does not add events
+together:
 
-| Kind | Когда | Что добавляется |
+| Kind | When | What is added |
 | --- | --- | --- |
-| `request` | после Mask, успешного или нет | находки запроса и observe, Shadowed, Coverage, Timing, тела запроса |
-| `response` | после Restore или Stream.Finish | восстановления, тела ответа, Partial |
-| `finish` | после Exchange.Finish | Delivery; при WrittenBytesKnown — только подтверждённые восстановления и ConfirmedThrough |
+| `request` | after Mask, successful or not | request and observe findings, Shadowed, Coverage, Timing, request bodies |
+| `response` | after Restore or Stream.Finish | restorations, response bodies, Partial |
+| `finish` | after Exchange.Finish | Delivery; with WrittenBytesKnown, only confirmed restorations and ConfirmedThrough |
 
-- `Event` несёт `RequestAction`, счётчики `RequestFindings`,
-  `RedactedFindings` (неусечённое число находок запроса от правил с
-  `mask.mode == redact`), `ObservedFindings`, `ResponseFindings` до усечения,
-  `Shadowed{Rule,By,Count}` и признак усечения. Списки ограничены
-  `Capture.MaxFindings`; `ShadowedTruncated` ставится и при пределе ядра (64 пары).
-- `Finding.ID` уникален в обмене: `q<n>` запрос, `o<n>` observe, `r<n>` ответ.
-  Spans: Source — вход, Output — выход движка (для observe-находок равен
-  Source), Decoded — внутри текста поля; nil — координаты нет.
-- **Захват.** `CaptureMetadata` (0) не хранит ничего чувствительного.
-  `CaptureRedacted` сохраняет только тела, прошедшие проверку всех JSON-членов
-  на отсутствие нераскрытых находок, без значений находок; ошибка проверки
-  опускает тело.
-  `CaptureOriginals` с `IncludeFindingValues` разрешают оригиналы и замены.
-  `MaxBodyBytes` ограничивает **каждое** из четырёх тел; нулевые лимиты не
-  захватывают ничего. Лимиты применяются до копирования и очереди.
-  `CapturedBody.TotalBytes/TotalBytesKnown` — декодированный размер стадии до
-  усечения, передаётся и без тела. Бинарные тела (`application/x-protobuf`,
-  `application/grpc`, `application/grpc+proto`) всегда только измеряются
-  (`TotalBytesKnown=true`, `Available=false`, `BodiesOmitted=true`), чтобы
-  сырые байты не попадали в текстовые поля журнала; `Findings` и их спаны
-  сохраняются в полном объёме.
-- **Отпечатки.** `Dependencies.Fingerprinter` вызывается синхронно для каждой
-  сохраняемой находки **до удаления Original**, даже при metadata/redacted, и один
-  раз на находку. Callback не имеет права сохранять или логировать оригинал.
-  `Finding.Fingerprint/FingerprintKeyID/FingerprintKnown`: значения сравнимы
-  только при одинаковом KeyID; nil callback, ошибка или пустой результат —
-  `Known=false`, маскирование не становится fail-open. Без EventSink события и
-  отпечатки не строятся. Evaluate callback не вызывает.
-- **Timing.** Необязательные длительности Processing/Mask/Observe/Cache и CacheHit;
-  интервалы могут вкладываться, складывать их нельзя. nil — неизвестно.
-- **Аудит.** `AuditRequired` — синхронный долговечный sink: ошибка в `request` —
-  Reject, в `response` — Abort без байтов, в `finish` — `Completion{Done:false}`.
-  Ошибка обычного (асинхронного, с видимыми потерями) sink ни на что не влияет.
-  fsync обычного sink движок не обещает.
+- `Event` carries `RequestAction`, the pre-truncation counters
+  `RequestFindings`, `RedactedFindings` (the untruncated number of request
+  findings from rules with `mask.mode == redact`), `ObservedFindings`, and
+  `ResponseFindings`, plus `Shadowed{Rule,By,Count}` and a truncation flag.
+  Lists are bounded by `Capture.MaxFindings`; `ShadowedTruncated` is also set
+  at the core limit (64 pairs).
+- `Finding.ID` is unique within the exchange: `q<n>` for the request, `o<n>`
+  for observe, `r<n>` for the response. Spans: Source is the input, Output is
+  the engine output (equal to Source for observe findings), Decoded is within
+  the field text; nil means no coordinate.
+- **Capture.** `CaptureMetadata` (0) stores nothing sensitive.
+  `CaptureRedacted` keeps only bodies that pass a check of all JSON members for
+  the absence of unconcealed findings, without finding values; a failed check
+  omits the body. `CaptureOriginals` with `IncludeFindingValues` allows
+  originals and replacements. `MaxBodyBytes` bounds **each** of the four
+  bodies; zero limits capture nothing. Limits are applied before copying and
+  queueing. `CapturedBody.TotalBytes/TotalBytesKnown` is the decoded size of
+  the stage before truncation and is reported even without a body. Binary
+  bodies (`application/x-protobuf`, `application/grpc`,
+  `application/grpc+proto`) are always only measured (`TotalBytesKnown=true`,
+  `Available=false`, `BodiesOmitted=true`) so that raw bytes never land in
+  text fields of the journal; `Findings` and their spans are kept in full.
+- **Fingerprints.** `Dependencies.Fingerprinter` is called synchronously for
+  each retained finding **before Original is removed**, even with
+  metadata/redacted capture, and once per finding. The callback must not store
+  or log the original. `Finding.Fingerprint/FingerprintKeyID/FingerprintKnown`:
+  values are comparable only with the same KeyID; a nil callback, an error, or
+  an empty result gives `Known=false`, and masking does not become fail-open.
+  Without an EventSink, no events or fingerprints are built. Evaluate does not
+  call the callback.
+- **Timing.** Optional Processing/Mask/Observe/Cache durations and CacheHit;
+  intervals can nest, so they must not be summed. nil means unknown.
+- **Audit.** `AuditRequired` means a synchronous durable sink: an error on
+  `request` gives Reject, on `response` an Abort with no bytes, and on `finish`
+  `Completion{Done:false}`. An error in a regular sink (asynchronous, with
+  visible losses) affects nothing. The engine does not promise fsync for a
+  regular sink.
 
 ## Evaluate
 
-`Engine.Evaluate(ctx, policy, EvaluationRequest)` — три изолированные операции
-портала; `policy == nil` — текущая политика. Evaluate не делает Reload и не
-трогает историю. Ровно один вариант (`EvaluationKind`), нулевой — отказ.
+`Engine.Evaluate(ctx, policy, EvaluationRequest)` provides three isolated
+portal operations; `policy == nil` means the current policy. Evaluate does not
+Reload and does not touch history. Exactly one variant (`EvaluationKind`) is
+allowed; zero is a refusal.
 
-| Kind | Вход | Результат |
+| Kind | Input | Result |
 | --- | --- | --- |
-| `EvaluateReplay` | Document, EndpointID, политика Against, IncludeObserve | обе ревизии и находки по полям |
-| `EvaluateExamples` | Cases (Document/EndpointID или FieldSample, WantMatch) либо HitExampleRequest | совпадения; сниппет находки с контекстом без чужих находок |
-| `EvaluateEditor` | RuleYAML, IncludeRegistries | валидация, развёрнутый pattern, имена captures, `Diagnostics`; реестры templates/macros/checks/boundaries/layouts/structures/categories/actions/specificities/flags/keywords/entity types |
+| `EvaluateReplay` | Document, EndpointID, Against policy, IncludeObserve | both revisions and findings per field |
+| `EvaluateExamples` | Cases (Document/EndpointID or FieldSample, WantMatch) or HitExampleRequest | matches; a finding snippet with context, without other findings |
+| `EvaluateEditor` | RuleYAML, IncludeRegistries | validation, expanded pattern, capture names, `Diagnostics`; registries of templates/macros/checks/boundaries/layouts/structures/categories/actions/specificities/flags/keywords/entity types |
 
-- Поля извлекает движок; `EvaluationField` — только вывод (Path, Key, Structure,
-  EndpointID). Текст полей и сниппеты — только при `CaptureOriginals`, значения
-  находок — при `IncludeFindingValues`.
+- The engine extracts the fields; `EvaluationField` is output only (Path, Key,
+  Structure, EndpointID). Field text and snippets are returned only with
+  `CaptureOriginals`, finding values only with `IncludeFindingValues`.
 - `FieldSample{Text, EndpointID, Path, Key, Mode}`: `ContextualSample` (0)
-  применяет scope буквально; `SelectorOnlySample` — без контекста, с
-  `SampleSelector{Keys,Structure}` правила, scope не применяется. Смешение
-  Document и Sample — `invalid_input`. Образцы тратят бюджет политики.
-- `RuleYAML` в Editor и HitExampleRequest ограничен `Budget.MaxBodyBytes`;
-  превышение — `invalid_input`. Examples проверяет отмену контекста
-  перед каждым кейсом. Поиск составного совпадения для сниппета ограничен
-  окном вокруг находки, размер которого определяется лимитом контекста.
-- Проверка захвата без оригиналов тратит бюджет политики,
-  рассчитанный по размеру тела; основной детектор и наблюдатель получают
-  независимые бюджеты, каждый общий для всех JSON-полей тела.
-- Поле, чей бюджет кончился, получает `Coverage{Complete:false}`; в Examples это
-  отказ операции с исходным кодом причины, а не всегда `work_budget_exceeded`.
-  `Accepted=false` или Fault запрещают считать пустые находки
-  отсутствием секретов.
-- `Diagnostic{Code, Field, Rule, File, Detail, Message}` — в
-  `EditorResult.Diagnostics` и `Fault.Diagnostics` (Compile/New/Reload). Message и
-  Detail без исходных секретов и сырых ошибок зависимостей.
+  applies scope literally; `SelectorOnlySample` uses no context, applies the
+  rule's `SampleSelector{Keys,Structure}`, and does not apply scope. Mixing
+  Document and Sample is `invalid_input`. Samples spend the policy budget.
+- `RuleYAML` in Editor and HitExampleRequest is bounded by
+  `Budget.MaxBodyBytes`; exceeding it is `invalid_input`. Examples checks
+  context cancellation before each case. The search for a composite match for
+  a snippet is bounded by a window around the finding whose size is set by the
+  context limit.
+- The capture check without originals spends the policy budget computed from
+  the body size; the main detector and the observer get independent budgets,
+  each shared by all JSON fields of the body.
+- A field whose budget ran out gets `Coverage{Complete:false}`; in Examples
+  this is a refusal of the operation with the original reason code, not always
+  `work_budget_exceeded`. `Accepted=false` or a Fault forbids treating empty
+  findings as the absence of secrets.
+- `Diagnostic{Code, Field, Rule, File, Detail, Message}` appears in
+  `EditorResult.Diagnostics` and `Fault.Diagnostics` (Compile/New/Reload).
+  Message and Detail contain no source secrets and no raw dependency errors.
 
-## Коды отказа
+## Fault codes
 
-`Fault.Code` — константы `engine.Code*`, `Fault.Stage` — `engine.Stage*`
-(`compile`, `new`, `reload`, `status`, `close`, `begin`, `bind`, `mask`,
-`verify`, `restore`, `stream`, `finish`, `evaluate`). `Reason` — безопасная
-деталь (имя счётчика бюджета, причина отката).
+`Fault.Code` is one of the `engine.Code*` constants, and `Fault.Stage` one of
+`engine.Stage*` (`compile`, `new`, `reload`, `status`, `close`, `begin`,
+`bind`, `mask`, `verify`, `restore`, `stream`, `finish`, `evaluate`). `Reason`
+is a safe detail (the budget counter name, the fallback cause).
 
-| Код | Когда |
+| Code | When |
 | --- | --- |
 | `invalid_policy`, `invalid_options` | Compile/New/Reload |
-| `engine_unavailable` | нулевой, nil или закрытый движок |
-| `invalid_input`, `invalid_state`, `invalid_framing` | аргументы, порядок, framing |
-| `format_mismatch`, `operation_mismatch`, `digest_mismatch` | сверка с Begin, Verify |
-| `backend_mismatch` (терминальный), `backend_required`, `attempt_mismatch` | привязки |
-| `key_unavailable` | KeyProvider упал или дал не 32 байта |
-| `body_limit`, `work_budget_exceeded` | бюджет (Reason — счётчик) |
-| `unsupported_input`, `unsupported_stream` | обходчик не покрывает вход; поток нельзя восстановить |
-| `provider_credential` | учётные данные провайдера при `ProviderCredentialsBlock` |
-| `missing_parent`, `history_unavailable` | история |
-| `observe_failed`, `audit_failed` | строгий observe; обязательный аудит |
-| `canceled`, `deadline_exceeded`, `idle_timeout`, `client_canceled` | контексты и поток |
-| `restore_failed`, `upstream_failure` | диагностика при PassUpstream |
+| `engine_unavailable` | zero, nil, or closed engine |
+| `invalid_input`, `invalid_state`, `invalid_framing` | arguments, ordering, framing |
+| `format_mismatch`, `operation_mismatch`, `digest_mismatch` | check against Begin, Verify |
+| `backend_mismatch` (terminal), `backend_required`, `attempt_mismatch` | bindings |
+| `key_unavailable` | KeyProvider failed or returned other than 32 bytes |
+| `body_limit`, `work_budget_exceeded` | budget (Reason is the counter) |
+| `unsupported_input`, `unsupported_stream` | the walker does not cover the input; the stream cannot be restored |
+| `provider_credential` | provider credentials with `ProviderCredentialsBlock` |
+| `missing_parent`, `history_unavailable` | history |
+| `observe_failed`, `audit_failed` | strict observe; required audit |
+| `canceled`, `deadline_exceeded`, `idle_timeout`, `client_canceled` | contexts and stream |
+| `restore_failed`, `upstream_failure` | diagnostics with PassUpstream |
 
-## `engine/rules`: модель правил
+## `engine/rules`: rule model
 
-Кому нужен: control plane консоли (`console/policyctl`, конструктор правил
-`console/policystore`), CLI `llm-guard rules audit` и `llm-guard rules
-import-gitleaks`, инструменты сборки rule-sets. Это **исходники**
-правил, а не исполнение: пакет ничего не маскирует и не сканирует. `rules.Set`
-не содержит детектора — прямого `Detect` в обход бюджета, Coverage и Begin нет.
+Who needs it: the console control plane (`console/policyctl`, the rule builder
+`console/policystore`), the `llm-guard rules audit` and `llm-guard rules
+import-gitleaks` CLI commands, and rule-set build tools. It holds rule
+**sources**, not execution: the package masks and scans nothing. `rules.Set`
+contains no detector: there is no direct `Detect` that bypasses the budget,
+Coverage, and Begin.
 
-### Поверхность v0 (принята сознательно)
+### v0 surface (accepted deliberately)
 
-Типы модели — типы ядра под публичными именами (псевдонимы). Перевода между
-двумя моделями нет, поэтому нет и расхождений. `internal` запрещает только
-**импорт**: методы и поля псевдонима видны снаружи. Поэтому для v0 поверхность
-перечислена целиком и закреплена тестом `TestPublicSurface`
-(`engine/rules/surface_test.go`, снимок `engine/rules/testdata/api.txt`). Тест
-падает при любом изменении: новом экспортированном имени в `rules`, новом поле
-или **новом экспортированном методе типа из `engine/internal`**, достижимого
-через модель. Тот же тест требует, чтобы у каждого достижимого типа ядра было
-публичное имя в `rules`. Изменение поверхности — осознанный шаг: обновить
-снимок (`go test ./rules -run TestPublicSurface -update-surface`) и этот раздел.
+The model types are core types under public names (type aliases). There is no
+translation between two models, so there is no drift either. `internal` only
+forbids **importing**: the methods and fields of an alias are visible from
+outside. Therefore, for v0 the surface is listed in full and pinned by the
+`TestPublicSurface` test (`engine/rules/surface_test.go`, snapshot
+`engine/rules/testdata/api.txt`). The test fails on any change: a new exported
+name in `rules`, a new field, or a **new exported method of a type from
+`engine/internal`** reachable through the model. The same test requires every
+reachable core type to have a public name in `rules`. Changing the surface is a
+deliberate step: update the snapshot
+(`go test ./rules -run TestPublicSurface -update-surface`) and this section.
 
-Внешний потребитель без доступа к `internal` (`scripts/check-engine-module.sh`)
-объявляет в Go правила со всеми типизированными значениями — флагами,
-границами, специфичностью, ключевыми словами, проверками с параметрами,
-примерами, структурой, раскладкой с литералом — и компилирует их через
-`rules.Compile` и `engine.Compile`.
+An external consumer without access to `internal`
+(`scripts/check-engine-module.sh`) declares rules in Go with all typed values
+(flags, boundaries, specificity, keywords, checks with parameters, examples,
+structure, a layout with a literal) and compiles them through `rules.Compile`
+and `engine.Compile`.
 
-**Имена и константы.**
+**Names and constants.**
 
-| Группа | Имена |
+| Group | Names |
 | --- | --- |
-| Эталонный каталог | `FS fs.FS` (каталог модуля; рабочие политики `policyctl` его не используют); `Version` = 4; `ConsoleFile` (зарезервированное имя последнего слоя, см. «Политика») |
-| Идентификаторы | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` |
-| Файл и каталог | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
-| Правило | `Rule`, `PriorityTier` (`TierInferred`, `TierStructured`, `TierVendor`, `TierContextual`, `TierGeneric`), `MergePolicy` (`MergeDefault`, `MergeAuto`, `MergeNone`), `MinPriority`/`MaxPriority`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
-| Раскладка | `Layout`, `LayoutPart`, `FieldPolicy`, `KeepCapture`, `Hide`, `Literal`, `Capture` (`CaptureMatch`, `CaptureValue`) |
-| Исключения | `Exception{Value, Pattern, Types, Rules, Endpoints, Paths, Note}` |
-| Ошибки | `ConfigError`, `ConfigErrorKind` (все 13 видов `ConfigError*`, включая `ConfigErrorUnknownWordlist`), `LayerError` |
-| Control-снимок | `Input`, `Set` |
+| Reference catalog | `FS fs.FS` (the module catalog; production `policyctl` policies do not use it); `Version` = 4; `ConsoleFile` (reserved name of the last layer; see "Policy") |
+| Identifiers | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` |
+| File and catalog | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
+| Rule | `Rule`, `PriorityTier` (`TierInferred`, `TierStructured`, `TierVendor`, `TierContextual`, `TierGeneric`), `MergePolicy` (`MergeDefault`, `MergeAuto`, `MergeNone`), `MinPriority`/`MaxPriority`, `Scope`, `FieldSelector`, `Structure` (`GeoPoint`, `GeoBox`), `RegexFlag` (`RegexFlagIgnoreCase`, `RegexFlagMultiline`), `Boundary` (`BoundaryNone` … `BoundaryAuthority`, 12), `Specificity` (`SpecificityDefault`, `SpecificityExplicitContext`), `Keyword`, `KeywordBoundary` (`KeywordBoth`, `KeywordLeading`, `KeywordTrailing`, `KeywordNone`), `Check`, `CheckID` (`CheckAssignmentValue`), `AssignmentValue`, `Examples` |
+| Layout | `Layout`, `LayoutPart`, `FieldPolicy`, `KeepCapture`, `Hide`, `Literal`, `Capture` (`CaptureMatch`, `CaptureValue`) |
+| Exceptions | `Exception{Value, Pattern, Types, Rules, Endpoints, Paths, Note}` |
+| Errors | `ConfigError`, `ConfigErrorKind` (all 13 `ConfigError*` kinds, including `ConfigErrorUnknownWordlist`), `LayerError` |
+| Control snapshot | `Input`, `Set` |
 
-Имена проверок, кроме `CheckAssignmentValue`, задаются строкой YAML
-(`CheckID("luhn")`); реестр проверок с группами отдаёт `Evaluate(EvaluateEditor)`.
-Закрытые реестры типов сущностей (`EntityType`) и структур расширяются только
-кодом движка.
+Check names other than `CheckAssignmentValue` are set as a YAML string
+(`CheckID("luhn")`); `Evaluate(EvaluateEditor)` returns the check registry with
+groups. The closed registries of entity types (`EntityType`) and structures can
+be extended only by engine code.
 
-Поля `Exception.Endpoints` и `Exception.Paths` используют тот же синтаксис,
-что и `Scope.Endpoints` и `Scope.Paths`. Пустой список означает отсутствие
-ограничения. Если заданы оба списка, должны совпасть эндпоинт и путь.
-Исключения с этими ограничениями применяются при проверке полей с контекстом.
+The `Exception.Endpoints` and `Exception.Paths` fields use the same syntax as
+`Scope.Endpoints` and `Scope.Paths`. An empty list means no restriction. If
+both lists are set, both the endpoint and the path must match. Exceptions with
+these restrictions apply when fields are checked with context.
 
-**Функции.**
+**Functions.**
 
-| Функция | Назначение |
+| Function | Purpose |
 | --- | --- |
-| `Load() (Catalog, error)` | встроенный каталог |
-| `LoadLayers(builtin, extra fs.FS) (Catalog, error)` | встроенный каталог со слоями каталога extra |
-| `ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error)` | слои каталога в порядке применения |
-| `ExpandWordlists(Rule, map[string][]string) (Rule, error)` | заменить ссылки `$name` правила словами списков |
-| `DecodeRule([]byte) (Rule, error)`, `DecodeException([]byte) (Exception, error)` | строгий разбор одного правила / исключения |
-| `DecodeStrictDocument[T any]([]byte, *T) error` | строгий YAML: неизвестные поля и лишние документы — ошибка |
-| `Diff(base, next Rule) (*yaml.Node, error)` | патч верхнего слоя |
-| `RuleVersion(string) string` | короткий хеш YAML правила |
-| `PreserveMultilineText(*yaml.Node)` | многострочный текст литеральными блоками |
-| `Validate(Catalog) error` | компиляция как у политики, без сохранения результата |
-| `Compile(Input) (*Set, error)` | control-снимок: та же валидация, что `engine.Compile`, включая примеры |
+| `Load() (Catalog, error)` | built-in catalog |
+| `LoadLayers(builtin, extra fs.FS) (Catalog, error)` | built-in catalog with the layers of the extra catalog |
+| `ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error)` | catalog layers in application order |
+| `ExpandWordlists(Rule, map[string][]string) (Rule, error)` | replace the rule's `$name` references with the words of the lists |
+| `DecodeRule([]byte) (Rule, error)`, `DecodeException([]byte) (Exception, error)` | strict parsing of one rule / exception |
+| `DecodeStrictDocument[T any]([]byte, *T) error` | strict YAML: unknown fields and extra documents are an error |
+| `Diff(base, next Rule) (*yaml.Node, error)` | top-layer patch |
+| `RuleVersion(string) string` | short hash of the rule YAML |
+| `PreserveMultilineText(*yaml.Node)` | multiline text as literal blocks |
+| `Validate(Catalog) error` | compilation as for a policy, without keeping the result |
+| `Compile(Input) (*Set, error)` | control snapshot: the same validation as `engine.Compile`, including examples |
 
-**Методы.** Полный набор методов типов модели:
+**Methods.** The complete set of model type methods:
 
-| Тип | Методы |
+| Type | Methods |
 | --- | --- |
 | `Catalog` | `Clone() Catalog`, `Index(RuleID) int`, `EffectiveYAML() (map[RuleID]string, error)`, `(*Catalog) Apply(LayerFile) error` |
-| `Rule` | `Validate() error` (семантика без компиляции regexp), `EntityTypes() []EntityType`, `EffectiveTier() PriorityTier`, `HasWordlistRefs() bool` |
-| `Exception` | `Compile(index int) (*regexp.Regexp, error)` (проверка записи и её regexp), `MarshalYAML() (any, error)` |
+| `Rule` | `Validate() error` (semantics without compiling the regexp), `EntityTypes() []EntityType`, `EffectiveTier() PriorityTier`, `HasWordlistRefs() bool` |
+| `Exception` | `Compile(index int) (*regexp.Regexp, error)` (checks the entry and its regexp), `MarshalYAML() (any, error)` |
 | `Check` | `MarshalYAML() (any, error)`, `(*Check) UnmarshalYAML(*yaml.Node) error` |
 | `Examples` | `MarshalYAML() (any, error)` |
 | `Scope` | `IsZero() bool` |
@@ -931,66 +982,71 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 | `*Set` | `Rule(RuleID) (Rule, bool)`, `Base(RuleID) (Rule, bool)` |
 
 `Set{Revision, RuleYAML, ExceptionsYAML, Versions, Configured, Expires, Sources,
-Orphans, Catalog, Below}` — каждый Compile возвращает свежие map и каталоги.
-Изменение `Rule` или `Catalog` ничего не меняет в работающей политике, пока YAML
-не скомпилирован снова. `Exception.Compile` — обычный regexp, не доступ к обмену.
+Orphans, Catalog, Below}`: every Compile returns fresh maps and catalogs.
+Changing a `Rule` or `Catalog` changes nothing in the running policy until the
+YAML is compiled again. `Exception.Compile` is a plain regexp, not access to an
+exchange.
 
-**Чего в `engine/rules` нет:** детектора, `Turn`, обходчиков, маркеров;
-изменяемых реестров (`LayoutFormatFields` и т. п. — редактор получает их копией
-через `Evaluate(EvaluateEditor)`); стоимости правил (`Policy.Costs()`).
+**What `engine/rules` does not have:** a detector, `Turn`, walkers, markers;
+mutable registries (`LayoutFormatFields` and the like; the editor receives a
+copy of them through `Evaluate(EvaluateEditor)`); rule costs
+(`Policy.Costs()`).
 
-### План v0.2: собственные DTO
+### v0.2 plan: own DTOs
 
-Псевдонимы закрепляют внутреннюю модель как публичную. В v0.2 планируется
-рекурсивно публичная модель `rules` с собственными типами-данными без методов
-ядра и явные операции над исходниками (`Apply`, `Clone`, `EffectiveYAML`,
-`Validate` — функциями `rules`), с преобразованием в `catalog` только при
-компиляции. Это ломающее изменение для потребителей методов; в v0.1 оно не реализуется.
+Type aliases pin the internal model as public. v0.2 plans a recursively public
+`rules` model with its own data types without core methods, and explicit
+operations on sources (`Apply`, `Clone`, `EffectiveYAML`, `Validate` as `rules`
+functions), with conversion to `catalog` only at compile time. This is a
+breaking change for consumers of the methods; v0.1 does not implement it.
 
-## Две ревизии
+## Two revisions
 
-| Ревизия / Версия | Где | Что покрывает | Для чего |
+| Revision / version | Where | What it covers | Purpose |
 | --- | --- | --- | --- |
-| ревизия политики движка | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал; в статусе консоли `compiled_revision` | правила, исключения и все настройки скомпилированной политики | аудит обменов: какой политикой маскировался запрос |
-| версия `policy.db` | `console/policystore` (`PolicyState.Version`), в статусе консоли `policy_version`, в Portal API v2 `version`/`expected_version` | текущее состояние политики времени работы в таблице `policy_state` (целое число, растёт с каждой правкой) | CAS-мутации консоли |
+| engine policy revision | `Policy.Revision()`, `Exchange.Revision()`, `Event`, journal; `compiled_revision` in the console status | rules, exceptions, and all settings of the compiled policy | exchange audit: which policy masked the request |
+| `policy.db` version | `console/policystore` (`PolicyState.Version`), `policy_version` in the console status, `version`/`expected_version` in Portal API v2 | current runtime policy state in the `policy_state` table (an integer that grows with every edit) | console CAS mutations |
 
-Строки не взаимозаменяемы: одна ревизия `policy.db` при разных настройках
-хоста (бюджет, захват) или разных версиях rule-sets даёт разные ревизии
-политики движка. `rules.Set.Revision` — ревизия исходников control-снимка
-`rules.Compile`; control plane `policyctl` её не использует. Хост показывает
-ревизии под явными именами.
+The strings are not interchangeable: one `policy.db` revision with different
+host settings (budget, capture) or different rule-set versions yields
+different engine policy revisions. `rules.Set.Revision` is the source revision
+of the `rules.Compile` control snapshot; the `policyctl` control plane does not
+use it. The host shows revisions under explicit names.
 
-## Проверки
+## Checks
 
-- `TestConformance` (`engine/conformance_test.go`) — исполняемые сценарии
-  контракта; их число закреплено в самом тесте, а не здесь.
-- `FuzzStreamCuts` режет поток в любой позиции (маркер, UTF-8, JSON-экранирование,
-  CR/LF/CRLF, `data:` без пробела).
-- `TestContractDefaultBudget` сверяет таблицу «Бюджет» с `DefaultBudget()`.
-- `TestPublicSurface` закрепляет поверхность `engine/rules`.
-- `scripts/check-engine-module.sh` — сборка без cgo, граф зависимостей, внешний
-  модуль без replace (маскирование и объявление правил в Go), закрытость
-  `internal`.
-- `BenchmarkMaskingCorpus` и `scripts/bench-masking.sh` — скорость на корпусах.
+- `TestConformance` (`engine/conformance_test.go`): executable contract
+  scenarios; their count is pinned in the test itself, not here.
+- `FuzzStreamCuts` cuts the stream at every position (marker, UTF-8, JSON
+  escaping, CR/LF/CRLF, `data:` without a space).
+- `TestContractDefaultBudget` checks the "Budget" table against
+  `DefaultBudget()`.
+- `TestPublicSurface` pins the `engine/rules` surface.
+- `scripts/check-engine-module.sh`: build without cgo, dependency graph, an
+  external module without replace (masking and declaring rules in Go), and the
+  closedness of `internal`.
+- `BenchmarkMaskingCorpus` and `scripts/bench-masking.sh`: speed on corpora.
 
-Из `engine/`: `gofmt -l . && go vet ./... && go test ./...`, перед выпуском
-`go test -race ./...`.
+From `engine/`: `gofmt -l . && go vet ./... && go test ./...`, and before a
+release `go test -race ./...`.
 
-## Вне v0
+## Outside v0
 
-`Correlation.Generation/ParentID`, уровни доставки, `KeyProvider.Lookup`,
-`ConfigProvider.Watch` (control остаётся снаружи), `DeleteChain`, кодек и эпоха
-в снимке истории, универсальный `RedactWholeField`, `Coverage.Fields`, второй
-режим учёта, публичный view исполняемого каталога.
+`Correlation.Generation/ParentID`, delivery levels, `KeyProvider.Lookup`,
+`ConfigProvider.Watch` (the control plane stays outside), `DeleteChain`, a codec
+and epoch in the history snapshot, a universal `RedactWholeField`,
+`Coverage.Fields`, a second accounting mode, a public view of the executable
+catalog.
 
-### Телефонные алиасы
+### Phone aliases
 
-Генератор `phone` заменяет весь номер международным алиасом. Параметр
-`countries` задаёт разрешённые коды и национальные шаблоны. Каждый знак
-`#` заменяется цифрой. Нужны хотя бы два различных кода. Для номеров с
-`+` или `00` генератор исключает исходный код автоматически. Для правила,
-принимающего местные номера, укажите `domestic_code`. При пользовательском
-списке стран местный номер без этого параметра не получает телефонный алиас.
+The `phone` generator replaces the whole number with an international alias.
+The `countries` parameter sets the allowed codes and national templates. Each
+`#` character is replaced with a digit. At least two distinct codes are
+required. For numbers with `+` or `00`, the generator excludes the source code
+automatically. For a rule that accepts domestic numbers, set `domestic_code`.
+With a custom country list, a domestic number without this parameter gets no
+phone alias.
 
 ```yaml
 mask:
@@ -1001,4 +1057,4 @@ mask:
     countries: "+33:1########,+44:20########,+81:3########"
 ```
 
-По умолчанию используются французский и британский шаблоны.
+By default, the French and British templates are used.

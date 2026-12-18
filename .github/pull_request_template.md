@@ -1,19 +1,19 @@
-## Что и зачем
+## What and why
 
-<!-- Какую проблему решает PR и как. Ссылки на issue: Closes #… -->
+<!-- What problem this PR solves and how. Issue links: Closes #… -->
 
-## Что меняется для пользователя
+## What changes for users
 
-<!-- Новое поведение, ломающие изменения, шаги перехода. Если ничего — «нет». -->
+<!-- New behavior, breaking changes, migration steps. If nothing, write "none". -->
 
-## Как проверено
+## How it was tested
 
-<!-- Команды и результаты: тесты, стенд, ручная проверка. -->
+<!-- Commands and results: tests, test bench, manual checks. -->
 
-## Чек-лист
+## Checklist
 
-- [ ] `gofmt` и `go vet` чистые, `go test -p 1 ./...` зелёный в затронутых модулях
-- [ ] Новое поведение или исправление покрыто тестом
-- [ ] Контракты (`docs/engine/contract.md`, `docs/console/contract.md`) и пользовательская документация обновлены
-- [ ] Заметное изменение добавлено в `[Unreleased]` файла `CHANGELOG.md`
-- [ ] В коде, тестах, логах и описании нет настоящих секретов и персональных данных
+- [ ] `gofmt` and `go vet` are clean, `go test -p 1 ./...` is green in the affected modules
+- [ ] New behavior or the fix is covered by a test
+- [ ] Contracts (`docs/engine/contract.md`, `docs/console/contract.md`) and user documentation are updated
+- [ ] A notable change is added to `[Unreleased]` in `CHANGELOG.md`
+- [ ] Code, tests, logs, and the description contain no real secrets or personal data
