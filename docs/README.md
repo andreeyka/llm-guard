@@ -1,51 +1,52 @@
-# Документация llm-guard
+# llm-guard documentation
 
-Указатель документов по задачам. Обзор проекта — в
-[README](../README.md), изменения по версиям — в
+An index of documents by task. For a project overview, see the
+[README](../README.md); for changes by version, see the
 [CHANGELOG](../CHANGELOG.md).
 
-## Эксплуатация
+## Operations
 
-Для тех, кто запускает прокси и подключает агентов.
+For those who run the proxy and connect agents.
 
-| Документ | О чём |
+| Document | Topic |
 | --- | --- |
-| [Запуск](running.md) | сервер в интернете (демон или консоль), локальный режим, обновление, таймауты, неполадки |
-| [Подключение клиентов](clients.md) | Codex, Claude Code, Antigravity, постоянная настройка, инструменты агента, проверка, частые ошибки |
-| [Сертификаты](certificates.md) | MITM CA и сертификат Let's Encrypt на IP: что это, где берутся, как обновляются |
-| [Конфигурация](configuration.md) | все параметры конфига, ключи из окружения, `bootstrap`, rule-sets, политика во время работы, журнал, оповещения, эндпоинты, публичный режим |
-| [Плагин для CLIProxyAPI](plugins/cliproxy.md) | развёртывание с чистого checkout, установка, конфигурация, политика, портал, сквозной стенд, миграция |
+| [Running](running.md) | internet-facing server (daemon or foreground), local mode, upgrades, timeouts, troubleshooting |
+| [Connecting clients](clients.md) | Codex, Claude Code, Antigravity, persistent setup, agent tools, verification, common errors |
+| [Certificates](certificates.md) | MITM CA and the Let's Encrypt certificate for an IP address: what they are, where they come from, how they are renewed |
+| [Configuration](configuration.md) | all config settings, keys from the environment, `bootstrap`, rule-sets, runtime policy, journal, alerts, endpoints, public mode |
+| [CLIProxyAPI plugin](plugins/cliproxy.md) | deployment from a clean checkout, installation, configuration, policy, portal, end-to-end test bench, migration |
 
-## Контракты и устройство
+## Contracts and architecture
 
-Нормативные описания публичного API модулей. Меняются в одном PR с
-поведением, которое описывают.
+Normative descriptions of the modules' public API. They change in the same PR
+as the behavior they describe.
 
-| Документ | О чём |
+| Document | Topic |
 | --- | --- |
-| [Контракт движка](engine/contract.md) | модуль `engine`: жизненный цикл обмена, политика, схема правил v4, аудит, бюджет, запрос и ответ, история, события, коды отказа, `engine/rules` |
-| [Контракт консоли](console/contract.md) | модуль `console`: `policyctl`, `policystore`, `ruleset`, сервисы, приватность и reveal, Portal API v2, входы L, M и S |
-| [Постоянная история](console/state.md) | хранилище продолжений: схема, дельты, ключи и ротация, TTL, миграция |
-| [Шифрование журнала](console/journal.md) | данные журнала, ключи и ротация, миграции схем, измерения |
-| [Модель S](console/session-s.md) | вход в консоль из CPA Management Center: listener L и одноразовый билет |
-| [Изменения go-mitmproxy](../third_party/go-mitmproxy/GUARD-PATCH.md) | чем копия `third_party/go-mitmproxy` отличается от upstream |
+| [Engine contract](engine/contract.md) | the `engine` module: exchange lifecycle, policy, rule schema v4, audit, budget, request and response, history, events, refusal codes, `engine/rules` |
+| [Console contract](console/contract.md) | the `console` module: `policyctl`, `policystore`, `ruleset`, services, privacy and reveal, Portal API v2, L, M, and S entry models |
+| [Persistent history](console/state.md) | continuation store: schema, deltas, keys and rotation, TTL, migration |
+| [Journal encryption](console/journal.md) | journal data, keys and rotation, schema migrations, measurements |
+| [Model S](console/session-s.md) | console entry from CPA Management Center: listener L and a one-time ticket |
+| [go-mitmproxy changes](../third_party/go-mitmproxy/GUARD-PATCH.md) | how the `third_party/go-mitmproxy` copy differs from upstream |
 
-## Разработка
+## Development
 
-| Документ | О чём |
+| Document | Topic |
 | --- | --- |
-| [Участие в разработке](../CONTRIBUTING.md) | окружение, проверки, принципы, коммиты и PR |
-| [Проверки портала в браузере](console/browser-tests.md) | изолированный стенд L/M/S, Playwright, экраны и маршруты |
-| [Выпуск](release.md) | теги модулей, порядок публикации, артефакты CI |
-| [Политика безопасности](../SECURITY.md) | как сообщить об уязвимости и что в неё входит |
+| [Contributing](../CONTRIBUTING.md) | environment, checks, principles, commits, and PRs |
+| [Browser tests of the portal](console/browser-tests.md) | isolated L/M/S test bench, Playwright, screens, and routes |
+| [Release](release.md) | module tags, publishing order, CI artifacts |
+| [Security policy](../SECURITY.md) | how to report a vulnerability and what is in scope |
 
-## Соглашения
+## Conventions
 
-- Документация пишется на русском, комментарии в коде — на английском.
-- Документ отвечает на вопрос читателя: что это, как сделать, что пойдёт не
-  так. История разработки и рабочие планы не хранятся в `docs/`: они живут в
-  PR и истории git.
-- Внутренние обозначения этапов (S7, S12, PX-6 и подобные) в новых текстах не
-  используются: читатель их не знает.
-- Ссылки — относительные, с якорями на заголовки. CI проверяет их и стиль
-  Markdown, см. [CONTRIBUTING](../CONTRIBUTING.md#документация).
+- Documentation and code comments are written in English; the web console UI
+  is in Russian.
+- A document answers the reader's question: what this is, how to do it, and
+  what can go wrong. Development history and work plans are not kept in
+  `docs/`: they live in PRs and the git history.
+- Internal stage labels (S7, S12, PX-6, and similar) are not used in new
+  text: readers do not know them.
+- Links are relative, with anchors to headings. CI checks them and the
+  Markdown style; see [CONTRIBUTING](../CONTRIBUTING.md#documentation).

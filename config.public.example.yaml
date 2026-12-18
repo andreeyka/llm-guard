@@ -25,7 +25,7 @@ tls:
 # egress: {ports: [443], allow_cidrs: []}
 # Rule-sets: every rule comes from external YAML rule-sets (and custom rules
 # made in the console). They seed an empty policy.db; afterwards manage them
-# in the console (Правила → Наборы правил) or with `llm-guard rulesets`. Without an enabled
+# in the console (Rules → Rule-sets, `Правила → Наборы правил`) or with `llm-guard rulesets`. Without an enabled
 # rule-set that loads and compiles the proxy refuses to start: there is no
 # built-in fallback.
 # The repository is private: export a GitHub token with read access as

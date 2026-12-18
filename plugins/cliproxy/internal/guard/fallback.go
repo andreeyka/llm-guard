@@ -16,7 +16,7 @@ import (
 // executor owns are skipped; strict exchanges never fall back. Stream tails
 // held at the end of the stream are lost because CPA gives interceptors no
 // stream end (03 F2): the secret does not leak, the text is truncated.
-// CPA patch (в) adds an EndOfStream call and N outputs per chunk (Bodies);
+// CPA patch (c) adds an EndOfStream call and N outputs per chunk (Bodies);
 // with it the fallback releases the held tail like the executor does.
 
 type responseRequest struct {
@@ -61,19 +61,19 @@ func (p *Plugin) responseAfter(ctx context.Context, r responseRequest) (pluginap
 
 type chunkRequest struct {
 	pluginapi.StreamChunkInterceptRequest
-	// EndOfStream is the patch (в) call after the last payload chunk.
+	// EndOfStream is the patch (c) call after the last payload chunk.
 	EndOfStream    bool   `json:"EndOfStream,omitempty"`
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 }
 
-// chunkResponse adds the patch (в) Bodies field. Stock CPA ignores it and
+// chunkResponse adds the patch (c) Bodies field. Stock CPA ignores it and
 // uses Body; patched CPA delivers each element as a separate chunk.
 type chunkResponse struct {
 	pluginapi.StreamChunkInterceptResponse
 	Bodies [][]byte `json:"Bodies,omitempty"`
 }
 
-// fallbackEnd is the end reported to the engine on the patch (в)
+// fallbackEnd is the end reported to the engine on the patch (c)
 // EndOfStream call. The host sends it on clean end and before an upstream
 // error alike, without the cause (09b §3), so a clean EOF is not proven:
 // the engine is told the conservative UpstreamFailure, which still lets it

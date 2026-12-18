@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Уязвимость
+  - name: Vulnerability
     url: https://github.com/andreeyka/llm-guard/blob/main/SECURITY.md
-    about: Об уязвимостях сообщайте закрыто, не через issue.
-  - name: Документация
+    about: Report vulnerabilities privately, not through issues.
+  - name: Documentation
     url: https://github.com/andreeyka/llm-guard/blob/main/docs/README.md
-    about: Запуск, подключение клиентов, конфигурация и контракты.
+    about: Running, connecting clients, configuration, and contracts.
