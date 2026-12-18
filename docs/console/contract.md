@@ -11,6 +11,24 @@
 [контракт движка](../engine/contract.md),
 [конфигурация](../configuration.md#правила-и-rule-sets).
 
+## Содержание
+
+- [Версии](#версии)
+- [Пакеты](#пакеты)
+- [Control plane: `policyctl`](#control-plane-policyctl)
+- [Политика времени работы: `policystore`](#политика-времени-работы-policystore)
+- [Rule-sets: `ruleset`](#rule-sets-ruleset)
+- [Общие правила wire](#общие-правила-wire)
+- [Сервисы](#сервисы)
+- [Журнал и данные движка](#журнал-и-данные-движка)
+- [Rule-sets, конструктор и здоровье каталога](#rule-sets-конструктор-и-здоровье-каталога)
+- [Приватность и reveal](#приватность-и-reveal)
+- [Транспорт и маршруты: Portal API v2](#транспорт-и-маршруты-portal-api-v2)
+- [Вход: L, M и S](#вход-l-m-и-s)
+- [Точки сборки](#точки-сборки)
+- [Ограничения](#ограничения)
+- [Проверки](#проверки)
+
 ## Версии
 
 - **Версия модуля** — тег `console/vX.Y.Z`, первый выпуск `console/v0.1.0`.
@@ -30,7 +48,7 @@
 ## Пакеты
 
 | Пакет | Что |
-|---|---|
+| --- | --- |
 | `console` (корень) | DTO, сервисные интерфейсы, manifest операций `Routes`, вход (`IdentityProvider`, `Principal`, `LocalIdentity`, `TicketBroker`), ошибки |
 | `console/policyctl` | **единый control plane** каждого хоста (прокси, плагин CPA): владеет `policy.db` и кешем rule-sets, компилирует единый `CompiledBundle` (`DefaultPolicy *engine.Policy`), публикует через `Publisher` хоста; `Engines` держит текущий `*engine.Engine` (закреплённые обмены доживают на прежнем движке) |
 | `console/policystore` | документ политики времени работы `RuntimePolicy` (`SchemaVersion = 2`) в SQLite `policy.db`: одна строка состояния `policy_state`, CAS по `expected_version`, экспорт/импорт YAML v2; рецепты конструктора (`CompileRecipe`), исключения |
@@ -83,6 +101,7 @@
 политики.
 
 **Эффективное действие и режим маскирования правила (3 уровня).**
+
 1. Базовый дефолт правила из YAML rule-set (пусто — `enforce`), ограниченный
    сверху вниз (`min`: `enforce` > `observe` > `disabled`) параметром
    `default_action` группы в артефакте и глобальным wildcard `group_overrides["*"]`
@@ -101,13 +120,13 @@
 `RuntimePolicy` (`SchemaVersion = 2`) — плоский документ текущего состояния:
 
 | Поле | Что |
-|---|---|
+| --- | --- |
 | `schema_version` | `2` (обязательно; v1 не поддерживается) |
 | `security` | `provider_credentials` (`allow`/`block`), `on_unsupported` (`block`/`pass`), `file_operations` (`block`/`allow`), `telemetry` (`mask`/`drop`/`block`), `observe_strict`, `audit_required` |
 | `group_overrides`, `rule_overrides` | `map[string]string` со значениями `enforce` \| `observe` \| `disabled`; ключ `group_overrides` — группа, rule-set или `"*"` |
 | `group_masks`, `rule_masks` | `map[string]string` со значениями `token` \| `alias` \| `redact`; ключ `group_masks` — группа, rule-set или `"*"` |
 | `custom_rules` | правила конструктора: метаданные (`id`, `group`, `title`, `category`, `action`, `tier`, `priority`, `tags`, `mask_mode`) и типизированный `recipe` одного из шести видов: `token_prefix`, `key_value`, `phrase_value`, `json_field`, `dictionary`, `custom_regex`. `CompileRecipe` детерминированно строит правило `version: 4` |
-| `exceptions` | `PolicyException{id, value | pattern, types, rules, endpoints, paths, note, enabled}` |
+| `exceptions` | `PolicyException{id, value \| pattern, types, rules, endpoints, paths, note, enabled}` |
 | `rulesets` | подписки `ruleset.Subscription` |
 
 Состояние хранится в одной строке SQLite-таблицы `policy_state (id INTEGER
@@ -183,7 +202,7 @@ path, token_env, update_interval, auto_apply, enabled}`. Доступ к при�
 `UnimplementedTicketBroker` — fail-closed заглушки для тестов и встраивания.
 
 | Сервис | Что |
-|---|---|
+| --- | --- |
 | `PolicyService` | Portal API v2: политика, безопасность, экспорт/импорт YAML v2; rule-sets (список, подписка, удаление, проверка, предпросмотр с аудитом, применение, откат, manifest); каталог правил по группам, действия и маски групп и правил, здоровье каталога (`engine.AuditCatalog`); конструктор (реестры, список, предпросмотр с песочницей, прогон по журналу, сохранение, удаление); исключения |
 | `JournalReader` | статистика, flows и facets, детали, тела и разговор, находки, версия исходника правила, фрагмент находки |
 | `Analytics`, `Verdicts` | агрегаты, пути и примеры с фильтром приватности, keyed fingerprints, стоимость правил, разметка |
@@ -307,7 +326,7 @@ problems[].code=journal_maintenance_error.
 без тела. Динамических сегментов в путях нет. Базовые пути:
 
 | Поверхность | `base_path` | UI (`asset_base_path`) |
-|---|---|---|
+| --- | --- | --- |
 | L прокси (`admin.listen`) | `/api/` | `/` |
 | L/S listener плагина (`portal.listen`) | `/api/` | `/console/` |
 | M (management CPA) | `/v0/management/llm-guard/` | `/v0/resource/plugins/llm-guard/console/` |
@@ -316,7 +335,7 @@ problems[].code=journal_maintenance_error.
 management) с аутентификацией `session`.
 
 | Метод и путь | Операция | Сервис | Query (кроме `schema`, `instance_id`) | Scopes |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `GET status` | `health.status` | `Health.Status` | — | read |
 | `GET alerts` | `alerts.list` | `Alerts.Alerts` | — | read |
 | `GET stats` | `journal.stats` | `JournalReader.RequestSizeStats` | — | read |
@@ -429,7 +448,6 @@ ABI schema ≥ 6: старый хост HTML-экранирует строки J
 L работает, вход S по билету — нет. Префикс M и issuer S —
 `/v0/management/llm-guard/`.
 
-
 ## Вход: L, M и S
 
 Scopes: `read`; `reveal`, `edit` — дополнения к read; `promote` — к read+edit
@@ -440,6 +458,7 @@ Scopes: `read`; `reveal`, `edit` — дополнения к read; `promote` —
 
 **L — `console.LocalIdentity`.** Отдельный ключ консоли, не ключ прокси, проекта
 или CPA; обязателен и на loopback; явные grants, без анонимной роли.
+
 - Скрипты: `Authorization: Bearer <ключ>`.
 - Браузер по **HTTP на loopback**: ключ только в памяти вкладки, bearer, без
   cookie; после перезагрузки страницы вход заново. HTTP вне loopback запрещён.
@@ -475,7 +494,7 @@ Origin привязан). Делегируемые scopes — `portal.scopes` (�
 ## Точки сборки
 
 | Модель | Хост | Сборка | Маршруты |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | L | прокси (`cmd/llm-guard/console.go`, `consolePortal`) | `policyctl.Open` (`host_kind=mitmproxy`) → `inspector.NewServices(instance, "mitmproxy", reader, status, WithPolicy(ctl), WithAnalytics, WithAlerts, WithTransport)` → `portal.New(portal.Config{Local: console.LocalIdentity{…}, Model: L})` | `admin.listen` (по умолчанию `127.0.0.1:9081`): UI `/`, API `/api/`, в публичном режиме `/ca.pem` |
 | L | плагин CPA (`plugins/cliproxy/internal/guard/portal.go`) | `policyctl.Open` (`host_kind=cliproxy`) → `inspector.NewServices` → `portal.New(Model: L)` → `portal.NewListener` | `portal.listen`: UI `/console/`, API `/api/`; ключ из `portal.key_env` (≥ 32 байт) |
 | M | плагин CPA | `portal.New(Model: M)` → `Portal.CPA(abiSchema)`; хост регистрирует `CPA.ManagementRoutes()` и `CPA.ResourceRoutes()` | `/v0/management/llm-guard/…`, ассеты `/v0/resource/plugins/llm-guard/console/…` |

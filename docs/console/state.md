@@ -19,7 +19,7 @@ Open актуальной схемы тоже обходится чтением;
 при исчерпании busy timeout операция возвращает безопасную ошибку.
 
 | Таблица | Содержимое |
-|---|---|
+| --- | --- |
 | state_meta | schema version 4, проверка индексного ключа |
 | state_scopes | HMAC Scope, зашифрованный Scope для фонового обслуживания, счётчик записей |
 | state_chains | HMAC Scope/ChainID, expires, epoch, HMAC proof, счётчик записей цепочки |
@@ -209,7 +209,7 @@ Origin.ExchangeID/OccurrenceID/RuleVersion, RuleID, EntityType. Проверяю
 дубликаты marker, пустые marker/original и остаток bytes. Никакой UTF-8 нормализации.
 
 | Options | Default при нуле |
-|---|---|
+| --- | --- |
 | Path, TTL, Keys, IndexKeys | обязательны; TTL > 0 |
 | MaxPairs | 100000 |
 | MaxSnapshotBytes | 32 MiB encoded plaintext, разрешено до 1 GiB |
@@ -234,7 +234,7 @@ WAL и не является строгой гарантией. Число Scope
 ключи:
 
 | Хост | Где | Ключи | Секреты |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | прокси | `config.yaml` | `state.store: sqlite`, `state.path`, `state.session_ttl`, `state.tenant`, `trusted_client` | переменные окружения, см. [«Подключение в прокси»](#подключение-в-прокси-s11) |
 | плагин CPA | `plugins.configs.llm-guard` | `history.store: sqlite`, `history.path`, `history.ttl`, `history.epoch`, `history.readers`, `history.max_pairs`, `history.max_snapshot_bytes`, `history.max_entries_per_chain`, `history.max_entries_per_scope` | файлы `data_dir/keys`, см. [справочник плагина](../plugins/cliproxy.md#история-продолжения-диалога) |
 
@@ -313,7 +313,7 @@ required` с ID эпохи один раз за время работы проц
 Ключи — переменные окружения, по 32 байта в Base64:
 
 | Переменная | Роль |
-|---|---|
+| --- | --- |
 | `LLM_GUARD_HISTORY_KEY` | текущий StorageKey; ID эпохи — `h-` и 8 байт SHA-256 от ключа с доменом, поэтому эпоха неизменна и не раскрывает ключ |
 | `LLM_GUARD_HISTORY_KEY_PREVIOUS` | прежние StorageKey через запятую, отдаются только `Lookup` |
 | `LLM_GUARD_HISTORY_INDEX_KEY` | index master; не меняется |

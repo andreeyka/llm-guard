@@ -1,0 +1,60 @@
+name: Ошибка
+description: Что-то работает не так, как описано в документации.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Не публикуйте настоящие секреты и персональные данные: замените их синтетическими значениями.
+        Если данные уходят провайдеру без маскирования или обходится fail-closed, это уязвимость: см. SECURITY.md.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Компонент
+      options:
+        - прокси (llm-guard)
+        - плагин CLIProxyAPI
+        - консоль и Web UI
+        - движок (engine)
+        - rule-sets
+        - документация
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия
+      description: Тег выпуска или коммит, например v0.6.1 или plugins/cliproxy/v0.6.1.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Что произошло
+      description: Фактическое поведение, код ответа, сообщение об ошибке.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидалось
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Как воспроизвести
+      description: Клиент (Codex, Claude Code…), провайдер, эндпоинт, шаги.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Конфигурация
+      description: Нужные фрагменты конфига без секретов.
+      render: yaml
+  - type: textarea
+    id: logs
+    attributes:
+      label: Логи
+      render: text
