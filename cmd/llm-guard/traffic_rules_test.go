@@ -39,11 +39,11 @@ func TestTrafficRules(t *testing.T) {
 		text string
 		want []string
 	}{
-		{"jira.dummy.ru, JIRASM.DUMMY.RU, служба.рф, сайт.рус, mirror.su, portal.xn--p1ai.", []string{
-			"jira.dummy.ru", "JIRASM.DUMMY.RU", "служба.рф", "сайт.рус", "mirror.su", "portal.xn--p1ai",
+		{"git.example.ru, WIKI.EXAMPLE.RU, пример.рф, пример.рус, mirror.su, portal.xn--p1ai.", []string{
+			"git.example.ru", "WIKI.EXAMPLE.RU", "пример.рф", "пример.рус", "mirror.su", "portal.xn--p1ai",
 		}},
-		{"https://jira.dummy.ru", []string{"jira.dummy.ru"}},
-		{"support@jira.dummy.ru", []string{"jira.dummy.ru"}},
+		{"https://git.example.ru", []string{"git.example.ru"}},
+		{"support@git.example.ru", []string{"git.example.ru"}},
 		{"https://claude.ai", nil},
 		{"https://CLAUDE.AI.", nil},
 		{"https://claude.ai:8443", []string{"8443"}},
@@ -52,8 +52,8 @@ func TestTrafficRules(t *testing.T) {
 		{"https://ada:pass@claude.ai", []string{"ada", "pass"}},
 		{"ada@claude.ai", []string{"ada"}},
 		{"https://claude.ai.example.net", []string{"claude.ai.example.net"}},
-		{"https://claude.ai@jira.dummy.ru", []string{"claude.ai", "jira.dummy.ru"}},
-		{"CLAUDE.md AGENTS.md SKILL.md json.py review.findings.map args.map UBF8T346G9.Office claude.ai jira.dummy.ru.example", nil},
+		{"https://claude.ai@git.example.ru", []string{"claude.ai", "git.example.ru"}},
+		{"CLAUDE.md AGENTS.md SKILL.md json.py review.findings.map args.map UBF8T346G9.Office claude.ai git.example.ru.example", nil},
 		{"react@18 @media @types/node @user @human @reviewer @name", nil},
 		{"ada@node", []string{"ada", "node"}},
 	} {
