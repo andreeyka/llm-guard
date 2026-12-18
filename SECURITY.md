@@ -22,11 +22,9 @@ version of each module in [CHANGELOG.md](CHANGELOG.md) is supported.
 **Do not open issues or PRs that describe a vulnerability**, and do not
 publish a proof of concept until a fix is released.
 
-Report privately to the repository owner (`andreeyka` on GitHub):
-
-1. Through a draft GitHub Security Advisory, if you have access: the
-   **Security** tab → **Advisories** → **New draft security advisory**.
-2. Otherwise, send the owner a direct message asking for a private channel.
+Report it privately through GitHub:
+[**Report a vulnerability**](https://github.com/andreeyka/llm-guard/security/advisories/new)
+on the repository's **Security** tab. Only the maintainers see the report.
 
 In your report, include:
 

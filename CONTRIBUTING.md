@@ -18,11 +18,10 @@ vulnerabilities through issues; follow [SECURITY.md](SECURITY.md) instead.
 - Go **1.26.10**, the same version as in `go.work` and the release workflow.
   You can pin it with `export GOTOOLCHAIN=go1.26.10`.
 - `gcc` for cgo: the CLIProxyAPI plugin and the journal use SQLite.
-- For access to the private modules and rule-sets:
+- Rule-sets to run the proxy locally; if they are in a private repository,
+  a read token for it:
 
   ```sh
-  export GOPRIVATE=github.com/andreeyka/*
-  gh auth setup-git
   export LLM_GUARD_RULES_TOKEN=<read token for your rule-set repository>
   ```
 
