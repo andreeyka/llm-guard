@@ -1,3 +1,8 @@
+// Package config reads and validates the proxy's YAML configuration file:
+// listeners, TLS and public mode, egress, body and work limits, the journal,
+// the console listener, alerts, the replacement history store and the
+// bootstrap settings and rule-set subscriptions that seed policy.db. It
+// also decodes the key material passed through the environment.
 package config
 
 import (

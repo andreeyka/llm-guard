@@ -271,7 +271,7 @@ func (t *table) finalize(e *entry, d engine.Delivery) {
 		// No other user exists any more: fbMu is uncontended.
 		if s := e.fb.stream; s != nil && e.fb.started {
 			e.fb.started = false
-			// CPA without patch (в) gives interceptors no stream end (03 F2):
+			// CPA without patch (c) gives interceptors no stream end (03 F2):
 			// the held tail cannot be delivered any more.
 			guarded(func() { s.Finish(ctx, engine.StreamEnd{Kind: engine.ClientCanceled}) })
 		}

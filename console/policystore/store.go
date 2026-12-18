@@ -33,6 +33,7 @@ type ConflictError struct {
 	Expected, Current int64
 }
 
+// Error reports the expected and current versions.
 func (e *ConflictError) Error() string {
 	return fmt.Sprintf("policy version conflict: expected %d, current %d", e.Expected, e.Current)
 }

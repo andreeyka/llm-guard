@@ -366,7 +366,7 @@ func TestFallbackStreamChunks(t *testing.T) {
 	if r := chunk(2, "tail [dlp:"); !r.DropChunk {
 		t.Fatalf("held tail not dropped: %+v", r)
 	}
-	// Patch (в) end-of-stream call releases the held tail as separate bodies.
+	// Patch (c) end-of-stream call releases the held tail as separate bodies.
 	var end chunkResponse
 	h.call(pluginabi.MethodResponseInterceptStreamChunk, chunkRequest{EndOfStream: true, StreamChunkInterceptRequest: pluginapi.StreamChunkInterceptRequest{
 		RequestID: "r1", ChunkIndex: 3, Metadata: meta("r1")}}, &end)

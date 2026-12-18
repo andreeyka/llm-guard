@@ -2,3 +2,4 @@
 /.llm-guard-ca/
 /.llm-guard-journal/
 /.llm-guard-tls/
+__pycache__/

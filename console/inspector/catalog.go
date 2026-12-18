@@ -10,6 +10,7 @@ import (
 // PrivateView also hides bodies captured during an earlier run with originals enabled.
 type PrivateView struct{ Reader }
 
+// Flows returns the reader's page with request paths cleared.
 func (v PrivateView) Flows(ctx context.Context, q journal.FlowQuery) (journal.FlowPage, error) {
 	p, e := v.Reader.Flows(ctx, q)
 	for i := range p.Items {
@@ -17,6 +18,10 @@ func (v PrivateView) Flows(ctx context.Context, q journal.FlowQuery) (journal.Fl
 	}
 	return p, e
 }
+
+// Flow returns the record without original values: it clears the path, the
+// original request and both responses, the sent request unless originals
+// were omitted when it was captured, and each hit's original value and path.
 func (v PrivateView) Flow(ctx context.Context, id string) (journal.Record, error) {
 	r, e := v.Reader.Flow(journal.WithoutOriginals(ctx), id)
 	r.Hits = slices.Clone(r.Hits)
@@ -31,6 +36,9 @@ func (v PrivateView) Flow(ctx context.Context, id string) (journal.Record, error
 	}
 	return r, e
 }
+
+// Hits returns the reader's hit page with each hit's original value and
+// path cleared.
 func (v PrivateView) Hits(ctx context.Context, id string, l int, cursor string) (journal.HitPage, error) {
 	p, e := v.Reader.Hits(journal.WithoutOriginals(ctx), id, l, cursor)
 	p.Items = slices.Clone(p.Items)
@@ -46,6 +54,8 @@ func (v PrivateView) Hits(ctx context.Context, id string, l int, cursor string) 
 // stay visible unless PrivateView also withholds originals.
 type MetadataView struct{ Reader }
 
+// Flow returns the record with every body reduced to its total size and
+// BodiesOmitted set. Hit originals are cleared unless ctx discloses them.
 func (v MetadataView) Flow(ctx context.Context, id string) (journal.Record, error) {
 	r, e := v.Reader.Flow(ctx, id)
 	r.BodiesOmitted = true
@@ -61,6 +71,9 @@ func (v MetadataView) Flow(ctx context.Context, id string) (journal.Record, erro
 	}
 	return r, e
 }
+
+// Hits returns the reader's hit page with each hit's original value cleared
+// unless ctx discloses them.
 func (v MetadataView) Hits(ctx context.Context, id string, l int, cursor string) (journal.HitPage, error) {
 	p, e := v.Reader.Hits(ctx, id, l, cursor)
 	if !journal.Disclosed(ctx) {

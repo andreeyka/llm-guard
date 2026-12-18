@@ -6,11 +6,19 @@ import (
 	"time"
 )
 
+// AlertRule holds the request-hit counts of one rule for alert detection:
+// Hour in the last hour, Previous in the retained baseline before it, Day in
+// the last 24 hours and FalseHits those of Day whose value is marked a false
+// positive.
 type AlertRule struct {
 	Rule                           string
 	Hour, Previous, Day, FalseHits int
 }
 
+// AlertStats is the input of rule alerts. Flows and Skipped count the flows
+// of the last hour and those whose observe-mode rules could not run.
+// BaselineHours is the retained baseline length before that hour, and
+// HasBaselineTraffic reports whether any flow finished within it.
 type AlertStats struct {
 	Flows, Skipped     int
 	BaselineHours      float64

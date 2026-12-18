@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Проверки чистоты модуля engine перед выпуском:
+# Pre-release cleanliness checks for the engine module:
 #
-#   1. CGO_ENABLED=0 go build ./... в engine;
-#   2. в go list -deps нет mitmproxy, SQLite, CPA и других модулей репозитория;
-#   3. внешний модуль собирается без replace и без go.work: engine берётся как
-#      версия из файлового GOPROXY (git archive закоммиченного HEAD:engine),
-#      а его зависимости — из локального кеша модулей. Потребитель использует
-#      только engine и engine/rules: маскирует запрос и объявляет в Go правила
-#      со всеми типизированными значениями модели (флаги, границы,
-#      специфичность, проверки, примеры, структуры, раскладки). Импорт
-#      engine/internal/... обязан провалиться.
+#   1. CGO_ENABLED=0 go build ./... in engine;
+#   2. go list -deps has no mitmproxy, SQLite, CPA, or other repository modules;
+#   3. an external module builds without replace and without go.work: engine is
+#      taken as a version from a file-based GOPROXY (git archive of the committed
+#      HEAD:engine), and its dependencies from the local module cache. The
+#      consumer uses only engine and engine/rules: it masks a request and
+#      declares rules in Go with every typed value of the model (flags,
+#      boundaries, specificity, checks, examples, structures, layouts). An
+#      import of engine/internal/... must fail.
 #
-#   scripts/check-engine-module.sh [ревизия]   (по умолчанию HEAD)
+#   scripts/check-engine-module.sh [revision]   (default: HEAD)
 #
-# Сеть не нужна. Кеш модулей проверки отдельный и удаляется в конце, так что
-# временная версия v0.0.0-check не попадает в общий GOMODCACHE.
+# No network access is needed. The check uses a separate module cache that is
+# removed at the end, so the temporary version v0.0.0-check never reaches the
+# shared GOMODCACHE.
 set -euo pipefail
 
 rev=${1:-HEAD}

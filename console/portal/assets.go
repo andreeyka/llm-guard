@@ -87,6 +87,8 @@ func (a *CPA) ResourceRoutes() []Registration {
 	return out
 }
 
+// Resource serves an embedded console asset, or 404 when the path names
+// none.
 func (a *CPA) Resource(w http.ResponseWriter, r *http.Request) {
 	a.p.headers(w)
 	if !a.p.serveAsset(w, r) {

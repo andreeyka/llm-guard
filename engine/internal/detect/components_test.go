@@ -139,6 +139,6 @@ func TestBareDomainEnforcedSkipsDocumentSuffixes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkParts(t, detector, "Читайте CLAUDE.md, docs/guide.v2.MD, notes.TXT, draft.rst, README.adoc, handbook.DOCX, report.pdf, plan.odt и data.csv. Хосты jira.dummy.ru, notes.txt.example.com и example.org.",
-		"domain_name=jira.dummy.ru", "domain_name=notes.txt.example.com", "domain_name=example.org")
+	checkParts(t, detector, "Читайте CLAUDE.md, docs/guide.v2.MD, notes.TXT, draft.rst, README.adoc, handbook.DOCX, report.pdf, plan.odt и data.csv. Хосты git.example.ru, notes.txt.example.com и example.org.",
+		"domain_name=git.example.ru", "domain_name=notes.txt.example.com", "domain_name=example.org")
 }

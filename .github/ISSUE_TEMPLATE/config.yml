@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerability
+    url: https://github.com/andreeyka/llm-guard/blob/main/SECURITY.md
+    about: Report vulnerabilities privately, not through issues.
+  - name: Documentation
+    url: https://github.com/andreeyka/llm-guard/blob/main/docs/README.md
+    about: Running, connecting clients, configuration, and contracts.

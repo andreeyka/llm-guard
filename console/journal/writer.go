@@ -11,9 +11,17 @@ import (
 	"unicode/utf8"
 )
 
+// BodyLimit is the stored size limit in bytes of each body capture, and
+// the budget shared by the paths, originals and replacements of a record's
+// hits.
 const BodyLimit = 128 << 10
+
+// HitLimit is the maximum number of hits stored per record.
 const HitLimit = 512
 
+// Writer applies the capture policy and size limits to records and stores
+// them, asynchronously through a bounded queue or synchronously with
+// [Writer.RecordDurable]. It also prunes and rewraps the store periodically.
 type Writer struct {
 	store     *Store
 	originals bool
@@ -55,6 +63,9 @@ func (w *Writer) run() {
 		}
 	}
 }
+
+// Dropped returns the number of records lost because the queue was full,
+// the writer was closed or storing failed.
 func (w *Writer) Dropped() uint64 { return w.dropped.Load() }
 
 // SetCapture updates the privacy policy applied to records prepared from now on.
@@ -64,6 +75,8 @@ func (w *Writer) SetCapture(originals, bodies bool) {
 	w.mu.Unlock()
 }
 
+// Close stops accepting records, waits until the queued ones are stored and
+// returns the last storage or maintenance error.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	if !w.closed {
@@ -74,6 +87,9 @@ func (w *Writer) Close() error {
 	<-w.done
 	return w.err
 }
+
+// LimitedBody returns s as an available body truncated to BodyLimit bytes at
+// a rune boundary.
 func LimitedBody(s string) Body {
 	end := min(len(s), BodyLimit)
 	for end > 0 && end < len(s) && !utf8.RuneStart(s[end]) {

@@ -150,6 +150,10 @@ func compareParts(a, b []string, cmp func(string, string) bool) bool {
 func (r route) overlaps(o route) bool {
 	return r.scheme == o.scheme && r.port == o.port && compareParts(r.host, o.host, overlapPart) && compareParts(r.path, o.path, overlapPart)
 }
+
+// Match returns the registered endpoint for u: the first entry, in
+// [Catalog.Entries] order, whose scheme, effective port, host and normalized
+// path match. It reports false for a nil URL or one without a host.
 func (c *Catalog) Match(u *url.URL) (Entry, bool) {
 	if u == nil || u.Host == "" {
 		return Entry{}, false

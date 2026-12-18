@@ -95,7 +95,7 @@ func refusalCode(e *pluginabi.Error) string {
 }
 
 // execError is the executor refusal: a structured pluginabi.Error that CPA
-// renders in the client format (03 E5(в)). The code is request-scoped so CPA
+// renders in the client format (03 E5(c)). The code is request-scoped so CPA
 // neither cools down nor rotates credentials because of a guard decision.
 func execError(status int, code, message string) *pluginabi.Error {
 	return &pluginabi.Error{

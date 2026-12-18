@@ -6,8 +6,8 @@ rules:
     # Cover .ru and related zones, including the ASCII forms of .рф and .рус.
     pattern: '(?:[\p{L}0-9][\p{L}0-9-]*\.)+(?:ru|su|рф|рус|xn--p1ai|xn--p1acf)'
     examples:
-      match: ['jira.dummy.ru', 'JIRASM.DUMMY.RU.', 'служба.рф', 'сайт.рус', 'mirror.su', 'portal.xn--p1ai', 'portal.xn--p1acf']
-      skip: ['claude.ai', 'CLAUDE.md', 'json.py', 'review.findings.map', 'UBF8T346G9.Office', 'jira.dummy.ru.example', 'foo.dummy.ru_2']
+      match: ['git.example.ru', 'WIKI.EXAMPLE.RU.', 'пример.рф', 'пример.рус', 'mirror.su', 'portal.xn--p1ai', 'portal.xn--p1acf']
+      skip: ['claude.ai', 'CLAUDE.md', 'json.py', 'review.findings.map', 'UBF8T346G9.Office', 'git.example.ru.example', 'foo.example.ru_2']
 
   - id: shell_user_dns
     override: true
@@ -29,12 +29,12 @@ exceptions:
   - pattern: '(?i)^https?://(?:[^/?#]+@)?claude\.ai\.?(?::[0-9]{1,5})?(?:[/?#]|$)'
     rules: [uri_components]
     types: [domain_name]
-    note: 'Публичный хост Claude в HTTP(S) URL'
+    note: 'Public Claude host in an HTTP(S) URL'
   - pattern: '(?i)^claude\.ai\.?:[0-9]{1,5}$'
     rules: [explicit_host_port]
     types: [domain_name]
-    note: 'Публичный хост Claude в паре хост:порт'
+    note: 'Public Claude host in a host:port pair'
   - pattern: '(?i)@claude\.ai$'
     rules: [email]
     types: [domain_name]
-    note: 'Публичный домен Claude после @, включая URL с учётными данными'
+    note: 'Public Claude domain after @, including URLs with credentials'

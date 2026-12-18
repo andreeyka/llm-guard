@@ -18,6 +18,9 @@ var epochPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // selects a new key; old files remain available to Lookup until rewrap completes.
 type FileKeys struct{ Dir, Epoch string }
 
+// Lookup reads the 32-byte key of epoch from Dir. It returns
+// ErrKeyUnavailable for an invalid epoch name or a missing, malformed or
+// group- or world-accessible key file.
 func (k FileKeys) Lookup(_ context.Context, epoch string) (Key, error) {
 	if !epochPattern.MatchString(epoch) {
 		return Key{}, ErrKeyUnavailable
@@ -39,6 +42,8 @@ func (k FileKeys) Lookup(_ context.Context, epoch string) (Key, error) {
 	}
 	return Key{ID: epoch, Bytes: b}, nil
 }
+
+// Current returns the key of the configured Epoch.
 func (k FileKeys) Current(ctx context.Context) (Key, error) { return k.Lookup(ctx, k.Epoch) }
 
 // Create explicitly provisions the current epoch. Existing keys are never

@@ -16,6 +16,10 @@ import (
 const historyLimit = 100
 const minBaselineHours = 6
 
+// Alert is one alert condition as shown in the console and sent to the
+// webhook. Kind is reload, spike, drop, false_positive or observe_skipped;
+// Rule is empty for conditions not tied to a rule. Severity is warning while
+// the condition is active and info once it is resolved.
 type Alert struct {
 	Kind     string    `json:"kind"`
 	Rule     string    `json:"rule"`
@@ -24,11 +28,14 @@ type Alert struct {
 	At       time.Time `json:"at"`
 }
 
+// Entry is an alert in a [Status] list together with whether it is resolved.
 type Entry struct {
 	Alert
 	Resolved bool `json:"resolved"`
 }
 
+// WebhookStatus reports webhook delivery health. Failures counts failed and
+// dropped deliveries since start.
 type WebhookStatus struct {
 	Configured    bool      `json:"configured"`
 	Failures      uint64    `json:"failures"`
@@ -37,6 +44,8 @@ type WebhookStatus struct {
 	LastSuccessAt time.Time `json:"last_success_at,omitzero"`
 }
 
+// Status is a point-in-time view of the detector. Active counts all active
+// conditions even when Alerts is truncated to the history limit.
 type Status struct {
 	Active  int           `json:"active"`
 	Alerts  []Entry       `json:"alerts"`
@@ -44,6 +53,9 @@ type Status struct {
 }
 
 type key struct{ kind, rule string }
+
+// Detector tracks active and recently resolved alerts and delivers alert
+// transitions to the configured webhook. It is safe for concurrent use.
 type Detector struct {
 	cfg      Config
 	now      func() time.Time
@@ -55,6 +67,8 @@ type Detector struct {
 	dropped  uint64
 }
 
+// New returns a detector using cfg and the clock now. A webhook queue is
+// created only when cfg.Webhook.URL is set.
 func New(cfg Config, now func() time.Time) *Detector {
 	d := &Detector{cfg: cfg, now: now, active: make(map[key]Alert)}
 	if cfg.Webhook.URL != "" {
@@ -64,6 +78,8 @@ func New(cfg Config, now func() time.Time) *Detector {
 	return d
 }
 
+// Snapshot returns active alerts first, then resolved ones, each newest
+// first, limited to the most recent 100 entries.
 func (d *Detector) Snapshot() Status {
 	d.mu.Lock()
 	s := Status{Active: len(d.active), Webhook: d.webhook, Alerts: make([]Entry, 0, len(d.active)+len(d.resolved))}
@@ -159,6 +175,8 @@ func (d *Detector) Reload(p *Problem) {
 	d.raise(k, p.Rule, strings.Join(parts, " · "), d.now())
 }
 
+// Journal supplies the aggregate rule counts that rule alerts are computed
+// from.
 type Journal interface {
 	AlertStats(context.Context, time.Time) (journal.AlertStats, error)
 }
@@ -206,6 +224,9 @@ func (d *Detector) evaluate(ctx context.Context, j Journal) {
 	}
 }
 
+// Run evaluates journal counts every cfg.Interval and runs webhook delivery
+// until ctx is done. With a nil j only webhook delivery runs. Run returns
+// after the delivery goroutine has stopped.
 func (d *Detector) Run(ctx context.Context, j Journal) {
 	var wg sync.WaitGroup
 	if d.queue != nil {

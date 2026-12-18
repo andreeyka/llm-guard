@@ -6,6 +6,9 @@ import (
 	"github.com/andreeyka/llm-guard/engine/rules"
 )
 
+// Body is one captured body stage. Available is false when the stage was
+// not captured or not stored; Truncated reports that Text was cut to
+// BodyLimit.
 type Body struct {
 	Text      string `json:"text"`
 	Available bool   `json:"available"`
@@ -25,6 +28,8 @@ type Coverage struct {
 	Work            WorkCounters `json:"work"`
 }
 
+// WorkCounters are the engine's work counters for a request, kept as
+// reported.
 type WorkCounters struct {
 	Candidates     uint64 `json:"candidates"`
 	ScanBytes      uint64 `json:"scan_bytes"`
@@ -36,6 +41,10 @@ type WorkCounters struct {
 	OutputBytes    uint64 `json:"output_bytes"`
 }
 
+// Hit is one finding of a rule in a flow. Start and End locate it in the
+// request input, OutputStart and OutputEnd in the output, and DecodedStart
+// and DecodedEnd in the decoded text; zero pairs mean unknown. Original and
+// Path are empty when originals are not stored.
 type Hit struct {
 	HasOriginal  bool   `json:"has_original,omitempty"`
 	ID           string `json:"id"`
@@ -70,11 +79,14 @@ type Hit struct {
 	SourceParts    []Span `json:"source_parts"`
 }
 
+// Span is a byte range [Start, End).
 type Span struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
 }
 
+// Rule summarizes a rule seen in the retained journal: its latest revision,
+// hit count and most recent hit.
 type Rule struct {
 	ID       string     `json:"id"`
 	Revision string     `json:"revision"`
@@ -100,6 +112,9 @@ type Rule struct {
 	Expires    *time.Time `json:"expires,omitempty"`
 }
 
+// RequestSizeStats aggregates retained flows. Measured, TimedRequests and
+// ScannedRequests count the flows with a known size, processing time and
+// finding count; the maxima are nil when no flow has the value.
 type RequestSizeStats struct {
 	Requests          int64  `json:"requests"`
 	Measured          int64  `json:"measured"`
@@ -112,8 +127,11 @@ type RequestSizeStats struct {
 	TotalFindings     int64  `json:"total_findings"`
 }
 
+// ShadowedLimit is the maximum number of shadowed entries stored per record.
 const ShadowedLimit = 64
 
+// Record is one journaled exchange: its metadata, the four body captures,
+// hits and engine-reported coverage and timings.
 type Record struct {
 	OriginalsOmitted    bool      `json:"originals_omitted"`
 	BodiesOmitted       bool      `json:"bodies_omitted"`

@@ -9,6 +9,7 @@ import (
 //go:embed web
 var embedded embed.FS
 
+// Files returns the embedded frontend files rooted at the web directory.
 func Files() fs.FS {
 	f, err := fs.Sub(embedded, "web")
 	if err != nil {
