@@ -43,7 +43,7 @@ UI — hash-маршруты `#/<раздел>/<id>/<вкладка>/<детал
 `/v0/management/llm-guard/` на M), см. [contract.md](contract.md#транспорт-и-маршруты-portal-api-v2).
 
 | Маршрут | Экран | Операции API |
-|---|---|---|
+| --- | --- | --- |
 | Шапка (на всех экранах) | 4 раздела (`Обмены`, `Правила`, `Проверка`, `Настройки`), индикатор статуса и обновлений rule-sets; кнопка `Выйти` только в standalone (в embedded/S скрыта, зарезервирован отступ `.embedded` справа) | `GET status` |
 | `#/flows`, `#/flows/<flow>/<tab>` | обмены, левый тулбар (`Раскрыть значения`, фильтры) и карточка обмена | `GET flows`, `GET facets`, `GET flow`, `GET flow-body`, `GET flow-conversation`, `GET hit-snippet` |
 | `#/flows?rule=<id>` | срабатывания правила | `GET rule-hits` |

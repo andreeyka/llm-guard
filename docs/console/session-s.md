@@ -21,7 +21,7 @@ Menu — человекочитаемое название, path — зарег�
 Профиль относится к llm-guard и использует фиксированные endpoints:
 
 | HTTP | Endpoint на origin настроенного CPA | Доступ |
-|---|---|---|
+| --- | --- | --- |
 | GET | /v0/management/llm-guard/portal-s | management key MC |
 | POST | /v0/management/llm-guard/ticket | management key MC |
 | POST | /v0/management/llm-guard/ticket/revoke | management key MC |
@@ -36,9 +36,11 @@ rememberPassword переводится
 connection старые ответы игнорируются. Для issuer нужен plugin ABI schema >= 6.
 
 GET portal-s возвращает:
+
 ```json
 {"schema":1,"instance_id":"stable-instance","listener_url":"https://host:9443/console/","scopes":["read","reveal"]}
 ```
+
 Это server/admin-configured allowlist destination, не URL от iframe. Допускается
 только абсолютный HTTPS URL без credentials/query/fragment, с отдельным origin.
 MC показывает destination перед кнопкой Open portal S. Scopes — уникальное
@@ -80,9 +82,11 @@ allow-forms; listener не перенаправляет на другой origin
 ## Подтверждение, ошибки и продление
 
 После обмена portal отправляет parent только:
+
 ```json
 {"type":"llmguard.console.status","schema":1,"instance_id":"stable-instance","nonce":"initial-nonce","status":"ready"}
 ```
+
 Другие допустимые status: expired, origin_mismatch, exchange_failed. Без raw error,
 ticket, bearer или originals. Portal выбирает точный MC targetOrigin из серверного
 allowlist/config; не из URL клиента. MC принимает событие только при совпадении
@@ -163,7 +167,6 @@ query. Cookies не дают доступ к S. UI проверяет source, or
 binding и nonce postMessage; билет и bearer остаются в памяти, не попадают в URL,
 Web Storage и сообщения статуса. mc_origins задаёт allowlist postMessage и CSP
 frame-ancestors. Конфликт маршрутов CPA закрывает M/S; L остаётся независимым.
-
 
 ### Проверка origin и защита входа
 

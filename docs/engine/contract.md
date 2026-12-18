@@ -3,6 +3,28 @@
 Модуль `github.com/andreeyka/llm-guard/engine`, Go 1.26.0. Документ описывает
 **текущий** API и обязателен для хостов (прокси, плагин CPA, консоль).
 
+## Содержание
+
+- [Версии](#версии)
+- [Пакеты](#пакеты)
+- [Жизненный цикл](#жизненный-цикл)
+- [Действия](#действия)
+- [Политика](#политика)
+- [Схема правил v4](#схема-правил-v4)
+- [Аудит каталога](#аудит-каталога)
+- [Бюджет](#бюджет)
+- [Запрос](#запрос)
+- [Ответ и поток](#ответ-и-поток)
+- [Конкурентность и доставка](#конкурентность-и-доставка)
+- [Backend, история, ключи](#backend-история-ключи)
+- [События и захват](#события-и-захват)
+- [Evaluate](#evaluate)
+- [Коды отказа](#коды-отказа)
+- [`engine/rules`: модель правил](#enginerules-модель-правил)
+- [Две ревизии](#две-ревизии)
+- [Проверки](#проверки)
+- [Вне v0](#вне-v0)
+
 ## Версии
 
 - **Версия модуля** — тег `engine/vX.Y.Z`. Первый выпуск — `engine/v0.1.0`:
@@ -17,7 +39,7 @@
 ## Пакеты
 
 | Пакет | Назначение |
-|---|---|
+| --- | --- |
 | `engine` | путь данных: политика, обмен, поток, история, события, Evaluate, реестр эндпоинтов, аудит каталога (`AuditCatalog`) |
 | `engine/rules` | модель исходников правил для control и инструментов: эталонный каталог, YAML-модель схемы v4, словари, наборы данных, маскирование правил, слои, control-снимок `Set` |
 | `engine/internal/…` | ядро (`alias`, `builtin`, `catalog`, `detect`, `domain`, `geocoord`, `maskcore`, `payload`, `placeholder`, `protocol`, `ruleset`, `state`); из других модулей импортировать нельзя |
@@ -75,7 +97,7 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 Нулевые значения безопасны. Неизвестные действия хост обязан трактовать как отказ.
 
 | Направление | Действие | Правило |
-|---|---|---|
+| --- | --- | --- |
 | Запрос | `Reject` = 0 | не отправлять байты |
 | Запрос | `ForwardProtected` | Coverage.Complete, nil Fault; отправить ровно `Body` (если активны только observe-правила — тело не меняется, `FieldsProtected` = 0) |
 | Ответ | `Abort` = 0 | не отдавать байты, завершить транспорт |
@@ -90,7 +112,7 @@ New(Policy, Options, Dependencies)       движок; кеш принадлеж
 `PolicySpec` копируется и проверяется `Compile`:
 
 | Поле | Смысл |
-|---|---|
+| --- | --- |
 | `RevisionSalt []byte` | необязательная соль экземпляра, только для хеша Revision; nil и пустой срез сохраняют прежнюю ревизию байт в байт |
 | `Layers []Layer` | YAML-слои поверх базового каталога `Builtins`, в порядке применения; `Layer.Name` обязателен (это File в диагностике) |
 | `Builtins fs.FS` | базовый каталог под слоями. nil — эталонный каталог модуля (`rules.FS`); свой fs.FS — изолированный каталог, в том числе пустой (`fstest.MapFS{}`): тогда все правила приходят слоями rule-sets и консоли, правило-заглушка не нужно |
@@ -180,7 +202,7 @@ rules:
 ```
 
 | Поле | Смысл |
-|---|---|
+| --- | --- |
 | `group` | семейство правил (`[a-z0-9_-]`), например `cloud-ai-keys`. Rule-set описывает группы в `groups[]` (`title`, `category` `SECRETS`/`PII`/`MIXED`, `default_action`); консоль показывает каталог по группам и меняет действие и режим маскирования группы одним переключателем |
 | `tier` | грубый класс приоритета при перекрытии: `structured` (400) > `vendor` (300) > `contextual` (200) > `generic` (100). Пустой уровень выводится из формы правила (`Rule.EffectiveTier`): `layout.format` или `field` — `structured`; `specificity: explicit-context` или `keywords` — `contextual`; иначе `vendor` |
 | `priority` | целое от `rules.MinPriority` (−1000) до `rules.MaxPriority` (1000), по умолчанию 0; решает внутри одного уровня, больше — сильнее |
@@ -189,7 +211,7 @@ rules:
 | `datasets` | именованные таблицы записей по `arity` форм (`rules.Dataset`). Запись — `stem` + `template`, `stems` + `template` (каждая основа — своя запись) или явные `forms`. Шаблоны разворачиваются один раз при загрузке YAML; движок не знает грамматики. `guess` — шаблоны для значения не из таблицы, `slot_hints` — слово перед значением выбирает позицию среди равных форм, `case_variants` и `translit` — у пула: регистрировать варианты регистра и писать замену латиницей для латинского исходника. Ошибка — `invalid_dataset`, ссылка на неизвестный набор — `unknown_dataset`. Поздний слой переопределяет набор целиком |
 | `lexicon` | вместо `pattern`: правило ищет все формы набора автоматом Ахо–Корасик без учёта регистра, самую длинную слева, в пределах `boundary`. Находка несёт запись и позицию формы (`Lexeme`), маскирование их не ищет повторно. Нельзя вместе с `flags`, `context`, `field`, `layout.format` и `opaque_tokens` |
 | `not_preceded_by` | регулярное выражение: совпадение отбрасывается, если выражение совпадает с текстом своей строки прямо перед ним (не дальше 256 байт), например присваивание пароля перед значением |
-| `mask` | как правило заменяет найденное (`rules.MaskSpec`). `mode`: `token` (по умолчанию) — обратимый маркер `[dlp:…]`; `alias` — обратимое правдоподобное значение того же вида; `redact` — необратимое имя типа (`[SECRET]`, нули для структуры), пара не сохраняется. Источник псевдонима: `pool: <набор>` (запись пула той же формы, что исходник; `source: <набор>` — где искать формы значения, найденного не через `lexicon`) или `generator: <id>` с `params` (реестр: `username`, `domain`, `email`, `ipv4`, `ipv6`, `uri`, `phone`, `timezone`, `coordinates`, `bbox`; параметр `domain_suffix` у `domain`, `email`, `uri`). `types: {<тип>: {generator|pool…}}` задаёт источник по типу для правил с несколькими компонентами. `mode: alias` без источника — `invalid_mask`; структуру (`field.structure`) нельзя маскировать маркером. Источник без `mode: alias` лишь разрешает псевдоним — консоль включает его |
+| `mask` | как правило заменяет найденное (`rules.MaskSpec`). `mode`: `token` (по умолчанию) — обратимый маркер `[dlp:…]`; `alias` — обратимое правдоподобное значение того же вида; `redact` — необратимое имя типа (`[SECRET]`, нули для структуры), пара не сохраняется. Источник псевдонима: `pool: <набор>` (запись пула той же формы, что исходник; `source: <набор>` — где искать формы значения, найденного не через `lexicon`) или `generator: <id>` с `params` (реестр: `username`, `domain`, `email`, `ipv4`, `ipv6`, `uri`, `phone`, `timezone`, `coordinates`, `bbox`; параметр `domain_suffix` у `domain`, `email`, `uri`). `types: {<тип>: {generator\|pool…}}` задаёт источник по типу для правил с несколькими компонентами. `mode: alias` без источника — `invalid_mask`; структуру (`field.structure`) нельзя маскировать маркером. Источник без `mode: alias` лишь разрешает псевдоним — консоль включает его |
 | `groups` (слой) | `- {id, action?, mask_mode?, expires?}` — действие и/или режим маскирования всех правил группы. Запись правила того же слоя с `action`/`mask`/`mask_mode` сильнее группы; `mask_mode: alias` достаётся только правилам с источником псевдонима. `expires` — только в слое консоли (`Catalog.GroupExpires`), с `action` только `disabled`/`observe` |
 | `mask_mode` (запись слоя) | `- {id, override: true, mask_mode: token\|alias\|redact, expires?}` меняет только режим, сохраняя источники. `rules.Set.ConfiguredMask` хранит режим под слоем консоли для правил, чей режим консоль изменила (правилом или группой), как `Configured` для действий |
 
@@ -223,7 +245,7 @@ YAML, ни от порядка слоёв (`engine/internal/detect/resolve.go`).
 встроенном корпусе проб и `AuditOptions.ExtraProbes` — никогда не на трафике.
 
 | `AuditOptions` | Смысл |
-|---|---|
+| --- | --- |
 | `IncludeDisabled` | проверять выключенные правила как включённые: какие конфликты они принесут |
 | `ExtraProbes []string` | дополнительные тексты к корпусу проб |
 | `RunCostBench` | замерить стоимость каждого правила на синтетическом тексте (`Costs`: `ns`, `ns_per_kib`, `candidates`) |
@@ -268,7 +290,7 @@ fail-closed. Таблицу ниже сверяет с `DefaultBudget()` тес�
 
 <!-- defaults:begin -->
 | Поле | Значение по умолчанию |
-|---|---|
+| --- | --- |
 | ScanBytes | base 4 MiB, per_kib 64 KiB, hard_cap 256 MiB |
 | Candidates | base 8192, per_kib 256, hard_cap 512 Ki |
 | InputMarkers | 4096 |
@@ -318,7 +340,7 @@ YAML-правил**: 1–128 байт печатного ASCII без пробе
   `engine.DefaultEndpoint(format, operation, streaming)`:
 
 | Format | Operation | Streaming | EndpointID |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | openai-chat | generate | любой | `openai-chat` |
 | openai-responses | generate | любой | `openai-responses` |
 | claude | generate | любой | `anthropic-messages` |
@@ -569,7 +591,7 @@ Claude; Responses `output_text`, `refusal`, `reasoning_text`,
   media type служит подсказкой: JSON для JSON media type, SSE для SSE.
 
   | Условие | Restore и StartStream |
-  |---|---|
+  | --- | --- |
   | Non-2xx | PassUpstream |
   | 2xx, обмен без восстановления | Deliver при любом media type |
   | Восстанавливающий обмен, media type вне JSON/SSE | PassUpstream |
@@ -727,7 +749,7 @@ data; `MemoryStore` кодека не требует.
 последнее на `ExchangeID` и события не складывает:
 
 | Kind | Когда | Что добавляется |
-|---|---|---|
+| --- | --- | --- |
 | `request` | после Mask, успешного или нет | находки запроса и observe, Shadowed, Coverage, Timing, тела запроса |
 | `response` | после Restore или Stream.Finish | восстановления, тела ответа, Partial |
 | `finish` | после Exchange.Finish | Delivery; при WrittenBytesKnown — только подтверждённые восстановления и ConfirmedThrough |
@@ -774,7 +796,7 @@ data; `MemoryStore` кодека не требует.
 трогает историю. Ровно один вариант (`EvaluationKind`), нулевой — отказ.
 
 | Kind | Вход | Результат |
-|---|---|---|
+| --- | --- | --- |
 | `EvaluateReplay` | Document, EndpointID, политика Against, IncludeObserve | обе ревизии и находки по полям |
 | `EvaluateExamples` | Cases (Document/EndpointID или FieldSample, WantMatch) либо HitExampleRequest | совпадения; сниппет находки с контекстом без чужих находок |
 | `EvaluateEditor` | RuleYAML, IncludeRegistries | валидация, развёрнутый pattern, имена captures, `Diagnostics`; реестры templates/macros/checks/boundaries/layouts/structures/categories/actions/specificities/flags/keywords/entity types |
@@ -809,7 +831,7 @@ data; `MemoryStore` кодека не требует.
 деталь (имя счётчика бюджета, причина отката).
 
 | Код | Когда |
-|---|---|
+| --- | --- |
 | `invalid_policy`, `invalid_options` | Compile/New/Reload |
 | `engine_unavailable` | нулевой, nil или закрытый движок |
 | `invalid_input`, `invalid_state`, `invalid_framing` | аргументы, порядок, framing |
@@ -854,7 +876,7 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 **Имена и константы.**
 
 | Группа | Имена |
-|---|---|
+| --- | --- |
 | Эталонный каталог | `FS fs.FS` (каталог модуля; рабочие политики `policyctl` его не используют); `Version` = 4; `ConsoleFile` (зарезервированное имя последнего слоя, см. «Политика») |
 | Идентификаторы | `RuleID`, `RuleAction` (`Enforce`, `Observe`, `Disabled`), `Category` (`CategoryPII`, `CategorySecrets`), `EntityType` |
 | Файл и каталог | `Document{Version, Wordlists, Rules}`, `Catalog{Rules, Exceptions, Wordlists, Sources, Expires, Orphans}`, `Source`, `LayerFile{Pack, Name, Data}` |
@@ -877,7 +899,7 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 **Функции.**
 
 | Функция | Назначение |
-|---|---|
+| --- | --- |
 | `Load() (Catalog, error)` | встроенный каталог |
 | `LoadLayers(builtin, extra fs.FS) (Catalog, error)` | встроенный каталог со слоями каталога extra |
 | `ReadLayers(extra fs.FS, excluded ...string) ([]LayerFile, error)` | слои каталога в порядке применения |
@@ -893,7 +915,7 @@ import-gitleaks`, инструменты сборки rule-sets. Это **исх
 **Методы.** Полный набор методов типов модели:
 
 | Тип | Методы |
-|---|---|
+| --- | --- |
 | `Catalog` | `Clone() Catalog`, `Index(RuleID) int`, `EffectiveYAML() (map[RuleID]string, error)`, `(*Catalog) Apply(LayerFile) error` |
 | `Rule` | `Validate() error` (семантика без компиляции regexp), `EntityTypes() []EntityType`, `EffectiveTier() PriorityTier`, `HasWordlistRefs() bool` |
 | `Exception` | `Compile(index int) (*regexp.Regexp, error)` (проверка записи и её regexp), `MarshalYAML() (any, error)` |
@@ -928,7 +950,7 @@ Orphans, Catalog, Below}` — каждый Compile возвращает свеж
 ## Две ревизии
 
 | Ревизия / Версия | Где | Что покрывает | Для чего |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | ревизия политики движка | `Policy.Revision()`, `Exchange.Revision()`, `Event`, журнал; в статусе консоли `compiled_revision` | правила, исключения и все настройки скомпилированной политики | аудит обменов: какой политикой маскировался запрос |
 | версия `policy.db` | `console/policystore` (`PolicyState.Version`), в статусе консоли `policy_version`, в Portal API v2 `version`/`expected_version` | текущее состояние политики времени работы в таблице `policy_state` (целое число, растёт с каждой правкой) | CAS-мутации консоли |
 

@@ -1,0 +1,22 @@
+name: Предложение
+description: Новая возможность или улучшение.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Задача
+      description: Какую задачу вы решаете и что мешает сейчас.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Предложение
+      description: Как это могло бы работать. Если речь о новых данных для маскирования — подойдёт ли YAML-правило в rule-set.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы

@@ -1,8 +1,21 @@
-MIT License
+llm-guard
+Copyright (c) 2026 Andreeyka
+Licensed under the MIT License, see LICENSE.
+
+This product includes third-party code and data. Their copyright notices and
+licenses are reproduced below.
+
+================================================================================
+CLIProxyAPI privacy filter plugin (rheodev/cpa-plugin-privacyfilter)
+================================================================================
+
+Portions of llm-guard derive from this project.
 
 Copyright (c) 2026 Frank (rheodev/cpa-plugin-privacyfilter)
 Copyright (c) 2026 helixnebulatech
 
+MIT License
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -21,12 +34,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Fixture notices
-
-MIT License
+================================================================================
+Test fixtures
+================================================================================
 
 Copyright (c) 2026 PackyMe
 
+MIT License
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -45,12 +60,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Imported Gitleaks rules
+================================================================================
+Gitleaks rules (gitleaks/gitleaks)
+================================================================================
 
-MIT License
+Rules imported with `llm-guard rules import-gitleaks` and the converter in
+internal/gitleaks derive from Gitleaks.
 
 Copyright (c) 2019 Zachary Rice
 
+MIT License
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -68,11 +88,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-*
 
-Journal viewer runtime
+================================================================================
+go-mitmproxy (lqqyt2423/go-mitmproxy)
+================================================================================
 
-internal/inspector/web/vendor/preact-htm.js is distributed from htm 3.1.1
+third_party/go-mitmproxy is a modified copy of go-mitmproxy v1.9.5 under the
+MIT License; see third_party/go-mitmproxy/LICENSE for the full text and
+third_party/go-mitmproxy/GUARD-PATCH.md for the changes.
+
+================================================================================
+Web console runtime (htm, Preact)
+================================================================================
+
+console/ui/web/vendor/preact-htm.js is distributed from htm 3.1.1
 (Apache License 2.0, Copyright 2018 Google Inc.) and bundles Preact
 (MIT License, Copyright (c) 2015-present Jason Miller). The full license texts
-are in internal/inspector/web/vendor/.
+are in console/ui/web/vendor/.

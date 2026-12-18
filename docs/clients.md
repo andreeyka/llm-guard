@@ -132,7 +132,7 @@ curl --proxy "$HTTPS_PROXY" --cacert ~/llm-guard-ca.pem https://api.openai.com/v
 ## Частые ошибки
 
 | Симптом | Причина и решение |
-|---|---|
+| --- | --- |
 | `407 Proxy Authentication Required` | неверный ключ прокси в `HTTPS_PROXY` |
 | `403` или `405` от прокси | запрос не `CONNECT` или порт не из `egress.ports` (по умолчанию только 443) |
 | `502` от прокси | адрес назначения внутренний: такие закрыты, исключения — `egress.allow_cidrs` |
@@ -148,7 +148,7 @@ curl --proxy "$HTTPS_PROXY" --cacert ~/llm-guard-ca.pem https://api.openai.com/v
 от среды:
 
 | Среда | Переменная |
-|---|---|
+| --- | --- |
 | Node.js | `NODE_EXTRA_CA_CERTS=~/llm-guard-ca.pem` |
 | curl | `--cacert ~/llm-guard-ca.pem` |
 | Python (`requests`) | `REQUESTS_CA_BUNDLE`; задаёт полный набор CA, а не добавляет |

@@ -1,0 +1,34 @@
+# Markdown style checks: https://github.com/DavidAnson/markdownlint-cli2
+config:
+  default: true
+  # Long lines are fine: tables, links and code do not wrap.
+  MD013: false
+  # Lists use "-".
+  MD004:
+    style: dash
+  # Headings are ATX ("# Title").
+  MD003:
+    style: atx
+  # Fenced code blocks with backticks.
+  MD046:
+    style: fenced
+  MD048:
+    style: backtick
+  # Same heading text is allowed in different sections.
+  MD024:
+    siblings_only: true
+  # Inline HTML is used for <details> and comments.
+  MD033: false
+  # Tables may be compact ("|---|") or aligned, consistently within a table.
+  MD060:
+    style: any
+
+globs:
+  - "**/*.md"
+
+ignores:
+  - "third_party/**"
+  - "**/node_modules/**"
+  - "**/vendor/**"
+  - "**/testdata/**"
+  - "plugins/cliproxy/patches/**"
