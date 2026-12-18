@@ -53,19 +53,9 @@ neighboring directories, while an external consumer and a build with
     ([docs/plugins/cliproxy.md](plugins/cliproxy.md#deploying-from-a-clean-checkout)).
 - `CHANGELOG.md`: the `[Unreleased]` section is renamed to
   `[X.Y.Z] - YYYY-MM-DD` and lists the module tags.
-- The `github.com/andreeyka/llm-guard` repository is private:
-  `proxy.golang.org` and `sum.golang.org` cannot see it. The owner and every
-  consumer set:
-
-  ```sh
-  export GOPRIVATE=github.com/andreeyka/*   # bypass the proxy and sumdb, go straight to git
-  gh auth setup-git                          # Go fetches https://github.com/…, HTTPS access is required
-  # or SSH: git config --global url."git@github.com:".insteadOf https://github.com/
-  ```
-
-  Without `GOPRIVATE`, `go mod tidy` fails with
-  `verifying go.mod: … sum.golang.org`; `go list -m` still succeeds because it
-  does not verify checksums.
+- The repository is public: published module versions are fetched through
+  `proxy.golang.org` and recorded in `sum.golang.org` on first use. Neither
+  `GOPRIVATE` nor git credentials are needed to consume or verify them.
 - Run all steps with a single Go version, the same one as in the release
   workflow (`export GOTOOLCHAIN=go1.26.10`). `console` declares `go 1.26.0`,
   and without this setting an older system Go may run in it.
@@ -105,7 +95,7 @@ git push origin console/vX.Y.Z   # the tag carries the commit with it; the branc
 If `engine` has not changed, `go.mod` already references the right version:
 create the tag on the commit being released, without a publishing commit.
 
-Check with an external module (with `GOPRIVATE` from step 0):
+Check with an external module:
 
 ```sh
 cd "$(mktemp -d)" && printf 'module example.com/consumer\n\ngo 1.26.0\n' > go.mod
@@ -204,11 +194,12 @@ commits must become ancestors of `main`: squash or rebase would leave copies in
 
 After the merge, `go.work` keeps building the neighboring directories. A build
 with `GOWORK=off` in `console`, `plugins/cliproxy`, and the root uses the
-published versions from git and requires `GOPRIVATE`.
+published versions through the Go module proxy.
 
 ## If something goes wrong
 
 A published tag is never moved or deleted: its checksum is already in
-consumers' `go.sum` files and module caches. The fix is the next patch
+`sum.golang.org`, the Go module proxy, consumers' `go.sum` files, and module
+caches. The fix is the next patch
 version. If the tag has not been pushed yet, you can delete it locally
 (`git tag -d`).
