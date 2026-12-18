@@ -128,6 +128,8 @@ func NewMemoryStore(o MemoryStoreOptions) (*MemoryStore, error) {
 	return &MemoryStore{h: state.NewMemoryHistory(o.TTL, o.MaxBytes, o.Clock)}, nil
 }
 
+// Load implements [StateStore]. It returns an error for an incomplete scope
+// or an empty id.
 func (s *MemoryStore) Load(ctx context.Context, scope Scope, id string) (StateSnapshot, bool, error) {
 	if scope.Tenant == "" || scope.Client == "" || scope.Backend == "" || id == "" {
 		return StateSnapshot{}, false, errKey
@@ -139,6 +141,8 @@ func (s *MemoryStore) Load(ctx context.Context, scope Scope, id string) (StateSn
 	return publicSnapshot(snap), true, nil
 }
 
+// Publish implements [StateStore]. It returns a [Fault] with [CodeHistory]
+// when the memory budget is exceeded.
 func (s *MemoryStore) Publish(ctx context.Context, scope Scope, id string, snap StateSnapshot) error {
 	internal, err := coreSnapshot(snap)
 	if err != nil {
@@ -147,6 +151,8 @@ func (s *MemoryStore) Publish(ctx context.Context, scope Scope, id string, snap 
 	return memoryStoreError(s.h.Save(ctx, stateScope(scope), id, internal))
 }
 
+// Renew implements [StateStore]. It returns a [Fault] with [CodeHistory]
+// when the memory budget is exceeded.
 func (s *MemoryStore) Renew(ctx context.Context, scope Scope, parentID, completedID string, parent StateSnapshot) error {
 	internal, err := coreSnapshot(parent)
 	if err != nil {

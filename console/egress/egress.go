@@ -1,3 +1,6 @@
+// Package egress restricts upstream connections to public addresses: a
+// dialer control hook refuses destinations outside public unicast space
+// unless an allowlist covers them.
 package egress
 
 import (

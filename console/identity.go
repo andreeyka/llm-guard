@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+// Scope is a permission a principal holds. Reveal and edit extend read;
+// promote extends read and edit.
 type Scope string
 
 const (
@@ -17,6 +19,9 @@ const (
 	ScopePromote Scope = "promote"
 )
 
+// AccessModel names how a client signs in: L with the local console
+// credential, M with the CPA management key, S with a scoped session obtained
+// by ticket.
 type AccessModel string
 
 const (
@@ -32,6 +37,10 @@ type IdentityProvider interface {
 	Authenticate(context.Context, Credentials) (Principal, error)
 	Authorize(context.Context, Principal, Authorization) error
 }
+
+// Credentials is what a transport adapter presents to
+// IdentityProvider.Authenticate: the access model, a credential or session
+// bearer, the browser origin and the instance. It is never JSON-encoded.
 type Credentials struct {
 	Model      AccessModel `json:"-"`
 	Credential string      `json:"-"`
@@ -39,6 +48,9 @@ type Credentials struct {
 	Origin     string      `json:"-"`
 	InstanceID string      `json:"-"`
 }
+
+// Principal is a verified identity with its scopes. A zero ExpiresAt means it
+// does not expire.
 type Principal struct {
 	Subject    string      `json:"subject"`
 	Model      AccessModel `json:"model"`
@@ -47,6 +59,9 @@ type Principal struct {
 	Scopes     []Scope     `json:"scopes"`
 	ExpiresAt  time.Time   `json:"expires_at"`
 }
+
+// Authorization is the access an operation asks of a principal: the operation,
+// the instance it targets and the scopes it requires.
 type Authorization struct {
 	Operation  Operation
 	InstanceID string
@@ -67,6 +82,9 @@ type LocalIdentity struct {
 	Grants     []Scope
 }
 
+// Authenticate accepts an L credential of this instance that the matcher
+// confirms and returns a principal with the configured grants. Any other
+// credential fails with ErrUnauthenticated.
 func (l LocalIdentity) Authenticate(_ context.Context, c Credentials) (Principal, error) {
 	if l.Credential == nil || l.Subject == "" || c.Model != ModelL || c.InstanceID != l.InstanceID || c.Credential == "" || !l.Credential.Match(c.Credential) {
 		return Principal{}, ErrUnauthenticated
@@ -77,6 +95,10 @@ func (l LocalIdentity) Authenticate(_ context.Context, c Credentials) (Principal
 	}
 	return p, nil
 }
+
+// Authorize admits an L principal of this instance for an operation on this
+// instance that holds every required scope. It fails with ErrForbidden
+// otherwise, and with ErrUnauthenticated once the principal has expired.
 func (l LocalIdentity) Authorize(_ context.Context, p Principal, a Authorization) error {
 	if l.Credential == nil || p.Model != ModelL || p.InstanceID != l.InstanceID || a.InstanceID != l.InstanceID {
 		return ErrForbidden
@@ -84,6 +106,7 @@ func (l LocalIdentity) Authorize(_ context.Context, p Principal, a Authorization
 	return p.Allows(a.Scopes...)
 }
 
+// Sessions signs clients in and out of the console.
 type Sessions interface {
 	Login(context.Context, LoginRequest) (Session, error)
 	Logout(context.Context, LogoutRequest) (SessionClosed, error)
@@ -97,14 +120,20 @@ type LoginRequest struct {
 	Credential string      `json:"-"`
 	Origin     string      `json:"origin"`
 }
+
+// LogoutRequest ends the session named by SessionID.
 type LogoutRequest struct {
 	Meta
 	SessionID string `json:"session_id"`
 }
+
+// SessionClosed reports whether a logout or revocation revoked anything.
 type SessionClosed struct {
 	Meta
 	Revoked bool `json:"revoked"`
 }
+
+// Session is a signed-in principal with its bearer and expiry.
 type Session struct {
 	Meta
 	Principal Principal `json:"principal"`
@@ -128,17 +157,27 @@ type TicketBroker interface {
 	Exchange(context.Context, TicketExchangeRequest) (Session, error)
 	Revoke(context.Context, RevokeRequest) (SessionClosed, error)
 }
+
+// TicketBinding ties a ticket to the audience, console instance and browser
+// origin that may exchange it. Nonce is the random value the portal page
+// announced for this exchange.
 type TicketBinding struct {
 	Audience   string `json:"audience"`
 	InstanceID string `json:"instance_id"`
 	Origin     string `json:"origin"`
 	Nonce      string `json:"nonce"`
 }
+
+// TicketIssueRequest asks for a one-time ticket with the given binding and
+// delegated scopes.
 type TicketIssueRequest struct {
 	Meta
 	Binding TicketBinding `json:"binding"`
 	Scopes  []Scope       `json:"scopes"`
 }
+
+// Ticket is an issued one-time ticket. Token is the secret the listener
+// exchanges; generic JSON omits it, only TicketWire carries it.
 type Ticket struct {
 	Meta
 	ID        string        `json:"id"`
@@ -146,6 +185,9 @@ type Ticket struct {
 	Binding   TicketBinding `json:"binding"`
 	ExpiresAt time.Time     `json:"expires_at"`
 }
+
+// TicketExchangeRequest presents a ticket for exchange into a scoped session.
+// Ticket is the secret token; generic JSON omits it.
 type TicketExchangeRequest struct {
 	Meta
 	Ticket  string        `json:"-"`
@@ -164,14 +206,22 @@ type RevokeRequest struct {
 	SessionID     string `json:"session_id,omitempty"`
 	AllForSubject bool   `json:"all_for_subject,omitempty"`
 }
+
+// UnimplementedTicketBroker is a TicketBroker that fails every call with
+// ErrNotImplemented.
 type UnimplementedTicketBroker struct{}
 
+// Issue returns ErrNotImplemented.
 func (UnimplementedTicketBroker) Issue(context.Context, TicketIssueRequest) (Ticket, error) {
 	return Ticket{}, ErrNotImplemented
 }
+
+// Exchange returns ErrNotImplemented.
 func (UnimplementedTicketBroker) Exchange(context.Context, TicketExchangeRequest) (Session, error) {
 	return Session{}, ErrNotImplemented
 }
+
+// Revoke returns ErrNotImplemented.
 func (UnimplementedTicketBroker) Revoke(context.Context, RevokeRequest) (SessionClosed, error) {
 	return SessionClosed{}, ErrNotImplemented
 }

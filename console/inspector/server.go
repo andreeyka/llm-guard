@@ -13,6 +13,9 @@ import (
 	"github.com/andreeyka/llm-guard/console/policyctl"
 )
 
+// Reader is the read side of the AI journal that the services query;
+// *journal.Store implements it. [PrivateView] and [MetadataView] wrap a
+// Reader to withhold originals or bodies.
 type Reader interface {
 	RequestSizeStats(context.Context) (journal.RequestSizeStats, error)
 	Flows(context.Context, journal.FlowQuery) (journal.FlowPage, error)
@@ -38,8 +41,11 @@ type Status struct {
 	TLS any `json:"tls,omitempty"`
 }
 
+// Option configures the services built by the package.
 type Option func(*handlers)
 
+// WithAlerts installs the source of the alert status served by
+// [Services.Alerts]. Without it the alerts operation is not installed.
 func WithAlerts(f func() alerts.Status) Option { return func(h *handlers) { h.alerts = f } }
 
 // WithPolicy installs the policy control plane: the v2 policy, rule-set,

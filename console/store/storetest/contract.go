@@ -12,6 +12,8 @@ import (
 	"github.com/andreeyka/llm-guard/engine"
 )
 
+// Factory constructs a fresh, empty store for one test. The store must use
+// a one-hour TTL and read time from clock.
 type Factory func(t *testing.T, clock func() time.Time) engine.StateStore
 
 var scope = engine.Scope{Tenant: "tenant", Client: "client", Backend: "backend"}

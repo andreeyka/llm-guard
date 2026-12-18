@@ -1,3 +1,33 @@
+// Llm-guard is a proxy between AI agents and model providers. It masks
+// secrets and personal data in requests with markers or aliases before they
+// leave, and restores the originals in responses.
+//
+// Usage:
+//
+//	llm-guard [-config config.yaml]
+//	llm-guard rules audit [-file rules.yaml ...] [-dir dir] [-no-builtins] [-all-enabled] [-probe text ...] [-cost] [-json] [-strict]
+//	llm-guard rules import-gitleaks [-prefix gl_] [-action observe] [-existing skip|override|all] [-o file.yaml] gitleaks.toml
+//	llm-guard rulesets list|status [-config config.yaml]
+//	llm-guard rulesets update [-config config.yaml] [-apply=true] [id]
+//	llm-guard rulesets verify <rules.yaml | dir>
+//
+// Without a subcommand it runs the proxy configured by the -config file
+// (default config.yaml) on listen and, when the journal is enabled, the
+// console on admin.listen. SIGINT or SIGTERM drains both listeners and
+// stops; SIGHUP reloads the certificate files in public mode.
+//
+// "rules audit" compiles a catalog and reports how its rules interact;
+// "rules import-gitleaks" converts a gitleaks configuration into a YAML
+// rule file. "rulesets list" shows the rule-set subscriptions of the policy
+// in data_dir and their cache state, "rulesets update" checks them for new
+// revisions and promotes them, and "rulesets verify" checks that a YAML
+// rule-set compiles.
+//
+// Keys come from the environment: LLM_GUARD_PROJECT_KEY (marker key),
+// LLM_GUARD_PROXY_KEY (required in public mode), LLM_GUARD_ADMIN_KEY
+// (console key, required in public mode with the journal), and
+// LLM_GUARD_HISTORY_KEY, LLM_GUARD_HISTORY_INDEX_KEY and
+// LLM_GUARD_HISTORY_KEY_PREVIOUS for the SQLite history store.
 package main
 
 import (

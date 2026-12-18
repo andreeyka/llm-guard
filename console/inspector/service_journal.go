@@ -123,6 +123,8 @@ func summaryOf(r journal.Record) console.FlowSummary {
 	return s
 }
 
+// RequestSizeStats returns aggregate request size, processing time and
+// finding counts over the journal.
 func (s *Services) RequestSizeStats(ctx context.Context, req console.Request) (console.RequestSizeStats, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpJournalStats); err != nil {
 		return console.RequestSizeStats{}, err
@@ -136,6 +138,9 @@ func (s *Services) RequestSizeStats(ctx context.Context, req console.Request) (c
 		ScannedRequests: st.ScannedRequests, TotalFindings: st.TotalFindings}, nil
 }
 
+// Flows returns one page of flow summaries filtered by status, endpoint and
+// findings, newest first. Cursors are bound to the filter. Policy revisions
+// in unsalted legacy form are hidden without the reveal scope.
 func (s *Services) Flows(ctx context.Context, q console.FlowQuery) (console.Page[console.FlowSummary], error) {
 	p, err := s.authorize(ctx, q.Meta, console.OpJournalFlows)
 	if err != nil {
@@ -162,6 +167,8 @@ func (s *Services) Flows(ctx context.Context, q console.FlowQuery) (console.Page
 	return out, nil
 }
 
+// Facets returns the endpoints and statuses present in the journal, as
+// empty lists rather than null when there are none.
 func (s *Services) Facets(ctx context.Context, req console.Request) (console.Facets, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpJournalFacets); err != nil {
 		return console.Facets{}, err
@@ -202,6 +209,9 @@ func (s *Services) flowRecord(ctx context.Context, meta console.Meta, op console
 	return r, p, mapped(err)
 }
 
+// Flow returns the summary, capture metadata, hits and shadowed findings of
+// one flow. Capture texts are never included; the path and hit originals
+// only with reveal, which requires the reveal scope.
 func (s *Services) Flow(ctx context.Context, req console.FlowRequest) (console.FlowDetail, error) {
 	r, _, err := s.flowRecord(ctx, req.Meta, console.OpJournalFlow, req.Flow, req.Reveal)
 	if err != nil {
@@ -236,6 +246,9 @@ func checkKind(kind console.BodyKind, stage string) error {
 	return nil
 }
 
+// Body returns one capture of a flow with its text. It fails with invalid
+// for an unknown body kind and not found when the stage does not match the
+// kind. Without reveal the text is withheld (reveal_required).
 func (s *Services) Body(ctx context.Context, req console.BodyRequest) (console.BodyResponse, error) {
 	if err := checkKind(req.Kind, req.Stage); err != nil {
 		return console.BodyResponse{}, err
@@ -314,6 +327,8 @@ func messageOf(m Message) console.Message {
 	return out
 }
 
+// Hits returns one page of hits of a rule across flows. Originals and paths
+// are included only with reveal, which requires the reveal scope.
 func (s *Services) Hits(ctx context.Context, req console.HitsRequest) (console.Page[console.Hit], error) {
 	p, err := s.authorize(ctx, req.Meta, console.OpJournalHits, revealScope(req.Reveal)...)
 	if err != nil {
@@ -360,6 +375,9 @@ func (s *Services) RuleVersion(ctx context.Context, req console.RuleVersionReque
 	return out, nil
 }
 
+// HitSnippet derives an editor example around a recorded request hit. It
+// needs both the policy control plane and analytics and fails with not
+// found otherwise or when the snippet is unavailable.
 func (s *Services) HitSnippet(ctx context.Context, req console.SnippetRequest) (console.Snippet, error) {
 	if _, err := s.authorize(ctx, req.Meta, console.OpJournalSnippet); err != nil {
 		return console.Snippet{}, err

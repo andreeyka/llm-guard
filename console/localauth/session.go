@@ -16,6 +16,7 @@ import (
 	"time"
 )
 
+// CookieName is the name of the session cookie.
 const CookieName = "__Host-llmguard"
 const sessionTTL = 7 * 24 * time.Hour
 
@@ -27,6 +28,10 @@ type Key interface {
 	Derive(label string) []byte
 }
 
+// Sessions authenticates model L browser sessions with the host key: it
+// serves sign-in and sign-out, verifies session cookies and bearer keys,
+// checks CSRF proofs and rate-limits failed attempts. Signing out
+// invalidates every issued cookie.
 type Sessions struct {
 	key      Key
 	mac      []byte
@@ -36,6 +41,10 @@ type Sessions struct {
 	failures Failures
 }
 
+// Authorized reports whether r carries a valid bearer key in the
+// Authorization header or, without that header, a valid unexpired session
+// cookie. A wrong or rate-limited bearer key is rejected and counted as a
+// failure.
 func (a *Sessions) Authorized(r *http.Request) bool {
 	if h := r.Header.Get("Authorization"); h != "" {
 		if _, blocked := a.Blocked(r); blocked {

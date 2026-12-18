@@ -13,6 +13,8 @@ import (
 // duplicate rule versions and Rewrap. Counts never decrease on prune/rollback.
 const SealBudget int64 = 1 << 24
 
+// ErrRotationRequired is returned when the active epoch's seal budget is
+// exhausted and the key provider cannot provision a new epoch.
 var ErrRotationRequired = errors.New("journal encryption epoch exhausted; key rotation required")
 
 // RotatingKeyProvider provisions a fresh independent key without changing the
@@ -22,6 +24,8 @@ type RotatingKeyProvider interface {
 	NewEpoch(context.Context) (Key, error)
 }
 
+// NewEpoch creates and returns a key under a new random "auto-" epoch. The
+// configured Epoch is left unchanged.
 func (k FileKeys) NewEpoch(ctx context.Context) (Key, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

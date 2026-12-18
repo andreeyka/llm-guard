@@ -54,6 +54,7 @@ type PolicyView struct {
 	LastError         string                    `json:"last_error"`
 }
 
+// SecurityRequest replaces the security settings of the policy.
 type SecurityRequest struct {
 	PolicyMutation
 	Security policystore.SecurityPolicy `json:"security"`
@@ -65,6 +66,8 @@ type IDRequest struct {
 	ID string `json:"id"`
 }
 
+// PolicyExport is the policy as an exported document. Format names the
+// encoding of Data and Version the policy version exported.
 type PolicyExport struct {
 	Meta
 	Version int64  `json:"version"`
@@ -72,6 +75,7 @@ type PolicyExport struct {
 	Data    string `json:"data"`
 }
 
+// ImportRequest replaces the policy with an exported document in Data.
 type ImportRequest struct {
 	PolicyMutation
 	Data string `json:"data"`
@@ -94,51 +98,64 @@ type RuleSetStatus struct {
 	Loaded           bool       `json:"loaded"`
 }
 
+// RuleSetItem is one rule-set subscription with its cache state.
 type RuleSetItem struct {
 	Subscription ruleset.Subscription `json:"subscription"`
 	Status       RuleSetStatus        `json:"status"`
 }
 
+// RuleSetList is the rule-set subscriptions at a policy version.
 type RuleSetList struct {
 	Meta
 	Version int64         `json:"version"`
 	Items   []RuleSetItem `json:"items"`
 }
 
+// RuleSetUpsertRequest adds or replaces a rule-set subscription.
 type RuleSetUpsertRequest struct {
 	PolicyMutation
 	// An empty ID connects a new source using its declared or generated ID.
 	Subscription ruleset.Subscription `json:"subscription"`
 }
 
+// RuleSetCheckRequest names a rule-set subscription. For a check an empty ID
+// checks every enabled remote subscription.
 type RuleSetCheckRequest struct {
 	PolicyMutation
 	ID string `json:"id,omitempty"`
 }
 
+// RuleSetPreview is the difference the available artifact of a rule-set would
+// make and the catalog audit after applying it.
 type RuleSetPreview struct {
 	Meta
 	Diff  ruleset.UpdateDiff `json:"diff"`
 	Audit engine.AuditReport `json:"audit"`
 }
 
+// RuleSetApplyRequest applies the available artifact of a rule-set.
+// ExpectedDigest must be the digest that was previewed.
 type RuleSetApplyRequest struct {
 	PolicyMutation
 	ID             string `json:"id"`
 	ExpectedDigest string `json:"expected_digest"`
 }
 
+// ManifestRequest fetches a rule-set repository manifest from URL. TokenEnv
+// names the environment variable holding its bearer token.
 type ManifestRequest struct {
 	PolicyMutation
 	URL      string `json:"url"`
 	TokenEnv string `json:"token_env,omitempty"`
 }
 
+// RuleSetManifest is a fetched rule-set repository manifest.
 type RuleSetManifest struct {
 	Meta
 	ruleset.Manifest
 }
 
+// ActionCounts counts the effective actions of a group's rules.
 type ActionCounts struct {
 	Total    int `json:"total"`
 	Enforce  int `json:"enforce"`
@@ -155,6 +172,9 @@ type MaskCounts struct {
 	AliasCapable int `json:"alias_capable"`
 }
 
+// CatalogGroup is one rule group of the catalog with its default and effective
+// action. Override is the action the policy sets for the group, empty when
+// none.
 type CatalogGroup struct {
 	ID              string       `json:"id"`
 	Title           string       `json:"title"`
@@ -173,6 +193,9 @@ type CatalogGroup struct {
 	Hits         int64      `json:"hits"`
 }
 
+// CatalogRule is one rule of the catalog with its default and effective
+// action. Override is the action the policy sets for the rule, empty when
+// none.
 type CatalogRule struct {
 	ID              string   `json:"id"`
 	Group           string   `json:"group,omitempty"`
@@ -242,6 +265,7 @@ type RuleDetail struct {
 	YAML string `json:"yaml"`
 }
 
+// RulesCatalog is the rule groups and rules of the current policy.
 type RulesCatalog struct {
 	Meta
 	Version          int64          `json:"version"`
@@ -250,36 +274,47 @@ type RulesCatalog struct {
 	Rules            []CatalogRule  `json:"rules"`
 }
 
+// GroupActionRequest sets the action of a group, a rule-set or "*". An empty
+// Action removes the override.
 type GroupActionRequest struct {
 	PolicyMutation
 	Group  string `json:"group"`
 	Action string `json:"action"`
 }
 
+// RuleActionRequest sets the action of rules. An empty Action removes the
+// override.
 type RuleActionRequest struct {
 	PolicyMutation
 	Rules  []string `json:"rules"`
 	Action string   `json:"action"`
 }
 
+// GroupMaskRequest sets the mask mode of a group, a rule-set or "*". An empty
+// MaskMode removes the override.
 type GroupMaskRequest struct {
 	PolicyMutation
 	Group    string `json:"group"`
 	MaskMode string `json:"mask_mode"`
 }
 
+// RuleMaskRequest sets the mask mode of rules. An empty MaskMode removes the
+// override; a rule refuses a mode it does not support.
 type RuleMaskRequest struct {
 	PolicyMutation
 	Rules    []string `json:"rules"`
 	MaskMode string   `json:"mask_mode"`
 }
 
+// RulesHealthRequest asks for the catalog audit, optionally including disabled
+// rules and measuring run cost.
 type RulesHealthRequest struct {
 	Meta
 	IncludeDisabled bool `json:"include_disabled"`
 	RunCost         bool `json:"run_cost"`
 }
 
+// RulesHealth is the catalog audit of the current default policy.
 type RulesHealth struct {
 	Meta
 	engine.AuditReport
@@ -292,6 +327,7 @@ type RegistryItem struct {
 	Group       string `json:"group,omitempty"`
 }
 
+// BuilderMeta is the registries the visual rule builder offers.
 type BuilderMeta struct {
 	Meta
 	RecipeKinds []string       `json:"recipe_kinds"`
@@ -308,28 +344,34 @@ type BuilderMeta struct {
 	Endpoints   []EndpointInfo `json:"endpoints"`
 }
 
+// CustomRuleList is the builder rules of the policy at a version.
 type CustomRuleList struct {
 	Meta
 	Version int64                    `json:"version"`
 	Items   []policystore.CustomRule `json:"items"`
 }
 
+// CustomRuleRequest names one builder rule.
 type CustomRuleRequest struct {
 	Meta
 	ID string `json:"id"`
 }
 
+// CustomRuleView is one builder rule at a policy version.
 type CustomRuleView struct {
 	Meta
 	Version int64                  `json:"version"`
 	Rule    policystore.CustomRule `json:"rule"`
 }
 
+// CustomRuleSaveRequest creates or replaces a builder rule.
 type CustomRuleSaveRequest struct {
 	PolicyMutation
 	Rule policystore.CustomRule `json:"rule"`
 }
 
+// BuilderPreviewRequest compiles a builder rule and runs it on Sample,
+// optionally as found at an endpoint, path and key.
 type BuilderPreviewRequest struct {
 	PolicyMutation
 	Rule       policystore.CustomRule `json:"rule"`
@@ -339,11 +381,14 @@ type BuilderPreviewRequest struct {
 	Key        string                 `json:"key,omitempty"`
 }
 
+// FieldError is a validation error of one field.
 type FieldError struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
 }
 
+// ExampleCheck is the result of one rule example. Passed reports whether
+// Matched equals WantMatch; GotRules lists the rules that matched.
 type ExampleCheck struct {
 	Text      string   `json:"text"`
 	WantMatch bool     `json:"want_match"`
@@ -373,6 +418,8 @@ const (
 	ConflictTypeMismatch = "type_mismatch"
 )
 
+// PlaygroundConflict reports where ByRule overrides RuleID on a sample. Kind
+// is one of the Conflict constants.
 type PlaygroundConflict struct {
 	Kind   string `json:"kind"`
 	RuleID string `json:"rule_id"`
@@ -382,12 +429,16 @@ type PlaygroundConflict struct {
 	Detail string `json:"detail"`
 }
 
+// Playground is a builder rule run on a sample: its findings, the catalog's
+// findings and their conflicts.
 type Playground struct {
 	RuleFindings    []PlaygroundFinding  `json:"rule_findings"`
 	CatalogFindings []PlaygroundFinding  `json:"catalog_findings"`
 	Conflicts       []PlaygroundConflict `json:"conflicts"`
 }
 
+// BuilderPreview is the result of builder.preview: validation errors, the
+// generated pattern and capture names, example results and the sample run.
 type BuilderPreview struct {
 	Meta
 	Valid            bool           `json:"valid"`
@@ -435,18 +486,23 @@ type CatalogPlayground struct {
 	Rules     []PlaygroundRule    `json:"rules"`
 }
 
+// BuilderBacktestRequest replays recent journal flows with a builder rule
+// added. Limit bounds the flows scanned.
 type BuilderBacktestRequest struct {
 	PolicyMutation
 	Rule  policystore.CustomRule `json:"rule"`
 	Limit int                    `json:"limit"`
 }
 
+// BacktestDelta is how a rule's hit count changes when the builder rule is
+// added.
 type BacktestDelta struct {
 	RuleID      string `json:"rule_id"`
 	BeforeCount int64  `json:"before_count"`
 	AfterCount  int64  `json:"after_count"`
 }
 
+// BacktestExample is one added or removed hit with its surrounding text.
 type BacktestExample struct {
 	FlowID string `json:"flow_id"`
 	Path   string `json:"path"`
@@ -457,6 +513,8 @@ type BacktestExample struct {
 	Kind   string `json:"kind"` // "added" | "removed"
 }
 
+// BuilderBacktest is the result of builder.backtest. Partial is set, with a
+// Reason, when not every flow could be replayed.
 type BuilderBacktest struct {
 	Meta
 	ScannedFlows int               `json:"scanned_flows"`
@@ -474,6 +532,8 @@ const (
 	ExceptionSourceRuleSet = "ruleset"
 )
 
+// ExceptionItem is one exception and where it comes from. Only policy
+// exceptions are editable; rule-set exceptions name their rule-set.
 type ExceptionItem struct {
 	Exception policystore.PolicyException `json:"exception"`
 	Source    string                      `json:"source"`
@@ -481,12 +541,15 @@ type ExceptionItem struct {
 	Editable  bool                        `json:"editable"`
 }
 
+// ExceptionList is the policy and rule-set exceptions at a policy version.
 type ExceptionList struct {
 	Meta
 	Version int64           `json:"version"`
 	Items   []ExceptionItem `json:"items"`
 }
 
+// ExceptionSaveRequest creates or replaces a policy exception. An empty ID
+// creates one.
 type ExceptionSaveRequest struct {
 	PolicyMutation
 	Exception policystore.PolicyException `json:"exception"`

@@ -1,3 +1,8 @@
+// Package guard is the go-mitmproxy addon that hosts the masking engine in
+// the proxy. It admits AI requests by endpoint and headers, decodes content
+// codings and gRPC framing, hands each exchange to the engine, applies its
+// decisions to requests, responses, streams and WebSocket messages, and
+// records the outcome in the journal.
 package guard
 
 import (
