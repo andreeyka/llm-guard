@@ -109,8 +109,8 @@ plugins:
       strict: required        # only an attested route into our executor (0002); count_tokens gets 501
       # strict: auto          # compatibility: strict mode with attestation, otherwise the conservative scheme
       rulesets:               # seed an empty policy.db; the token lives in the CPA process environment
-        - {id: core-secrets, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
-        - {id: pii-ru, type: remote, url: 'https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+        - {id: core-secrets, type: remote, url: 'https://rules.example.com/rules/core-secrets.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
+        - {id: pii-ru, type: remote, url: 'https://rules.example.com/rules/pii-ru.yaml', token_env: LLM_GUARD_RULES_TOKEN, update_interval: 6h, enabled: true}
       bootstrap: {provider_credentials: block}
       history: {store: sqlite, ttl: 24h}
       journal: {store: console, capture: originals, max_body_bytes: 131072, max_findings: 512, include_finding_values: true}
@@ -119,8 +119,8 @@ plugins:
 `strict: required` gives the strict guarantee but returns 501 for `count_tokens`;
 `strict: auto` also masks it in the before hook. Later hooks of other plugins
 must be trusted (see "Trust boundary"). The CPA process needs the
-`LLM_GUARD_RULES_TOKEN` variable (a GitHub token with read access to
-`andreeyka/llm-guard-rules`): the first start downloads and validates the
+`LLM_GUARD_RULES_TOKEN` variable if the rule-sets are in a private repository
+(a token with read access to it): the first start downloads and validates the
 rule-sets; after that they are read from the `data_dir/rulesets/` cache. The
 `data_dir/keys/*` keys are created on first start; back them up separately from
 the databases.
@@ -272,7 +272,7 @@ plugins:
       rulesets:                 # subscriptions that seed an empty policy.db (the portal owns them afterwards)
         - id: core-secrets
           type: remote          # remote | local
-          url: https://raw.githubusercontent.com/andreeyka/llm-guard-rules/main/rules/core-secrets.yaml
+          url: https://rules.example.com/rules/core-secrets.yaml
           token_env: LLM_GUARD_RULES_TOKEN   # private repository: bearer token from the environment
           update_interval: 6h   # 0 means manual only
           auto_apply: false     # true applies validated updates immediately
@@ -577,7 +577,7 @@ Each case checks that the secret did not reach the upstream, that the provider s
 
 - The keys `mode`, `style`, `provider_credentials`, `failure`, and `rules` are removed (together with `rules.builtin`, `rules.layers`, packs, and the remote source). The plugin rejects a configuration that contains them. Replacement: `rulesets` (subscriptions to external YAML rule-sets) and `bootstrap.{group_actions, group_masks, provider_credentials, observe_strict, audit_required}`; `style.aliases: true` → `bootstrap.group_masks: {'*': alias}`. The `bootstrap.mode` key was removed in v0.6.0; for it and for `mode`: `observe` → `bootstrap.group_actions: {'*': observe}`, `redact` → `bootstrap.group_masks: {'*': redact}`, and `mask` is the default behavior, so delete the key. The keys `bootstrap.mask_style`, `bootstrap.alias_domain`, and `bootstrap.profile` are removed too: actions and mask modes are set on groups and rules, and the fictitious domain suffix is set with the generator's `domain_suffix` parameter in the rule.
 - `bootstrap` and `rulesets` seed only an empty `data_dir/policy.db`. Change an existing policy in the portal or by import (`POST policy/import`); editing YAML and reconfigure do not change it.
-- There is no built-in catalog anymore: without an enabled and validated rule-set, the plugin rejects all traffic. Set `LLM_GUARD_RULES_TOKEN` in the CPA environment for the private repository `andreeyka/llm-guard-rules`.
+- There is no built-in catalog anymore: without an enabled and validated rule-set, the plugin rejects all traffic. For rule-sets in a private repository, set `LLM_GUARD_RULES_TOKEN` in the CPA environment.
 - The files `data_dir/rules/*.yaml`, `data_dir/mask-style`, rule history in `data_dir`, and `(*guard.Plugin).Rules()` are no longer used; create your own rules in the portal's rule builder or publish them as your own YAML rule-set.
 - Portal API v2: the L/S listener API is `/api/` (instead of the old versioned prefix), and M is `/v0/management/llm-guard/`.
 

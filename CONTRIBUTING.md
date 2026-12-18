@@ -23,7 +23,7 @@ vulnerabilities through issues; follow [SECURITY.md](SECURITY.md) instead.
   ```sh
   export GOPRIVATE=github.com/andreeyka/*
   gh auth setup-git
-  export LLM_GUARD_RULES_TOKEN=<GitHub token with read access to llm-guard-rules>
+  export LLM_GUARD_RULES_TOKEN=<read token for your rule-set repository>
   ```
 
 - Node.js and Playwright, only for the [browser tests of the portal](docs/console/browser-tests.md).

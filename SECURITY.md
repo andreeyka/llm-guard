@@ -66,8 +66,7 @@ Do not attach real secrets or personal data; use synthetic values.
 ## Out of scope
 
 - Data that no rule of the subscribed rule-sets detects: this is a gap in the
-  rules; report it as a regular issue in `andreeyka/llm-guard-rules`, without
-  real values.
+  rules; report it to the maintainer of that rule-set, without real values.
 - Traffic passed through without masking because of an explicit setting
   (`on_unsupported: pass`, the `observe` action, a disabled rule group).
 - Vulnerabilities in stock CLIProxyAPI without the patches from
