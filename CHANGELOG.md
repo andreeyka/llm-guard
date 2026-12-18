@@ -18,6 +18,20 @@ Releases. Their Go module versions stay available through `proxy.golang.org`.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-18
+
+Tags: `engine/v0.6.2`, `console/v0.6.2`, `plugins/cliproxy/v0.6.2`, `v0.6.2`.
+No runtime behavior of the proxy, the plugin, or the engine changes.
+
+### Upgrade notes
+
+- `scripts/run-public.sh` needs `RULESETS_BASE_URL` (an HTTPS directory with
+  `core-secrets.yaml`, `pii-ru.yaml`, `pii-global.yaml`, `pii-infra-geo.yaml`,
+  and `saas-gitleaks.yaml`) on the first start in a new `RUN_DIR`. An existing
+  `RUN_DIR` keeps the URLs from its `config.yaml`.
+- The example configs subscribe to `https://rules.example.com/…`; replace
+  these URLs with your own rule-sets.
+
 ### Added
 
 - `LICENSE` (MIT), `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`,
@@ -25,7 +39,7 @@ Releases. Their Go module versions stay available through `proxy.golang.org`.
   Markdown check in CI.
 - Doc comments for all packages and exported names in `engine` and `console`.
 - `LICENSE` in the `engine`, `console`, and `plugins/cliproxy` module
-  directories, so pkg.go.dev can show their documentation from the next tag.
+  directories, so pkg.go.dev shows their documentation.
 
 ### Changed
 
@@ -232,5 +246,6 @@ Tags: `engine/v0.1.0`, `console/v0.1.0`, `plugins/cliproxy/v0.1.0`, `v0.1.0`.
   control plane and console, the plugin for CLIProxyAPI v8.1.8
   (`linux/amd64`), and the `llm-guard` HTTP(S) proxy.
 
-[Unreleased]: https://github.com/andreeyka/llm-guard/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/andreeyka/llm-guard/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.2
 [0.6.1]: https://github.com/andreeyka/llm-guard/releases/tag/v0.6.1
