@@ -21,6 +21,8 @@ the tags it created. The release process is described in
   this changelog, issue and PR templates, `CODEOWNERS`, `.editorconfig`, and a
   Markdown check in CI.
 - Doc comments for all packages and exported names in `engine` and `console`.
+- `LICENSE` in the `engine`, `console`, and `plugins/cliproxy` module
+  directories, so pkg.go.dev can show their documentation from the next tag.
 
 ### Changed
 
@@ -31,6 +33,9 @@ the tags it created. The release process is described in
 - The documentation no longer calls rule-sets signed: signatures were removed
   in 0.3.0.
 - Documentation, templates and configuration comments are in English.
+- The repository is public: modules are fetched through the Go module proxy
+  without `GOPRIVATE`, and vulnerabilities are reported through GitHub private
+  vulnerability reporting.
 - Example configs, documentation and the console's manifest placeholder use
   example rule-set URLs (`https://rules.example.com/…`) instead of a specific
   repository. `scripts/run-public.sh` takes the rule-set directory from the

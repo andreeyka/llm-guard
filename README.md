@@ -1,5 +1,8 @@
 # llm-guard
 
+[![Release](https://img.shields.io/github/v/release/andreeyka/llm-guard)](https://github.com/andreeyka/llm-guard/releases/latest)
+[![Docs](https://github.com/andreeyka/llm-guard/actions/workflows/docs.yml/badge.svg)](https://github.com/andreeyka/llm-guard/actions/workflows/docs.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/andreeyka/llm-guard/engine.svg)](https://pkg.go.dev/github.com/andreeyka/llm-guard/engine)
 [![Go](https://img.shields.io/badge/go-1.26.10-00ADD8?logo=go)](go.work)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -238,7 +241,13 @@ The repository consists of four Go modules tied together by `go.work`:
 
 The packages' public API is described in doc comments (`go doc ./engine`) and
 in the contracts: [engine](docs/engine/contract.md),
-[console](docs/console/contract.md).
+[console](docs/console/contract.md). To use the engine in your own host:
+
+```bash
+go get github.com/andreeyka/llm-guard/engine@latest
+```
+
+API reference: [pkg.go.dev/github.com/andreeyka/llm-guard/engine](https://pkg.go.dev/github.com/andreeyka/llm-guard/engine).
 
 ## Documentation
 
