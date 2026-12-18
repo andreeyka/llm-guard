@@ -24,7 +24,7 @@ Secrets do not go into the config; they come from the environment:
 | Variable | When required | What it is |
 | --- | --- | --- |
 | `LLM_GUARD_PROJECT_KEY` | optional | 32 bytes in Base64; the marker key, must stay constant. Without it, the proxy creates a key once in `data_dir/marker.key` (0600) and reads it from there: you can switch groups and rules to `enforce` at runtime without a restart |
-| `LLM_GUARD_RULES_TOKEN` | subscriptions with `token_env: LLM_GUARD_RULES_TOKEN` | GitHub token with read access to the private rule-set repository `example/llm-rules`. The subscription's `token_env` sets the variable name; an empty variable blocks the download (fail-closed) |
+| `LLM_GUARD_RULES_TOKEN` | subscriptions with `token_env: LLM_GUARD_RULES_TOKEN` | read token for a private rule-set repository. The subscription's `token_env` sets the variable name; an empty variable blocks the download (fail-closed) |
 | `LLM_GUARD_PROXY_KEY` | `tls` section | proxy client key, `openssl rand -hex 32` |
 | `LLM_GUARD_ADMIN_KEY` | `tls` section with the journal enabled; optional in local mode | console key, `openssl rand -hex 32`. Without it, local mode takes the key from `ca_dir/console.key` (0600; derived from `LLM_GUARD_PROJECT_KEY` or generated randomly, printed only when created or changed) |
 | `LLM_GUARD_HISTORY_KEY` | `state.store: sqlite` | 32 bytes in Base64; encryption key for the continuation history |
@@ -595,12 +595,7 @@ The running process has no built-in catalog. Rules come from two places:
 1. **YAML rule-sets** — external YAML files (over HTTPS, authorized with Git
    credentials) or local YAML files and directories that the server subscribes
    to. On load, `llm-guard` validates the YAML and compiles the rules with the
-   engine directly into memory; the external repository has no compiler. The
-   official sets are published in the private repository
-   `example/llm-rules`: `core-secrets` (secrets), `pii-ru` (Russian
-   personal data), `pii-global` (international personal data), `pii-infra-geo`
-   (infrastructure and geodata), and `saas-gitleaks` (gitleaks rules), which
-   is disabled in the example configs.
+   engine directly into memory, so a rule-set source needs no compiler.
 2. **Custom console rules** — rules from the [rule builder](#rule-editor),
    stored in `policy.db`.
 
@@ -1909,7 +1904,7 @@ Breaking changes:
    file watching, and the console mode switch. Rules come only from subscribed
    rule-sets (`rulesets`) and custom console rules. If there are no enabled
    rule-sets, or one of them fails the check, the proxy does not start
-   (fail-closed). For the private repository `example/llm-rules`, set
+   (fail-closed). For rule-sets in a private repository, set
    `LLM_GUARD_RULES_TOKEN`.
 2. **Policy settings live in `bootstrap` and `policy.db` (schema v2).** The
    top-level keys `mode`, `mask_style`, `mask_domain`, `on_unsupported`,
